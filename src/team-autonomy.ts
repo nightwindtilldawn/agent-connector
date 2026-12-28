@@ -799,6 +799,22 @@ export class TeamAutonomy {
       // Read again after those lookups: a leader that came back while they ran keeps its run.
       if ((await this.goneFor(run.id, "leading", was)) === null) return false;
       let at = 0;
+      // At its own time: the policy still stands, the run is still led as it was, and something still waits for
+      // that leader.
+      const stillStands = () => {
+        at = this.clock();
+        const standing = this.standing(run.id, at);
+        const current = this.deps.runs.run(run.id);
+        if (
+          !standing ||
+          standing.revision !== policy.revision ||
+          !current ||
+          current.leader !== run.leader ||
+          current.leaderSession !== was ||
+          !waits(this.deps.wakes.list({ run: run.id }))
+        )
+          throw new ClaimError("stale", "The run changed.");
+      };
       try {
         const made = await this.deps.claims.designate(
           run.project,
@@ -815,23 +831,15 @@ export class TeamAutonomy {
             last: async () => {
               if ((await this.goneFor(run.id, "leading", was)) === null) throw new ClaimError("stale", "The leader is there again.");
             },
-            // Inside the designation's own transaction, at its own time: the policy still stands, the run is still
-            // led as it was, and something still waits for that leader.
-            still: () => {
-              at = this.clock();
-              const standing = this.standing(run.id, at);
-              const current = this.deps.runs.run(run.id);
-              if (
-                !standing ||
-                standing.revision !== policy.revision ||
-                !current ||
-                current.leader !== run.leader ||
-                current.leaderSession !== was ||
-                !waits(this.deps.wakes.list({ run: run.id }))
-              )
-                throw new ClaimError("stale", "The run changed.");
-            },
+            // Inside the designation's own transaction, before it reads anything else.
+            still: stillStands,
             made: (toDesignation) => {
+              // The policy once more, as the last thing before the act is written. The designation asked the
+              // standby's agent and read its folder's project in between, which takes time of its own: a policy
+              // that ended meanwhile gives no run, and the act's time is this one. A throw undoes the designation
+              // with it. The run is led by the standby by now, so only the policy is asked about.
+              at = this.clock();
+              if (this.standing(run.id, at)?.revision !== policy.revision) throw new ClaimError("stale", "The run changed.");
               // For this run, and said so where every check of what a designation reaches reads it.
               this.db.prepare("INSERT INTO team_autonomy_standbys(designation, run, made_at) VALUES (?, ?, ?)").run(toDesignation, run.id, at);
               this.record(run.id, policy.revision, "failover", null, { from: was, to, fromDesignation: run.leader, toDesignation }, reason, at);

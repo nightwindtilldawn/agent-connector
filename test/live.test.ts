@@ -100,6 +100,20 @@ test("whether a session is open now is read without waiting, by the evidence a s
   // No process has its number: closed, with nothing to look up.
   register("a", { pid: gone, sessionId: "s1", cwd: "C:\\one", procStart: START });
   assert.equal(claudeOpenNow("s1", evidence), false);
+  // A number with no start time recorded for it, or one that is no time, doesn't say whose process it is: a running
+  // process under that number may be any program's, so it isn't told as open.
+  for (const procStart of [undefined, "soon", 5, ""]) {
+    register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", ...(procStart !== undefined && { procStart }) });
+    assert.equal(claudeOpenNow("s1", evidence), undefined, String(procStart));
+  }
+  // The folder is the one of the entry found open, in the same reading: an entry whose process is gone says nothing
+  // of where, and two open entries in two folders are no answer.
+  register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: START });
+  register("b", { pid: gone, sessionId: "s1", cwd: "C:\\elsewhere", procStart: START });
+  assert.deepEqual(claudeOpenNow("s1", evidence), { workspace: "C:\\one" });
+  register("b", { pid: process.pid, sessionId: "s1", cwd: "C:\\elsewhere", procStart: START });
+  assert.equal(claudeOpenNow("s1", evidence), undefined);
+  rmSync(join(home, "sessions", "b.json"));
   // A registry that couldn't be read whole proves no session's absence.
   writeFileSync(join(home, "sessions", `${process.pid}.json`), "{");
   assert.equal(claudeOpenNow("s2", evidence), undefined);

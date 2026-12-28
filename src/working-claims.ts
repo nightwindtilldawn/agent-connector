@@ -3627,7 +3627,18 @@ export class WorkClaims {
    */
   doneBy(run: string, task: string): string | null {
     const record = this.state.task(task);
-    return record ? (this.completedInRun(run, record)?.session ?? null) : null;
+    const confirmed = record ? this.completedInRun(run, record) : null;
+    if (!confirmed) return null;
+    // Confirmed while the run went on. A task the run left unfinished can be finished afterwards as ordinary work in
+    // the project: that is nothing the run did, and its report credits nobody for it.
+    const during = this.row(
+      `SELECT 1 FROM team_runs r JOIN work_events e ON e.task = ? AND e.proposal = ? AND e.action = 'proposal-close' AND e.outcome = 'confirmed'
+        WHERE r.id = ? AND (r.ended_at IS NULL OR e.at <= r.ended_at)`,
+      task,
+      confirmed.id,
+      run,
+    );
+    return during ? confirmed.session : null;
   }
 
   /** Each task of a run as the owner's page shows it. */

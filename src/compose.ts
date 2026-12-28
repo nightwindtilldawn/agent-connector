@@ -31,7 +31,7 @@ import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
-import { TeamRuns } from "./team-runs.ts";
+import { agentsLeftBehind, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
@@ -482,7 +482,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         headless: (agent, client) => agents.find((a) => a.id === agent)?.headless?.(client) ?? false,
         projectOf: (cwd) => sessionProject(projects, cwd),
         // Every session's place, not the page of them the owner's view lists: an old run keeps its workstream.
-        workstreams: (at) => organizer.placed(at, visible),
+        // Whoever reads: where a session is placed doesn't depend on who is told of the session.
+        workstreams: (at) => organizer.placed(at),
       },
       project,
       // One stretch of time is read whole, every session written to in it: a count is never of a page.
@@ -524,16 +525,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       coordinates: (caller) => workClaims.coordinates(caller),
       // An agent's read: no run of a workstream the owner hides from agents.
       report: (project, hours) => report(project, hours, { agents: true }),
-      // For taking a session's key out of a goal or a title: every agent's, as the ledger knows its sessions.
+      // For taking a session's key out of a goal or a title: every agent's, as the ledger knows its sessions. An
+      // agent that was registered once and isn't now still has its records, so the ledger's own names count too.
       sessions: {
-        agents: () => [...new Set([...agents, ...integrations.all()].map((a) => a.id))],
-        known: (key) =>
-          db
-            .prepare(
-              `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
-               UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1 UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 LIMIT 1`,
-            )
-            .get(key) !== undefined,
+        agents: () => [...new Set([...[...agents, ...integrations.all()].map((a) => a.id), ...agentsLeftBehind(db, () => false)])],
+        known: sessionInLedger(db),
       },
     }),
   );

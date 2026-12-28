@@ -178,7 +178,13 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
     .filter(({ t }) => t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null))
     .map(({ run, t }) => ({ run: run.run, task: t.task, key: t.key, title: t.title, reasons: [...t.needsOwner, ...(t.listed ? [t.listed.reason] : [])] }));
   // For an agent, none that is shown in a workstream hidden from agents: not in a count, and so not in the text.
-  const headless = (deps.headless?.(project, from).runs ?? []).filter((h) => !(reader.agents && h.workstream && (streams.get(h.workstream)?.hidden ?? true)));
+  // Nor one whose place can't be read: it may have been placed in such a workstream, and what isn't known to be shown
+  // to agents isn't.
+  const found = deps.headless?.(project, from);
+  const unplaced = new Set(found?.unplaced ?? []);
+  const headless = (found?.runs ?? []).filter(
+    (h) => !(reader.agents && (unplaced.has(h.session) || (h.workstream && (streams.get(h.workstream)?.hidden ?? true)))),
+  );
   const counts = (kind: "review" | "run"): Record<HeadlessState, number> => {
     const out: Record<HeadlessState, number> = { active: 0, completed: 0, interrupted: 0, unknown: 0 };
     // Written to inside the stretch: one last written to after its end is no part of what happened in it.

@@ -508,6 +508,36 @@ test("Team autonomy: a standby whose agent can't say without waiting that it is 
     assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), []);
   }));
 
+test("Team autonomy: a policy that ends while the standby's agent is asked gives the run to nobody", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const standby = await another(h, team, STEADY, SECOND, "Standby leader", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
+    await h.settle();
+    h.agents.close(team.leader);
+    // The standby is open and its agent says so, truthfully. Saying it takes time, and the policy's last minutes
+    // pass in it: inside the designation's write, after the write found the policy standing.
+    const claims = h.parts.workClaims as unknown as { deps: { openNow: (session: string) => unknown } };
+    const answer = claims.deps.openNow;
+    let asked = 0;
+    claims.deps.openNow = (session) => {
+      asked++;
+      const open = answer(session);
+      h.advance(601 * 60_000);
+      return open;
+    };
+    await approveNow(h, run);
+    await wait(h, 5);
+    claims.deps.openNow = answer;
+    assert.equal(asked, 1, "the engine got as far as asking the standby's agent, once, with the policy standing");
+    // No act is written at a time the policy no longer stood, and nothing of the designation is left.
+    const after = await h.owner.autonomy(run.id);
+    assert.deepEqual([after.stands, kinds(after.acts)], [false, []]);
+    assert.equal((await shown(h, team)).run.leaderSession, team.leader);
+    assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM work_designations WHERE session = ?").get(standby)?.n, 0);
+    assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM team_autonomy_standbys").get()?.n, 0);
+  }));
+
 test("Team autonomy: a standby leads its own run and nothing else in the project", () =>
   rehearse(async (h) => {
     // The worker's first task waits on its tests for an hour, so the run is still going when it is looked at.
@@ -615,7 +645,7 @@ async function page(h: Harness) {
   });
   assert.equal(paired.status, 200);
   const cookie = String(paired.headers.get("set-cookie")).split(";")[0];
-  return async (method: "GET" | "POST", path: string, body?: unknown) => {
+  const ask = async (method: "GET" | "POST", path: string, body?: unknown) => {
     const res = await fetch(`${h.url}${path}`, {
       method,
       headers: { cookie, "x-workbench-bind": bind, origin: h.url, "content-type": "application/json" },
@@ -623,6 +653,28 @@ async function page(h: Harness) {
     });
     return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
+  /** What the page's stream is sent while `during` runs, up to the first typed event after it. */
+  const stream = async (during: () => Promise<unknown>) => {
+    const stop = new AbortController();
+    const res = await fetch(`${h.url}/api/stream?bind=${bind}`, { headers: { cookie, origin: h.url }, signal: stop.signal });
+    assert.equal(res.status, 200);
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    await during();
+    let sent = "";
+    const giveUp = setTimeout(() => stop.abort(), 10_000);
+    try {
+      while (!sent.includes("event: domain")) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sent += Buffer.from(value).toString("utf8");
+      }
+    } finally {
+      clearTimeout(giveUp);
+      stop.abort();
+    }
+    return sent;
+  };
+  return Object.assign(ask, { stream });
 }
 
 test("Team autonomy: a form opened before a withdrawal, or before the time ran out, puts nothing back", () =>
@@ -748,6 +800,10 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
         `/api/v1/working-state/organization?project=${at}`,
         `/api/v1/working-state/board`,
         `${path}?run=${run.id}`,
+        // And for what isn't about working state: who claimed and reviewed in a workstream, and who a message was
+        // from and to, which is written with the agent and the session's id apart.
+        `/api/v1/workbench/workstreams/activity?project=${at}`,
+        `/api/v1/messaging/messages`,
       ];
       const named: string[] = [];
       for (const read of reads) {
@@ -759,7 +815,7 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       }
       assert.deepEqual(
         [...new Set(named)].sort(),
-        ["board", "organization", "plans", "report", "wakes"],
+        ["board", "messages", "organization", "plans", "report", "wakes"],
         "which of these answers name the leader changed: check each is still read here",
       );
       // An action's answer: the owner sets the run's limit to what it is, and is answered the run with its leader.
@@ -769,9 +825,57 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       // One session, one stand-in, in every answer: a page that puts two of them side by side takes it for one.
       assert.equal(acted.body.result.leaderSession, inBrowser.body.runs[0].leaderSession);
       assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, inBrowser.body.runs[0].leaderSession);
+
+      // What the stream sends a browser is told the same way: an event about a message to the leader, sent through
+      // the engine's own messenger as its events are, names a stand-in there, with its id apart and in one piece.
+      const messenger = (h.parts.messaging as unknown as { messenger: { emit(name: string, event: unknown): void } }).messenger;
+      const sent = await browser.stream(async () => {
+        const to = { agent: team.leader.split(":")[0], sessionId: leaderId };
+        messenger.emit("message", { schema: "message-event/1", type: "queued", to, session: team.leader });
+      });
+      assert.match(sent, /event: domain/);
+      assert.equal(sent.includes(leaderId), false, "the stream gave the browser the session's id");
+      assert.match(sent, /~desktop-only-\d+/);
+
+      // A stand-in is no session, and nothing is stored under one. The page shows the plan with a stand-in for its
+      // author. Sent back as it was shown, in a change to the plan or in anything else about working state, it is
+      // refused whole, and the plan stays as it was.
+      const standIn = inBrowser.body.runs[0].leaderSession as string;
+      assert.equal(/^[\w-]{1,40}:[\w-]{1,128}$/.test(standIn), false, "it reads like no session's key");
+      const plansBefore = JSON.stringify((await h.owner.plans(run.id)).plans);
+      for (const body of [
+        { action: "set-reviewer", run: run.id, task: "any", reviewer: standIn },
+        { action: "propose", run: run.id, plan: { tasks: [{ key: "a", title: `Ask ${standIn} first`, agent: standIn }] } },
+      ]) {
+        const back = await browser("POST", "/api/v1/working-state/runs", body);
+        assert.deepEqual([back.status, /only the desktop app shows/.test(back.body.error)], [400, true], JSON.stringify(back.body));
+      }
+      const viaPlans = await browser("POST", "/api/v1/working-state/plans", { action: "edit", run: run.id, note: `For ${standIn}.` });
+      assert.equal(viaPlans.status, 400, JSON.stringify(viaPlans.body));
+      assert.equal(JSON.stringify((await h.owner.plans(run.id)).plans), plansBefore);
+      // The desktop app is shown no stand-in, so it has none to send back: the same words from it are only words.
+      assert.notEqual((await h.workbench("POST", "/api/v1/working-state/runs", { action: "limit", run: run.id, turnLimit: 30, note: standIn })).status, 400);
     } finally {
       leads.workbench = before;
     }
+
+    // An agent that was only the desktop app's to show and isn't registered any more still has its records. Nothing
+    // says what it was, so a browser isn't told of its sessions either: here one that an earlier run's task names.
+    const gone = "released-agent:11111111-0000-4000-8000-00000000000a";
+    h.parts.db
+      .prepare("INSERT INTO sessions(key, agent, session_id, updated_at) VALUES (?, 'released-agent', '11111111-0000-4000-8000-00000000000a', ?)")
+      .run(gone, Date.now());
+    h.owner.phase = "setup";
+    await h.owner.createTasks([
+      { id: "handed", title: `Handed over from ${gone}`, objective: "Go on.", project: team.project, acceptance: ["Done"], evidence: [] },
+    ]);
+    h.owner.phase = "run";
+    const board = "/api/v1/working-state/board";
+    assert.equal(JSON.stringify((await h.workbench("GET", board)).body).includes(gone), true);
+    const browsers = JSON.stringify((await browser("GET", board)).body);
+    assert.deepEqual([browsers.includes(gone), /Handed over from released-agent:~desktop-only-\d+/.test(browsers)], [false, true]);
+    // The agents the engine reads and the ones registered are told as ever: the leader is named as it is again.
+    assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, team.leader);
     // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
     for (const stale of [
       { action: "set", run: run.id, standing: true, revision: 0, ...policy },

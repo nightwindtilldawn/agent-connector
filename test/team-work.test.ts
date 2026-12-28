@@ -1022,6 +1022,24 @@ test("the owner's own confirmation completes a run's task as before, names the o
   s.db.close();
 });
 
+test("finished work is credited to a run only where it was confirmed while the run went on", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("one"), task("two")]);
+  const first = await s.propose(W1, ids.one, await s.accept(W1, ids.one));
+  await s.claims.readWaiting();
+  assert.equal(s.confirm(first).state, "confirmed");
+  assert.equal(s.claims.doneBy(run, ids.one), W1);
+  // The run is stopped with its second task proposed and undecided. The owner confirms that afterwards, as ordinary
+  // work in the project: the task is done, and it is nothing the run did.
+  const second = await s.propose(W1, ids.two, await s.accept(W1, ids.two));
+  await s.claims.readWaiting();
+  s.runs.stop(run);
+  assert.equal(s.confirm(second).state, "confirmed");
+  assert.equal(s.ws.task(ids.two)!.status, "done");
+  assert.deepEqual([s.claims.doneBy(run, ids.one), s.claims.doneBy(run, ids.two)], [W1, null]);
+  s.db.close();
+});
+
 test("the sensitive list matches whole words of a path, not parts of them", () => {
   for (const path of [
     "src/migrations.ts",

@@ -25,7 +25,10 @@ export interface HeadlessDeps {
   headless(agent: string, client: string | null): boolean;
   /** The project a folder is shown under. */
   projectOf(cwd: string | null): string | null;
-  /** The workstream each session of a project is shown in, by session key. A session not in it is in none. */
+  /**
+   * The workstream each session of a project is shown in, by session key: null for one shown in none. A session not
+   * in it at all is one whose place can't be read (HeadlessRuns.unplaced).
+   */
   workstreams?(project: string): Map<string, string | null>;
 }
 
@@ -74,6 +77,7 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
   };
   const shown = new Map<string, Map<string, string | null>>();
   const runs: HeadlessRun[] = [];
+  const unplaced: string[] = [];
   let more = 0;
   for (const r of rows) {
     const at = projectOf(r.cwd);
@@ -83,6 +87,9 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
       continue;
     }
     if (at && !shown.has(at)) shown.set(at, deps.workstreams?.(at) ?? new Map());
+    // In a project, and its places name it nowhere, not even as being in no workstream: the Team page doesn't list
+    // the session (a chat its client archived), so where it was placed can't be read. That is said, never guessed.
+    if (at && deps.workstreams && !shown.get(at)?.has(r.key)) unplaced.push(r.key);
     const turn = lastTurn(db, r.key);
     const turns = (db.prepare("SELECT count(*) AS n FROM turn_records WHERE session = ?").get(r.key) as { n: number }).n;
     runs.push({
@@ -103,5 +110,5 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
       turnEndedAt: turn?.endedAt ?? null,
     });
   }
-  return { schema: HEADLESS_SCHEMA, runs, more };
+  return { schema: HEADLESS_SCHEMA, runs, more, ...(unplaced.length && { unplaced }) };
 }

@@ -52,6 +52,7 @@ import {
   TeamRuns,
   TURN_LIMIT_MAX,
   wakeHold,
+  STAND_INS_KEPT,
   withoutSessionsOf,
 } from "../src/team-runs.ts";
 import { DESKTOP_ONLY_SESSION } from "../src/api-types.ts";
@@ -5075,7 +5076,7 @@ test("an answer for a browser names a session only the desktop app shows by a st
   assert.notEqual(run.tasks[0].agent, run.leaderSession);
   for (const standIn of [run.leaderSession, run.tasks[0].agent]) assert.match(standIn, DESKTOP_ONLY_SESSION);
   assert.equal(run.work[0].claim.session, run.tasks[0].agent);
-  assert.match(run.work[0].note, /^Handed over to quiet:desktop-only-\d+, then asked loud:rev-1\.$/);
+  assert.match(run.work[0].note, /^Handed over to quiet:~desktop-only-\d+, then asked loud:rev-1\.$/);
   assert.deepEqual(Object.keys(run.counts), [run.tasks[0].agent, "loud:rev-1"]);
   // Everything else is as it was: other agents' sessions, numbers, nulls, and words that only look alike.
   assert.deepEqual([run.tasks[0].reviewer, run.limit, run.ended, run.id, told.pausedAll], ["loud:rev-1", 30, null, "run-1", { paused: false, at: 0 }]);
@@ -5090,22 +5091,60 @@ test("an answer for a browser names a session only the desktop app shows by a st
   const prose = (note: string, known: string[] = ["quiet:abc"]) => withoutSessionsOf({ note }, { agents: ["quiet"], known: (key) => known.includes(key) }).note;
   assert.match(
     prose("See ref_quiet:abc and unquiet:abc, then quiet:abc."),
-    /^See ref_quiet:desktop-only-\d+ and unquiet:desktop-only-\d+, then quiet:desktop-only-\d+\.$/,
+    /^See ref_quiet:~desktop-only-\d+ and unquiet:~desktop-only-\d+, then quiet:~desktop-only-\d+\.$/,
   );
-  assert.match(prose("Ask quiet:abc-and-more."), /^Ask quiet:desktop-only-\d+-and-more\.$/, "an id followed by more of a word");
+  assert.match(prose("Ask quiet:abc-and-more."), /^Ask quiet:~desktop-only-\d+-and-more\.$/, "an id followed by more of a word");
+  // Every place a key could begin is tried: one that follows the agent's own name directly is found too.
+  assert.match(prose("See quiet:quiet:abc."), /^See quiet:quiet:~desktop-only-\d+\.$/, "a key that begins inside what looks like another");
   // What only looks like one is left as it is: a host and its port, a word and a colon, a session nobody knows.
   for (const plain of ["Open https://quiet:8080/status first.", "Be quiet: nobody is here.", "quiet:never-seen stays."]) assert.equal(prose(plain), plain);
   // A session the answer itself names as one is known by that, with no ledger to ask.
   const self = withoutSessionsOf({ worker: "quiet:w-7", note: "Ask ref_quiet:w-7 about https://quiet:8080." }, ["quiet"]);
-  assert.match(self.note, /^Ask ref_quiet:desktop-only-\d+ about https:\/\/quiet:8080\.$/);
+  assert.match(self.note, /^Ask ref_quiet:~desktop-only-\d+ about https:\/\/quiet:8080\.$/);
   assert.equal(self.note.includes(self.worker), true);
+  // The ledger is asked once for a key, however often the answer has it.
+  let asked = 0;
+  withoutSessionsOf({ a: "Ask quiet:abc.", b: "Then quiet:abc again, and quiet:abc." }, { agents: ["quiet"], known: (key) => (asked++, key === "quiet:abc") });
+  assert.equal(asked, 1);
 
-  // For another reader: some sessions are shown all the same, and what stands in is that reader's.
-  const coordinators = withoutSessionsOf(
-    { leader: "quiet:lead-1", title: "Fix it (quiet:work-1 has it, quiet:lead-1 leads)." },
-    { agents: ["quiet"], known: () => true, shown: (key) => key === "quiet:lead-1", standIn: () => "a session" },
+  // A stand-in is written as no session's key can be. A real session whose id reads like the old stand-ins is one
+  // more session, and what the engine takes for a session's key never matches a stand-in.
+  const odd = withoutSessionsOf({ worker: "quiet:desktop-only-1", other: "quiet:w-8" }, ["quiet"]);
+  assert.match(odd.worker, DESKTOP_ONLY_SESSION);
+  assert.notEqual(odd.worker, odd.other);
+  for (const standIn of [odd.worker, odd.other, run.leaderSession]) assert.equal(/^[\w-]{1,40}:[\w-]{1,128}$/.test(standIn), false, standIn);
+  // Only so many are remembered. Past that an old session gets a new number, and never another's.
+  const first = withoutSessionsOf({ s: "quiet:kept-0" }, ["quiet"]).s;
+  const others = new Set<string>();
+  for (let i = 1; i <= STAND_INS_KEPT; i++) others.add(withoutSessionsOf({ s: `quiet:kept-${i}` }, ["quiet"]).s);
+  const again = withoutSessionsOf({ s: "quiet:kept-0" }, ["quiet"]).s;
+  assert.deepEqual([others.size, others.has(first), others.has(again), again === first], [STAND_INS_KEPT, false, false, false]);
+
+  // A session named by its agent and its id apart, as a message's sender is: the id is the stand-in's, the same one
+  // the session has where it is named in one piece, and a sentence that names it is rid of it too.
+  const apart = withoutSessionsOf(
+    {
+      from: { agent: "quiet", sessionId: "m-1" },
+      to: { integration: "quiet", sessionId: "m-2" },
+      by: { agent: "loud", sessionId: "m-1" },
+      text: "From quiet:m-1.",
+      whole: "quiet:m-1",
+    },
+    ["quiet"],
   );
-  assert.deepEqual(coordinators, { leader: "quiet:lead-1", title: "Fix it (a session has it, quiet:lead-1 leads)." });
+  assert.equal(`${apart.from.agent}:${apart.from.sessionId}`, apart.whole);
+  assert.match(apart.whole, DESKTOP_ONLY_SESSION);
+  assert.equal(apart.text, `From ${apart.whole}.`);
+  assert.notEqual(apart.to.sessionId, apart.from.sessionId);
+  assert.deepEqual(apart.by, { agent: "loud", sessionId: "m-1" }, "another agent's session is as it was");
+  assert.equal(JSON.stringify(withoutSessionsOf({ from: { agent: "quiet", sessionId: "m-9" }, text: "quiet:m-9 wrote." }, ["quiet"])).includes("m-9"), false);
+
+  // For another reader, what stands in is that reader's.
+  const coordinators = withoutSessionsOf(
+    { title: "Fix it (quiet:work-1 has it, quiet:lead-1 leads)." },
+    { agents: ["quiet"], known: () => true, standIn: () => "a session" },
+  );
+  assert.deepEqual(coordinators, { title: "Fix it (a session has it, a session leads)." });
   // With no such agent the answer is the very same one.
   assert.equal(withoutSessionsOf(answer, []), answer);
 });

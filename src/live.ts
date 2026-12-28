@@ -551,26 +551,34 @@ export function claudeFolderNow(session: string): string | null | undefined {
 /**
  * Whether Claude Code has a session open now, read without waiting: its folder where it has, false where its process
  * is gone or its number is another program's now, undefined where that can't be told from what is known already (no
- * fresh evidence of its process, a registry that couldn't be read whole, two folders). It goes by the evidence
- * claudeSessionsVerified() waits for, as fresh as that asks, and looks nothing up: a check that has to wait is that
- * function's.
+ * fresh evidence of its process, no start time recorded for it, a registry that couldn't be read whole, two folders).
+ * It goes by the evidence claudeSessionsVerified() waits for, as fresh as that asks, and looks nothing up: a check
+ * that has to wait is that function's. So it is as sure as a strict check is and no surer: a process that ended and
+ * whose number another program took inside that freshness reads as open until the evidence is looked up again.
  */
 export function claudeOpenNow(session: string, evidence: ProcessEvidence = processEvidence): { workspace: string | null } | false | undefined {
+  // One reading of the registry says both whether it is open and where: never a second look's folder.
   const entries = claudeRegistry();
   const own = entries.filter((v) => v.sessionId === session);
   if (!own.length) return entries.incomplete ? undefined : false;
-  const folder = claudeFolderNow(session);
-  if (folder === undefined) return undefined;
   let untold = false;
+  const open: Array<string | null> = [];
   for (const v of own) {
     if (!evidence.runs(v.pid)) continue; // no process has that number now
-    // An entry without a start time is taken as running there too.
-    if (typeof v.procStart !== "string") return { workspace: folder };
+    // A number alone doesn't say whose process it is. Without a start time the registry recorded as one, that
+    // can't be told, and what can't be told is never taken as open.
+    if (typeof v.procStart !== "string" || !/^\d+$/.test(v.procStart)) {
+      untold = true;
+      continue;
+    }
     const e = evidence.peek(v.pid, STRICT_EVIDENCE_MS);
-    if (e?.kind === "start" && sameStart(v.procStart, e.start)) return { workspace: folder };
-    if (e === undefined || e.kind === "unavailable") untold = true;
+    if (e?.kind === "start" && sameStart(v.procStart, e.start)) open.push(v.cwd ?? null);
+    else if (e === undefined || e.kind === "unavailable") untold = true;
   }
-  return untold ? undefined : false;
+  if (!open.length) return untold ? undefined : false;
+  // Two names of one folder, as its short 8.3 name and its long one, are one. Two folders are no answer.
+  const one = new Set(open).size === 1 || new Set(open.map((f) => canonicalPath(f) ?? f)).size === 1;
+  return one ? { workspace: open[0] } : undefined;
 }
 
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({

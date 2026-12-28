@@ -7,8 +7,11 @@ import { test } from "node:test";
 import { AUTONOMY_ACTS, type AutonomyAct, type AutonomyPolicy, type AutonomyView, REVIEWER_RULES } from "../src/api-types.ts";
 import { AUTONOMY_LIMITS, autonomyFor } from "../src/team-autonomy.ts";
 import {
+  ALLOWED_FOR_ANOTHER,
+  type AllowedFor,
   allowedForGoal,
   allowedForStands,
+  allowedKept,
   AUTONOMY_FORM,
   autonomyActs,
   autonomyAllows,
@@ -273,6 +276,31 @@ test("what the start form allows is for one goal and one leader", () => {
   assert.deepEqual([kept, allowedForStands(kept, goal, "claude:lead")], [undefined, false]);
   for (const next of ["D", "De", "Delete the old index."]) type(next);
   assert.deepEqual([kept, allowedForStands(kept, goal, "claude:lead")], [undefined, false]);
+  // What no longer stands is forgotten, not only left unused. Allowed for a goal and a leader, then another leader is
+  // chosen, the goal is cleared, the first leader is chosen again and the first goal written again: nothing comes back
+  // without another tick. The form forgets through `allowedKept` each time it has another goal or leader.
+  assert.match(page, /const allowedNow = allowedKept\(allowedFor, goal, pick\.value\);/);
+  assert.match(page, /if \(allowedNow\?\.goal !== allowedFor\?\.goal \|\| allowedNow\?\.leader !== allowedFor\?\.leader\) setAllowedFor\(allowedNow\);/);
+  let saved: AllowedFor | undefined = { goal: "Make search faster.", leader: "claude:lead" };
+  const form = (text: string, leader: string) => {
+    saved = allowedKept(saved, text, leader);
+    return allowedForStands(saved, text, leader);
+  };
+  assert.equal(form("Make search faster.", "claude:lead"), true);
+  assert.equal(form("Make search faster.", "codex:lead"), false, "another leader");
+  assert.deepEqual(saved, ALLOWED_FOR_ANOTHER, "kept only so the form can say it was for another");
+  assert.equal(form("", "codex:lead"), false);
+  assert.equal(saved, undefined, "with no goal nothing is kept at all");
+  assert.equal(form("", "claude:lead"), false);
+  assert.equal(form("Make search faster.", "claude:lead"), false, "the first leader and the first goal again");
+  // The same with the goal never cleared: another leader and back.
+  saved = { goal: "Make search faster.", leader: "claude:lead" };
+  form("Make search faster.", "codex:lead");
+  assert.equal(form("Make search faster.", "claude:lead"), false);
+  // And with another goal put in its place and the first one put back.
+  saved = { goal: "Make search faster.", leader: "claude:lead" };
+  form("Bill for x.", "claude:lead");
+  assert.equal(form("Make search faster.", "claude:lead"), false);
   // Nor can it be ticked for no goal and then filled in: the box is off until there is a goal.
   assert.equal(allowedForGoal("  ", "claude:lead"), undefined);
   assert.equal(allowedForStands({ goal: "", leader: "claude:lead" }, "", "claude:lead"), false);

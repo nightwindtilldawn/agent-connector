@@ -22,7 +22,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, presence, summary } from "./queries.ts";
-import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
+import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
@@ -54,7 +54,7 @@ import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
-import { leadingRefusal, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
+import { agentsLeftBehind, leadingRefusal, sessionInLedger, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import type { Organizer } from "./organize.ts";
@@ -79,6 +79,8 @@ const MAX_BODY = 4 * 1024 * 1024;
 // What an answer passes through before it is sent, where its reader isn't told everything in it: set once for a
 // request, at the one place that knows who asks, so no route of that kind answers past it.
 const readers = new WeakMap<ServerResponse, (body: unknown) => unknown>();
+// Requests whose body may name no stand-in: a browser's page shows one in place of a session, and may send it back.
+const noStandIns = new WeakSet<IncomingMessage>();
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -124,6 +126,10 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
       }
       if (!isObject(body)) {
         reject(new RequestBodyError(400, "Request body must be a JSON object."));
+        return;
+      }
+      if (noStandIns.has(req) && DESKTOP_ONLY_NAMED.test(JSON.stringify(body))) {
+        reject(new RequestBodyError(400, "This names a session only the desktop app shows. Nothing changed. Make this change in the Agent Connector app."));
         return;
       }
       resolve(body);
@@ -306,16 +312,15 @@ export function startServer({
   };
   const desktopSession = (key: string) => integrations.get(key.split(":", 1)[0])?.workbench?.desktopOnly === true;
   const desktopOnlyAgents = () => integrations.all().flatMap((i) => (i.workbench?.desktopOnly === true ? [i.id] : []));
-  // A session the ledger knows: one it has read, or one that holds, held or reviewed work, or has a role.
-  // Asked only where a sentence in an answer reads like such a session's key.
-  const sessionKnown = (key: string) =>
-    db
-      .prepare(
-        `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
-         UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1 UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 LIMIT 1`,
-      )
-      .get(key) !== undefined;
-  const untoldInBrowser = () => ({ agents: desktopOnlyAgents(), known: sessionKnown });
+  // Whose sessions a browser isn't told of: an agent only the desktop app shows, and one the ledger has records of
+  // that nothing accounts for now. An agent that was desktop-only and has been released, or hasn't been started
+  // since the engine was, is the second kind: its records stay, and what it was isn't written down anywhere.
+  const sessionKnown = sessionInLedger(db);
+  const untoldInBrowser = () => ({
+    agents: [...new Set([...desktopOnlyAgents(), ...agentsLeftBehind(db, (agent) => integrations.get(agent) !== undefined || engine.reads(agent))])],
+    // Asked only where a sentence in an answer reads like such a session's key.
+    known: sessionKnown,
+  });
   const reachableKeys = () => {
     const out = new Set<string>();
     for (const { id, replies } of integrations.all()) {
@@ -354,7 +359,11 @@ export function startServer({
   // Typed lifecycle events (message-event/1) for subscribers that react to them; existing views keep `change`.
   const domainEvent = (event: unknown) => {
     const data = JSON.stringify(event);
-    for (const res of streams) res.write(`event: domain\ndata: ${data}\n\n`);
+    // A browser's stream is told as its answers are.
+    for (const res of streams) {
+      const told = readers.get(res);
+      res.write(`event: domain\ndata: ${told ? JSON.stringify(told(event)) : data}\n\n`);
+    }
     notify();
   };
   for (const name of ["message", "exchange", "policy"]) messaging?.messenger.on(name, domainEvent);
@@ -475,10 +484,15 @@ export function startServer({
           const checked = auth.check(req, path === "/api/stream" ? url.searchParams.get("bind") : null);
           if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
           desktopOwner = checked.via === "app";
-          // A browser is told of no session only the desktop app shows, in the list of sessions and in everything
-          // about working state: who leads, works on, reviews, proposed, was woken or wrote an update is named by a
-          // stand-in there, in a read and in what an action answers, in a field and inside a sentence.
-          if (!desktopOwner && path.startsWith("/api/v1/working-state/")) readers.set(res, (body) => withoutSessionsOf(body, untoldInBrowser()));
+          // A browser is told of no session only the desktop app shows, in the list of sessions and in every other
+          // answer: who leads, works on, reviews, proposed, was woken, wrote an update, claimed in a workstream or
+          // sent a message is named by a stand-in, in a read, in what an action answers and in what the stream
+          // sends, in a field and inside a sentence. What it sends back about working state with a stand-in in it
+          // is refused: a stand-in is no session, and nothing is stored under one.
+          if (!desktopOwner) {
+            readers.set(res, (body) => withoutSessionsOf(body, untoldInBrowser()));
+            if (path.startsWith("/api/v1/working-state/")) noStandIns.add(req);
+          }
           if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
           // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.
           if (method === "POST" && path === "/api/v1/workbench/pair-codes") {

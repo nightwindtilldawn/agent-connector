@@ -184,6 +184,17 @@ export const allowedForStands = (allowed: AllowedFor | undefined, goal: string, 
  */
 export const allowedForGoal = (goal: string, leader: string): AllowedFor | undefined => (goal.trim() ? { goal, leader } : undefined);
 
+/** What was allowed for another goal or leader: it stands for nothing, and is kept only so the form can say so. */
+export const ALLOWED_FOR_ANOTHER: AllowedFor = { goal: "", leader: "" };
+
+/**
+ * What the form keeps of what the owner allowed, once it has this goal and this leader. Allowed for exactly these, it
+ * is kept. For anything else it is over for good, the moment the form has it: choosing the first leader again, or
+ * writing the first goal again, brings nothing back without another tick. With no goal nothing is kept at all.
+ */
+export const allowedKept = (allowed: AllowedFor | undefined, goal: string, leader: string): AllowedFor | undefined =>
+  !allowed || !goal.trim() ? undefined : allowedForStands(allowed, goal, leader) ? allowed : ALLOWED_FOR_ANOTHER;
+
 /** The same policy for a run that doesn't exist yet: what a start carries with its goal, as one decision. */
 export function firstPolicy(body: Record<string, unknown>): Record<string, unknown> {
   const { action: _action, run: _run, revision: _revision, standing: _standing, ...policy } = body;

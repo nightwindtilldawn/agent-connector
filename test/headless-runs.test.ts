@@ -218,6 +218,18 @@ test("each run is shown in its folder's project and the workstream its session i
     [a.key, "p-alpha", "ws-review"],
     [a2.key, "p-alpha", null],
   ]);
+  // A session its project's places name nowhere is one whose place couldn't be read, which is said. One they name
+  // as being in no workstream is in none, and isn't among those.
+  assert.deepEqual(l.runs("p-alpha").unplaced, [a2.key]);
+  l.placed.set(
+    "p-alpha",
+    new Map<string, string | null>([
+      [a.key, "ws-review"],
+      [a2.key, null],
+    ]),
+  );
+  assert.deepEqual([where("p-alpha")[1], l.runs("p-alpha").unplaced], [[a2.key, "p-alpha", null], undefined]);
+  l.placed.set("p-alpha", new Map([[a.key, "ws-review"]]));
   assert.deepEqual(where("p-beta"), [[b.key, "p-beta", null]]);
   assert.deepEqual(where("p-other"), []);
   // Asked for no project: the runs whose folder is in none. Asked for all: every one, with its project.

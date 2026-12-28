@@ -1161,9 +1161,11 @@ export interface OfferView {
 /**
  * How a browser is told of a session only the desktop app shows, where an answer about working state names one: its
  * agent and a number that tells it from another such session, the same in every answer while the engine runs. Never
- * its id.
+ * its id. No session's key reads like it (`~` is in no id), so the engine takes none for a session.
  */
-export const DESKTOP_ONLY_SESSION = /^[\w-]{1,40}:desktop-only-(\d+)$/;
+export const DESKTOP_ONLY_SESSION = /^[\w-]{1,40}:~desktop-only-(\d+)$/;
+/** A stand-in anywhere in a text, for refusing what a browser sends back with one in it. */
+export const DESKTOP_ONLY_NAMED = /[\w-]{1,40}:~desktop-only-\d+/;
 
 export const REPORT_SCHEMA = "report/1";
 export const PROGRESS_CRITERION_STATUSES = ["in-progress", "met"] as const;
@@ -2239,6 +2241,11 @@ export interface HeadlessRuns {
   runs: HeadlessRun[];
   /** Older ones beyond those listed. */
   more: number;
+  /**
+   * The sessions among `runs` whose place couldn't be read: they are in a project, and the Team page lists none of
+   * them (a chat its client archived). Their `workstream` is null, which says nothing of where they were placed.
+   */
+  unplaced?: string[];
 }
 
 // Team autonomy (src/team-autonomy.ts, docs/team-autonomy.md): GET and POST /api/v1/working-state/autonomy.

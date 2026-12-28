@@ -15,7 +15,6 @@ import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
 import {
   type AgentWriteMode,
-  DESKTOP_ONLY_SESSION,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   TEAM_DEFAULTS,
@@ -1503,13 +1502,16 @@ export interface SessionsUntold {
    * taken out of it. Absent: only those the answer itself names as sessions.
    */
   known?: (key: string) => boolean;
-  /** Sessions the reader is told of all the same (a coordinator, of the leaders it writes to). */
-  shown?: (key: string) => boolean;
   /** What stands in for one. Absent: the stand-in a browser's page knows (DESKTOP_ONLY_SESSION). */
   standIn?: (key: string, agent: string) => string;
 }
 
-const sessionKeys = (agents: readonly string[]) => `(${agents.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}):[\\w-]{1,128}`;
+// Longest first: where one agent's name ends another's, a key is read as the longer one's.
+const agentNames = (agents: readonly string[]) =>
+  [...agents]
+    .sort((a, b) => b.length - a.length)
+    .map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
 const everyString = (v: unknown, each: (s: string) => void): void => {
   if (typeof v === "string") each(v);
   else if (Array.isArray(v)) for (const x of v) everyString(x, each);
@@ -1520,32 +1522,67 @@ const everyString = (v: unknown, each: (s: string) => void): void => {
     }
 };
 
-/** Every session of these agents that an answer names as one: a value, or a key, that is a session's key and nothing else. */
+/**
+ * The session an object names in two fields, its agent and its id apart (a message's sender and recipient are written
+ * so), where the agent is one of these: its key. Null where it names none that way.
+ */
+const namedApart = (o: object, agents: ReadonlySet<string>): string | null => {
+  const { agent, integration, sessionId } = o as Record<string, unknown>;
+  const of = typeof agent === "string" ? agent : typeof integration === "string" ? integration : null;
+  return of !== null && agents.has(of) && typeof sessionId === "string" && /^[\w-]{1,128}$/.test(sessionId) ? `${of}:${sessionId}` : null;
+};
+const everyObject = (v: unknown, each: (o: object) => void): void => {
+  if (Array.isArray(v)) for (const x of v) everyObject(x, each);
+  else if (v && typeof v === "object") {
+    each(v);
+    for (const x of Object.values(v)) everyObject(x, each);
+  }
+};
+
+/**
+ * Every session of these agents that an answer names as one: a value, or a key, that is a session's key and nothing
+ * else, and an object that names one by its agent and its id apart.
+ */
 export function sessionsNamedIn(answer: unknown, agents: readonly string[]): Set<string> {
   const out = new Set<string>();
   if (!agents.length) return out;
-  const whole = new RegExp(`^${sessionKeys(agents)}$`);
+  const whole = new RegExp(`^(?:${agentNames(agents)}):[\\w-]{1,128}$`);
   everyString(answer, (s) => void (whole.test(s) && out.add(s)));
+  const of = new Set(agents);
+  everyObject(answer, (o) => {
+    const key = namedApart(o, of);
+    if (key) out.add(key);
+  });
   return out;
 }
 
-// The stand-in of a session only the desktop app shows: its agent and a number. The same session has the same number
-// in every answer for as long as this engine runs, so a page that puts two answers side by side (a run's tasks and its
-// wake-ups) never takes two sessions for one. The number says only in which order sessions were first stood in for.
+// The stand-in of a session only the desktop app shows: its agent and a number, written as no session's key can be
+// (`~` is in no id), so it is never taken for a session, by the engine or by a second pass over the same answer. The
+// same session has the same number in every answer while this engine runs, so a page that puts two answers side by
+// side (a run's tasks and its wake-ups) never takes two sessions for one. A number is never used twice. The newest
+// STAND_INS_KEPT are remembered: past that an old session gets a new number, and is still never another's.
+export const STAND_INS_KEPT = 4096;
+let standInsMade = 0;
 const standInNumbers = new Map<string, number>();
 const desktopOnlyStandIn = (key: string, agent: string) => {
-  if (!standInNumbers.has(key)) standInNumbers.set(key, standInNumbers.size + 1);
-  return `${agent}:desktop-only-${standInNumbers.get(key)}`;
+  let n = standInNumbers.get(key);
+  if (n === undefined) {
+    if (standInNumbers.size >= STAND_INS_KEPT) standInNumbers.delete(standInNumbers.keys().next().value as string);
+    standInNumbers.set(key, (n = ++standInsMade));
+  }
+  return `${agent}:~desktop-only-${n}`;
 };
 
 /**
  * An answer for a reader that isn't told of some agents' sessions (a browser, of those only the desktop app shows; a
  * coordinator, of who works on and reviews what): every such session is named by a stand-in and never by its id.
  *
- * - Where the answer names it as a session (a value or a key that is its key and nothing else), always.
+ * - Where the answer names it as a session, always: a value or a key that is its key and nothing else, and an object
+ *   that names it by its agent and its id apart (`agent` or `integration`, and `sessionId`).
  * - Inside a sentence or a longer word (a goal, a title, a note, `ref_<key>`), where it is known to be a session: the
- *   answer names it as one somewhere, or the ledger knows it (`known`). Text that only looks like one, as a host and
- *   its port, is left as it is.
+ *   answer names it as one somewhere, or the ledger knows it (`known`). Every place a key could begin is tried, so
+ *   one that follows another agent's name directly is found too. Text that only looks like one, as a host and its
+ *   port, is left as it is.
  *
  * A stand-in is no session, so nothing can be done with it. With no such agent the answer is the very same one.
  */
@@ -1553,36 +1590,82 @@ export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | Sess
   const {
     agents,
     known,
-    shown,
     standIn = desktopOnlyStandIn,
   }: SessionsUntold = Array.isArray(untold) ? { agents: untold as readonly string[] } : (untold as SessionsUntold);
   if (!agents.length) return answer;
-  const whole = new RegExp(`^${sessionKeys(agents)}$`);
-  const inside = new RegExp(sessionKeys(agents), "g");
+  const names = agentNames(agents);
+  const whole = new RegExp(`^(${names}):[\\w-]{1,128}$`);
+  const begins = new RegExp(`(${names}):(?=[\\w-])`, "g");
   const named = sessionsNamedIn(answer, agents);
-  const session = (key: string) => named.has(key) || known?.(key) === true;
-  // What is a stand-in already stays the one it is: an answer may pass here twice, and reads the same after both.
-  const said = (key: string, agent: string) => (shown?.(key) || DESKTOP_ONLY_SESSION.test(key) ? key : standIn(key, agent));
+  // The ledger is asked once for a key, however often the answer has it.
+  const asked = new Map<string, boolean>();
+  const session = (key: string) => {
+    if (named.has(key)) return true;
+    let is = asked.get(key);
+    if (is === undefined) asked.set(key, (is = known?.(key) === true));
+    return is;
+  };
   const text = (s: string) => {
     const one = whole.exec(s);
-    if (one) return said(s, one[1]);
-    // The longest start of what follows the agent's name that is a session: an id may be followed by more of a word.
-    return s.replace(inside, (found: string, agent: string) => {
-      for (let end = found.length; end > agent.length + 1; end--) {
-        const key = found.slice(0, end);
-        if (session(key)) return said(key, agent) + found.slice(end);
+    if (one) return standIn(s, one[1]);
+    let out = "";
+    let from = 0;
+    begins.lastIndex = 0;
+    for (let m = begins.exec(s); m; m = begins.exec(s)) {
+      const start = m.index;
+      const idAt = start + m[0].length;
+      // The next place to try is the next character, whatever this one comes to: keys may overlap.
+      begins.lastIndex = start + 1;
+      if (start < from) continue;
+      const id = /^[\w-]{1,128}/.exec(s.slice(idAt, idAt + 128))?.[0] ?? "";
+      // The longest start of the id that is a session: an id may be followed by more of a word.
+      for (let end = id.length; end > 0; end--) {
+        const key = `${m[1]}:${id.slice(0, end)}`;
+        if (!session(key)) continue;
+        out += s.slice(from, start) + standIn(key, m[1]);
+        from = idAt + end;
+        break;
       }
-      return found;
-    });
+    }
+    return from ? out + s.slice(from) : s;
   };
+  const of = new Set(agents);
   const told = (v: unknown): unknown => {
     if (typeof v === "string") return text(v);
     if (Array.isArray(v)) return v.map(told);
-    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), told(x)]));
+    if (v && typeof v === "object") {
+      // Named by its agent and its id apart: the id is the stand-in's part after the agent, and the agent stays.
+      const apart = namedApart(v, of);
+      const id = (key: string) => {
+        const agent = key.slice(0, key.indexOf(":"));
+        const stood = standIn(key, agent);
+        return stood.startsWith(`${agent}:`) ? stood.slice(agent.length + 1) : stood;
+      };
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), apart && k === "sessionId" ? id(apart) : told(x)]));
+    }
     return v;
   };
   return told(answer) as T;
 }
+
+/**
+ * The agents the ledger has sessions or roles of that nothing accounts for now: no integration is registered under
+ * the name and the engine reads no logs of it. One that was only the desktop app's to show and has been released, or
+ * hasn't been started since the engine was, is among them. What can't be told to be shown elsewhere isn't.
+ */
+export function agentsLeftBehind(db: Db, accountedFor: (agent: string) => boolean): string[] {
+  const rows = db.prepare("SELECT DISTINCT agent FROM sessions UNION SELECT DISTINCT integration FROM work_designations").all() as Array<{ agent: string }>;
+  return rows.map((r) => r.agent).filter((a) => typeof a === "string" && a !== "" && !accountedFor(a));
+}
+
+/** Whether the ledger knows a session by this key: one it has read, or one that holds, held or reviewed work, or has a role. */
+export const sessionInLedger = (db: Db) => (key: string) =>
+  db
+    .prepare(
+      `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
+       UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1 UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 LIMIT 1`,
+    )
+    .get(key) !== undefined;
 
 /**
  * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory is below

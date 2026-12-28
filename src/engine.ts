@@ -54,6 +54,11 @@ interface FileRow {
 }
 
 export class Engine extends EventEmitter {
+  /** Whether this engine reads the logs of an agent by that name. */
+  reads(agent: string): boolean {
+    return this.agents.has(agent);
+  }
+
   private agents: Map<string, Agent>;
   private db: Db;
   private chunk: number;

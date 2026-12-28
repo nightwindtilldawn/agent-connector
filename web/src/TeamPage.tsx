@@ -164,6 +164,7 @@ import {
   type AllowedFor,
   allowedForGoal,
   allowedForStands,
+  allowedKept,
   AUTONOMY_FORM,
   firstPolicy,
   NOTHING_ALLOWED,
@@ -2982,6 +2983,12 @@ export function StartRun({
   // nothing allowed until the owner ticks it again (allowedForStands).
   const [allowedFor, setAllowedFor] = useUnsaved<AllowedFor>(`start-unattended:${key}`);
   const unattended = allowedForStands(allowedFor, goal, pick.value);
+  // What no longer stands is forgotten as soon as the form has another goal or leader, not only left unused: going
+  // back to the first leader, or writing the first goal again, starts with nothing allowed (allowedKept).
+  const allowedNow = allowedKept(allowedFor, goal, pick.value);
+  useEffect(() => {
+    if (allowedNow?.goal !== allowedFor?.goal || allowedNow?.leader !== allowedFor?.leader) setAllowedFor(allowedNow);
+  }, [allowedNow, allowedFor, setAllowedFor]);
   const [hours = String(AUTONOMY_FORM.hours.default), setHours] = useUnsaved<string>(`start-hours:${key}`);
   const [reviewers = "prefer-cross-provider", setReviewers] = useUnsaved<ReviewerRule>(`start-reviewers:${key}`);
   const allowed = unattended ? writeOf({ ...NOTHING_ALLOWED, hours, reviewers }, { id: "" }, 0) : null;

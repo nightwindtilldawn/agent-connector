@@ -265,12 +265,14 @@ test("a coordinator's answer names nobody who does or reviews a task: not in wha
   assert.deepEqual(answer.runs[0].tasks[0].background, { kind: "tests", until: NOW + HOUR });
   // People write too. The owner's goal names the worker, a leader's title names the one named instead inside a longer
   // word, and a title waits for the owner with a session only the ledger knows. A coordinator reads "a session" for
-  // each, in the fields and in the text. The run's leader, whom it is told of anyway, and a host with a port stay.
+  // each, in the fields and in the text. A host with a port stays. The run's leader is named where the report says
+  // who leads, and nowhere else: a title that says the leader has a task tells a coordinator nothing of who has it.
   const outside = "x:worker-9";
   const written = world([run("A", { goal: `Have ${worker} finish. Ask x:lead-A, or https://x:8080 if stuck.` })], {
     A: [
       task("ra-a", { title: `Wait for ref_${next}`, claim: { id: "c2", session: next, state: "active" }, reviewer }),
       task("ra-b", { title: `Hand to ${outside}`, needsOwner: ["plan"] }),
+      task("ra-c", { title: "Assigned to x:lead-A" }),
     ],
   });
   const full = teamReport(ledger(), written, "p", 12, { agents: true });
@@ -282,11 +284,19 @@ test("a coordinator's answer names nobody who does or reviews a task: not in wha
   };
   assert.deepEqual(
     [read.runs[0].goal, read.runs[0].tasks.map((t) => t.title), read.forOwner.map((w) => w.title), read.runs[0].leaders[0].session],
-    ["Have a session finish. Ask x:lead-A, or https://x:8080 if stuck.", ["Wait for ref_a session", "Hand to a session"], ["Hand to a session"], "x:lead-A"],
+    [
+      "Have a session finish. Ask a session, or https://x:8080 if stuck.",
+      ["Wait for ref_a session", "Hand to a session", "Assigned to a session"],
+      ["Hand to a session"],
+      "x:lead-A",
+    ],
   );
   for (const name of [worker, next, reviewer, outside]) assert.equal(JSON.stringify(read).includes(name), false, `${name} is in a coordinator's answer`);
-  assert.match(read.text, /Goal \(the owner's words\): "Have a session finish\. Ask x:lead-A, or https:\/\/x:8080 if stuck\."/);
+  // The text is written from what the fields say, so it has nothing they don't: the leader is in neither sentence.
+  assert.match(read.text, /Goal \(the owner's words\): "Have a session finish\. Ask a session, or https:\/\/x:8080 if stuck\."/);
   assert.match(read.text, /- b "Hand to a session": waits for you: plan/);
+  assert.equal(read.text.includes("x:lead-A"), false);
+  assert.equal(JSON.stringify(read).split("x:lead-A").length - 1, 1, "the leader is named once, where the report says who leads");
   // Without the keys (a test of something else) the same answer is as the fields alone leave it.
   assert.equal((forCoordinator(full) as typeof read).runs[0].goal, written.runs("p")[0].goal);
   // Every field of the answer is one this test knows: a field the report gains is a coordinator's only once it is named.
@@ -486,13 +496,16 @@ test("an agent's report counts no headless run of a workstream hidden from agent
         // Last written to after the stretch ended, and before it began: neither is part of what happened in it.
         { kind: "review", state: "active", updatedAt: NOW + HOUR, workstream: "ws-a" },
         { kind: "review", state: "completed", updatedAt: NOW - 7 * HOUR, workstream: "ws-a" },
+        // Its place couldn't be read (a chat its client archived): it may be in a hidden workstream, so no agent's.
+        { session: "x:archived", kind: "run", state: "interrupted", updatedAt: NOW - HOUR, workstream: null },
       ],
+      unplaced: ["x:archived"],
     }) as never;
   const deps = world([run("A")], {}, { headless });
   const owners = teamReport(db, deps, "p", 6);
   assert.deepEqual(owners.headless, {
     reviews: { active: 0, completed: 1, interrupted: 1, unknown: 0 },
-    runs: { active: 1, completed: 1, interrupted: 0, unknown: 1 },
+    runs: { active: 1, completed: 1, interrupted: 1, unknown: 1 },
   });
   const agents = teamReport(db, deps, "p", 6, { agents: true });
   assert.deepEqual(agents.headless, {
