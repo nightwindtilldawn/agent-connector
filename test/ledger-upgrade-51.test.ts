@@ -80,8 +80,17 @@ for (const from of [35, 37, 45, 49, 50, ...LATER]) {
       sessions,
     );
     // What 51 brings.
-    for (const name of ["team_autonomy", "team_autonomy_acts", "team_autonomy_standbys", "team_waits", "session_access"])
+    for (const name of ["team_autonomy", "team_autonomy_acts", "team_autonomy_standbys", "team_waits", "session_access", "team_run_ends"])
       assert.ok(tables(db).includes(name), name);
+    // Every run that had ended is given where the ledger's events stand, and no run that goes on is.
+    if (tables(db).includes("team_runs"))
+      assert.deepEqual(
+        db
+          .prepare("SELECT r.id FROM team_runs r WHERE (r.state = 'ended') <> EXISTS (SELECT 1 FROM team_run_ends x WHERE x.run = r.id)")
+          .all()
+          .map((r) => ({ ...r })),
+        [],
+      );
     // No policy, act or wait comes from nowhere: everything new is off until the owner writes it.
     assert.deepEqual(counts(db, ["team_autonomy", "team_autonomy_acts", "team_autonomy_standbys", "team_waits"]), {
       team_autonomy: 0,

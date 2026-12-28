@@ -1034,8 +1034,27 @@ test("finished work is credited to a run only where it was confirmed while the r
   const second = await s.propose(W1, ids.two, await s.accept(W1, ids.two));
   await s.claims.readWaiting();
   s.runs.stop(run);
+  // That goes by the order of the ledger's events, not by the clock alone. The clock is set back after the run
+  // ended, so the confirmation that follows reads earlier than the end: it is still after it.
+  s.clockBack(60_000);
   assert.equal(s.confirm(second).state, "confirmed");
   assert.equal(s.ws.task(ids.two)!.status, "done");
+  const ended = s.db.prepare("SELECT r.ended_at AS at, x.events FROM team_runs r JOIN team_run_ends x ON x.run = r.id WHERE r.id = ?").get(run) as {
+    at: number;
+    events: number;
+  };
+  const closes = s.db.prepare("SELECT task, seq, at FROM work_events WHERE action = 'proposal-close' AND outcome = 'confirmed' ORDER BY seq").all() as Array<{
+    task: string;
+    seq: number;
+    at: number;
+  }>;
+  assert.deepEqual(
+    closes.map((c) => [c.task, c.at <= ended.at, c.seq <= ended.events]),
+    [
+      [ids.one, true, true],
+      [ids.two, true, false],
+    ],
+  );
   assert.deepEqual([s.claims.doneBy(run, ids.one), s.claims.doneBy(run, ids.two)], [W1, null]);
   s.db.close();
 });

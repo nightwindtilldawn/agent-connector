@@ -359,11 +359,7 @@ export function startServer({
   // Typed lifecycle events (message-event/1) for subscribers that react to them; existing views keep `change`.
   const domainEvent = (event: unknown) => {
     const data = JSON.stringify(event);
-    // A browser's stream is told as its answers are.
-    for (const res of streams) {
-      const told = readers.get(res);
-      res.write(`event: domain\ndata: ${told ? JSON.stringify(told(event)) : data}\n\n`);
-    }
+    for (const res of streams) res.write(`event: domain\ndata: ${data}\n\n`);
     notify();
   };
   for (const name of ["message", "exchange", "policy"]) messaging?.messenger.on(name, domainEvent);
@@ -484,14 +480,16 @@ export function startServer({
           const checked = auth.check(req, path === "/api/stream" ? url.searchParams.get("bind") : null);
           if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
           desktopOwner = checked.via === "app";
-          // A browser is told of no session only the desktop app shows, in the list of sessions and in every other
-          // answer: who leads, works on, reviews, proposed, was woken, wrote an update, claimed in a workstream or
-          // sent a message is named by a stand-in, in a read, in what an action answers and in what the stream
-          // sends, in a field and inside a sentence. What it sends back about working state with a stand-in in it
-          // is refused: a stand-in is no session, and nothing is stored under one.
-          if (!desktopOwner) {
+          // A browser is told of no session only the desktop app shows, in the list of sessions and in every answer
+          // about working state: who leads, works on, reviews, proposed, was woken or wrote an update is named by a
+          // stand-in, in a read and in what an action answers, in a field and inside a sentence. What it sends back
+          // there with a stand-in in it is refused: a stand-in is no session, and nothing is stored under one. The
+          // two go together: no route rewrites what it answers without refusing the same back. Other routes are as
+          // they were before working state named sessions (the list of sessions aside): the workstreams' own pages,
+          // the messages and the stream.
+          if (!desktopOwner && path.startsWith("/api/v1/working-state/")) {
             readers.set(res, (body) => withoutSessionsOf(body, untoldInBrowser()));
-            if (path.startsWith("/api/v1/working-state/")) noStandIns.add(req);
+            noStandIns.add(req);
           }
           if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
           // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.

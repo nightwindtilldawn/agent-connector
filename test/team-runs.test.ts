@@ -5096,6 +5096,11 @@ test("an answer for a browser names a session only the desktop app shows by a st
   assert.match(prose("Ask quiet:abc-and-more."), /^Ask quiet:~desktop-only-\d+-and-more\.$/, "an id followed by more of a word");
   // Every place a key could begin is tried: one that follows the agent's own name directly is found too.
   assert.match(prose("See quiet:quiet:abc."), /^See quiet:quiet:~desktop-only-\d+\.$/, "a key that begins inside what looks like another");
+  // Where both are sessions, the one that reaches further takes its id with it: neither id is left.
+  assert.match(
+    withoutSessionsOf({ s: "See quiet:quiet:abc." }, { agents: ["quiet"], known: (key) => key === "quiet:quiet" || key === "quiet:abc" }).s,
+    /^See quiet:~desktop-only-\d+\.$/,
+  );
   // Also one that begins inside another agent's name, where that longer key is no session.
   assert.match(
     withoutSessionsOf({ s: "See managed-quiet:abc." }, { agents: ["managed-quiet", "quiet"], known: (key) => key === "quiet:abc" }).s,

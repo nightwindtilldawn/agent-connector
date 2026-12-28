@@ -130,5 +130,14 @@ export function teamAutonomySchema(db: Db) {
       UPDATE work_designations SET state = 'ended', reason = 'removed', ended_at = max(NEW.ended_at, created_at)
        WHERE state = 'live' AND id IN (${STANDBYS});
     END;
+
+    -- Where the ledger's events stood when a run ended. What was confirmed after that is nothing the run did
+    -- (WorkClaims.doneBy): told by the order of events, so also in the same millisecond, and also where the clock
+    -- went back. A run that had ended before this version is given where the events stand now.
+    CREATE TABLE team_run_ends (run TEXT PRIMARY KEY, events INTEGER NOT NULL CHECK (events >= 0)) WITHOUT ROWID;
+    INSERT INTO team_run_ends(run, events) SELECT id, (SELECT coalesce(max(seq), 0) FROM work_events) FROM team_runs WHERE state = 'ended';
+    CREATE TRIGGER team_run_ends_once AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended'
+      BEGIN INSERT OR IGNORE INTO team_run_ends(run, events) VALUES (NEW.id, (SELECT coalesce(max(seq), 0) FROM work_events)); END;
+    CREATE TRIGGER team_run_ends_fixed BEFORE UPDATE ON team_run_ends BEGIN SELECT RAISE(ABORT, 'Where a run ended is not changed.'); END;
   `);
 }

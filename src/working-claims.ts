@@ -3632,10 +3632,13 @@ export class WorkClaims {
     const confirmed = record ? this.completedInRun(run, record) : null;
     if (!confirmed) return null;
     // Confirmed while the run went on. A task the run left unfinished can be finished afterwards as ordinary work in
-    // the project: that is nothing the run did, and its report credits nobody for it.
+    // the project: that is nothing the run did, and its report credits nobody for it. By the order of the ledger's
+    // events where the run's end recorded it (team_run_ends), which holds in the millisecond the run ended and where
+    // the clock went back, and by the time as well.
     const during = this.row(
       `SELECT 1 FROM team_runs r JOIN work_events e ON e.task = ? AND e.proposal = ? AND e.action = 'proposal-close' AND e.outcome = 'confirmed'
-        WHERE r.id = ? AND (r.ended_at IS NULL OR e.at <= r.ended_at)`,
+         LEFT JOIN team_run_ends x ON x.run = r.id
+        WHERE r.id = ? AND (r.ended_at IS NULL OR (e.at <= r.ended_at AND (x.events IS NULL OR e.seq <= x.events)))`,
       task,
       confirmed.id,
       run,

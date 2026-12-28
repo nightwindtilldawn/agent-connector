@@ -1616,14 +1616,15 @@ export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | Sess
       const idAt = start + m[0].length;
       // The next place to try is the next character, whatever this one comes to: keys may overlap.
       begins.lastIndex = start + 1;
-      if (start < from) continue;
       const id = /^[\w-]{1,128}/.exec(s.slice(idAt, idAt + 128))?.[0] ?? "";
       // The longest start of the id that is a session: an id may be followed by more of a word.
       for (let end = id.length; end > 0; end--) {
         const key = `${m[1]}:${id.slice(0, end)}`;
         if (!session(key)) continue;
-        out += s.slice(from, start) + standIn(key, m[1]);
-        from = idAt + end;
+        // One that begins inside a key already stood in for is a session too: its id goes with the other's, under
+        // the one stand-in already written.
+        if (start >= from) out += s.slice(from, start) + standIn(key, m[1]);
+        from = Math.max(from, idAt + end);
         break;
       }
     }
@@ -1649,21 +1650,35 @@ export function withoutSessionsOf<T>(answer: T, untold: readonly string[] | Sess
 }
 
 /**
- * The agents the ledger has sessions or roles of that nothing accounts for now: no integration is registered under
- * the name and the engine reads no logs of it. One that was only the desktop app's to show and has been released, or
+ * The agents working state has any record of that nothing accounts for now: no integration is registered under the
+ * name and the engine reads no logs of it. One that was only the desktop app's to show and has been released, or
  * hasn't been started since the engine was, is among them. What can't be told to be shown elsewhere isn't.
+ *
+ * Any record: a session the engine read, a role, a claim, an offer, a review, a run's naming of a worker or a
+ * reviewer, a wake-up. A session that was only ever named for a task, and never read, counts.
  */
 export function agentsLeftBehind(db: Db, accountedFor: (agent: string) => boolean): string[] {
-  const rows = db.prepare("SELECT DISTINCT agent FROM sessions UNION SELECT DISTINCT integration FROM work_designations").all() as Array<{ agent: string }>;
+  const of = (column: string) => `substr(${column}, 1, instr(${column}, ':') - 1)`;
+  const rows = db
+    .prepare(
+      `SELECT agent FROM sessions UNION SELECT integration FROM work_designations UNION SELECT integration FROM work_claims
+       UNION SELECT integration FROM work_offers UNION SELECT integration FROM work_reviews
+       UNION SELECT ${of("agent")} FROM team_run_tasks WHERE agent LIKE '_%:_%'
+       UNION SELECT ${of("reviewer")} FROM team_run_tasks WHERE reviewer LIKE '_%:_%'
+       UNION SELECT ${of("recipient")} FROM team_wakes WHERE recipient LIKE '_%:_%'`,
+    )
+    .all() as Array<{ agent: string }>;
   return rows.map((r) => r.agent).filter((a) => typeof a === "string" && a !== "" && !accountedFor(a));
 }
 
-/** Whether the ledger knows a session by this key: one it has read, or one that holds, held or reviewed work, or has a role. */
+/** Whether working state knows a session by this key, by any of the records agentsLeftBehind goes by. */
 export const sessionInLedger = (db: Db) => (key: string) =>
   db
     .prepare(
       `SELECT 1 FROM sessions WHERE key = ?1 UNION ALL SELECT 1 FROM work_claims WHERE session = ?1
-       UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1 UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 LIMIT 1`,
+       UNION ALL SELECT 1 FROM work_offers WHERE session = ?1 UNION ALL SELECT 1 FROM work_reviews WHERE session = ?1
+       UNION ALL SELECT 1 FROM work_designations WHERE session = ?1 UNION ALL SELECT 1 FROM team_run_tasks WHERE agent = ?1 OR reviewer = ?1
+       UNION ALL SELECT 1 FROM team_wakes WHERE recipient = ?1 LIMIT 1`,
     )
     .get(key) !== undefined;
 

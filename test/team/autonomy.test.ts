@@ -3,7 +3,7 @@
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
+import { DESKTOP_ONLY_NAMED, DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
 import type { AutonomyAct } from "../../src/team-autonomy.ts";
 import { askBefore } from "../../src/transaction.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
@@ -747,28 +747,7 @@ async function page(h: Harness) {
     });
     return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
-  /** What the page's stream is sent while `during` runs, up to the first typed event after it. */
-  const stream = async (during: () => Promise<unknown>) => {
-    const stop = new AbortController();
-    const res = await fetch(`${h.url}/api/stream?bind=${bind}`, { headers: { cookie, origin: h.url }, signal: stop.signal });
-    assert.equal(res.status, 200);
-    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
-    await during();
-    let sent = "";
-    const giveUp = setTimeout(() => stop.abort(), 10_000);
-    try {
-      while (!sent.includes("event: domain")) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        sent += Buffer.from(value).toString("utf8");
-      }
-    } finally {
-      clearTimeout(giveUp);
-      stop.abort();
-    }
-    return sent;
-  };
-  return Object.assign(ask, { stream });
+  return ask;
 }
 
 test("Team autonomy: a form opened before a withdrawal, or before the time ran out, puts nothing back", () =>
@@ -894,10 +873,6 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
         `/api/v1/working-state/organization?project=${at}`,
         `/api/v1/working-state/board`,
         `${path}?run=${run.id}`,
-        // And for what isn't about working state: who claimed and reviewed in a workstream, and who a message was
-        // from and to, which is written with the agent and the session's id apart.
-        `/api/v1/workbench/workstreams/activity?project=${at}`,
-        `/api/v1/messaging/messages`,
       ];
       const named: string[] = [];
       for (const read of reads) {
@@ -909,7 +884,7 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       }
       assert.deepEqual(
         [...new Set(named)].sort(),
-        ["board", "messages", "organization", "plans", "report", "wakes"],
+        ["board", "organization", "plans", "report", "wakes"],
         "which of these answers name the leader changed: check each is still read here",
       );
       // An action's answer: the owner sets the run's limit to what it is, and is answered the run with its leader.
@@ -920,16 +895,11 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       assert.equal(acted.body.result.leaderSession, inBrowser.body.runs[0].leaderSession);
       assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, inBrowser.body.runs[0].leaderSession);
 
-      // What the stream sends a browser is told the same way: an event about a message to the leader, sent through
-      // the engine's own messenger as its events are, names a stand-in there, with its id apart and in one piece.
-      const messenger = (h.parts.messaging as unknown as { messenger: { emit(name: string, event: unknown): void } }).messenger;
-      const sent = await browser.stream(async () => {
-        const to = { agent: team.leader.split(":")[0], sessionId: leaderId };
-        messenger.emit("message", { schema: "message-event/1", type: "queued", to, session: team.leader });
-      });
-      assert.match(sent, /event: domain/);
-      assert.equal(sent.includes(leaderId), false, "the stream gave the browser the session's id");
-      assert.match(sent, /~desktop-only-\d+/);
+      // Only working state is told this way, and only there is a stand-in refused when it comes back: the two go
+      // together. A page of the workstreams' own, which the owner edits by name, is answered as it always was, so
+      // nothing a browser sends back there can have a stand-in the engine put in.
+      const elsewhere = await browser("GET", `/api/v1/workbench/workstreams/activity?project=${at}`);
+      assert.deepEqual([elsewhere.status, DESKTOP_ONLY_NAMED.test(JSON.stringify(elsewhere.body))], [200, false]);
 
       // A stand-in is no session, and nothing is stored under one. The page shows the plan with a stand-in for its
       // author. Sent back as it was shown, in a change to the plan or in anything else about working state, it is
@@ -968,6 +938,18 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     assert.equal(JSON.stringify((await h.workbench("GET", board)).body).includes(gone), true);
     const browsers = JSON.stringify((await browser("GET", board)).body);
     assert.deepEqual([browsers.includes(gone), /Handed over from released-agent:~desktop-only-\d+/.test(browsers)], [false, true]);
+    // The same for one the engine never read a session of: all the ledger has is that a run names it for a task.
+    const named = "never-read:22222222-0000-4000-8000-00000000000b";
+    const handed = h.parts.db.prepare("SELECT id, revision FROM work_tasks WHERE json_extract(body, '$.title') LIKE 'Handed over%'").get() as {
+      id: string;
+      revision: number;
+    };
+    h.parts.db
+      .prepare("INSERT INTO team_run_tasks(task, run, key, position, revision, agent, created_at) VALUES (?, ?, 'handed', 0, ?, ?, ?)")
+      .run(handed.id, run.id, handed.revision, named, Date.now());
+    assert.equal(JSON.stringify((await h.workbench("GET", runsPath)).body).includes(named), true);
+    const toBrowser = JSON.stringify((await browser("GET", runsPath)).body);
+    assert.deepEqual([toBrowser.includes(named), /never-read:~desktop-only-\d+/.test(toBrowser)], [false, true]);
     // The agents the engine reads and the ones registered are told as ever: the leader is named as it is again.
     assert.equal((await browser("GET", runsPath)).body.runs[0].leaderSession, team.leader);
     // What the page showed is what is decided on: a revision the owner didn't see is neither replaced nor withdrawn.
