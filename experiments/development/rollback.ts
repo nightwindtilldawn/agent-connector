@@ -1,7 +1,7 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | random | offsets | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | returns | random | offsets | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
@@ -11,8 +11,8 @@
 // and those the command prepares, and looks whether what the command itself put aside can be gone back to afterwards
 // (results/rollback-inside-before.json: the code of 0b0401a4, rollback-wayback-before.json: that of 942eb72d). `held`:
 // another program has a file open that the command wants to replace, and does something before it lets go of it. `looks`: it
-// does that while the command looks at everything for the last time before it opens the gate, also on the way back
-// (results/rollback-held-before.json and rollback-looks-before.json: the code of 5bad005e). In these four it is written
+// does that while the command looks at everything for the last time before it opens the gate. `returns`: the same on the
+// way back (results/rollback-held-before.json and so on: the code of 5bad005e). In these five it is written
 // down what the version tried, and what was there when the gate was opened. That is judged, whatever the command says of itself at the end.
 // `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
@@ -436,14 +436,16 @@ interface Moment {
   ms: number;
   deed: Deed;
   state: string;
-  /** Whether it was done before the gate was opened. After that it is no business of the command's. */
-  before: boolean;
+  /** Before the gate was opened; after that, and before the command looked at what runs; or later, when it can't know of it. */
+  when: "before" | "after" | "later";
   /** Whether what it wrote is there at the end, as it wrote it. Null: it wrote neither the ledger nor a setting, nor a file of the version. */
   kept: boolean | null;
   /** Whether the files that lay beside those of the application all the time are as they were. */
   beside: boolean;
   /** Whether an engine runs at the end. */
   runs: boolean;
+  /** Whether a check failed afterwards, so the record says that something is wrong. */
+  said: boolean;
   is: Crossed["is"];
   went: Went;
 }
@@ -454,11 +456,12 @@ async function moment(kind: Kind, point: string, open: string | null, ms: number
     const watch = watched(a, kind, target);
     const beside = [LEDGER, "session-limits.json", "kept-records.db"].map((name) => join(a.dataDir, `${name}.next`));
     for (const file of beside) writeFileSync(file, MINE);
-    let before = false;
+    let when: Moment["when"] = "before";
+    let looked = false;
     let missing = false;
     let waits: Promise<void> | undefined;
     const act = (theirs: DatabaseSync | null) => {
-      before = watch.went.opened === null;
+      when = looked ? "later" : watch.went.opened ? "after" : "before";
       const run = a.history.list(1)[0]!;
       const own = a.history.checkpoints().find((x) => x.id === run.checkpoint)!;
       const change = (file: string | undefined) => {
@@ -500,16 +503,18 @@ async function moment(kind: Kind, point: string, open: string | null, ms: number
     };
     const goesBack = point.startsWith("back: ");
     const state = await during(a, plan.id, watch, point, begins, (here) => {
+      if (here === "verify: before it is recorded" || here === "back: what runs was looked at") looked = true;
       if (goesBack && here === (kind === "restoration" ? "data: done" : "code: done")) throw new Error("Made up, so that it goes back.");
     });
+    looked = true;
     if (!waits) throw new Error(`It never came to ${point}.`);
     await waits;
     if (missing) return null;
     const file = DEEDS[deed];
     const edited = deed.startsWith("edits") ? readFileSync(join(a.folder, "src", "db.ts"), "utf8").endsWith(EDIT) : null;
     const kept = file ? has(join(a.dataDir, file)) : edited;
-    const [is, runs] = [which(a, kind, target), (await a.host.running()) !== null];
-    return { kind, point, open, ms, deed, state, before, kept, beside: beside.every((f) => existsSync(f) && readFileSync(f, "utf8") === MINE), runs, is, went: watch.went };
+    const [is, runs, said] = [which(a, kind, target), (await a.host.running()) !== null, a.history.list(1)[0]!.checksAfter.some((c) => !c.ok)];
+    return { kind, point, open, ms, deed, state, when, kept, beside: beside.every((f) => existsSync(f) && readFileSync(f, "utf8") === MINE), runs, said, is, went: watch.went };
   });
 }
 
@@ -612,17 +617,25 @@ const summary = (all: readonly Outcome[]) => ({
 });
 
 type Moments = Array<{ do: "moment"; kind: Kind; point: string; open: string | null; ms: number; deed: Deed }>;
+/** From that point on it looks at everything for the last time, which takes 0.2 to 0.5 s here. */
+const whileItLooks = (point: string): Moments =>
+  (["deployment", "restoration"] as const).flatMap((kind) =>
+    (Object.keys(DEEDS) as Deed[])
+      .filter((deed) => deed !== "nothing more" && !deed.includes("prepared"))
+      .flatMap((deed) => [0, 60, 160].map((ms) => ({ do: "moment" as const, kind, point, open: null, ms, deed }))),
+  );
 async function moments(jobs: Moments): Promise<{ results: unknown; verdicts: Verdict[] }> {
   const all = (await pool<Moment | null>(jobs, 10)).filter((o) => o !== null);
   const those = (which: (o: Moment) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point} +${o.ms}${o.open ? ` with ${o.open} open` : ""}, ${o.deed}: ${o.state.slice(0, 60)}`);
-  const lost = those((o) => o.before && o.kept === false);
+  const lost = those((o) => o.when === "before" && o.kept === false);
   const wrong = those((o) => !openedRight(o));
   const consumed = those((o) => !o.beside);
   // After the gate is open, what they did is found by the checks, and said.
-  const right = (o: Moment) => settledRight(o) || (o.state === "failed" && !o.before);
+  const right = (o: Moment) => o.when === "later" || (o.when === "after" && o.said) || settledRight(o);
+  const count = (when: Moment["when"]) => all.filter((o) => o.when === when).length;
   return {
     results: {
-      ...{ cases: all.length, beforeTheGateWasOpened: all.filter((o) => o.before).length, ...ends(all) },
+      ...{ cases: all.length, when: { before: count("before"), after: count("after"), later: count("later") }, ...ends(all) },
       ...{ lost: lost.length, openedOnSomethingElse: wrong.length, consumed: consumed.length, each: all },
     },
     verdicts: [
@@ -631,7 +644,7 @@ async function moments(jobs: Moments): Promise<{ results: unknown; verdicts: Ver
       { what: "files that aren't the application's, beside those it replaces, are left alone", held: !consumed.length, measured: consumed },
       { what: "it ends as approved, or with the version and the schema from before, or stops and says why; and what came after the opening is said", held: all.every(right), measured: those((o) => !right(o)) },
       { what: "where it stops, nothing runs", held: all.every((o) => !o.state.startsWith("stopped") || !o.runs), measured: those((o) => o.state.startsWith("stopped") && o.runs) },
-      { what: "most of it came before the gate was opened", held: all.filter((o) => o.before).length > all.length / 2, measured: [all.filter((o) => o.before).length, all.length] },
+      { what: "most of it came before the gate was opened", held: count("before") > all.length / 2, measured: [count("before"), all.length] },
     ],
   };
 }
@@ -731,15 +744,8 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       for (const deed of Object.keys(DEEDS) as Deed[]) jobs.push({ do: "moment", kind: "restoration", point, open, ms: 350, deed });
     return moments(jobs);
   },
-  looks: () => {
-    const jobs: Moments = [];
-    // It looks at everything for the last time, which takes 0.2 to 0.5 s here.
-    const last = (Object.keys(DEEDS) as Deed[]).filter((d) => d !== "nothing more" && !d.includes("prepared"));
-    for (const point of ["start: begun", "back: done"])
-      for (const kind of ["deployment", "restoration"] as const)
-        for (const deed of last) for (const ms of [0, 60, 160]) jobs.push({ do: "moment", kind, point, open: null, ms, deed });
-    return moments(jobs);
-  },
+  looks: () => moments(whileItLooks("start: begun")),
+  returns: () => moments(whileItLooks("back: done")),
   random: async () => {
     const c = chance(41);
     const lasts = await pool<{ ms: number }>(KINDS.slice(0, 3).map((kind) => ({ do: "points", kind, rows: ROWS })), 3);

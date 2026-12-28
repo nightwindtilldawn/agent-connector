@@ -699,8 +699,6 @@ class Run {
   async back(why: string): Promise<Deployment> {
     const { c, body, installation, work } = this;
     c.say(`Putting back what was there: ${why}`);
-    let detail = why;
-    let state: "undone" | "failed" = "undone";
     try {
       if (!this.steps("back", "done"))
         await this.step("back", async () => {
@@ -725,17 +723,17 @@ class Run {
     }
     if (this.steps("stop", "begun")) {
       c.at?.("back: the gate is open");
+      let checks: Check[];
       try {
         if (!(await c.host.running())) await c.host.start(body.start);
         c.history.note(this.id, { downTo: Date.now() });
-        const wrong = (await this.runs(body.from)).filter((x) => !x.ok);
-        if (wrong.length) {
-          state = "failed";
-          detail += ` It was put back, and what runs now isn't that. ${wrong.map((x) => `${x.name}: ${x.detail}`).join(" ")}`;
-        }
+        checks = await this.runs(body.from);
       } catch (error) {
-        detail += ` Starting it again failed: ${(error as Error).message}`;
+        checks = [{ name: "The version from before starts again", ok: false, detail: (error as Error).message }];
       }
+      // It is undone all the same: "failed" would say that the approved version is the one that is installed.
+      c.history.note(this.id, { checksAfter: checks });
+      c.at?.("back: what runs was looked at");
     }
     // Nothing was replaced, so it isn't needed. Whether it could be used is still said wherever it is shown.
     if (c.history.of(this.id)!.checkpoint) await this.wayBack();
@@ -746,7 +744,7 @@ class Run {
       renameSync(taken, former);
     }
     await this.clear();
-    return c.history.end(this.id, state, detail);
+    return c.history.end(this.id, "undone", why);
   }
   /** What was only prepared. The former packages stay with the run, for going back, and so does each file that was replaced. */
   private async clear() {

@@ -1,7 +1,7 @@
 // What the page says about branches, checks, integrations and deployments (web/src/Development.tsx, Deployments.tsx).
 // Pure functions, tested without a window (test/development-view.test.ts). Text from a run or a branch is shown as it
 // is, and nothing is decided from it.
-import type { By, Deployment, Lost, PlanBody, Upgraded } from "../../src/deployment/types.ts";
+import { backWrong, type By, type Deployment, type Lost, type PlanBody, type Upgraded } from "../../src/deployment/types.ts";
 import type {
   BranchView,
   CheckFailure,
@@ -246,7 +246,8 @@ export function deploymentSays(d: Deployment): { title: string; label: string; t
       label: d.authorization.kind === "stated" ? "Stated later" : "Not recorded",
       tone: d.authorization.kind === "stated" ? "neutral" : "warning",
     };
-  return { title: d.kind === "restoration" ? `Back to ${to}` : `Deployed ${to}`, ...DEPLOYED[d.state] };
+  const says = backWrong(d) ? { label: "Undone, checks failed", tone: "danger" as const } : DEPLOYED[d.state];
+  return { title: d.kind === "restoration" ? `Back to ${to}` : `Deployed ${to}`, ...says };
 }
 /** Who did it, and on whose word. What isn't known is said to be unknown. */
 export function deployedBy(d: Pick<Deployment, "by" | "authorization" | "kind">, nameOf: NameOf): string {

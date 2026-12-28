@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { carryOut, recover, settleAsItIs } from "../src/deployment/carry.ts";
+import { outcome } from "../src/deployment/run.ts";
 import * as gate from "../src/deployment/gate.ts";
 import { Installation } from "../src/deployment/installation.ts";
 import { onSight, oneFile, put } from "../src/deployment/place.ts";
@@ -144,8 +145,21 @@ test("the version that was there is started again only if it is there, and the g
   // Once the gate is open it can only be said. It isn't called undone.
   const again = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
   const r = await carryOut(fails("back: the gate is open", moves), again.id);
-  assert.deepEqual([r.state, a.at()], ["failed", a.versions.packages]);
-  assert.match(r.detail!, /^Made up\. It was put back, and what runs now isn't that\. The version from before is installed: /);
+  const wrong = r.checksAfter.filter((c) => !c.ok).map((c) => c.name);
+  assert.deepEqual([r.state, r.detail, wrong, a.at()], ["undone", "Made up.", ["The version from before is installed"], a.versions.packages]);
+  assert.match(outcome(r), /What was there was put back, and something is wrong now/);
+});
+
+test("a version from before that doesn't start again is on record as that", async (t) => {
+  const { a, plan } = await goingBack(t);
+  const host = Object.assign(Object.create(a.host) as typeof a.host, { start: () => Promise.reject(new Error("No such port.")) });
+  const at = (point: string) => {
+    if (point === "stage: done") throw new Error("Made up.");
+  };
+  const r = await carryOut({ ...a.carry, host, at }, plan.id);
+  assert.deepEqual([r.state, r.checksAfter], ["undone", [{ name: "The version from before starts again", ok: false, detail: "No such port." }]]);
+  // Nothing of it changed what is installed, so its next start isn't taken for somebody's deployment.
+  assert.equal(a.history.last()!.to.commit, a.versions.two);
 });
 
 test("what changes while the packages are installed ends it before the engine is stopped", async (t) => {

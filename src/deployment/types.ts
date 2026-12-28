@@ -24,7 +24,8 @@ export interface Check {
 export type DeploymentKind = "first" | "deployment" | "restoration" | "outside";
 /**
  * `running`: a command is carrying it out, or was stopped while it did. `done`: the version runs and its checks passed.
- * `failed`: it runs, or should, and a check failed. `undone`: taken back before it had any effect.
+ * `failed`: it runs, or should, and a check failed. `undone`: taken back before it had any effect. Its checks afterwards are
+ * of the version from before: `backWrong` where one of them failed.
  */
 export type DeploymentState = "running" | "done" | "failed" | "undone" | "seen";
 export interface Deployment {
@@ -52,6 +53,8 @@ export interface Deployment {
   detail: string | null;
   steps: Array<{ step: string; state: "begun" | "done" | "failed"; at: number; detail: string | null }>;
 }
+/** Whether what was there before was put back, and doesn't run as it did. */
+export const backWrong = (d: Pick<Deployment, "state" | "checksAfter">): boolean => d.state === "undone" && d.checksAfter.some((c) => !c.ok);
 export interface Plan {
   id: string;
   digest: string;

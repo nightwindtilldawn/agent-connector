@@ -17,6 +17,7 @@ import { type Carry, carryOut, recover, Refused, settleAsItIs } from "./carry.ts
 import { type By, type Deployment, DeploymentHistory, type Plan } from "./history.ts";
 import { approveInDialog, approveThroughEngine, askInDialog, clean, LocalHost } from "./host.ts";
 import { type Ask, planDeployment, planRestoration, type PlanBody, upgraded } from "./plan.ts";
+import { backWrong } from "./types.ts";
 
 const COPIED = "AGENT_CONNECTOR_DEPLOY_FROM";
 const dataDir = dataDirOf();
@@ -56,11 +57,12 @@ export function outcome(d: Deployment): string {
   const said = {
     done: "Done.",
     failed: "It is installed, and something is wrong.",
-    undone: "It wasn't carried out: what was there is back.",
+    undone: backWrong(d) ? "It wasn't carried out. What was there was put back, and something is wrong now." : "It wasn't carried out: what was there is back.",
     running: "Not finished.",
     seen: "Seen.",
   }[d.state];
-  return `${d.id}: ${said}${down}${d.detail ? ` ${d.detail}` : ""}`;
+  const wrong = backWrong(d) ? d.checksAfter.filter((c) => !c.ok).map((c) => ` ${c.name}: ${c.detail}`) : [];
+  return `${d.id}: ${said}${down}${d.detail ? ` ${d.detail}` : ""}${wrong.join("")}`;
 }
 
 const settling = (file: string, at: string) => `node "${file}" recover --folder "${at}"`;
@@ -143,7 +145,7 @@ async function main(argv: string[]): Promise<number> {
       const agreed = (found: string) => askInDialog(`${found}\n\nLeave everything as it is now, and let Agent Connector start again on it?`);
       const d = rest.includes("--as-it-is") ? await settleAsItIs(carry, agreed) : await recover(carry);
       show(d, d ? outcome(d) : "Nothing was cut short.");
-      return d?.state === "failed" ? 1 : 0;
+      return d && (d.state === "failed" || backWrong(d)) ? 1 : 0;
     }
     throw new Refused("Use: plan, carry, recover or history.");
   } catch (error) {

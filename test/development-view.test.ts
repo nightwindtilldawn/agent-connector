@@ -159,7 +159,7 @@ const at = (commit: string | null, schema = 50): Version => ({ commit, tree: nul
 const deployment = (more: Partial<Deployment>): Deployment =>
   ({
     ...{ kind: "deployment", state: "done", from: at("a".repeat(40)), to: at("b".repeat(40)), by: { kind: "unknown" }, authorization: { kind: "unknown" } },
-    ...{ downFrom: null, downTo: null, ...more },
+    ...{ downFrom: null, downTo: null, checksAfter: [], ...more },
   }) as Deployment;
 
 test("a deployment says who had it done only where that is on record", () => {
@@ -177,6 +177,12 @@ test("a deployment says who had it done only where that is on record", () => {
       ["Back to bbbbbbbb", "Undone"],
     ],
   );
+  const checksAfter = [{ name: "The version from before starts again", ok: false, detail: "No such port." }];
+  assert.deepEqual(deploymentSays(deployment({ state: "undone", checksAfter })), {
+    title: "Deployed bbbbbbbb",
+    label: "Undone, checks failed",
+    tone: "danger",
+  });
   assert.deepEqual(
     [downtime(deployment({})), downtime(deployment({ downFrom: 0, downTo: 7400 })), downtime(deployment({ kind: "outside", downFrom: 0, downTo: 3_700_000 }))],
     [null, "7 s", "at most 1 h 1 min"],
