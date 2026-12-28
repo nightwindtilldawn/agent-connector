@@ -82,17 +82,17 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
       if (width === 600) await shot(`${label}-${theme}-billing-leave`);
       await stay();
       await check(`!${only}.checked`, "Stay lost an edit");
-      await click(tab("capabilities"));
+      await click(tab("messaging"));
       await prompt();
       await click(action("Discard"));
-      await wait(`${selected("capabilities")} && document.activeElement === ${tab("capabilities")}`, "Discard followed the pending tab");
+      await wait(`${selected("messaging")} && document.activeElement === ${tab("messaging")}`, "Discard followed the pending tab");
       key(row ? "Left" : "Up");
       await wait(`${selected("billing")} && ${only}?.checked`, "return to saved rule with arrow");
       assert.deepEqual(await writes(), [], "leaving or refreshing wrote a billing setting");
     }
     await run(`${tab("billing")}.focus()`);
     key("End");
-    await wait(`document.activeElement === ${tab("knowledge")} && ${selected("knowledge")}`, "End selects the final tab");
+    await wait(`document.activeElement === ${tab("capabilities")} && ${selected("capabilities")}`, "End selects the final tab");
     key("Home");
     await wait(`document.activeElement === ${tab("general")} && ${selected("general")}`, "Home selects the first tab");
     w.setContentSize(1100, 860);

@@ -34,6 +34,38 @@ export async function museHandshake(client: MspClient, timeoutMs = 15_000) {
   return result;
 }
 
+/** Check only the browser sign-in in the managed profile. No session or stored history is requested.
+ * The real 1.5 host requires a machine identifier and the experimental account capability. */
+export async function museBrowserAccount(input: Writable, output: Readable, home: string, signal: AbortSignal) {
+  const client = new MspClient(input, output, { signal });
+  try {
+    client.onNotification = (method) => {
+      if (method.startsWith("account/")) client.close();
+    };
+    const hello = await client.request(
+      "initialize",
+      { clientInfo: { name: "agent_connector", version: "0.1.0" }, capabilities: { experimentalApi: true } },
+      15000,
+    );
+    if (hello.experimentalApi !== true || canonicalPath(hello.museHome) !== canonicalPath(home)) throw Error("Unexpected Muse profile.");
+    client.notify("initialized", {});
+    const state = await client.request("account/read", {}, 15000);
+    // A response and an invalidating notification can share a single read.
+    if (!client.open) throw Error("Account changed during verification.");
+    if (
+      state.state !== "accountLogin" ||
+      state.credentialRequired !== true ||
+      typeof state.label !== "string" ||
+      !state.label.trim() ||
+      state.label.length > 512
+    )
+      return;
+    return state.label;
+  } finally {
+    client.close();
+  }
+}
+
 function time(value: unknown) {
   const at = typeof value === "string" && value.length <= 64 ? Date.parse(value) : Number.NaN;
   return Number.isSafeInteger(at) && at > 0 ? at : null;

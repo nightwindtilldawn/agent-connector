@@ -67,7 +67,7 @@ export function ReleaseFields({
     : [...new Set([...scope.map((c) => c.model), ...(anchor?.mode && catalog?.setup === setup && !startup?.enabled ? catalog.models : [])])];
   const labels = names.map(modelName);
   const source = model ? modelGroup(model) : modelGroup(names[0] ?? "grok-0");
-  const rows = usage?.models.filter((m) => m.agent === agent) ?? [];
+  const rows = usage?.models.filter((m) => m.agent === (grok ? "grok-acp" : agent)) ?? [];
   const needsReview = !locked && anchor && model && !chosen;
   async function discover() {
     if (!anchor?.mode || blocked || loading || startup?.enabled) return;
@@ -186,8 +186,7 @@ export function ReleaseFields({
             }}
           />
           <small>
-            {descriptions[mode] ?? "No reviewed session available."}{" "}
-            {!modes.includes("team") && mode !== "team" && (grok ? "Team requires a separate review." : "This client has no approved Team tools.")}
+            {descriptions[mode] ?? "No reviewed session available."} {!modes.includes("team") && mode !== "team" && "Team requires a separate review."}
           </small>
         </div>
       </div>

@@ -17,17 +17,10 @@ import {
   profileFolders,
 } from "./antigravity-cli-policy.ts";
 import { config } from "./config.ts";
-import type { AgentAccess } from "./messaging/access.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
-import { acpSession } from "./messaging/integrations/acp-session.ts";
 import { ledgerPin, overlapping } from "./native-installation.ts";
-import { conversationMaxAge, fingerprint, qualified, type NativePolicy, type NativeRelease } from "./native-policy.ts";
-import { stagedPipes } from "./native-process.ts";
-import { nativeReleases } from "./native-releases.ts";
-import { nativeSessionLauncher, type NativeAdapter, type NativeConversation, type NativeOptions } from "./native-session.ts";
+import { conversationMaxAge, fingerprint, type NativePolicy, type NativeRelease } from "./native-policy.ts";
 import type { Registry } from "./registry/registry.ts";
-import type { Requests } from "./requests.ts";
-import { LaunchSlot } from "./session-launcher.ts";
 import { directoryPin, pinInstallation } from "./windows-installation.ts";
 
 export const ANTIGRAVITY_BINARY = "agy.exe";
@@ -41,7 +34,7 @@ export function antigravityEnvironment(home: string, scratch: string, conversati
   const system = process.env.SystemRoot!;
   const path = [join(system, "System32"), system, join(system, "System32", "WindowsPowerShell", "v1.0")];
   // Commands the owner approves need the owner's tools.
-  if (conversation === "coding") path.push(...(process.env.PATH ?? "").split(delimiter).filter((dir) => /^[a-z]:\\/i.test(dir)));
+  if (conversation === "coding" || conversation === "team") path.push(...(process.env.PATH ?? "").split(delimiter).filter((dir) => /^[a-z]:\\/i.test(dir)));
   return {
     SystemRoot: system,
     WINDIR: system,
@@ -112,7 +105,7 @@ export const antigravityPolicy: NativePolicy = Object.freeze({
   catalog: "antigravity-releases.json",
   catalogSchema: "antigravity-releases/1",
   protocol: antigravityProtocol,
-  conversations: Object.freeze(["owner", "coding", "collaboration"] as const),
+  conversations: Object.freeze(["owner", "coding", "collaboration", "team"] as const),
   release: antigravityRelease,
   id: antigravityReleaseId,
   subject: antigravitySubject,
@@ -121,98 +114,15 @@ export const antigravityPolicy: NativePolicy = Object.freeze({
   measure: measureAntigravity,
 });
 
-type Options = Pick<NativeOptions, "db" | "registry" | "integrations" | "slot" | "changed"> & { access: AgentAccess; requests: Requests; dataDir: string };
-
-async function installedAntigravity(options: Options, release: NativeRelease, selected: () => boolean, conversation: NativeConversation) {
-  const { access, db, registry, integrations, slot, changed, requests, dataDir } = options;
-  const reviewed = () => qualified(antigravityPolicy, registry, release, conversation);
-  if (dataDir !== config.dataDir || !selected() || !reviewed()) throw Error("Conversation not qualified.");
-  const { file, signIn, directories, ...candidate } = release;
-  const measured = await measureAntigravity(candidate);
-  if (measured.selection.file !== file || measured.selection.signIn !== signIn || measured.selection.directories !== directories || !selected())
-    throw Error("Installation changed. Requalify this release.");
-  const { identity, base } = antigravityProfile(release, conversation);
-  const { home, workspace, installation, build, model } = release;
-  const current = () => selected() && measured.valid() && reviewed();
-  const pipes = stagedPipes({
-    executable: installation,
-    build,
-    workspace,
-    image: ANTIGRAVITY_BINARY,
-    check() {
-      if (!current()) throw Error("Native launch authority changed.");
-    },
-    environment: (scratch) => antigravityEnvironment(home, scratch, conversation),
-    arguments: antigravityArguments,
-  });
-  const adapter: NativeAdapter = {
-    transport: "installed",
-    queues: true,
-    ready: current,
-    // The launch passes no API key and the profile names no other provider, so only the signed-in
-    // account is left. Which account that is stays the owner's statement.
-    read: (key) =>
-      key.provider === ANTIGRAVITY_CLI.provider && current()
-        ? { ...identity, authentication: "native", alternateCredentials: false, expires: release.expires, at: Date.now() }
-        : undefined,
-    stop: pipes.stop,
-    async connect(context) {
-      const { signal, current: admitted, disconnected } = context;
-      const { input, output, child } = await pipes.open(context);
-      if (signal.aborted || !admitted()) throw Error("Native startup cancelled.");
-      let session: string | undefined;
-      const { integration } = await acpSession(antigravityDialect, {
-        input,
-        output,
-        workspace,
-        model,
-        conversation,
-        db,
-        access,
-        signal,
-        windowMs: context.promptWindowMs,
-        // The client can update itself. A replaced copy was never reviewed.
-        current(nativeId) {
-          if (nativeId !== undefined) session ??= nativeId;
-          return (nativeId === undefined || nativeId === session) && pipes.unchanged() && admitted();
-        },
-        disconnected,
-        changed,
-        ...(conversation !== "owner" && { requests }),
-        ...(conversation === "collaboration" && { relay: { child, dataDir } }),
-      });
-      return integration;
-    },
-  };
-  const { launcher } = nativeSessionLauncher({
-    db,
-    registry,
-    integrations,
-    slot,
-    changed,
-    identity,
-    conversation,
-    adapter,
-    funding: "provider",
-    integration: ANTIGRAVITY_CLI.integration,
-    provider: ANTIGRAVITY_CLI.provider,
-    descriptor: base,
-  });
-  return { launcher, valid: measured.valid };
-}
-
-/** The reviewed Antigravity installations this engine can open. An unreviewed one is never listed as ready. */
-export function antigravityReleases(options: Omit<Options, "slot">, registry: Registry) {
-  const slot = new LaunchSlot();
-  return nativeReleases(
-    options.db,
-    registry,
-    options.dataDir,
-    (release, current, mode) => {
-      if (!mode) throw Error("Choose a session type.");
-      return installedAntigravity({ ...options, slot }, release, current, mode);
-    },
-    undefined,
-    antigravityPolicy,
-  );
+import { acpReleases, type AcpClient, type AcpOptions } from "./installed-acp.ts";
+import type { NativeConversation } from "./native-session.ts";
+export const antigravityClient: AcpClient = {
+  policy: antigravityPolicy,
+  dialect: antigravityDialect,
+  image: ANTIGRAVITY_BINARY,
+  environment: antigravityEnvironment,
+  arguments: antigravityArguments,
+};
+export function antigravityReleases(options: AcpOptions, registry: Registry) {
+  return acpReleases(antigravityClient, options, registry);
 }

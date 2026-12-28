@@ -18,6 +18,7 @@
 //
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
+import { randomUUID as setupId } from "node:crypto";
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -323,6 +324,56 @@ function main() {
     } catch (error) {
       console.error(`[app] couldn't save the window's theme: ${error.message}`);
     }
+  });
+  let settingUp = false;
+  ipcMain.handle("agents:setup", async (event, payload) => {
+    const child = owned?.child;
+    if (settingUp || !fromWorkbench(event) || !child?.connected || !win)
+      return { error: "Setup requires the desktop that started the engine. Wait for other checks to finish." };
+    const id = setupId();
+    settingUp = true;
+    return new Promise((resolve) => {
+      let closed = false;
+      function end(value) {
+        if (closed) return;
+        closed = true;
+        settingUp = false;
+        clearTimeout(timer);
+        child.off("message", onMessage);
+        child.off("exit", lost);
+        resolve(value);
+      }
+      function lost() {
+        end({ error: "Setup interrupted. Check the current status before trying again." });
+      }
+      const timer = setTimeout(lost, 320000);
+      async function onMessage(m) {
+        if (closed || m?.id !== id) return;
+        if (m.type === "setup-result") return end({ error: m.error, value: m.value });
+        if (m.type !== "setup-confirm" || !win || owned?.child !== child || !fromWorkbench(event)) return;
+        try {
+          const choice = await dialog.showMessageBox(win, {
+            type: "warning",
+            message: m.title,
+            detail: m.detail,
+            buttons: ["Cancel", "Continue"],
+            cancelId: 0,
+            defaultId: 0,
+          });
+          if (!closed && child.connected)
+            child.send({ type: "setup-confirmed", id, ok: choice.response === 1 && fromWorkbench(event) && owned?.child === child }, (err) => {
+              if (err) lost();
+            });
+        } catch {
+          lost();
+        }
+      }
+      child.on("message", onMessage);
+      child.once("exit", lost);
+      child.send({ type: "settings-setup", id, payload }, (err) => {
+        if (err) lost();
+      });
+    });
   });
   ipcMain.handle("shortcut:get", (event) => (fromWorkbench(event) && shortcut ? shortcut.status() : null));
   ipcMain.handle("shortcut:set", (event, accelerator) => {

@@ -1,4 +1,4 @@
-// Settings occupies the application window. Keep the original dialog boundary to suspend the
+// Settings stays below the native caption. Keep the original dialog boundary to suspend the
 // caller (including New session and Team forms) without unmounting it. All section changes
 // share the same leave guards. Page actions still use SettingsHeaderActions.
 // Every page is built from the shared components in ./ui (docs/ui-components.md).
@@ -25,6 +25,7 @@ import "./settings-navigation.css";
 import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
+import { NativeSetup } from "./NativeSetup.tsx";
 import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
@@ -63,7 +64,6 @@ import {
   NumberField,
   Segmented,
   SettingRow,
-  SettingsGroup,
   StatusItem,
   StatusList,
   Switch,
@@ -244,13 +244,22 @@ export function SettingsDialog({
   const [history, setHistory] = useState<{ id: SettingsSection; scroll: number }[]>([]);
   const restore = useRef(0);
   const last = history.at(-1);
-  const choose = (s: SettingsSection, back = false) => {
-    if (s === section) return;
+  const [landing, setLanding] = useState<string>();
+  const choose = (s: SettingsSection, back = false, target?: string) => {
+    if (s === section) {
+      if (target)
+        leave(() => {
+          sub?.back();
+          setLanding(target);
+        });
+      return;
+    }
     leave(() => {
       const scroll = panel.current?.scrollTop ?? 0;
       restore.current = back && last?.id === s ? last.scroll : 0;
       setHistory((stack) => (back ? stack.slice(0, -1) : [...stack.slice(-49), { id: section, scroll }]));
-      focusTab.current = s;
+      if (target) setLanding(target);
+      else focusTab.current = s;
       onSection(s);
     });
   };
@@ -266,10 +275,19 @@ export function SettingsDialog({
     if (sub?.title) subHeading.current?.focus();
   }, [sub?.title]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (panel.current) panel.current.scrollTop = restore.current;
     restore.current = 0;
   }, [section, sub?.title]);
+  useLayoutEffect(() => {
+    if (!landing || sub) return;
+    const row = document.getElementById(landing)?.closest(".ui-row");
+    const control = row?.querySelector<HTMLElement>("button[aria-checked=true],input:checked") ?? row?.querySelector<HTMLElement>("button,input");
+    control?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+    setLanding(undefined);
+  }, [landing, sub]);
+
   useEffect(() => {
     if (!open) {
       setHistory([]);
@@ -336,7 +354,7 @@ export function SettingsDialog({
   const title = settingsRoutes.find((r) => r.id === section)?.title ?? "";
   return (
     <div className="modal-backdrop settings-frame" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
+      <div className="modal settings" data-section={section} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
           <div className="settings-top">
             <div className="settings-origin">
@@ -349,7 +367,7 @@ export function SettingsDialog({
               )}
               <h2 id="settings-title">Settings</h2>
             </div>
-            <SettingsDirectory choose={choose} />
+            <SettingsDirectory choose={(s, target) => choose(s, false, target)} />
           </div>
           <div role="tablist" aria-orientation={orientation} onKeyDown={navKeys} ref={tabList}>
             <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
@@ -401,15 +419,14 @@ export function SettingsDialog({
           </div>
           <SettingsHeaderSlot.Provider value={headerSlot}>
             <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
-              {section === "general" && <Appearance theme={theme} setTheme={setTheme} choose={choose} />}
-              {section === "browsers" && (
-                <div className="ui-page">
-                  <BrowserSignOut />
-                </div>
-              )}
-              {section === "conversations" && <Conversations />}
+              {section === "general" && <General theme={theme} setTheme={setTheme} />}
               {section === "notifications" && <Notifications />}
-              {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
+              {section === "messaging" && (
+                <>
+                  {!sub && <AccessOverview openIntegrations={() => choose("agents")} />}
+                  <MessagingSettings onSubpage={setSub} />
+                </>
+              )}
               {section === "billing" && <BillingSettings ref={guard} />}
               {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
@@ -424,55 +441,79 @@ export function SettingsDialog({
   );
 }
 
-function Appearance({ theme, setTheme, choose }: { theme: Theme; setTheme: (t: Theme) => void; choose: (s: SettingsSection) => void }) {
+function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => void }) {
+  const { mode, width } = useViewPrefs();
   return (
     <div className="ui-page">
-      <SettingRow id="set-appearance" label="Theme" help="System follows Windows. Changes apply immediately in this browser." stack>
+      <SettingRow id="set-appearance" label="Theme" help="System follows Windows. Changes apply in this browser." stack>
         <Segmented peers value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
       </SettingRow>
-      <div className="theme-preview">
-        <span className="settings-group-label">Workbench preview</span>
-        <strong>Review the checkout changes</strong>
-        <span>Two files ready for review.</span>
-      </div>
-      <SettingsGroup id="related-preferences" title="Related preferences">
-        {settingsRoutes
-          .filter((r) => r.id === "conversations" || r.id === "notifications")
-          .map((r) => (
-            <NavRow key={r.id} label={r.title} summary={r.summary} onOpen={() => choose(r.id)} />
-          ))}
-      </SettingsGroup>
+      <SettingRow id="set-activity" label="Conversation display" stack>
+        <ChoiceList value={mode} options={MODES} onChange={(v) => setViewPrefs({ mode: v })} labelledBy="set-activity" />
+      </SettingRow>
+      <SettingRow id="set-width" label="Conversation width" stack help="Messages, code and the composer use up to 820 px by default or 1120 px in Wide.">
+        <Segmented peers value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
+      </SettingRow>
     </div>
   );
 }
 
-/** Ends every paired browser's workbench session. The desktop app, agents and approval hooks keep working. */
-function BrowserSignOut() {
+// Browser sessions are independent of the messaging read. Keep this row available even if that read fails.
+function AccessOverview({ openIntegrations }: { openIntegrations: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
+  const close = () => {
+    if (!busy) setAsking(false);
+  };
+  async function signOut() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await messaging.post("sign-out-browsers", { confirmed: true });
+      setNotice({ tone: "info", text: "Browsers signed out." });
+    } catch (e) {
+      setNotice({ tone: "danger", text: (e as Error).message });
+    } finally {
+      setBusy(false);
+      setAsking(false);
+    }
+  }
   return (
     <>
-      <SettingRow
-        stack
-        id="set-browsers"
-        label="Signed-in browsers"
-        help="Each browser paired with this workbench will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks aren't affected."
-      >
-        <Confirm
-          label="Sign out browsers"
-          question="Sign out every paired browser?"
-          confirmLabel="Sign out"
-          onConfirm={async () => {
+      <SettingRow id="set-browsers" label="Browser access" help="End all paired browser sessions.">
+        <Button
+          onClick={() => {
             setNotice(null);
-            try {
-              await messaging.post("sign-out-browsers", { confirmed: true });
-              setNotice({ tone: "info", text: "Browsers signed out." });
-            } catch (e) {
-              setNotice({ tone: "danger", text: (e as Error).message });
-            }
+            setAsking(true);
           }}
-        />
+          aria-haspopup="dialog"
+        >
+          Sign out browsers
+        </Button>
       </SettingRow>
       {notice && <FieldMessage tone={notice.tone}>{notice.text}</FieldMessage>}
+      <Dialog
+        open={asking}
+        title="Sign out every paired browser?"
+        initialFocus={cancel}
+        stepEscape
+        onClose={close}
+        footer={
+          <Actions peers>
+            <Button ref={cancel} disabled={busy} onClick={close}>
+              Cancel
+            </Button>
+            <Button variant="danger" busy={busy} onClick={signOut}>
+              Sign out
+            </Button>
+          </Actions>
+        }
+      >
+        Each browser will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks keep working.
+      </Dialog>
+      <NavRow label="Agent trust" summary="Review installation and startup permissions in Integrations" onOpen={openIntegrations} />
     </>
   );
 }
@@ -486,26 +527,6 @@ const WIDTHS: Array<[Width, string]> = [
   ["default", "Default"],
   ["wide", "Wide"],
 ];
-
-/** How conversations are shown (the same data in every mode), and how wide their column is. */
-function Conversations() {
-  const { mode, width } = useViewPrefs();
-  return (
-    <div className="ui-page">
-      <SettingRow id="set-activity" label="Activity display" help="How much of each turn's work the conversation shows." stack>
-        <ChoiceList value={mode} options={MODES} onChange={(v) => setViewPrefs({ mode: v })} labelledBy="set-activity" />
-      </SettingRow>
-      <SettingRow
-        stack
-        id="set-width"
-        label="Conversation width"
-        help={`The maximum width of messages, code blocks, activity, and the composer: ${width === "wide" ? "1120px, on a wide window" : "820px, for easy reading"}.`}
-      >
-        <Segmented peers value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
-      </SettingRow>
-    </div>
-  );
-}
 
 const SHOW_WHEN: Array<[StripShowWhen, string]> = [
   ["background", "Workbench in the background"],
@@ -780,7 +801,10 @@ function Agents({
         setReleases(result.releaseLists ?? (result.releases ? [result.releases] : []));
       }
     } catch (e) {
-      if (strict && launcherShown.current < version) throw e;
+      if (launcherShown.current < version) {
+        setReleases((old) => old.map((r) => (r.weeklyAllowance ? { ...r, weeklyAllowance: undefined } : r)));
+        if (strict) throw e;
+      }
     }
   }, []);
   // Each read that succeeds is shown, even when another fails; any failure is reported, never "updated".
@@ -856,7 +880,9 @@ function Agents({
 
   const antigravity = (l: LauncherView) => (l.integration ?? l.id) === "antigravity-acp";
   const anti = releases.find((r) => r.provider.startsWith("Antigravity"));
-  const others = launchers.filter((l) => !grok(l) && !antigravity(l));
+  const isMuse = (l: LauncherView) => l.integration === "muse-acp";
+  const museList = releases.find((r) => r.startup?.integration === "muse-acp");
+  const others = launchers.filter((l) => !grok(l) && !antigravity(l) && !isMuse(l));
   const panes = [
     {
       id: "claude",
@@ -1020,10 +1046,23 @@ function Agents({
     {
       id: "muse",
       title: "Muse",
-      content: <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />,
+      content: museList ? (
+        <NativeReleasePicker
+          agent="muse"
+          releases={museList}
+          launcher={launchers.find(isMuse)}
+          busy={selecting}
+          setBusy={setSelecting}
+          onChanged={loadLaunchers}
+        >
+          {launchers.filter(isMuse).map(launch)}
+        </NativeReleasePicker>
+      ) : (
+        <AgentPage agent="muse" title="Muse" status="Unavailable" details="Installation checks do not authorize a session." />
+      ),
     },
     ...releases
-      .filter((r) => r !== anti && r !== grokRelease)
+      .filter((r) => r !== anti && r !== museList && r !== grokRelease)
       .map((r) => ({
         id: r.provider,
         title: r.provider,
@@ -1166,7 +1205,9 @@ function NativeReleasePicker({
         ? "Open a fresh Team session at startup. Turning this off leaves the current session open."
         : canEnable
           ? "Open a fresh Team session at startup. Sessions and agent turns may cost money."
-          : "To start a fresh Team session, finish Team setup in Integration details.";
+          : agent === "grok"
+            ? "To start a fresh Team session, finish Team setup in Integration details."
+            : "Review a Team session, enable Provider Managed billing and confirm trust before turning this on.";
 
     startupSetting = (
       <Confirm
@@ -1202,8 +1243,8 @@ function NativeReleasePicker({
                 {releaseLabel(chosen)} · {chosen.account} · {chosen.tenant} · {chosen.workspace} · {chosen.installation}
               </bdi>
             )}{" "}
-            {chosen && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can start billable turns.
-            Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
+            {chosen && agent === "grok" && modelCost(chosen.model)} Each session lasts up to {(duration?.sessionMs ?? 0) / 1000} seconds. Approved agents can
+            start billable turns. Connector cannot cap charges. Previous tasks, roles and conversations are never resumed.
           </>
         }
         onConfirm={() => setStartup(true)}
@@ -1213,12 +1254,16 @@ function NativeReleasePicker({
   const selectionKey = JSON.stringify([revision, selected, chosen?.id, enabled, startup?.target]);
   const disabled = busy || mismatch || !chosen || !ready(chosen) || !available;
   const open = launcher?.session?.state === "open";
-  const title = agent === "antigravity" ? "Antigravity" : provider;
+  const guided = agent === "antigravity" || agent === "muse";
+  const [editingSetup, editSetup] = useState<string>();
+  const settingUp = guided && !launcher && !enabled && !unknownStartup && (!available || editingSetup === revision);
+  const title = agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
   return (
     <AgentPage
       agent={agent}
       title={title}
       connected={open}
+      weeklyAllowance={releases.weeklyAllowance}
       warn={!!startup?.warning || unknownStartup || !!releases.error}
       status={
         (open
@@ -1232,49 +1277,78 @@ function NativeReleasePicker({
               : "Not connected") + (chosen ? " · " + chosen.tenant : "")
       }
       fields={
-        <ReleaseFields
-          key={JSON.stringify([revision, selected])}
-          agent={agent}
-          releases={releases}
-          choice={choice}
-          disabled={busy || unknownStartup || !!releases.error}
-          setBusy={setBusy}
-          change={setDraft}
-        />
-      }
-      footer={
         <>
-          <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
-          {selected !== null ? (
-            <Confirm
+          {agent === "muse" && (
+            <CardHelp>
+              Muse can read workspace files. File edits and shell commands are disabled, including in Team. Each Connector action still needs approval.
+            </CardHelp>
+          )}
+          {guided && !launcher && !enabled && !unknownStartup && (
+            <NativeSetup
+              active={settingUp}
+              activate={(active) => {
+                editSetup(active ? revision : undefined);
+                if (active) setDraft(undefined);
+              }}
               key={revision}
-              label="Remove selection"
-              danger
-              disabled={busy}
-              question={
-                enabled
-                  ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
-                  : "Stop this session and remove the selection? Your billing settings will stay unchanged."
-              }
-              onConfirm={() => apply(null)}
+              agent={agent}
+              revision={revision}
+              busy={busy}
+              setBusy={setBusy}
+              refresh={onChanged}
+              available={available}
             />
-          ) : (
-            <Actions>
-              <Button
-                disabled={busy || !draft}
-                onClick={() => {
-                  setDraft(undefined);
-                  setFailure("");
-                }}
-              >
-                Cancel
-              </Button>
-              <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
-                Save changes
-              </Button>
-            </Actions>
+          )}
+          {!settingUp && (
+            <ReleaseFields
+              key={JSON.stringify([revision, selected])}
+              agent={agent}
+              releases={releases}
+              choice={choice}
+              disabled={busy || unknownStartup || !!releases.error}
+              setBusy={setBusy}
+              change={setDraft}
+            />
           )}
         </>
+      }
+      footer={
+        settingUp ? (
+          <CardHelp>Setup won’t turn on startup, grant Team roles or change billing settings.</CardHelp>
+        ) : (
+          <>
+            <CardHelp>{selected !== null ? "Selection active" : enabled ? "Automatic startup enabled" : "Selection resets on restart"}</CardHelp>
+            {selected !== null ? (
+              <Confirm
+                key={revision}
+                label="Remove selection"
+                danger
+                disabled={busy}
+                question={
+                  enabled
+                    ? "Stop this session, turn off automatic startup and remove the selection? Billing settings stay unchanged."
+                    : "Stop this session and remove the selection? Your billing settings will stay unchanged."
+                }
+                onConfirm={() => apply(null)}
+              />
+            ) : (
+              <Actions>
+                <Button
+                  disabled={busy || !draft}
+                  onClick={() => {
+                    setDraft(undefined);
+                    setFailure("");
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button variant="primary" disabled={disabled} subject={selectionKey} onClick={() => setReview(selectionKey)}>
+                  Save changes
+                </Button>
+              </Actions>
+            )}
+          </>
+        )
       }
       details={
         <>
@@ -1289,13 +1363,13 @@ function NativeReleasePicker({
               <CardHelp>{ready(chosen) ? "Reviewed until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}</CardHelp>
             </>
           )}
-          {!available && (
+          {!available && !guided && (
             <CardHelp>
               Awaiting independent qualification. Verify the installation, model, sign-in and workspace together in{" "}
               <code>{releases.catalog ?? "native-releases.json"}</code>, then restart.
             </CardHelp>
           )}
-          {startup && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
+          {startup && !guided && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
           {children}
           {activeTeam && (
             <CardHelp>
@@ -1341,7 +1415,7 @@ function NativeReleasePicker({
             </bdi>
             {chosen.mode && (
               <Notice tone="warning">
-                {startup ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
+                {agent === "grok" ? modelCost(chosen.model) : "Each message can incur additional charges."}{" "}
                 {chosen.mode === "team"
                   ? "Approved agents can start billable turns. Project leaders can see this session. Team roles and project permissions still apply."
                   : chosen.mode === "collaboration"

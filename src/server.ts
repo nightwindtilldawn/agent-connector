@@ -41,7 +41,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
-import { grokBotDir } from "./agents/grok-bot.ts";
+import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import type { PolicyStore } from "./messaging/policy.ts";
@@ -560,7 +560,13 @@ export function startServer({
               if (installed) views.push({ ...installed.view(true), native: releases.status() });
             }
             if (!desktopOwner || !nativeReleases.length) return json(res, 200, { launchers: views });
-            const releaseLists = nativeReleases.map((r) => r.view());
+            const releaseLists = nativeReleases.map((r) => {
+              const view = r.view();
+              // Only the desktop's Grok Build catalog receives a display-only
+              // reading. The launcher can retain its view between requests.
+              const weeklyAllowance = r.legacy && grokBuildAllowance(view);
+              return weeklyAllowance ? { ...view, weeklyAllowance } : view;
+            });
             // A page open during an engine upgrade still expects one object in releases.
             const releases = releaseLists[nativeReleases.findIndex((r) => r.legacy)];
             return json(res, 200, { launchers: views, releaseLists, releases });
