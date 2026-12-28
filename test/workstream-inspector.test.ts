@@ -128,3 +128,20 @@ test("review details keep separation, blocking evidence and historical scope vis
   assert.doesNotMatch(previous, /View reviewed report|of revision 3 · Current/);
   for (const patch of [{ claim: "other" }, { proposal: "other" }, { task: "other" }]) assert.doesNotMatch(render(patch), /View reviewed report/);
 });
+
+test("repeat attempts have different review captions even when viewers see the same reviewer and revision", async () => {
+  const { reviewCaptions } = await vite.ssrLoadModule("/src/workspace.ts");
+  const rows = [
+    { id: "12345678-first", revision: 2 },
+    { id: "12345678-second", revision: 2 },
+    { id: "12345678-other", revision: 3 },
+  ];
+  const labels = reviewCaptions(rows, () => "Same name");
+  assert.equal(new Set(labels.values()).size, 3);
+  assert.match(labels.get(rows[0].id), /12345678-f/);
+  assert.equal(labels.get(rows[2].id), "Same name · Rev 3");
+  assert.deepEqual(
+    reviewCaptions([...rows].reverse(), () => "Same name"),
+    labels,
+  );
+});

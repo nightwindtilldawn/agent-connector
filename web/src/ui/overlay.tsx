@@ -381,8 +381,14 @@ export function Menu<T extends string>({
   useEffect(() => {
     if (!open) return;
     window.addEventListener("resize", fit);
+    // A dialog can reflow around a stationary menu without a window resize
+    // (including when the inspector changes width or zoom). Follow its host.
+    const host = contextual && trigger.current?.closest("dialog");
+    const resize = host ? new ResizeObserver(fit) : null;
+    if (host) resize?.observe(host);
     if (contextual) document.addEventListener("scroll", fit, true);
     return () => {
+      resize?.disconnect();
       window.removeEventListener("resize", fit);
       document.removeEventListener("scroll", fit, true);
     };

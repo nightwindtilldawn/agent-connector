@@ -62,6 +62,7 @@ import {
   needsOwner,
   reviewClass,
   reviewLabel,
+  reviewCaptions,
   latestReview,
   ownerOf,
   workSummary,
@@ -1173,7 +1174,7 @@ export function Workspace({
       </div>
     );
   }
-  function reviewRow(v: Review, inRecord = false) {
+  function reviewRow(v: Review, caption?: string) {
     return (
       <button
         type="button"
@@ -1190,11 +1191,7 @@ export function Workspace({
             {v.counts !== null && " · " + reviewClass(v) + " now"}
           </b>
           <small>
-            {inRecord ? (
-              <>
-                {inspectorTitleOf(v.reviewer)} · Rev {v.revision}
-              </>
-            ) : (
+            {caption ?? (
               <>
                 {v.proposal} · rev {v.revision} · {v.id}
               </>
@@ -2198,9 +2195,11 @@ export function Workspace({
     const p = q.proposal ?? q.confirmed;
     const latest = (p?.reviews ?? []).filter((v) => current(q, v));
     const visibleReviews = [...latest.filter((v) => v.counts === true), ...latest.filter(active), ...latest.filter((v) => v.counts === false)];
-    const recordReview = (v: Review) => reviewRow(v, true);
+
     const attempts = related(q).filter((v) => !active(v) && v.counts === null);
     const historical = related(q).filter((v) => v.counts !== null && !current(q, v));
+    const captions = reviewCaptions([...visibleReviews, ...attempts, ...historical], (v) => inspectorTitleOf(v.reviewer));
+    const recordReview = (v: Review) => reviewRow(v, captions.get(v.id));
     const owner = ownerOf(q),
       blocked = q.claim?.blockedOn;
     const decidable = !!q.offers.length || !!q.requests.length || !!q.claim || canOffer(q, modeOf(q.project));

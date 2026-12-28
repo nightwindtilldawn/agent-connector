@@ -61,7 +61,9 @@ export function CheckoutFolders({ suggested, locked, bind }: { suggested: { root
   return (
     <section className="checkout-folders">
       <h3 className="ui-topic">
-        Suggested <span>{suggested.length}</span>
+        <span>
+          Suggested <span>{suggested.length}</span>
+        </span>
         <InfoHelp label="About suggested checkouts">
           A recent session works in each unbound checkout. Binding can place future verified sessions here. Review the effects before confirming.
         </InfoHelp>

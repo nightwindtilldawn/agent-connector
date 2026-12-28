@@ -22,7 +22,7 @@ ChoiceList | Settings.tsx, Stats.tsx
 CloseIcon | Settings.tsx
 Composer | TeamComposer.tsx
 Confirm | Earlier.tsx, SessionOrganization.tsx, Settings.tsx, TeamOwnerMessage.tsx, TeamPage.tsx, TeamPlan.tsx, TeamStreams.tsx
-CopyField | App.tsx, ClientEvidence.tsx, GrokModelPicker.tsx, GroupingPreview.tsx, ReviewInspector.tsx, ScopeControls.tsx, Settings.tsx, WorkstreamInspector.tsx, Workstreams.tsx
+CopyField | App.tsx, ClientEvidence.tsx, GrokModelPicker.tsx, GroupingPreview.tsx, Responsibilities.tsx, ReviewInspector.tsx, ScopeControls.tsx, Settings.tsx, WorkstreamInspector.tsx, Workstreams.tsx
 DeliveredIcon | TeamOwnerMessage.tsx
 Dialog | AgentWorkspace.tsx, App.tsx, BillingSettings.tsx, BoardRoles.tsx, Messages.tsx, PolicyRow.tsx, ScopeControls.tsx, Settings.tsx, TeamBackground.tsx, TeamPage.tsx, TeamStreams.tsx, TeamTurns.tsx, Workbench.tsx, rich/Diagram.tsx
 Disclosure | AgentObservations.tsx, AgentUsage.tsx, AgentWorkspace.tsx, ApiRoute.tsx, App.tsx, BillingSettings.tsx, CheckoutFolders.tsx, ClientEvidence.tsx, Earlier.tsx, EvidenceSearch.tsx, GrokModelPicker.tsx, GroupingCards.tsx, GroupingPreview.tsx, MessagingReadiness.tsx, OwnerRecords.tsx, ProjectAssignment.tsx, ProjectTrust.tsx, RequestCard.tsx, Responsibilities.tsx, ReviewInspector.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, TeamBackground.tsx, TeamNow.tsx, TeamOwnerMessage.tsx, TeamPage.tsx, TeamPlan.tsx, TeamWorkers.tsx, UsageAccount.tsx, UsageChart.tsx, Workbench.tsx, WorkstreamInspector.tsx, Workstreams.tsx, settingsParts.tsx

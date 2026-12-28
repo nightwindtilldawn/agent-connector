@@ -1,5 +1,5 @@
-import { NavRow, Disclosure } from "./ui/index.ts";
-import { active, current, reviewClass, reviewLabel, type Review, type Task } from "./workspace.ts";
+import { CopyField, NavRow, Disclosure } from "./ui/index.ts";
+import { active, current, reviewClass, reviewLabel, reviewCaptions, type Review, type Task } from "./workspace.ts";
 
 export function responsibilities(tasks: Task[], reviews: Review[]) {
   const targets = new Map(tasks.map((t) => [t.id, t]));
@@ -21,6 +21,8 @@ export function Responsibilities({
   inspect: (task: Task, review?: Review) => void;
 }) {
   const { held, open, past, targets } = work;
+  const sessions = new Set([...held.map((t) => t.claim!.holder), ...open.map((r) => r.reviewer), ...past.map((r) => r.reviewer)]);
+  const captions = reviewCaptions([...open, ...past], (r) => identity(r.reviewer));
   const showReview = (r: Review) => {
     const task = targets.get(r.task)!;
     return (
@@ -30,7 +32,7 @@ export function Responsibilities({
           onOpen={() => inspect(task, r)}
           summary={
             <>
-              {identity(r.reviewer)} · {reviewLabel(r)}
+              {captions.get(r.id)} · {reviewLabel(r)}
               {r.counts !== null && " · " + reviewClass(r) + " now"}
             </>
           }
@@ -56,6 +58,13 @@ export function Responsibilities({
       {!!past.length && (
         <Disclosure className="past-reviews" summary={"Earlier reviews · " + past.length} chevron="end">
           {past.map(showReview)}
+        </Disclosure>
+      )}
+      {!!sessions.size && (
+        <Disclosure summary="Session keys" chevron="end">
+          {[...sessions].map((key) => (
+            <CopyField key={key} label={identity(key)} value={key} />
+          ))}
         </Disclosure>
       )}
       {[...targets.values()].some((t) => t.context?.more) && <small>Some earlier reviews are omitted.</small>}

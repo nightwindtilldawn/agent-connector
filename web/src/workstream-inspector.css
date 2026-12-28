@@ -132,7 +132,7 @@
 .stream-checkouts {container-type:inline-size}
 .stream-checkouts > .checkout-add.ui-button{margin:0; color:var(--color-accent-fg);justify-self:end}
 .stream-checkouts > h3{margin-block:var(--space-3) var(--space-1)}
-.checkout-folders .ui-topic>span,.checkout-parent>div:first-child {font-weight:var(--font-weight-regular);font-size:var(--font-size-sm);color:var(--color-fg-secondary)}
+.checkout-folders .ui-topic>span>span,.checkout-parent>div:first-child {font-weight:var(--font-weight-regular);font-size:var(--font-size-sm);color:var(--color-fg-secondary)}
 .checkout-folders .ui-topic{margin-block:var(--space-2)}
 .checkout-parent>div:first-child,.checkout-parent summary >span {display:flex;align-items:center;gap:var(--gap-inline);min-width:0}
 .checkout-parent>div:first-child {padding:var(--space-2) var(--space-3)}
