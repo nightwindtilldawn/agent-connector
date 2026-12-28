@@ -129,7 +129,7 @@ const LEGACY: Record<string, Record<string, number>> = {
   "wb-btn": {
     "ImportGrouping.tsx": 3,
     "TaskForms.tsx": 2,
-    "Workbench.tsx": 59,
+    "Workbench.tsx": 49,
     "WorkstreamActivity.tsx": 4,
     "Workstreams.tsx": 2,
   },
@@ -194,7 +194,7 @@ const NATIVE = {
   "TopBar.tsx": { button: 13, input: 2, select: 1 },
   "Transcript.tsx": { button: 5, details: 1 },
   "UpdateNotice.tsx": { button: 2 },
-  "Workbench.tsx": { button: 60, input: 5, select: 2, details: 3 },
+  "Workbench.tsx": { button: 50, input: 3, select: 1, details: 2 },
   "WorkstreamActivity.tsx": { button: 4 },
   "Workstreams.tsx": { button: 2, input: 4, select: 2 },
   "markdown.tsx": { input: 1 },

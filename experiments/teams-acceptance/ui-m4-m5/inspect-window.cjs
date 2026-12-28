@@ -67,7 +67,7 @@ app
       for (const zoom of [1, 2]) {
         w.setContentSize(1400 * zoom, 880 * zoom);
         web.setZoomFactor(zoom);
-        await wait(160);
+        await until(() => innerWidth === 1400 && innerHeight === 880);
         for (const theme of ["light", "dark"]) {
           nativeTheme.themeSource = theme;
           await until((t) => matchMedia("(prefers-color-scheme: dark)").matches === (t === "dark"), theme);
@@ -77,7 +77,10 @@ app
               if (side) side.style.width = n + "px";
               for (const d of document.querySelectorAll("dialog.decision-sheet,dialog.wb-dialog")) d.style.width = n + "px";
             }, width);
-            await wait(40);
+            // Hidden Electron windows may throttle resize delivery. Take a frame
+            // before checking the actual popover and trigger geometry.
+            if (await run(() => !!document.querySelector(".ui-menu-list"))) await web.capturePage();
+            await wait(60);
             const errors = await run(measure, width);
             assert.deepEqual(errors, [], stage + " " + theme + " " + width + " @" + zoom + " " + JSON.stringify(errors));
             checks++;
@@ -98,6 +101,38 @@ app
       source: "window.EventSource=class extends EventSource {constructor(...a){super(...a);window.feed=this}}",
     });
     await w.loadURL(LAB + "/?view=workspace");
+    await until(() => !!document.querySelector(".stream-links"));
+    // Drive the same inspector before opening any project dialogs. Resize the pane
+    // inside a wide shell so a viewport breakpoint cannot mask a bad peer layout.
+    await layout("workstream");
+    await click("aside button", "Responsibilities");
+    await layout("responsibilities");
+    await escapeTop();
+    assert.ok(await focused(".stream-links button"));
+    await click(".selectTask", "Take card payments");
+    await until(() => !!document.querySelector(".record-inspector .reviewReport"));
+    assert.deepEqual(await run(() => {
+      const header = document.querySelector(".record-inspector > header");
+      return [header.querySelector("h2").textContent, header.querySelector(".objective")?.textContent ?? null];
+    }), ["Take card payments", null]);
+    assert.ok(await run(() => {
+      const call = document.querySelector(".reviewReport"), edit = document.querySelector(".taskActions");
+      return call.getBoundingClientRect().bottom <= edit.getBoundingClientRect().top;
+    }));
+    await click(".record-inspector summary", "Display grouping");
+    await layout("task and grouping");
+    await click(".person", "Cart totals");
+    await until(() => !!document.querySelector(".inspection [role=tab]"));
+    await click(".inspection [role=tab]", "Plan");
+    await key("Right");
+    await until(() => !!document.querySelector('.inspection [aria-selected=true][role=tab]')?.innerText.includes("Details"));
+    await click(".session-info summary", "Working directory");
+    await click(".session-info summary", "Tokens");
+    await layout("session details");
+    // The first visit restores the task selected above. A second opens the overview.
+    await click(".streamLink", "Checkout");
+    await until(() => !!document.querySelector(".record-inspector"));
+    await click(".streamLink", "Checkout");
     await until(() => !!document.querySelector(".stream-links"));
     await run(() => {
       window.testCalls = [];
@@ -342,7 +377,7 @@ function measure(width) {
       if (Math.abs(a - b) > 1) errors.push([what, a, b]);
     };
   const all = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length);
-  for (const group of all(".decision-pair,.ui-choices,.grouping-footer .ui-actions")) {
+  for (const group of all(".decision-pair,.ui-choices,.grouping-footer .ui-actions,.taskActions .ui-peers,.inspection [role=tablist]")) {
     const peers = [...group.children].filter((e) => e.getClientRects().length);
     if (peers.length < 2) continue;
     const boxes = peers.map(rect);
@@ -368,13 +403,13 @@ function measure(width) {
     near((i.top + i.bottom) / 2, (b.top + b.bottom) / 2, "center " + el.textContent.slice(0, 14));
   }
   for (const el of all(
-    ".projectDetails,.inspection,.ui-dialog-body,.ui-menu-list,.ui-choices label,.decision-pair button,.grouping-preview,.checkout-form,.checkout-parent,.ui-info-note:popover-open,.assignment-info,.stream-scroll",
+    ".projectDetails,.inspection,.ui-dialog-body,.ui-menu-list,.ui-choices label,.decision-pair button,.grouping-preview,.checkout-form,.checkout-parent,.ui-info-note:popover-open,.assignment-info,.stream-scroll,.record-inspector,.record-grouping,.session-info,.inspection .ui-copy-field",
   )) {
     if (el.scrollWidth > el.clientWidth + 1) errors.push([el.className, "overflow", el.scrollWidth - el.clientWidth]);
   }
   for (const e of all(".ui-menu-list,.ui-info-note:popover-open")) {
     const b = rect(e);
-    if (b.left < 0 || b.top < 0 || b.right > innerWidth + 1 || b.bottom > innerHeight + 1) errors.push(["outside", e.className]);
+    if (b.left < 0 || b.top < 0 || b.right > innerWidth + 1 || b.bottom > innerHeight + 1) errors.push(["outside", e.className, b.x, b.y, b.width, b.height, innerWidth, innerHeight]);
   }
   for (const e of all(".project-assignment")) {
     const left = rect(e).left;

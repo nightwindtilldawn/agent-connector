@@ -22,7 +22,7 @@ import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
 import { pageTitle, waitingRows } from "./waiting.ts";
 import { Sidebar, useSidebarPreferences, WIDTH } from "./Sidebar.tsx";
-import { Button, Dialog } from "./ui/index.ts";
+import { Button, CopyField, Dialog, Disclosure } from "./ui/index.ts";
 import { paneLayout, RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
@@ -383,9 +383,10 @@ export function App() {
           if (shownPlan) setSourceJump({ key: current.key, run: shownPlan.id, id });
         }}
       >
-        <LimitsPanel {...limits} />
-        <Details s={current} />
+        {!inWorkspace && <LimitsPanel {...limits} />}
+        <Details s={current} inspector={inWorkspace} />
         {assignment}
+        {inWorkspace && <LimitsPanel {...limits} inspector />}
       </RunInspector>
     ) : null;
   const detailsTitle = current && view !== "stats" ? "Plan and details" : "Plan limits";
@@ -546,7 +547,7 @@ export function App() {
   );
 }
 
-function Details({ s }: { s: Session }) {
+function Details({ s, inspector }: { s: Session; inspector: boolean }) {
   const t = s.tokens;
   const rows: Array<[string, string]> = [
     ["Agent", AGENTS[s.agent]?.name ?? s.agent],
@@ -555,8 +556,8 @@ function Details({ s }: { s: Session }) {
     ["Started", s.startedAt ? new Date(s.startedAt).toLocaleString() : ""],
     ["Last activity", timeAgo(s.updatedAt)],
     ["Client", s.client ?? ""],
-    ["Folder", s.cwd ?? ""],
   ];
+  if (!inspector) rows.push(["Folder", s.cwd ?? ""]);
   const tokens: Array<[string, number]> = [
     ["Input", t.input],
     ["Output", t.output],
@@ -564,32 +565,52 @@ function Details({ s }: { s: Session }) {
     ["Cache read", t.cacheRead],
     ["Cache write", t.cacheWrite],
   ];
+  const breakdown = (
+    <dl>
+      {tokens.map(([k, v]) => (
+        <div key={k} className="kv">
+          <dt>{k}</dt>
+          <dd>{v.toLocaleString()}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+  const usage = (
+    <>
+      Tokens · {formatTokens(t.total)} in {t.calls} calls
+    </>
+  );
   return (
-    <div className="pad">
+    <div className={inspector ? "ui-inspector session-info" : "pad"}>
       <h2 className="details-title">{s.title ?? "Untitled session"}</h2>
       <dl>
-        {rows.map(([k, v]) => (
-          <div key={k} className="kv">
-            <dt>{k}</dt>
-            <dd title={v}>{v}</dd>
-          </div>
-        ))}
+        {rows
+          .filter(([, v]) => !inspector || v)
+          .map(([k, v]) => (
+            <div key={k} className="kv">
+              <dt>{k}</dt>
+              <dd title={v}>{v}</dd>
+            </div>
+          ))}
       </dl>
+      {inspector &&
+        (s.cwd ? (
+          <Disclosure summary="Working directory" chevron="end">
+            <CopyField label="Full path" value={s.cwd} />
+          </Disclosure>
+        ) : (
+          <small>Directory unavailable</small>
+        ))}
       {AGENTS[s.agent]?.tokens === false ? (
         <p>Token usage unavailable</p>
+      ) : inspector ? (
+        <Disclosure summary={usage} chevron="end">
+          {breakdown}
+        </Disclosure>
       ) : (
         <>
-          <h3 className="group">
-            Tokens · {formatTokens(t.total)} in {t.calls} calls
-          </h3>
-          <dl>
-            {tokens.map(([k, v]) => (
-              <div key={k} className="kv">
-                <dt>{k}</dt>
-                <dd>{v.toLocaleString()}</dd>
-              </div>
-            ))}
-          </dl>
+          <h3 className="group">{usage}</h3>
+          {breakdown}
         </>
       )}
     </div>

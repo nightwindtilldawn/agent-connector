@@ -513,6 +513,10 @@ app
       }, "confirmed report uses original criteria after a Done edit");
       await click('dialog[open] [aria-label="Close"]');
       await click("#sf-rounding .selectTask");
+      await wait(
+        () => document.querySelector(".inspection .objective")?.textContent === "Totals are truncated to the cent. Round half-up at the last step only.",
+        "a distinct objective stays visible verbatim under the task title",
+      );
       await byText("Task decisions", ".inspection button");
       await wait(() => [...document.querySelectorAll("dialog[open] button")].some(b => b.innerText === "Confirm done" && !b.disabled), "owner policy permits confirmation");
       await click('dialog[open] [aria-label="Close"]');

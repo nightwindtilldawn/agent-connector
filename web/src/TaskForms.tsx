@@ -29,6 +29,7 @@ import {
   type TaskFormsState,
   wanted,
 } from "./taskForms.ts";
+import { Actions, Button } from "./ui/index.ts";
 import { Action } from "./Workstreams.tsx";
 
 export const FORM_TITLES: Record<TaskFormKind, string> = { new: "New task", edit: "Edit task", cancel: "Cancel task", reopen: "Reopen task" };
@@ -52,9 +53,21 @@ export function TaskActions({ task, open }: { task: BoardTask | undefined; open:
   const { status } = record.input;
   return (
     <div className="taskActions">
-      <Action act={() => open("edit")}>Edit…</Action>
-      {applies("cancel", status) && <Action act={() => open("cancel")}>Cancel task…</Action>}
-      {applies("reopen", status) && <Action act={() => open("reopen")}>Reopen…</Action>}
+      <Actions peers>
+        <Button wrap onClick={() => open("edit")}>
+          Edit…
+        </Button>
+        {applies("cancel", status) && (
+          <Button wrap onClick={() => open("cancel")}>
+            Cancel task…
+          </Button>
+        )}
+        {applies("reopen", status) && (
+          <Button wrap onClick={() => open("reopen")}>
+            Reopen…
+          </Button>
+        )}
+      </Actions>
     </div>
   );
 }
