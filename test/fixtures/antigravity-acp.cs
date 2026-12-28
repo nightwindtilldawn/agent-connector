@@ -65,10 +65,25 @@ static class AntigravityAcp {
             return catalog.Length > 0;
         }
         relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id, method = "tools/call", @params = new { name = tool, arguments = input } }));
+        if (tool == "list_tasks" && File.Exists(events + ".interrupt")) {
+            WaitFor(events + ".cancel");
+            if (File.ReadAllText(events + ".interrupt") == "eof") relayed.StandardInput.Close();
+            else relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/cancelled", @params = new { requestId = id, reason = "test" } }));
+            // Remain in the same ACP turn until the owner has tried to act on the obsolete card.
+            WaitFor(events + ".finish");
+            return false;
+        }
         var result = (Map)Answer(id)["result"];
         bool sent = !result.ContainsKey("isError") || !(bool)result["isError"];
         if (!sent) File.AppendAllText(events, "refused " + tool + ": " + ((Map)((object[])result["content"])[0])["text"] + "\n");
         return sent;
+    }
+    static void WaitFor(string path) {
+        for (int i=0; i<1500; i++) {
+            if (File.Exists(path)) return;
+            Thread.Sleep(20);
+        }
+        throw new TimeoutException();
     }
     // The relay may send notices of its own between the answers.
     static Map Answer(int id) {

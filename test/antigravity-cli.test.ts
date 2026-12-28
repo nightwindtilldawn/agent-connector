@@ -134,6 +134,7 @@ async function setup(t: TestContext, muse = false, guided = false) {
     const tools = new AgentTools()
       .register(whoamiTool)
       .register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
+    const taskCalls: string[] = [];
     for (const name of ["list_tasks", "assign_task", "review_task"])
       tools.register({
         name,
@@ -141,6 +142,7 @@ async function setup(t: TestContext, muse = false, guided = false) {
         inputSchema: { type: "object", properties: {} },
         requiredTrust: "corroborated",
         async run() {
+          taskCalls.push(name);
           return { ok: true };
         },
       });
@@ -218,7 +220,7 @@ async function setup(t: TestContext, muse = false, guided = false) {
         decide: (card: { id: string }, kind: string, status = 200) => request("/api/requests/" + card.id + "/decision", { kind }, status),
       };
     }
-    return { request, list, active, select, trust, start, open, payProvider, integrations, messenger, projects, access, releases };
+    return { request, list, active, select, trust, start, open, payProvider, integrations, messenger, projects, access, releases, taskCalls };
   }
   const log = () => (existsSync(join(home, "events.txt")) ? readFileSync(join(home, "events.txt"), "utf8").trim().split("\n") : []);
   return { root, home, workspace, dataDir, installation, input, db, registry, review, engine, log };
@@ -481,7 +483,7 @@ for (const [mode, muse] of [
       const revoked = await s.card();
       e.access.revoke({ kind: "session", agent, sessionId: s.id }, "test");
       await eventually(async () => !(await e.request("/api/requests")).some((c: { id: string }) => c.id === revoked.id));
-      assert.equal(f.log().includes("list succeeded"), false);
+      assert.deepEqual(e.taskCalls, []);
     }
 
     // Close ends the session, its trust and its place among the message destinations.
@@ -729,6 +731,26 @@ test("Muse Personal requires a separate clean probe and refuses coding and unexp
   await setupFlow.test(signal, target, "tools");
   await save();
 });
+
+for (const interruption of ["cancel", "eof"])
+  test("Muse relay " + interruption + " retires an owner card before the ACP turn ends", windows, async (t) => {
+    const f = await setup(t, true);
+    const { id } = await f.review("team");
+    const e = await f.engine();
+    const session = await e.open(id, true);
+    const marker = join(f.home, "events.txt");
+    writeFileSync(marker + ".interrupt", interruption);
+    await session.send("list-tasks");
+    const card = await session.card();
+    assert.equal(card.summary, "mcp__agent_connector__list_tasks");
+    writeFileSync(marker + ".cancel", "");
+    await eventually(async () => !(await e.request("/api/requests")).length, "the stale card to disappear");
+    assert.equal(await session.state(), "running");
+    await session.decide(card, "allow", 409);
+    writeFileSync(marker + ".finish", "");
+    await eventually(async () => (await session.last()) === "not listed");
+    assert.deepEqual(e.taskCalls, []);
+  });
 
 test("Muse Team can never approve an edit or command even if the host requests one", windows, async (t) => {
   const f = await setup(t, true);

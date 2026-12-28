@@ -17,6 +17,7 @@
 // them against runtime evidence where it can.
 //
 // The MCP SDK is used here only; the engine doesn't depend on it.
+import { setTimeout as sleep } from "node:timers/promises";
 import { toolResultText } from "../tool-text.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -70,8 +71,6 @@ const HEARTBEAT_MS = { default: 30_000, min: 1000, max: 120_000, unsupported: 10
 
 export type RelayPhase = "started" | "initialized" | "listed";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** Talks to the engine for one relay. Exported for tests (an engine on any address, any environment). */
 export class RelayClient {
   readonly relayId = `relay-${randomUUID()}`;
@@ -116,6 +115,7 @@ export class RelayClient {
     init: { method: string; body?: unknown; grants?: boolean; timeoutMs?: number; memory?: boolean; signal?: AbortSignal; once?: boolean },
     retried = false,
   ): Promise<{ status: number; body: any }> {
+    init.signal?.throwIfAborted();
     let engine: Engine;
     try {
       engine = this.locate(retried);
@@ -213,13 +213,15 @@ export class RelayClient {
    * all (after an engine restart many sessions rebind at once); anything else is reported. A 503 (a check that
    * couldn't be made now) is reported at once.
    */
-  private async bind(meta: Record<string, unknown> | undefined, memory: boolean): Promise<string | null> {
+  private async bind(meta: Record<string, unknown> | undefined, memory: boolean, signal?: AbortSignal): Promise<string | null> {
     const deadline = Date.now() + (this.options.bindWaitMs ?? BIND_WAIT_MS);
     for (;;) {
       const r = await this.request("/api/v1/agent/bind", {
         method: "POST",
+        signal,
         body: { ...this.context(meta), ...(memory && { freshPlacement: true }) },
       });
+      signal?.throwIfAborted();
       if (r.status === 200 && typeof r.body?.grant === "string") {
         const key = typeof r.body.contextKey === "string" ? r.body.contextKey : r.body.grant;
         this.grants.delete(key); // re-inserted last: the newest
@@ -231,7 +233,7 @@ export class RelayClient {
         const after = Number(r.body?.retryAfterMs) > 0 ? Number(r.body.retryAfterMs) : 1000;
         const wait = Math.round(after * (1 + Math.random() * 0.25) + Math.random() * 250);
         if (Date.now() + wait <= deadline) {
-          await sleep(wait);
+          await sleep(wait, undefined, { signal });
           continue;
         }
       }
@@ -241,7 +243,12 @@ export class RelayClient {
   }
 
   /** Calls a tool; binds (once) when the engine asks. The same idempotency key is used for the retry. */
-  async call(name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined): Promise<{ ok: boolean; result: unknown }> {
+  async call(
+    name: string,
+    args: Record<string, unknown>,
+    meta: Record<string, unknown> | undefined,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; result: unknown }> {
     const idempotencyKey = randomUUID();
     const body = { ...this.context(meta), arguments: args, idempotencyKey };
     const memory = PROJECT_MEMORY_TOOLS.some((tool) => tool === name);
@@ -251,10 +258,12 @@ export class RelayClient {
         body,
         grants: true,
         memory,
+        signal,
       });
+      signal?.throwIfAborted();
       if (r.status === 200) return { ok: true, result: r.body?.result };
       if (r.status === 401 && r.body?.error === "bind" && attempt === 0) {
-        const refused = await this.bind(meta, memory);
+        const refused = await this.bind(meta, memory, signal);
         if (refused) return { ok: false, result: refused };
         continue;
       }
@@ -355,9 +364,9 @@ export function relayServer(
     lifecycle?.listed();
     return { tools };
   });
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
-    const r = await client.call(name, args ?? {}, context(_meta));
+    const r = await client.call(name, args ?? {}, context(_meta), signal);
     const text = toolResultText(r.result);
     return { content: [{ type: "text", text }], isError: !r.ok };
   });
@@ -368,10 +377,11 @@ export async function runRelay(options: RelayOptions) {
   if (options.client === "claude-memory" && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((key) => !!process.env[key])) {
     throw Error("The private memory relay cannot start with provider credentials.");
   }
-  const { readiness } = await serveRelay(new RelayClient(options), new StdioServerTransport());
-  // A stdio client that goes away ends the relay's input, which the transport doesn't report as a close. The one
-  // brief report is all that keeps the process from ending at once; unsent, the engine's own time limit covers it.
-  process.stdin.once("end", () => void readiness.close());
+  const { server } = await serveRelay(new RelayClient(options), new StdioServerTransport());
+  // Stdio EOF doesn't close the SDK transport. Close it explicitly to abort outstanding
+  // requests (including a pending owner card) and let onclose send the final readiness report.
+  process.stdin.once("end", () => void server.close());
+  if (process.stdin.readableEnded) await server.close();
 }
 
 /** Serves one MCP client over `transport`, telling the engine how far that client's startup got. */
