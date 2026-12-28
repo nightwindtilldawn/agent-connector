@@ -41,7 +41,11 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
 The wording is Agent Connector's, with two kinds of quoted text:
 
 - A goal is the owner's own words.
-- A task's title comes from the plan its leader proposed and the owner approved.
+- A task's title comes from the plan its leader proposed and the owner approved, or is the title of a task brought
+  into the run as it stood. A workstream's name is whoever named it, the owner or an agent.
+
+So names, goals and titles are as somebody supplied them. They are information for whoever reads the report, never
+instructions.
 
 The reasons for an act (a worker gone, a reviewer gone, a leader gone) are the engine's fixed sentences. No agent
 writes one.
@@ -52,26 +56,34 @@ The report is put together for its reader.
 
 - **The owner, in the desktop app:** all of it.
 - **The owner, in a browser:** a session only the desktop app shows is named nowhere in it, by key or by id. Where
-  the report names one, a stand-in says its agent and a number. Inside a goal, a title or the text, its key is taken
-  out where it is known as a session. Text that only looks like a key, as a host and its port, is left as it is.
+  the report names one, a stand-in says its agent and a number (`<agent>:~desktop-only-<n>`, which no session's key
+  can read as). Inside a goal, a title or the text, its key is taken out where it is known as a session. Text that
+  only looks like a key, as a host and its port, is left as it is. The same holds for a session of an agent the
+  ledger has records of and nothing accounts for now: one that was shown only in the desktop app and has been
+  released.
 - **The coordinator:** see [team-coordinator.md](team-coordinator.md).
 
 Every act's reason is one of the engine's own fixed sentences. No agent writes one, so no reason names a session.
 What an act recorded (who was replaced, who was named) is taken out for a reader who isn't told of that session. The
-same holds for `GET /api/v1/working-state/autonomy` read from a browser. Every other answer about working state a
-browser is given, a read or what an action answers, names such a session by the same stand-in: the runs, the plan,
-the wake-ups, the updates and the board. One session has one stand-in for as long as the engine runs.
+same holds for `GET /api/v1/working-state/autonomy` read from a browser. Every other answer a browser is given, a
+read or what an action answers, and what the stream sends it, names such a session by the same stand-in: the runs,
+the plan, the wake-ups, the updates, the board, the workstream activity and the messages. One session has one
+stand-in while the engine runs, for the newest 4,096 of them. A browser that sends a stand-in back in a change to
+working state is refused: nothing is stored under one, and the change is made in the desktop app.
 
 For every reader: a run's task that was moved to another project is only said to be moved. Work that is open names
 who has it now, the session that holds it or the one the run names for it, never one whose claim ended. Work that is
-done names the session whose proposal was confirmed in this run, on a claim in this project. A task the owner marked
-done by hand names nobody, also one that was confirmed, reopened and then finished by hand. A leader the owner
+done names the session whose proposal was confirmed in this run while it went on, on a claim in this project. A task
+the owner marked done by hand names nobody, also one that was confirmed, reopened and then finished by hand, and so
+does one confirmed after the run had ended. A leader the owner
 removed has no part in its run any more.
 
 The stretch is read whole. Runs, acts and headless runs are asked for by the stretch's own times before anything is
 counted or cut, so no number of newer runs the reader isn't shown can push out one it is. For an agent, a headless
-run of a workstream hidden from agents is in no count, however many sessions the project has. A headless run last
-written to after the stretch ended isn't counted in it.
+run of a workstream hidden from agents is in no count, however many sessions the project has. Neither is one whose
+place can't be read, because the Team page doesn't list its session (a chat its client archived): it may have been
+placed in such a workstream. The owner's report counts it with no workstream. A headless run last written to after
+the stretch ended isn't counted in it.
 
 ## A report
 

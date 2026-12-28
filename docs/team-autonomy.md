@@ -87,8 +87,12 @@ Each act goes through the code path the owner's own button uses, so every check 
   takes time, so the standby is asked about again inside the designation's own write, from what its agent can say
   without waiting (`openNow`): that the session is open, and in which folder. One that closed or moved meanwhile
   isn't given the run, and the next one is tried. An agent that can't answer without waiting gives no standby, and
-  one whose answer is uncertain at that moment is passed over for that pass. Codex and Claude Code answer. The
-  owner's own designation reads nothing more than it did.
+  one whose answer is uncertain at that moment is passed over for that pass. Codex and Claude Code answer. Claude
+  Code's answer needs a start time recorded for the session's process and evidence of that process as fresh as a
+  strict check asks (30 seconds). Inside that time a process that ended and whose number another program took
+  still reads as open. A run given on that goes to the next standby after the grace time. The policy is asked
+  about once more as the last thing before the act is written: one that ended while the standby's agent was asked
+  gives no run. The owner's own designation reads nothing more than it did.
 - A standby leads that run and nothing else. Its designation reaches the run's own tasks only: it can't offer any
   other task of the project, and it doesn't count as leading the project for session organization. The designation
   ends in the statement that ends the run, so the policy leaves no role in the project behind. What was still open

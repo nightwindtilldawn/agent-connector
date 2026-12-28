@@ -63,6 +63,9 @@ that session gives it with `review_task`, under the same rules as any reviewer.
   its later turns can only read. Its first turn that can write is recorded as `write`.
 - A run in a folder that no project covers has no project. One the owner or session organization never placed has no
   workstream.
+- Where a session is placed is read from what the Team page lists. A session it doesn't list, such as a chat its
+  client archived, is shown with no workstream and named in the answer's `unplaced`: its place couldn't be read,
+  which says nothing of where it was placed. An agent's report counts none of those.
 - Which task a headless review is about isn't recorded. Its folder, its title and its time are what link it.
 - A listing looks at the newest 2,000 sessions of each headless client. The report's stretch is read whole, by its
   times.

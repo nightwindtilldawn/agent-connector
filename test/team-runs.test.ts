@@ -5096,6 +5096,11 @@ test("an answer for a browser names a session only the desktop app shows by a st
   assert.match(prose("Ask quiet:abc-and-more."), /^Ask quiet:~desktop-only-\d+-and-more\.$/, "an id followed by more of a word");
   // Every place a key could begin is tried: one that follows the agent's own name directly is found too.
   assert.match(prose("See quiet:quiet:abc."), /^See quiet:quiet:~desktop-only-\d+\.$/, "a key that begins inside what looks like another");
+  // Also one that begins inside another agent's name, where that longer key is no session.
+  assert.match(
+    withoutSessionsOf({ s: "See managed-quiet:abc." }, { agents: ["managed-quiet", "quiet"], known: (key) => key === "quiet:abc" }).s,
+    /^See managed-quiet:~desktop-only-\d+\.$/,
+  );
   // What only looks like one is left as it is: a host and its port, a word and a colon, a session nobody knows.
   for (const plain of ["Open https://quiet:8080/status first.", "Be quiet: nobody is here.", "quiet:never-seen stays."]) assert.equal(prose(plain), plain);
   // A session the answer itself names as one is known by that, with no ledger to ask.

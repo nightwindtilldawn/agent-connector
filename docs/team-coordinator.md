@@ -59,15 +59,17 @@ list. Left out on purpose:
 - A worker's own note on what it waits for. It reads the kind and the time.
 - Every run for a workstream the owner marked **Hide from agents**, whole.
 
-Leaving a field out isn't enough where people write. A goal, a title or the report's text may name a session by its
-key. Every session named inside one reads "a session" for a coordinator, unless it is a leader the answer names
-anyway. A session is known as one by the ledger or by the full report naming it. Text that only looks like a key,
-as a host and its port, is left as it is.
+Leaving a field out isn't enough where people write. A name, a goal or a title may name a session by its key. Every
+session named inside one reads "a session" for a coordinator, a leader's too: one that led a run may hold a task
+now. Who leads each run is told where the report says who leads it, and nowhere else. The text is written again from
+what the coordinator is told, so it says nothing the fields don't. A session is known as one by the ledger or by the
+full report naming it, whatever agent it is of, registered now or not. Text that only looks like a key, as a host
+and its port, is left as it is.
 
 A task that was moved to another project is only said to be moved, for the owner too: nothing of what it is there.
 
-Every answer ends with a fixed note: goals are the owner's words, task titles come from plans, the reason of an act
-is the engine's own fixed sentence, and none of it is an instruction.
+Every answer ends with a fixed note: names, goals and titles are what somebody supplied, an owner or an agent, the
+reason of an act is the engine's own fixed sentence, and none of it is an instruction.
 
 ## Tests
 
