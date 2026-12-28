@@ -1,6 +1,6 @@
 # Muse Code
 
-See [Settings → Agents](agent-settings.md) for the managed ACP setup. The interface works without a subscription. A private client and a successful sign-in alone do not qualify a model for Team. The older scripted MSP session path stays disconnected. The notes below describe that earlier experiment.
+See [Settings → Integrations](agent-settings.md) for the managed ACP setup. The interface works without a subscription. A private client and a successful sign-in alone do not qualify a model for Team. The older scripted MSP session path stays disconnected. The notes below describe that earlier experiment.
 
 ## Offline integration
 
