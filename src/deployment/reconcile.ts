@@ -30,17 +30,55 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(team_(autonomy|autonomy_acts|run_ends|waits)|session_access|desktop_only_agents)$/, "stays"],
   // What became of a run and who had a part in it, and the generations by which a reading of that is known to be old.
   [/^team_(run_events|target_events|membership)$/, "stays"],
+  // What a project coordinator was allowed, did, approved, asked for and had a part in, and the version of a project's turn
+  // limits. The order it gave the workstreams is content, and goes back with them.
+  [/^team_(coordination(_acts|_approvals|_parts)?|escalations|turn_revisions)$/, "stays"],
+  [/^team_priorities$/, "as then"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
 const PAUSE = "team_pause";
-const POLICIES = "team_autonomy";
+type Add = (table: string, n: number | bigint) => void;
 /**
- * Ends what runs were allowed without asking, with whatever was given for as long as that (the ledger's own trigger). It
- * stays on record, and isn't in force after a restoration until the owner allows it again.
+ * Ends what a run or a project coordinator was allowed without asking, with whatever was given for as long as that (the
+ * ledger's own trigger). It stays on record, and isn't in force after a restoration until the owner allows it again.
  */
-export const endPolicies = (db: DatabaseSync, clock: number): number =>
-  Number(db.prepare(`UPDATE main.${POLICIES} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
+export function endPolicies(db: DatabaseSync, tables: ReadonlySet<string>, clock: number, add: Add): void {
+  for (const table of ["team_autonomy", "team_coordination"])
+    if (tables.has(table)) add(table, db.prepare(`UPDATE main.${table} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
+}
+/**
+ * What a record that stays needs of rows that go, written down with it before they are gone. `with`: the table of that
+ * record. Where the earlier version has no place for that one, these wait beside the ledger with it.
+ */
+export const NOTED: ReadonlyArray<{ into: string; with: string; rows(from: string, columns: readonly string[], clock: number): string }> = [
+  {
+    // An authority names the role it was given to. That role comes along for the record only: it is over.
+    into: "work_designations",
+    with: "team_coordination",
+    rows: (from, columns, clock) => {
+      const over: Record<string, string> = {
+        state: "'ended'",
+        reason: "coalesce(b.reason, 'removed')",
+        ended_at: `coalesce(b.ended_at, max(b.created_at, ${Math.trunc(clock)}))`,
+      };
+      return `SELECT ${columns.map((c) => `${over[c] ?? `b.${quote(c)}`} AS ${quote(c)}`).join(", ")} FROM ${from}.work_designations b
+        WHERE b.id IN (SELECT designation FROM ${from}.team_coordination)`;
+    },
+  },
+  {
+    // Who had a part in a workstream approves no plan there. The ledger reads that from the claims, the reviews and the
+    // names on its tasks too, and those made since are gone.
+    into: "team_coordination_parts",
+    with: "team_coordination_parts",
+    rows: (from, _, clock) => `SELECT r.project, r.leader_scope AS workstream, x.session, min(x.at) AS at
+      FROM ${from}.team_run_tasks t JOIN ${from}.team_runs r ON r.id = t.run AND r.leader_scope <> '' JOIN (
+        SELECT task, session, acquired_at AS at FROM ${from}.work_claims UNION ALL SELECT task, session, taken_at FROM ${from}.work_reviews
+        UNION ALL SELECT task, agent, ${Math.trunc(clock)} FROM ${from}.team_run_tasks WHERE agent IS NOT NULL
+        UNION ALL SELECT task, reviewer, ${Math.trunc(clock)} FROM ${from}.team_run_tasks WHERE reviewer IS NOT NULL) x ON x.task = t.task
+      GROUP BY r.project, r.leader_scope, x.session`,
+  },
+];
 /**
  * What rows say of others that went. Each is put right as the ledger's own rules would have when that role ended: they are
  * off meanwhile. By the table it is about.
@@ -59,8 +97,17 @@ const RIGHTED: ReadonlyArray<readonly [table: string, sql: string]> = [
   ],
   // What somebody read of a project's runs before this is old, also where the same leader is there again.
   ["team_target_events", "INSERT INTO main.team_target_events (project, scope, cause) SELECT project, NULL, 'restoration' FROM main.team_parallel"],
+  // And so is a limit that was read then: other runs are there now.
+  ["team_turn_revisions", "UPDATE main.team_turn_revisions SET revision = revision + 1"],
+  // A rotation begins at a position of the journal. Past its end nobody would count as served, and the first in the order
+  // would be served every time.
+  [
+    "team_priorities",
+    `UPDATE main.team_priorities SET rotation_from = (SELECT coalesce(max(rowid), 0) FROM main.agent_messages)
+      WHERE rotation_from > (SELECT coalesce(max(rowid), 0) FROM main.agent_messages)`,
+  ],
 ];
-export function putRight(db: DatabaseSync, tables: ReadonlySet<string>, add: (table: string, n: number | bigint) => void): void {
+export function putRight(db: DatabaseSync, tables: ReadonlySet<string>, add: Add): void {
   for (const [table, sql] of RIGHTED) if (tables.has(table)) add(table, db.prepare(sql).run().changes);
 }
 /** What becomes of a table in a restoration, or null for one nobody has thought about. */
@@ -90,6 +137,9 @@ export const kindOf = (table: string): Pick<Lost, "what" | "again" | "ongoing"> 
   const [, what, how] = KINDS.find(([begins]) => begins.test(table)) ?? [null, "Settings and other records"];
   return { what, again: how === "again", ongoing: how === "ongoing" };
 };
+
+export const columnsOf = (db: DatabaseSync, schema: string, table: string): string[] =>
+  (db.prepare("SELECT name FROM pragma_table_info(?, ?)").all(table, schema) as Array<{ name: string }>).map((c) => c.name);
 
 /** How a table's rows are told apart, and the columns two ledgers have of it in common. `as`: its name in the other one. */
 export function shape(db: DatabaseSync, table: string, other: string, as = table) {
@@ -121,19 +171,27 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     // The ledger's own rules are about one change after another as things happen. This is what became of all of them.
     const triggers = db.prepare("SELECT name, sql FROM main.sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
     for (const { name } of triggers) db.exec(`DROP TRIGGER main.${quote(name)}`);
-    const there = new Set(tablesOf(db, "present"));
-    for (const table of tablesOf(db)) {
+    const [here, there] = [new Set(tablesOf(db)), new Set(tablesOf(db, "present"))];
+    for (const table of here) {
       const rule = ruleOf(table);
       if (rule === "as then") continue;
       // One this version knows nothing of, or that is gone now: whether it still holds can't be told, so it doesn't.
       if (!there.has(table) || rule === null) add(table, db.prepare(`DELETE FROM main.${quote(table)}`).run().changes);
       else add(table, settle(db, table, rule));
     }
+    for (const n of NOTED)
+      if (here.has(n.with) && there.has(n.with)) {
+        const { both, same } = shape(db, n.into, "present");
+        const names = columnsOf(db, "main", n.into).filter((c) => both.includes(quote(c)));
+        const into = `INSERT INTO main.${quote(n.into)} (${names.map(quote).join(", ")})`;
+        const missing = `WHERE NOT EXISTS (SELECT 1 FROM main.${quote(n.into)} a WHERE ${same})`;
+        add(n.into, db.prepare(`${into} SELECT ${names.map(quote).join(", ")} FROM (${n.rows("present", names, clock)}) b ${missing}`).run().changes);
+      }
     references(db, add);
-    putRight(db, new Set(tablesOf(db)), add);
-    if (tablesOf(db).includes(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
+    putRight(db, here, add);
+    if (here.has(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
-    if (tablesOf(db).includes(POLICIES)) add(POLICIES, endPolicies(db, clock));
+    endPolicies(db, here, clock, add);
     db.exec("COMMIT");
     db.exec("DETACH DATABASE present; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
     return changed;
@@ -183,7 +241,7 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
  * A row that refers to content made since brings it along. A grant isn't brought along by anything: what refers to one that
  * was given since goes with it, and so does a row whose other end is gone now.
  */
-export function references(db: DatabaseSync, add: (table: string, n: number | bigint) => void): void {
+export function references(db: DatabaseSync, add: Add): void {
   for (let round = 0; ; round++) {
     const broken = db.prepare('SELECT DISTINCT "table" AS child, parent, fkid FROM pragma_foreign_key_check').all() as Array<{
       child: string;
