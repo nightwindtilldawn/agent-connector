@@ -5,7 +5,7 @@ import { acpOnboarding } from "../src/agents/acp-onboarding.ts";
 import { setupRoot, artifactUrl } from "../src/agents/setup-downloads.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -625,6 +625,13 @@ for (const agent of ["muse", "antigravity"] as const)
     const controller = new AbortController(),
       signal = controller.signal;
     const onboarding = acpOnboarding(agent, { executable: f.installation, sha256: f.input.build, fileVersion: null }, f.workspace);
+    if (agent === "muse") {
+      writeFileSync(join(f.home, "cancel-login"), "");
+      await assert.rejects(onboarding.login(signal));
+      rmSync(join(f.home, "cancel-login"));
+      await onboarding.login(signal);
+      assert.equal(onboarding.account, undefined);
+    }
     const list = e.releases;
     const revision = list.revision();
     assert.ok(list.setup);
@@ -661,6 +668,54 @@ for (const agent of ["muse", "antigravity"] as const)
     controller.abort();
     await assert.rejects(onboarding.list(signal));
   });
+
+test("Muse Personal requires a separate clean probe and refuses coding and unexpected activity", windows, async (t) => {
+  const f = await setup(t, true, true);
+  const setupFlow = acpOnboarding("muse", { executable: f.installation, sha256: f.input.build, fileVersion: null }, f.workspace);
+  const target = { account: f.input.account, tenant: f.input.tenant, model: f.input.model, mode: "owner" as const };
+  const signal = new AbortController().signal;
+  await setupFlow.list(signal);
+  const save = () => setupFlow.review(f.db, f.dataDir, target, signal);
+  await assert.rejects(setupFlow.test(signal, { ...target, mode: "coding" }, "reply"));
+  await assert.rejects(f.review("coding"));
+  for (const flag of ["unexpected-call", "unexpected-write"]) {
+    writeFileSync(join(f.home, flag), "");
+    await setupFlow.test(signal, target, "reply");
+    await assert.rejects(save());
+    await assert.rejects(setupFlow.test(signal, target, "tools"));
+    await assert.rejects(save());
+    rmSync(join(f.home, flag));
+  }
+  const probe = readFileSync(join(f.home, "probe.txt"), "utf8");
+  assert.notEqual(probe, f.workspace);
+  assert.match(probe, /[\\/]ac-muse-check-[\w-]+$/);
+  assert.equal(readFileSync(join(probe, "ac-command.txt"), "utf8"), "ok");
+  unlinkSync(join(probe, "ac-command.txt"));
+  rmdirSync(probe);
+  assert.equal(existsSync(join(f.workspace, "ac-command.txt")), false);
+  await setupFlow.test(signal, target, "reply");
+  await setupFlow.test(signal, target, "tools");
+  await save();
+});
+
+test("Muse Team can never approve an edit or command even if the host requests one", windows, async (t) => {
+  const f = await setup(t, true);
+  const { id } = await f.review("team");
+  const e = await f.engine();
+  const file = join(f.workspace, "sum.js");
+  writeFileSync(file, "a-b");
+  const s = await e.open(id, true);
+  for (const [request, answer] of [
+    ["edit", "edit declined"],
+    ["run", "command declined"],
+  ]) {
+    await s.send(request);
+    await eventually(async () => (await s.last()) === answer);
+    assert.equal((await e.request("/api/requests")).length, 0);
+  }
+  assert.equal(readFileSync(file, "utf8"), "a-b");
+  assert.equal(existsSync(join(f.workspace, "ran.txt")), false);
+});
 
 for (const flag of ["key", "switched"])
   test("Muse refuses a prompt after an account change: " + flag, windows, async (t) => {

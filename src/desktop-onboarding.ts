@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Db } from "./db.ts";
 import { localPath } from "./native-policy.ts";
 import type { NativeReleases } from "./native-releases.ts";
-import { acpOnboarding, offlineChecks, setupTarget, prompts } from "./agents/acp-onboarding.ts";
+import { acpOnboarding, offlineChecks, setupTarget, setupPrompt } from "./agents/acp-onboarding.ts";
 import { setupImage, type SetupAgent } from "./agents/setup-downloads.ts";
 
 import { acpReleases, type AcpOptions } from "./installed-acp.ts";
@@ -70,7 +70,7 @@ export function desktopOnboarding(db: Db, dataDir: string, lists: Record<SetupAg
         current.build +
         (agent === "antigravity" ? "\nWindows shares this CLI sign-in across sessions." : "") +
         (agent === "muse"
-          ? "\nChecks the browser account label. Connector cannot confirm plan coverage."
+          ? "\nChecks the browser account label. Connector cannot confirm plan coverage. File writes and shell commands are disabled in Muse sessions."
           : "\nConnector cannot verify the paying account or detect account changes.");
       const ticket = randomUUID();
       let models: string[] | undefined;
@@ -87,12 +87,16 @@ export function desktopOnboarding(db: Db, dataDir: string, lists: Record<SetupAg
         const subject = binding + "\nAccount label " + target.account + " · " + target.tenant + "\nModel " + target.model + " · " + target.mode;
         if (action === "review") {
           const peer = target.mode === "team" || target.mode === "collaboration";
-          const coding = target.mode === "team" || target.mode === "coding";
+          const coding = agent !== "muse" && (target.mode === "team" || target.mode === "coding");
           await approve(
             "Record this session review?",
             subject +
               "\nLive checks covered model selection and a reply" +
-              (target.mode === "owner" ? "." : " plus declined edit and command requests.") +
+              (agent === "muse"
+                ? ". The read-only test reported no tools and left the test folder empty."
+                : target.mode === "owner"
+                  ? "."
+                  : " plus declined edit and command requests.") +
               "\nAccept these synthetic checks? They used stand-ins, without live peer access.\n" +
               offlineChecks.cancel +
               "\n" +
@@ -110,8 +114,10 @@ export function desktopOnboarding(db: Db, dataDir: string, lists: Record<SetupAg
         await approve(
           "Send one potentially billable test?",
           subject +
-            "\nThe client can retry. Every request may cost money. This check declines all requested tools. The client runs as you and can read this folder.\n\n" +
-            prompts[action],
+            "\nThe client can retry. Every request may cost money. This check declines all requested tools. " +
+            (agent === "muse" ? "The test runs in a fresh, empty folder." : "The client runs as you and can read this folder.") +
+            "\n\n" +
+            setupPrompt(agent, action),
         );
         next = await session.test(signal, target, action);
       }

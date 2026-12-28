@@ -1193,6 +1193,11 @@ function NativeReleasePicker({
       }
       fields={
         <>
+          {agent === "muse" && (
+            <CardHelp>
+              Muse can read workspace files. File edits and shell commands are disabled, including in Team. Each Connector action still needs approval.
+            </CardHelp>
+          )}
           {guided && !launcher && !enabled && !unknownStartup && (
             <NativeSetup
               active={settingUp}

@@ -129,9 +129,15 @@ export function NativeSetup({
           setStep("reply");
           return;
         }
-        setStep(value.next ?? (action === "reply" && mode !== "owner" ? "tools" : "review"));
+        setStep(value.next ?? (action === "reply" && (agent === "muse" || mode !== "owner") ? "tools" : "review"));
         setHint(
-          action === "reply" ? "Reply verified." : value.next === "command" ? "File request declined. Check the command separately." : "Permissions verified.",
+          action === "reply"
+            ? "Reply verified."
+            : value.next === "command"
+              ? "File request declined. Check the command separately."
+              : agent === "muse"
+                ? "Read-only check finished. No tools were reported and the test folder stayed empty."
+                : "Permissions verified.",
         );
       } catch {
         setStep("check");
@@ -151,7 +157,7 @@ export function NativeSetup({
         subject={JSON.stringify(body)}
         onClick={() => void run()}
       >
-        {actions[action]}
+        {agent === "muse" && action === "tools" ? "Test read-only access" : actions[action]}
       </Button>
     );
   }
@@ -188,7 +194,7 @@ export function NativeSetup({
             label="Session type"
             name={agent + "-mode"}
             placeholder="Choose type"
-            options={modes}
+            options={agent === "muse" ? modes.filter((option) => option.id !== "coding") : modes}
             value={mode}
             disabled={busy || (testing && locked)}
             onChange={setMode}
@@ -237,13 +243,16 @@ export function NativeSetup({
           <Notice tone="warning">
             {step === "review"
               ? "Saving records this review only. Billing, trust, startup and Team roles remain separate."
-              : "Each test sends one potentially billable prompt. Every requested action is declined. Use a workspace you’re willing to share."}
+              : agent === "muse"
+                ? "Each test sends one potentially billable prompt in a new empty folder. Connector declines every tool request."
+                : "Each test sends one potentially billable prompt. Every requested action is declined. Use a workspace you’re willing to share."}
           </Notice>
         </>
       )}
       {step === "models" && (
         <CardHelp>
-          {agent === "muse" ? "Complete sign-in in the Muse window. Press Enter there if prompted. " : ""}Model discovery opens an empty session in this folder.
+          {agent === "muse" ? "Choose Sign in to open the Agent Connector sign-in window. Follow Muse’s instructions there and press Enter if prompted. " : ""}
+          Model discovery opens an empty session in this folder.
         </CardHelp>
       )}
       {error && <Notice tone="danger">{error}</Notice>}

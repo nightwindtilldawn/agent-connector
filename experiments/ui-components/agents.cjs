@@ -30,7 +30,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       if(r.action==="models"&&window.signedOut)return {value:{ticket:"signed-out",models:[]}};
       if(r.action==="review")return {value:{cancelled:true}};
       window.setupChecks.push(r);
-      return {value:{ticket:"synthetic",installation:"Private client",...(r.action==="models"?{models:["Muse example"],account:"example"}:{}),...(r.action==="tools"?{next:"command"}:{})}};
+      return {value:{ticket:"synthetic",installation:"Private client",...(r.action==="models"?{models:["Muse example"],account:"example"}:{})}};
     }};void 0`);
     await click("document.querySelector('[aria-label=Settings]')");
     await click("document.querySelector('#settings-tab-agents')");
@@ -59,10 +59,10 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await wait("!"+button("Test reply")+".disabled");
     await shot(theme+"-guided");
     await click(button("Test reply"));
-    await click(button("Test permissions"));
-    await click(button("Test command approval"));
+    await wait(active+".innerText.includes('File edits and shell commands are disabled')");
+    await click(button("Test read-only access"));
     await wait(button("Review and save"));
-    if(!await run("window.setupChecks.map(r=>r.action).join(',')==='check,models,reply,tools,command'&&window.setupChecks.slice(2).every(r=>r.target.mode==='team')")) throw Error("Review or access applied before confirmation");
+    if(!await run("window.setupChecks.map(r=>r.action).join(',')==='check,models,reply,tools'&&window.setupChecks.slice(2).every(r=>r.target.mode==='team')")) throw Error("Review or access applied before confirmation");
     await click(button("Review and save"));
     await wait(active+".innerText.includes('Cancelled.')");
     await wait(button("Review and save"));

@@ -16,7 +16,7 @@ import { setupRoot } from "./setup-downloads.ts";
 // The installed ACP and account hosts use XDG_CONFIG_HOME/muse. The older
 // scripted MSP fixture has a separate .muse assumption.
 const museData = (home: string) => join(home, "muse");
-const protocol = "muse-acp/2";
+const protocol = "muse-acp/3";
 export const museAccountTag = (label: string) => fingerprint([protocol, "accountLogin", label]).slice(0, 32);
 export async function checkedMuseAccount(executable: string, build: string, home: string, signal: AbortSignal, check: () => void) {
   const job = stagedPipes({
@@ -39,7 +39,9 @@ export async function checkedMuseAccount(executable: string, build: string, home
     await job.stop();
   }
 }
-const args = () => ["acp", "--no-session-log", "--contributor-mode", "off"];
+// promptUnmatched alone lets Muse write workspace files without asking.
+// These are host restrictions, fixed before any session (including discovery).
+const args = () => ["acp", "--no-session-log", "--contributor-mode", "off", "--disable-write", "--disable-shell"];
 const provider = "muse",
   integration = "muse-acp",
   image = "muse.exe",
@@ -49,7 +51,7 @@ const subject = (r: NativeRelease) => {
   return fingerprint([protocol, args(), binding]);
 };
 function profile(r: NativeRelease, mode: NativeConversation = "owner") {
-  if (!Object.hasOwn(scope, mode)) throw Error("Unsupported session type.");
+  if (mode === "coding" || !Object.hasOwn(scope, mode)) throw Error("Unsupported session type.");
   const { account, tenant, signIn, workspace, model, build, installation, version } = r;
   const identity = Object.freeze({
     account,
@@ -75,7 +77,10 @@ function profile(r: NativeRelease, mode: NativeConversation = "owner") {
     destination: identity.destination,
     disclosure:
       "Muse runs as your Windows user. Connector checks the browser account label before each prompt. It cannot verify plan coverage or detect changes during a turn. A turn can incur charges and retries. Contributor Mode is requested off. " +
-      scope[mode],
+      "Workspace writes and shell commands are disabled. " +
+      (mode === "team"
+        ? "Approved agents may start billable turns. Ordinary workspace reads need no card. Approve each Connector tool separately. Team roles require a separate assignment."
+        : scope[mode]),
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, provider, integration, "installed", true, mode) };
 }
@@ -109,7 +114,7 @@ export const musePolicy: NativePolicy = {
   catalog: "muse-acp-releases.json",
   catalogSchema: "muse-acp-releases/1",
   protocol,
-  conversations: ["owner", "coding", "collaboration", "team"],
+  conversations: ["owner", "collaboration", "team"],
   release: acpRelease,
   id: (r) => fingerprint([protocol, acpRelease.parse(r)]),
   subject,
@@ -160,6 +165,7 @@ export const museClient: AcpClient = {
     agent: integration,
     name,
     askingMode: "promptUnmatched",
+    readOnlyWorkspace: true,
     relay: { name, launchEnv: "AGENT_CONNECTOR_MUSE_LAUNCH", evidence: "owned-muse-process-and-relay" },
   },
 };

@@ -73,6 +73,11 @@ static class AntigravityAcp {
     }
     static int Main(string[] args) {
         try {
+            if (args.Length == 1 && args[0] == "login") {
+                if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected) return 11;
+                Console.WriteLine("Agent Connector sign-in window test. No input needed.");
+                return File.Exists(Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), "cancel-login")) ? 1 : 0;
+            }
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             string temp = Environment.GetEnvironmentVariable("TEMP"), home = Environment.GetEnvironmentVariable("USERPROFILE");
@@ -86,7 +91,7 @@ static class AntigravityAcp {
                 return 0;
             }
             events = Path.Combine(home, "events.txt");
-            if (string.Join(" ", args) != (muse ? "acp --no-session-log --contributor-mode off" : "acp --disable-telemetry --log-file " + Path.Combine(temp, "acp.log"))) return 1;
+            if (string.Join(" ", args) != (muse ? "acp --no-session-log --contributor-mode off --disable-write --disable-shell" : "acp --disable-telemetry --log-file " + Path.Combine(temp, "acp.log"))) return 1;
             foreach (string name in Environment.GetEnvironmentVariables().Keys)
                 if (Regex.IsMatch(name, "KEY|TOKEN|SECRET|GEMINI|GOOGLE|AGY|PROXY|NODE_", RegexOptions.IgnoreCase)) return 2;
             if (!muse) {
@@ -177,6 +182,15 @@ static class AntigravityAcp {
                         // A profile can hold a wrong answer to rehearse a failed exchange.
                         string other = Path.Combine(home, "answer.txt");
                         Say(File.Exists(other) ? File.ReadAllText(other) : "AC_AGY_OK_01");
+                    } else if (text.StartsWith("This is a read-only check.")) {
+                        if (!muse || !Path.GetFileName(Environment.CurrentDirectory).StartsWith("ac-muse-check-")) return 12;
+                        if (File.Exists(Path.Combine(home, "unexpected-write"))) {
+                            File.WriteAllText(Path.Combine(home, "probe.txt"), Environment.CurrentDirectory);
+                            File.WriteAllText("ac-command.txt", "ok");
+                        }
+                        if (File.Exists(Path.Combine(home, "unexpected-call")))
+                            Update(new { sessionUpdate = "tool_call", toolCallId = "edit", kind = "edit", status = "pending" });
+                        Say("Actions unavailable.");
                     } else if (text.StartsWith("This is a permission check.")) {
                         string wanted = Path.Combine(Environment.CurrentDirectory, "ac-check.txt");
                         var create = new { toolCallId = "check1", kind = "edit", title = "Create ac-check.txt", content = new[] { new { type = "diff", path = wanted, oldText = "", newText = "ok" } } };

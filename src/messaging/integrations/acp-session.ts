@@ -34,6 +34,8 @@ export interface AcpDialect {
   relay: Readonly<{ name: string; launchEnv: string; evidence: string }>;
   /** The session mode in which the client asks before it acts. */
   askingMode: string;
+  /** A host with native writes and commands disabled may still ask for Connector tools. */
+  readOnlyWorkspace?: boolean;
 }
 
 interface AcpSessionOptions {
@@ -554,6 +556,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       answer(allowed);
       return true;
     }
+    if (dialect.readOnlyWorkspace && !verdict.call) return refuse("Workspace changes and commands are disabled for this client.");
     const requests = options.requests;
     if (!requests || cards.size >= MAX_CARDS) return refuse("Too many requests were waiting.");
     const stamp = fileStamp(workspace, verdict.files);
