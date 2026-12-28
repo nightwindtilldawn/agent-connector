@@ -432,6 +432,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     access: (principal, integration) => access.check(principal, integration).ok,
     listed: sessionsListed,
     openNow,
+    registration: (agent) => integrations.registration(agent),
+    identity: (project) => nativeRoot(projects, project),
   });
   const grants = new Grants();
   const bindLimiter = new BindLimiter();

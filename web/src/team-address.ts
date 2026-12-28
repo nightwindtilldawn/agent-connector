@@ -82,7 +82,10 @@ export interface Addressed {
   auto: KeptAddress | null;
 }
 
-const leaderId = (session: string, leading: Leading) => `L:${session}:${"epoch" in leading ? JSON.stringify(leading) : leading.project}`;
+// A leader is one recipient for as long as it leads under one designation: a run that begins or ends under it is no
+// other recipient, and the same session appointed again is.
+const leaderId = (session: string, leading: Leading) =>
+  `L:${session}:${"epoch" in leading ? JSON.stringify(leading) : JSON.stringify([leading.project, leading.designation ?? null])}`;
 
 /**
  * The sessions a view offers. From all workstreams, every session of the project; from a workstream, or a session or
@@ -211,9 +214,9 @@ export function address(
   if (now.id !== want.id)
     return again(
       !want.id.startsWith("L:")
-        ? "This session's role changed. Confirm the recipient again."
+        ? "This session's part changed. Confirm the recipient again."
         : now.as === "leader"
-          ? "The run changed. Confirm the recipient again."
+          ? "The run or the leader's appointment changed. Confirm the recipient again."
           : "Leader changed. Confirm the recipient again.",
     );
   return { to: { ...to, ...(now.direct && { direct: now.direct }), blocked: null, held }, options, option: now, why: whyIt, auto };

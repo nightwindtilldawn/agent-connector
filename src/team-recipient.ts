@@ -3,10 +3,15 @@
 // A message from the Team page goes to one session. For a run's leader the page says so with `leading`
 // (leadingRefusal, src/team-runs.ts). For any other session it says `recipient`: the project, and the stamp the
 // engine itself gave for that session when the page listed who could be written to. The stamp stands for what the
-// owner was shown of the session: that it is this session, in this project, with these roles. The message is
-// delivered only while the engine reads the same again: when the request arrives, and at the reply channel's last
-// reversible step. It only narrows: whoever may send the message may send it without the condition, and a condition
-// that holds gives nothing more. A message is never sent to another session in its place.
+// owner was shown of the session, as a generation and not only a name: this session on this channel, in this project
+// as its folder is verified now, placed where it is placed, with these roles, taking part in this run or in none.
+// The message is delivered only while the engine reads the same again: when the request arrives, and at the reply
+// channel's last reversible step. Not knowing is not the same: where the session can't be read then and what was
+// read on arrival is old, nothing is sent. It only narrows: whoever may send the message may send it without the
+// condition, and a condition that holds gives nothing more. A message is never sent to another session in its place.
+//
+// What the engine can't see is the adapter's: a client that puts another conversation behind the same session id
+// with nothing to observe, after the last check (docs/adr/0012-project-coordinator-and-team-conversation.md).
 import { createHash } from "node:crypto";
 import type { RecipientRole, TeamRecipient } from "./api-types.ts";
 import type { Db } from "./db.ts";
@@ -24,9 +29,12 @@ export type { RecipientRole, TeamRecipient } from "./api-types.ts";
 
 export interface RecipientRefusal {
   status: 400 | 409;
-  code: "invalid" | "recipient-gone" | "recipient-changed";
+  code: "invalid" | "recipient-gone" | "recipient-changed" | "recipient-unknown";
   error: string;
 }
+
+/** How long what was read of a session on arrival stands in for a source that can't say at once whether it is open. */
+export const LISTING_STANDS_MS = 60_000;
 
 export interface RecipientDeps {
   /** The project a folder is placed in now, or null. Read at every check, never cached. */
@@ -37,9 +45,16 @@ export interface RecipientDeps {
   listed: () => Promise<ListedNow[]>;
   /** A session by its own source, without waiting: its folder, false where it is closed or gone, undefined where that can't be told. */
   openNow: (session: string) => { workspace: string | null } | false | undefined;
+  /** Which registration of its agent's channel serves a session now (Integrations.registration), or null where none does. */
+  registration: (agent: string) => string | null;
+  /** A project's folder identity as it is verified now, or null where it can't be. Read at every check. */
+  identity: (project: string) => string | null;
+  clock?: () => number;
 }
 
 const SESSION = /^([\w-]{1,40}):([\w-]{1,128})$/;
+/** What a stamp is made of. A stamp of another make never matches, so the page reads the recipients again. */
+const STAMP_SCHEMA = 2;
 const GONE: RecipientRefusal = {
   status: 409,
   code: "recipient-gone",
@@ -48,7 +63,12 @@ const GONE: RecipientRefusal = {
 const CHANGED: RecipientRefusal = {
   status: 409,
   code: "recipient-changed",
-  error: "That session's role in this project changed since you chose it. Nothing was sent. Confirm the recipient again.",
+  error: "That session's part in this project changed since you chose it. Nothing was sent. Confirm the recipient again.",
+};
+const UNKNOWN: RecipientRefusal = {
+  status: 409,
+  code: "recipient-unknown",
+  error: "Agent Connector can't tell whether that session is still open. Nothing was sent. Confirm the recipient again.",
 };
 const INVALID: RecipientRefusal = {
   status: 400,
@@ -89,11 +109,46 @@ export class TeamRecipients {
     if (!named || this.deps.projectOf(workspace) !== project) return null;
     const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace, evidence: [], trust: "routing" };
     if (!this.deps.access(principal, named[1])) return null;
+    const channel = this.deps.registration(named[1]);
+    if (channel === null) return null;
     const roles = this.roles(project, session);
     const stamp = createHash("sha256")
-      .update(JSON.stringify([session, project, roles.map((r) => r.designation).sort()]))
+      .update(
+        JSON.stringify([
+          STAMP_SCHEMA,
+          session,
+          channel,
+          project,
+          this.deps.identity(project),
+          this.placement(session),
+          roles.map((r) => r.designation).sort(),
+          this.participation(session),
+        ]),
+      )
       .digest("hex");
     return { roles, stamp };
+  }
+
+  /**
+   * Where the organization's record places a session, with what put it there: the owner's newest choice, by its
+   * place in that history, or the checkout binding it was matched through, by its generation. Null where neither
+   * does. Only compared: which workstream a session is shown under gives it nothing.
+   */
+  private placement(session: string): unknown[] | null {
+    const choice = this.db
+      .prepare("SELECT seq, target, workstream, project FROM workstream_session_choices WHERE session = ? ORDER BY seq DESC LIMIT 1")
+      .get(session) as { seq: number; target: string; workstream: string | null; project: string | null } | undefined;
+    if (choice && choice.target !== "automatic") return ["choice", Number(choice.seq), choice.target, choice.workstream, choice.project];
+    const match = this.db.prepare("SELECT binding, generation, workstream, project FROM workstream_session_matches WHERE session = ?").get(session) as
+      | { binding: string; generation: number; workstream: string; project: string }
+      | undefined;
+    return match ? ["match", match.binding, Number(match.generation), match.workstream, match.project] : null;
+  }
+
+  /** The run a session takes part in and its participation epoch. Taking part in none is a value of its own. */
+  private participation(session: string): unknown[] | null {
+    const part = this.db.prepare("SELECT run, epoch FROM team_membership WHERE session = ?").get(session) as { run: string | null; epoch: number } | undefined;
+    return part ? [part.run, Number(part.epoch)] : null;
   }
 
   /** Every session the owner could write to in a project now, in the order the integrations list them. `visible`: those this owner is told of. */
@@ -138,10 +193,15 @@ export class TeamRecipients {
     };
     const first = check(now.workspace);
     if (first) return { refusal: first };
+    const clock = this.deps.clock ?? Date.now;
+    const listedAt = clock();
     return {
       check: () => {
         const open = this.deps.openNow(session);
-        return open === false ? GONE : check(open === undefined ? now.workspace : open.workspace);
+        if (open === false) return GONE;
+        // A message can wait in a queue for its turn. What was listed when it arrived stands in only while it is new.
+        if (open === undefined && clock() - listedAt > LISTING_STANDS_MS) return UNKNOWN;
+        return check(open === undefined ? now.workspace : open.workspace);
       },
     };
   }

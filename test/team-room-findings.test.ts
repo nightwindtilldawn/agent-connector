@@ -212,8 +212,8 @@ test("B3: Send acts only for the recipient its press began with, and a message i
     session: LEAD,
     label: "Send again to Claude Code · Lead the login work",
     confirm: null,
-    // As the leader of the run that is open now: the engine holds the message to that.
-    leading: { project: data.project, run: data.run!.id },
+    // As the leader of the run that is open now, under the designation it leads by: the engine holds the message to that.
+    leading: { project: data.project, run: data.run!.id, designation: data.leader!.designation },
   });
   // Another session leads now: nothing is sent to the former leader, and nothing to the new one unseen.
   const changed = { ...data, leader: { ...data.leader!, session: DOCS } };

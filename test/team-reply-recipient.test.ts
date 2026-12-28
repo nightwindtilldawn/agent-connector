@@ -1,9 +1,9 @@
 // The condition the Team page puts on a message to a session that isn't written to as a leader
 // (docs/team-conversation.md): POST /api/sessions/<key>/reply takes an optional `recipient: { project, stamp }`.
 // The stamp is the one GET /api/v1/working-state/recipients gave for that session: the engine's own reading of which
-// session it is, in which project, with which roles. The message is delivered only while the engine reads the same
-// when it arrives and again at the channel's last step. It only narrows what is delivered, and it never reaches
-// another session in the first one's place.
+// session it is, on which channel, in which project and folder, placed where, with which roles, taking part in which
+// run. The message is delivered only while the engine reads the same when it arrives and again at the channel's last
+// step. It only narrows what is delivered, and it never reaches another session in the first one's place.
 //
 // A real engine with Team on a private in-memory ledger takes the requests (test/team-page-world.ts). What reached a
 // session is read from that session's own conversation.
@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import type { TeamRecipient } from "../src/team-recipient.ts";
+import { LISTING_STANDS_MS, type TeamRecipient } from "../src/team-recipient.ts";
 import { type Player, ROLE, teamWorld } from "./team-page-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
@@ -133,7 +133,7 @@ test("a role given or taken since the page listed the session changes its stamp:
     assert.notEqual(now?.stamp, plain);
     const late = await e.write("docs", "Review the login change.", { project: e.project, stamp: plain });
     assert.deepEqual(refused(late), [409, "recipient-changed"]);
-    assert.match(late.body.error ?? "", /role in this project changed.*Nothing was sent\. Confirm the recipient again\./);
+    assert.match(late.body.error ?? "", /part in this project changed.*Nothing was sent\. Confirm the recipient again\./);
     assert.deepEqual(e.all(), NOBODY);
     assert.equal((await e.write("docs", "Review the login change.", { project: e.project, stamp: now?.stamp })).status, 200);
 
@@ -206,6 +206,79 @@ test("a message that waits for its session's turn is looked at again when its tu
     assert.equal(third.status, 200);
     e.world.holdsReplies("auth", false);
     assert.deepEqual(e.reached("auth"), ["Rebase now."]);
+
+    // Only while that listing is new. A message that waited longer, for a session nobody can read now, is not sent
+    // on what was true then.
+    e.world.holdsReplies("auth", true);
+    const fourth = await e.write("auth", "And push.", fresh);
+    assert.equal(fourth.status, 200);
+    e.world.heldFor(LISTING_STANDS_MS + 1);
+    e.world.holdsReplies("auth", false);
+    assert.deepEqual(e.reached("auth"), ["Rebase now."], "nothing more reached it");
+    const unknown = await e.status("auth", fourth.body.id!);
+    assert.equal(unknown.state, "refused");
+    assert.match(unknown.reason ?? "", /can't tell whether that session is still open\. Nothing was sent\. Confirm the recipient again\./);
+    // Where its source can say so, time alone changes nothing.
+    e.world.tellsAtOnce(true);
+    e.world.holdsReplies("auth", true);
+    const fifth = await e.write("auth", "And push.", fresh);
+    e.world.heldFor(LISTING_STANDS_MS + 1);
+    e.world.holdsReplies("auth", false);
+    assert.equal(fifth.status, 200);
+    assert.deepEqual(e.reached("auth"), ["Rebase now.", "And push."]);
+  } finally {
+    await e.world.stop();
+  }
+});
+
+test("a stamp is for one generation of a session: its channel, its project's folder, where it is placed and the run it takes part in", async () => {
+  const e = await engine("generation");
+  try {
+    const refusedAfter = async (what: string, change: () => void | Promise<void>, back?: () => void) => {
+      const stamp = await e.stampOf("auth");
+      const condition = { project: e.project, stamp };
+      e.world.holdsReplies("auth", true);
+      const queued = await e.write("auth", `Queued before: ${what}.`, condition);
+      assert.equal(queued.status, 200, what);
+      await change();
+      // What was written and what waited are both for the session as it was.
+      assert.deepEqual(refused(await e.write("auth", `Written before: ${what}.`, condition)), [409, "recipient-changed"], what);
+      e.world.holdsReplies("auth", false);
+      assert.equal((await e.status("auth", queued.body.id!)).state, "refused", what);
+      assert.notEqual(await e.stampOf("auth"), stamp, what);
+      back?.();
+      if (back) assert.equal(await e.stampOf("auth"), stamp, `${what}, and back`);
+    };
+    // Its agent's channel left and was registered again under the same id.
+    await refusedAfter("the channel was registered anew", () => e.world.registersAnew("codex"));
+    // The project's folder is verified as another one, or can't be verified.
+    await refusedAfter(
+      "the folder is another",
+      () => e.world.rootIs("another-root"),
+      () => e.world.rootIs("example-root"),
+    );
+    await refusedAfter(
+      "the folder can't be verified",
+      () => e.world.rootIs(null),
+      () => e.world.rootIs("example-root"),
+    );
+    // The owner places it elsewhere in the organization's record.
+    await refusedAfter("the owner placed it", () => {
+      e.world.db
+        .prepare("INSERT INTO workstream_session_choices(session, target, workstream, project, revision, at) VALUES (?, 'general', NULL, ?, 1, ?)")
+        .run(e.key("auth"), e.project, Date.now());
+    });
+    // It takes part in a run, and then in none: absence after taking part is not the absence before it.
+    await refusedAfter("it joined a run", () => {
+      e.world.db.prepare("INSERT INTO team_membership(session, run, previous, epoch) VALUES (?, NULL, NULL, 1)").run(e.key("auth"));
+    });
+    await refusedAfter("it left and joined again", () => {
+      e.world.db.prepare("UPDATE team_membership SET epoch = epoch + 1 WHERE session = ?").run(e.key("auth"));
+    });
+    assert.deepEqual(e.all(), NOBODY, "none of it reached anybody");
+    // As it is now, it is written to.
+    assert.equal((await e.write("auth", "As you are now.", { project: e.project, stamp: await e.stampOf("auth") })).status, 200);
+    assert.deepEqual(e.reached("auth"), ["As you are now."]);
   } finally {
     await e.world.stop();
   }

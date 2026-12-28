@@ -676,7 +676,7 @@ export function sendAgain(
     const now = data.recipients?.find((r) => r.session === m.session);
     if (!now) return { session: null, why: `${was} isn't open in this project now. Edit the message and choose a recipient.` };
     if (now.stamp !== m.direct.stamp)
-      return { session: null, why: `${was}'s role changed since you wrote this. Edit the message and check the recipient before sending.` };
+      return { session: null, why: `${was}'s part in this project changed since you wrote this. Edit the message and check the recipient before sending.` };
     const closed = unreachable(data, m.session);
     if (closed) return { session: null, why: closed.why };
     const direct = { project: data.project, stamp: now.stamp };
@@ -942,9 +942,10 @@ export function brief(text: string): string {
  * What every message from the room says of itself to the engine: it is for the session that leads this project, in
  * this run or outside one (null). The engine refuses it when that session isn't where the team's messages go at that
  * moment (src/team-runs.ts, `leadingRefusal`), so a page that is behind, in any way, is refused and never delivers to
- * a session that led before.
+ * a session that led before. In a project with one run it names the leader's designation too: a session that was
+ * replaced and appointed again leads under another, and what was written to it before is not for it as it leads now.
  */
-export type Leading = Pick<TeamTarget, "project" | "run"> | TeamTarget;
+export type Leading = (Pick<TeamTarget, "project" | "run"> & { designation?: string }) | TeamTarget;
 
 /**
  * What a message says of itself when its session is written to as itself and not as a leader: the project, and the
@@ -958,7 +959,7 @@ export interface Direct {
 
 function sameLeader(a: Leading, b: Leading) {
   if (a.project !== b.project || a.run !== b.run) return false;
-  if (!("epoch" in a)) return !("epoch" in b);
+  if (!("epoch" in a)) return !("epoch" in b) && (a.designation ?? null) === (b.designation ?? null);
   return "epoch" in b && a.scope === b.scope && a.epoch === b.epoch && a.designation === b.designation && a.session === b.session;
 }
 
@@ -993,7 +994,11 @@ export interface Recipient {
 export function recipient(data: TeamPageData, fresh: Fresh = "current"): Recipient {
   const why = heldWhy(fresh);
   const held = why === null ? null : { why, retry: fresh === "stale" };
-  const leading: Leading = data.target ?? { project: data.project, run: data.run && runOpen(data) ? data.run.id : null };
+  const leading: Leading = data.target ?? {
+    project: data.project,
+    run: data.run && runOpen(data) ? data.run.id : null,
+    ...(data.leader && { designation: data.leader.designation }),
+  };
   if (data.streams && !data.target)
     return { session: null, name: "the leader", leading, blocked: { why: "Select an available workstream to write to its leader.", fix: null }, held };
   if (!data.leader)
@@ -1082,7 +1087,7 @@ export const sendOn = (to: Recipient, draft: string): string =>
  * The engine's codes for a message it refused because its session isn't what the page said: it doesn't lead as said
  * (src/team-runs.ts), or it is no longer the session the owner chose, as they chose it (src/team-recipient.ts).
  */
-export const NOT_LEADING: readonly string[] = ["not-leading", "run-changed", "team-off", "recipient-gone", "recipient-changed"];
+export const NOT_LEADING: readonly string[] = ["not-leading", "run-changed", "team-off", "recipient-gone", "recipient-changed", "recipient-unknown"];
 
 // ---- a new workstream ----
 

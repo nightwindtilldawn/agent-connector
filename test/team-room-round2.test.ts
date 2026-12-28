@@ -121,7 +121,7 @@ test("B2: once the page changed who leads and its next read wasn't answered, not
     },
   );
   // With each message goes as what its session is written to: the leader of the run that is open.
-  const leading = { project: data.project, run: data.run!.id };
+  const leading = { project: data.project, run: data.run!.id, designation: data.leader!.designation };
   assert.deepEqual(
     outgoing(recipient(data, fresh()), " Go ahead "),
     { session: LEAD, text: "Go ahead", leading },

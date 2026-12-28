@@ -31,7 +31,7 @@ test("each view has a recipient of its own: the leader for the team, the session
   // The whole team, where one session leads the project: its leader, written to as the leader.
   const all = at(run, { kind: "all" });
   assert.deepEqual([all.to.session, all.why, all.to.direct, all.to.blocked, all.to.held], [LEAD, "own", undefined, null, null]);
-  assert.deepEqual(all.to.leading, { project: run.project, run: "run-sample" });
+  assert.deepEqual(all.to.leading, { project: run.project, run: "run-sample", designation: run.leader!.designation });
   assert.deepEqual(outgoing(all.to, " Go ahead. "), { from: "Team chat", session: LEAD, text: "Go ahead.", leading: all.to.leading });
   assert.deepEqual([all.option?.role, all.option?.as], ["Leader", "leader"]);
   assert.equal(all.options.length, 4, "from the whole team every session is offered");
@@ -111,15 +111,28 @@ test("a draft is for whoever it was begun for: when another session leads, nothi
   };
   assert.deepEqual([pick(DOCS).to.session, pick(DOCS).to.direct, pick(DOCS).to.held], [DOCS, undefined, null]);
   assert.deepEqual([pick(LEAD).to.session, pick(LEAD).to.direct, pick(LEAD).to.held], [LEAD, { project: run.project, stamp: stamp(1) }, null]);
+
+  // The same session was replaced and appointed again: it leads under another designation, and the draft is not for
+  // it as it leads now until the owner says so. A run that begins or ends under one designation changes nothing.
+  const again = { ...run, leader: { ...run.leader!, designation: "designation-again" } };
+  const reappointed = at(again, { kind: "all" }, kept ?? undefined);
+  assert.deepEqual(
+    [reappointed.to.session, reappointed.to.held],
+    [LEAD, { why: "The run or the leader's appointment changed. Confirm the recipient again.", retry: false, choose: true }],
+  );
+  assert.equal(outgoing(reappointed.to, "Merge it."), null);
+  const ended = { ...run, run: { ...run.run!, state: "ended" as const } };
+  assert.equal(at(ended, { kind: "all" }, kept ?? undefined).to.held, null);
 });
 
 test("a session whose roles changed, or that closed, is no longer the recipient the owner chose: the draft stays and nothing is sent", () => {
   const view: TeamView = { kind: "session", stream: placeOf(run, AUTH), session: AUTH };
   const kept: KeptAddress = { session: AUTH, id: `D:${stamp(2)}`, chosen: false };
   assert.equal(at(run, view, kept).to.held, null);
-  // The engine gives another stamp for it: a role was given to it or taken away.
+  // The engine gives another stamp for it: a role was given to it or taken away, it was placed elsewhere, it joined
+  // or left a run, or its channel was registered anew.
   const roles = at(withStamps(base, { [LEAD]: stamp(1), [AUTH]: stamp(9), [MOBILE]: stamp(3), [DOCS]: stamp(4) }), view, kept);
-  assert.deepEqual([roles.to.session, roles.to.held?.why, roles.to.held?.choose], [AUTH, "This session's role changed. Confirm the recipient again.", true]);
+  assert.deepEqual([roles.to.session, roles.to.held?.why, roles.to.held?.choose], [AUTH, "This session's part changed. Confirm the recipient again.", true]);
   // The engine no longer lists it: it closed, left the project or lost its access.
   const gone = at(withStamps(base, { [LEAD]: stamp(1), [MOBILE]: stamp(3), [DOCS]: stamp(4) }), view, kept);
   assert.deepEqual([gone.to.session, gone.to.held?.why], [AUTH, "Session unavailable. Choose another recipient."]);
@@ -146,12 +159,12 @@ test("a press sends to the session it began for, as it was then, and a message i
   assert.deepEqual(againAs(again, sendAgain(run, m), m), {
     session: AUTH,
     text: "Rebase.",
-    leading: { project: run.project, run: "run-sample" },
+    leading: { project: run.project, run: "run-sample", designation: run.leader!.designation },
     direct: m.direct,
   });
-  // Its roles changed, or it is gone: not sent again from here, and never to whoever leads instead.
+  // Its part changed, or it is gone: not sent again from here, and never to whoever leads instead.
   const other = sendAgain(withStamps(base, { [LEAD]: stamp(1), [AUTH]: stamp(9) }), m);
-  assert.deepEqual([other.session, "why" in other && /role changed/.test(other.why)], [null, true]);
+  assert.deepEqual([other.session, "why" in other && /part in this project changed/.test(other.why)], [null, true]);
   const gone = sendAgain(withStamps(base, { [LEAD]: stamp(1) }), m);
   assert.deepEqual([gone.session, "why" in gone && /isn't open in this project now/.test(gone.why)], [null, true]);
   assert.equal(againAs(again, other, m), null);

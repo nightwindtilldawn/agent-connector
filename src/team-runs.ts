@@ -312,9 +312,14 @@ export interface LeadingRefusal {
  * `leading` is whatever the request held. Exactly `{ project, run }` is read, a project as the ledger names one and a
  * run's id or null: anything else is refused as invalid, never guessed at. Without Team in this engine, and with
  * Team off in the project, nobody leads it: refused.
+ *
+ * With `designation` as a third part the message is for the session as it leads under that designation
+ * (`leaderNow`). A designation is never used again, so a leader that was replaced and appointed again, in the same
+ * run, is not who a message written before was for (docs/adr/0012-project-coordinator-and-team-conversation.md, "At
+ * delivery"). The Team page always names it.
  */
 export function leadingRefusal(
-  runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget">>) | undefined,
+  runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget" | "leaderNow">>) | undefined,
   leading: unknown,
   session: string,
 ): LeadingRefusal | null {
@@ -337,20 +342,35 @@ export function leadingRefusal(
       ? null
       : { status: 409, code: "not-leading", error: "The workstream, run or leader changed. Nothing was sent." };
   }
+  // With a designation the message is for the session as it led under that one: appointed again, it leads under another.
+  const pinned = !!named && Object.hasOwn(named, "designation");
+  const designation = named?.designation;
   if (
     !named ||
-    Object.keys(named).length !== 2 ||
+    Object.keys(named).length !== (pinned ? 3 : 2) ||
     !Object.hasOwn(named, "project") ||
     !Object.hasOwn(named, "run") ||
     typeof project !== "string" ||
     !project.trim() ||
     project.length > 1024 ||
-    (run !== null && (typeof run !== "string" || !run || run.length > 200))
+    (run !== null && (typeof run !== "string" || !run || run.length > 200)) ||
+    (pinned && (typeof designation !== "string" || !designation || designation.length > 200))
   )
-    return { status: 400, code: "invalid", error: "`leading` must be exactly a project and a run: { project: string, run: string or null }." };
-  const now = runs?.messagesTo(project) ?? null;
+    return {
+      status: 400,
+      code: "invalid",
+      error:
+        "`leading` must be exactly a project and a run, and may name the leader's designation: { project: string, run: string or null, designation?: string }.",
+    };
+  const now = (pinned ? runs?.leaderNow?.(project) : runs?.messagesTo(project)) ?? null;
   if (!now) return { status: 409, code: "team-off", error: "Team is off in this project, so nobody leads it. Nothing was sent." };
   if (now.session !== session) return { status: 409, code: "not-leading", error: "That session no longer leads this project's team. Nothing was sent." };
+  if (pinned && (now as { designation?: string | null }).designation !== designation)
+    return {
+      status: 409,
+      code: "not-leading",
+      error: "That session was appointed again since this was written. Nothing was sent. Confirm the recipient again.",
+    };
   if (now.run !== run)
     return {
       status: 409,
@@ -1066,13 +1086,24 @@ export class TeamRuns {
    * leader whose calls aren't identified well enough to oversee just now is still where the owner's words go.
    */
   messagesTo(project: string): { run: string | null; session: string | null } | null {
+    const now = this.leaderNow(project);
+    return now && { run: now.run, session: now.session };
+  }
+
+  /**
+   * The same, with the designation that session is written to under. A designation is never used again: a session
+   * that was replaced and then appointed again, in the same run or outside one, has another, so a message written to
+   * it before is not for it as it leads now.
+   */
+  leaderNow(project: string): { run: string | null; session: string | null; designation: string | null } | null {
     if (this.deps.settings(project).team === "off" || executionMode(this.db, project) === "workstreams") return null;
     const run = this.openRun(project);
-    if (run) return { run: run.id, session: run.leaderSession };
+    if (run) return { run: run.id, session: run.leaderSession, designation: run.leaderSession === null ? null : run.leader };
     const live = this.db
       .prepare("SELECT * FROM work_designations WHERE project = ? AND scope = '' AND state = 'live' ORDER BY created_at, id")
       .all(project) as unknown as DesignationRow[];
-    return { run: null, session: live.find((d) => grants(d, "offer") || leads(d))?.session ?? null };
+    const leader = live.find((d) => grants(d, "offer") || leads(d));
+    return { run: null, session: leader?.session ?? null, designation: leader?.id ?? null };
   }
 
   /** Runs, newest first: one project's, or every project's. Which began last is told by their history, never by a time: a clock can be set back. */

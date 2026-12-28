@@ -202,7 +202,10 @@ test("B1, the rule: a message is sent as what the press began with or not at all
   const { againAs, outgoingAs, sendAgain, sendOn, READING_WHY } = await import("../web/src/team-room.ts");
   const [began, ended, replaced] = [recipient(inRun), recipient(runEnded), recipient(otherRun)];
   // Enter and Send: what the composer drew, while that still stands by data that is current.
-  assert.deepEqual(outgoingAs(began, began, " Go on. "), { session: LEAD, text: "Go on.", leading: { project: inRun.project, run: "run-sample" } });
+  const asLeader = { project: inRun.project, run: "run-sample", designation: inRun.leader!.designation };
+  assert.deepEqual(outgoingAs(began, began, " Go on. "), { session: LEAD, text: "Go on.", leading: asLeader });
+  // The same session appointed again leads under another designation: a press that began before is not for it.
+  assert.equal(outgoingAs(began, { ...began, leading: { ...asLeader, designation: "designation-again" } }, "Go on."), null);
   for (const now of [
     ended,
     replaced,
@@ -229,7 +232,7 @@ test("B1, the rule: a message is sent as what the press began with or not at all
   // "Send again": what the button drew, while the same stands now.
   const m = failedMessage("failed");
   const drawn = sendAgain(inRun, m);
-  assert.deepEqual(againAs(drawn, sendAgain(inRun, m), m), { session: LEAD, text: m.text, leading: { project: inRun.project, run: "run-sample" } });
+  assert.deepEqual(againAs(drawn, sendAgain(inRun, m), m), { session: LEAD, text: m.text, leading: asLeader });
   for (const [what, now] of [
     ["the run ended", sendAgain(runEnded, m)],
     ["another run", sendAgain(otherRun, m)],

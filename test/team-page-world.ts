@@ -104,6 +104,10 @@ export function teamWorld(
   /** Sessions whose agent lists them in another folder than the project's now. */
   const elsewhere = new Map<Player, string>();
   const folderOf = (p: Player) => elsewhere.get(p) ?? folder;
+  /** The project folder's identity as it is verified now, how often an agent's channel was registered anew, and time gone by for a held message. */
+  let rootIdentity: string | null = "example-root";
+  const registeredAnew = new Map<string, number>();
+  let heldFor = 0;
 
   // Each agent declares the working-state tools, as the real integrations do: the plan's card reads that.
   const declares = { identity: {} as AgentIntegration["identity"], tools: WORKING_STATE_TOOLS };
@@ -340,7 +344,7 @@ export function teamWorld(
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // Every session here is a top-level one of its own.
     related: () => "none",
-    scopeIdentity: () => "example-root",
+    scopeIdentity: () => rootIdentity,
     scopeProject: projectOf,
     team: runs,
     plans,
@@ -393,6 +397,12 @@ export function teamWorld(
       const p = players.find((x) => keyOf(x) === session);
       return !tellsAtOnce ? undefined : !p || closed.has(p) ? false : { workspace: folderOf(p) };
     },
+    registration: (agent) => {
+      const now = integrations.registration(agent);
+      return now === null ? null : `${now}${registeredAnew.get(agent) ?? ""}`;
+    },
+    identity: () => rootIdentity,
+    clock: () => Date.now() + heldFor,
   });
   const tools = new Map(workingStateTools(claims).map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
   for (const tool of tools.values()) registry.register(tool);
@@ -549,6 +559,12 @@ export function teamWorld(
     },
     /** Whether a session's own source says at once that it is open, or only its listing does. */
     tellsAtOnce: (on: boolean) => void (tellsAtOnce = on),
+    /** The project's folder is verified as another now (null: it can't be verified). */
+    rootIs: (identity: string | null) => void (rootIdentity = identity),
+    /** An agent's channel left and was registered again under the same id. */
+    registersAnew: (agent: string) => void registeredAnew.set(agent, (registeredAnew.get(agent) ?? 0) + 1),
+    /** This much time goes by for the messages held to a recipient. */
+    heldFor: (ms: number) => void (heldFor += ms),
     /** The session closes: its agent no longer lists it. */
     close(p: Player) {
       closed.add(p);

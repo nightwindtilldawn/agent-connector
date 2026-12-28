@@ -89,6 +89,43 @@ test("in an open run a message for its leader is delivered, and one for the sess
   }
 });
 
+test("a leader that was replaced and appointed again in the same run is not who a message written before was for", async () => {
+  const e = await engine("again");
+  try {
+    const first = (await e.world.claims.designate(e.project, e.key("lead"), ROLE.lead)).designation;
+    const run = e.world.runs.start(e.project, { goal: "Get login stable.", leader: first });
+    const written = { project: e.project, run: run.id, designation: first };
+    assert.deepEqual(e.world.runs.leaderNow(e.project), { run: run.id, session: e.key("lead"), designation: first });
+    assert.equal((await e.write("lead", "Go ahead.", written)).status, 200);
+
+    // Another session leads, and then the first is appointed again: the same session, the same run, another designation.
+    await e.world.claims.designate(e.project, e.key("docs"), ROLE.lead);
+    const again = (await e.world.claims.designate(e.project, e.key("lead"), ROLE.lead)).designation;
+    assert.notEqual(again, first);
+    assert.deepEqual(e.world.runs.leaderNow(e.project), { run: run.id, session: e.key("lead"), designation: again });
+    // By the session and the run alone it would pass. Held to the designation it is refused, and reaches nobody.
+    const late = await e.write("lead", "Merge it.", written);
+    assert.deepEqual(refused(late), [409, "not-leading"]);
+    assert.equal(late.body.error, "That session was appointed again since this was written. Nothing was sent. Confirm the recipient again.");
+    assert.deepEqual([e.reached("lead"), e.reached("docs")], [["Go ahead."], []]);
+    // Written to it as it leads now, it is delivered. The other checks stand as they were.
+    assert.equal((await e.write("lead", "Merge it.", { ...written, designation: again })).status, 200);
+    assert.deepEqual(refused(await e.write("docs", "Merge it.", { ...written, designation: again })), [409, "not-leading"]);
+    assert.deepEqual(refused(await e.write("lead", "And then?", { project: e.project, run: null, designation: again })), [409, "run-changed"]);
+    for (const designation of ["", 7, null, "x".repeat(201)])
+      assert.deepEqual(refused(await e.write("lead", "Hm.", { ...written, designation })), [400, "invalid"], JSON.stringify(designation));
+    assert.deepEqual(refused(await e.write("lead", "Hm.", { ...written, designation: again, more: 1 })), [400, "invalid"]);
+    assert.deepEqual(e.reached("lead"), ["Go ahead.", "Merge it."]);
+
+    // Outside a run the same holds: who leads the project is written to under the designation that stands.
+    e.world.runs.stop(run.id);
+    assert.equal((await e.write("lead", "What is left?", { project: e.project, run: null, designation: again })).status, 200);
+    assert.deepEqual(refused(await e.write("lead", "What is left?", { project: e.project, run: null, designation: first })), [409, "not-leading"]);
+  } finally {
+    await e.world.stop();
+  }
+});
+
 test("outside a run a message for the project's leader is delivered, and nobody else is written to as the leader", async () => {
   const e = await engine("no-run");
   try {

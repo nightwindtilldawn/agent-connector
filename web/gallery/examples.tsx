@@ -235,6 +235,8 @@ function Fields() {
   const [count, setCount] = useState(3);
   const [note, setNote] = useState("");
   const [sent, setSent] = useState(false);
+  const [toNote, setToNote] = useState("");
+  const [reviewer, setReviewer] = useState("Example reviewer");
   return (
     <>
       <h2>Fields & selection</h2>
@@ -270,6 +272,24 @@ function Fields() {
           setNote("");
         }}
         status={sent ? "Added locally" : undefined}
+      />
+      <h3>Composer with a recipient</h3>
+      <UI.Composer
+        subject={`example-to:${reviewer}`}
+        value={toNote}
+        onChange={setToNote}
+        label={`Example message to ${reviewer}`}
+        placeholder={`Message ${reviewer}…`}
+        to={
+          <>
+            <span>To</span>
+            <b>{reviewer}</b>
+            <UI.Button size="sm" variant="quiet" onClick={() => setReviewer(reviewer === "Example reviewer" ? "Second reviewer" : "Example reviewer")}>
+              Change
+            </UI.Button>
+          </>
+        }
+        onSend={() => setToNote("")}
       />
     </>
   );

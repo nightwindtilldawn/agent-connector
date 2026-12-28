@@ -553,8 +553,12 @@ export const api = {
    * session is written to whoever it is, as its own conversation's composer does.
    */
   /** `leading`: the session is written to as a leader. `recipient`: as itself, by the stamp the engine gave for it. One of the two at most. */
-  reply: (key: string, text: string, leading?: { project: string; run: string | null }, recipient?: { project: string; stamp: string }) =>
-    post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, recipient ? { text, recipient } : leading ? { text, leading } : { text }),
+  reply: (
+    key: string,
+    text: string,
+    leading?: { project: string; run: string | null; designation?: string | null },
+    recipient?: { project: string; stamp: string },
+  ) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, recipient ? { text, recipient } : leading ? { text, leading } : { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
   /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */
