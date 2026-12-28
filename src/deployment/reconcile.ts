@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
-import { quote, tablesOf } from "./checkpoint.ts";
+import { quote, reading, tablesOf } from "./checkpoint.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
@@ -183,7 +183,7 @@ export function references(db: DatabaseSync, add: (table: string, n: number | bi
  * the other has no place for it, it is put aside.
  */
 export function lostBetween(now: string, other: string): Lost[] {
-  const db = new DatabaseSync(now, { readOnly: true });
+  const db = reading(now);
   try {
     db.prepare("ATTACH DATABASE ? AS was").run(other);
     db.exec("BEGIN");
@@ -224,7 +224,7 @@ export function lostBetween(now: string, other: string): Lost[] {
  * the same name, and rows that say something else, or lose a column that said something. Both files are only read.
  */
 export function rewritten(before: string, after: string): Upgraded[] {
-  const db = new DatabaseSync(before, { readOnly: true });
+  const db = reading(before);
   try {
     db.prepare("ATTACH DATABASE ? AS next").run(after);
     db.exec("BEGIN");
@@ -274,7 +274,7 @@ function rowsOf(db: DatabaseSync, table: string) {
  * the stop.
  */
 export function fingerprint(file: string): Record<string, string> {
-  const db = new DatabaseSync(file, { readOnly: true });
+  const db = reading(file);
   try {
     db.exec("BEGIN");
     const by = new Map<string, ReturnType<typeof createHash>>();

@@ -29,7 +29,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, re
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
-import { inspect, KEPT, LEDGER, manifestOf, room, schemaOf, scrap, shaOf, takeCheckpoint, verifyCheckpoint } from "./checkpoint.ts";
+import { inspect, KEPT, LEDGER, LEDGER_MS, manifestOf, room, schemaOf, scrap, shaOf, takeCheckpoint, verifyCheckpoint } from "./checkpoint.ts";
 import * as gate from "./gate.ts";
 import { type Authorization, type Check, type Deployment, type DeploymentHistory, digestOf, type Plan, type Version } from "./history.ts";
 import { changedBySomebody, Installation } from "./installation.ts";
@@ -69,8 +69,6 @@ export interface Carry {
 
 /** An engine says that it runs at least this often (src/deployment/engine.ts), twice over. */
 const SAID_MS = 2 * 60_000 + 10_000;
-/** How long the ledger may still be open in the engine that was ended. */
-const LEDGER_MS = 5_000;
 /** How long the new version is given to write down its start, once it answers. */
 const RECORDS_MS = 10_000;
 

@@ -1,12 +1,14 @@
 // What an earlier ledger must not bring back (src/deployment/reconcile.ts), on the real ledger with all of its own rules.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { Worker } from "node:worker_threads";
 import { openDb } from "../src/db.ts";
-import { copyLedger, inspect, KEPT, LEDGER, tablesOf } from "../src/deployment/checkpoint.ts";
+import { copyLedger, inspect, KEPT, LEDGER, schemaOf, tablesOf } from "../src/deployment/checkpoint.ts";
 import { bringBack } from "../src/deployment/kept.ts";
 import { restoredLedger } from "../src/deployment/plan.ts";
 import { fingerprint, kindOf, lostBetween, reconcile, rewritten, ruleOf } from "../src/deployment/reconcile.ts";
@@ -20,6 +22,35 @@ test("every table of the ledger has a place in a restoration", () => {
   const unplaced = tablesOf(db as unknown as DatabaseSync).filter((t) => ruleOf(t) === null);
   db.close();
   assert.deepEqual(unplaced, [], "Say in src/deployment/reconcile.ts whether a restoration may bring back earlier rows of these.");
+});
+
+// Found by `rollback.ts random`: a command that read the ledger while the engine had it to itself for a moment gave up at once.
+test("a ledger that another program has locked for a moment is waited for", async (t) => {
+  const at = tempDir(t, "ac-locked-");
+  const file = join(at, LEDGER);
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA user_version = 7; CREATE TABLE a (id INTEGER PRIMARY KEY); INSERT INTO a VALUES (1)");
+  db.close();
+  const locks = `
+    const { DatabaseSync } = require("node:sqlite");
+    const { parentPort, workerData } = require("node:worker_threads");
+    const db = new DatabaseSync(workerData);
+    db.exec("BEGIN EXCLUSIVE");
+    parentPort.postMessage("locked");
+    setTimeout(() => db.close(), 300);`;
+  const reads: Array<() => unknown> = [
+    () => assert.equal(schemaOf(file), 7),
+    () => assert.deepEqual(inspect(file).rows, { a: 1 }),
+    () => copyLedger(file, join(at, "copy.db")),
+    () => assert.deepEqual(lostBetween(file, join(at, "copy.db")), []),
+  ];
+  for (const read of reads) {
+    const other = new Worker(locks, { eval: true, workerData: file });
+    const ended = once(other, "exit");
+    await once(other, "message");
+    await read();
+    await ended;
+  }
 });
 
 /** A ledger with grants, an approved operation, messages and content, a copy of it, and what happened after the copy. */

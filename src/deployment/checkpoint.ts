@@ -52,9 +52,14 @@ export async function shaOf(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
+/** How long a ledger that another program has locked is waited for. It has it for a moment as it opens or closes it. */
+export const LEDGER_MS = 5_000;
+/** Opens a ledger to read it, also one that is in use. */
+export const reading = (file: string) => new DatabaseSync(file, { readOnly: true, timeout: LEDGER_MS });
+
 /** A ledger's own facts. Throws when it isn't whole. */
 export function inspect(file: string): { schema: number; rows: Record<string, number> } {
-  const db = new DatabaseSync(file, { readOnly: true });
+  const db = reading(file);
   try {
     const said = String(db.prepare("PRAGMA integrity_check").get()?.integrity_check);
     if (said !== "ok") throw new Error(`The ledger isn't whole: ${said.split("\n")[0]}`);
@@ -80,7 +85,7 @@ export const tablesOf = (db: DatabaseSync, schema = "main") =>
 
 export const schemaOf = (file: string): number | null => {
   if (!existsSync(file)) return null;
-  const db = new DatabaseSync(file, { readOnly: true });
+  const db = reading(file);
   try {
     return Number(db.prepare("PRAGMA user_version").get()?.user_version);
   } finally {
@@ -90,7 +95,7 @@ export const schemaOf = (file: string): number | null => {
 
 /** A whole single-file copy of a ledger, whatever is being written to it. */
 export async function copyLedger(from: string, to: string): Promise<void> {
-  const db = new DatabaseSync(from, { readOnly: true });
+  const db = reading(from);
   try {
     await backup(db, to, { rate: 4096 });
   } finally {
