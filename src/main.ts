@@ -21,6 +21,7 @@ import { clientAdapters } from "./agents/client-adapters.ts";
 import { observeReading } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
+import { desktopOnboarding, additionalReleases } from "./desktop-onboarding.ts";
 import { antigravityReleases } from "./antigravity-cli.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
@@ -155,12 +156,14 @@ const grokProfiles =
       )
     : undefined;
 const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local] : [];
-const nativeReleases = grokProfiles
-  ? [
-      grokProfiles.releases,
-      antigravityReleases({ access, db, registry, integrations, requests, dataDir: config.dataDir, changed: () => engine.emit("change") }, registry),
-    ]
-  : [];
+const agyReleases = grokProfiles
+  ? antigravityReleases({ access, db, registry, integrations, requests, dataDir: config.dataDir, changed: () => engine.emit("change") }, registry)
+  : undefined;
+const guided = agyReleases
+  ? additionalReleases(agyReleases, { access, db, registry, integrations, requests, dataDir: config.dataDir, changed: () => engine.emit("change") })
+  : undefined;
+const nativeReleases = grokProfiles && guided ? [grokProfiles.releases, ...Object.values(guided)] : [];
+const closeSetup = guided && process.send ? desktopOnboarding(db, config.dataDir, guided, () => engine.emit("change")) : undefined;
 const server = startServer({
   ...parts,
   launchers,
@@ -188,6 +191,7 @@ process.once("exit", () => directoryLock.close());
 let stopDiagnostics: (() => Promise<void>) | undefined;
 installEngineShutdown(server, () =>
   drainEngineTasks(
+    () => closeSetup?.(),
     () => stopDiagnostics?.(),
     () => reads?.shutdown(),
     () => development.close(),
@@ -204,15 +208,20 @@ const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
 // A saved desktop startup decision takes precedence over the offline helper. Never start hosted
 // sessions from a standalone CLI engine or replay old turns, roles or claims.
 const grokList = grokProfiles?.releases.view();
-if (grokProfiles && grokList?.startup?.enabled && process.send) {
+const startupLists = process.send ? nativeReleases.filter((list) => list.view().startup?.enabled) : [];
+if (startupLists.length) {
   process.once("message", (message) => {
-    if (message && typeof message === "object" && "type" in message && message.type === "desktop-ready" && process.connected)
-      void grokProfiles.releases
-        .startOnDesktop?.()
-        .catch(() => console.error("Team startup failed. Check Settings."))
-        .finally(() => engine.emit("change"));
+    if (message && typeof message === "object" && "type" in message && message.type === "desktop-ready" && process.connected) {
+      for (const releases of startupLists) {
+        void releases
+          .startOnDesktop?.()
+          .catch(() => console.error("Team startup failed. Check Settings."))
+          .finally(() => engine.emit("change"));
+      }
+    }
   });
-} else if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+}
+if (grokProfiles && !(process.send && grokList?.startup?.enabled) && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
   void grokProfiles.isolated.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);

@@ -107,6 +107,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **Deployment history.** Every version that runs is on record in `deployments.db`, with who put it there and on whose approval, or that nobody recorded it.
   - **Deployments and restorations with the owner's approval of an exact plan**, through `node src/deployment/run.ts`. The plan says what would be lost, rewritten or kept aside. One that is cut short is finished or undone by `recover`, and no version starts on parts that don't belong together. What somebody else writes meanwhile is never replaced, and no version is started on it untried: everything else is put back, or the command stops and says so. An earlier ledger brings content back and no authority.
   - Agents take part with the `development` tool, which is offered only while a project coordinates.
+- Added guided Windows setup for Antigravity CLI and Muse Code in Settings → Agents. Team sessions use the existing permission cards, trust checks and billing rules. Setup remains visible without paid access. Sign-in opens its own console. Managed Muse sessions disable file writes and shell commands, and verify read-only behavior in disposable folders.
 
 - The [offline API route](docs/api-funded-routes.md) now reserves each request in the Engine's billing ledger.
   Concurrent requests share synchronized commits. Restarting preserves outstanding amounts, and repeated

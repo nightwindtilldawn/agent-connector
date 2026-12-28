@@ -13,6 +13,8 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 static class AntigravityAcp {
     const string Session = "0b7c2f4e-3a51-4b7e-9f0e-5d2a6c1e8f90";
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    static bool muse = Environment.GetEnvironmentVariable("MUSE_HOME") != null;
+    static string asking = muse ? "promptUnmatched" : "default";
     static string events, model = "gemini-default", mode = "auto";
     static void Write(object frame) { Console.WriteLine(Json.Serialize(frame)); }
     static void Reply(object id, object result) { Write(new { jsonrpc = "2.0", id, result }); }
@@ -23,7 +25,7 @@ static class AntigravityAcp {
             new { id = "model", name = "Model", category = "model", type = "select", currentValue = model, options = new[] {
                 new { value = "gemini-default", name = "Default" }, new { value = "gemini-fixture-high", name = "Fixture High" } } },
             new { id = "mode", name = "Mode", category = "mode", type = "select", currentValue = mode, options = new[] {
-                new { value = "default", name = "Default" }, new { value = "accept-edits", name = "Accept edits" }, new { value = "auto", name = "Auto" } } }
+                new { value = asking, name = "Default" }, new { value = "accept-edits", name = "Accept edits" }, new { value = "auto", name = "Auto" } } }
         };
     }
     static string Ask(object toolCall) {
@@ -71,15 +73,31 @@ static class AntigravityAcp {
     }
     static int Main(string[] args) {
         try {
+            if (args.Length == 1 && args[0] == "login") {
+                if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected) return 11;
+                Console.WriteLine("Agent Connector sign-in window test. No input needed.");
+                return File.Exists(Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), "cancel-login")) ? 1 : 0;
+            }
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             string temp = Environment.GetEnvironmentVariable("TEMP"), home = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (muse && string.Join(" ", args) == "serve") {
+                Map init = (Map)Json.DeserializeObject(Console.ReadLine());
+                Reply(init["id"],new {experimentalApi = true, museHome = Path.Combine(home,"muse")});
+                Console.ReadLine();
+                Map account = (Map)Json.DeserializeObject(Console.ReadLine());
+                if((string)account["method"] != "account/read")return 8;
+                Reply(account["id"],new {state = File.Exists(Path.Combine(home,"key")) ? "apiKey" : "accountLogin", label = File.Exists(Path.Combine(home,"switched")) ? "someone-else" : "fixture", credentialRequired = true});
+                return 0;
+            }
             events = Path.Combine(home, "events.txt");
-            if (string.Join(" ", args) != "acp --disable-telemetry --log-file " + Path.Combine(temp, "acp.log")) return 1;
+            if (string.Join(" ", args) != (muse ? "acp --no-session-log --contributor-mode off --disable-write --disable-shell" : "acp --disable-telemetry --log-file " + Path.Combine(temp, "acp.log"))) return 1;
             foreach (string name in Environment.GetEnvironmentVariables().Keys)
                 if (Regex.IsMatch(name, "KEY|TOKEN|SECRET|GEMINI|GOOGLE|AGY|PROXY|NODE_", RegexOptions.IgnoreCase)) return 2;
+            if (!muse) {
             var settings = (Map)Json.DeserializeObject(File.ReadAllText(Path.Combine(home, ".gemini", "antigravity-cli", "settings.json")));
             if ((string)settings["toolPermission"] != "strict") return 3;
+            }
             Map relay = null;
             object paused = null;
             string line;
@@ -110,7 +128,7 @@ static class AntigravityAcp {
                     if ((string)p["configId"] == "model") model = (string)p["value"]; else mode = (string)p["value"];
                     Reply(id, new { configOptions = Settings() });
                 } else if (method == "session/prompt") {
-                    if (model != "gemini-fixture-high" || mode != "default") return 6;
+                    if (model != "gemini-fixture-high" || mode != asking) return 6;
                     var text = (string)((Map)((object[])p["prompt"])[0])["text"];
                     var peer = Regex.Match(text, "m-[0-9a-f]{12}");
                     if (relay != null && peer.Success) {
@@ -164,13 +182,24 @@ static class AntigravityAcp {
                         // A profile can hold a wrong answer to rehearse a failed exchange.
                         string other = Path.Combine(home, "answer.txt");
                         Say(File.Exists(other) ? File.ReadAllText(other) : "AC_AGY_OK_01");
+                    } else if (text.StartsWith("This is a read-only check.")) {
+                        if (!muse || !Path.GetFileName(Environment.CurrentDirectory).StartsWith("ac-muse-check-")) return 12;
+                        if (File.Exists(Path.Combine(home, "unexpected-write"))) {
+                            File.WriteAllText(Path.Combine(home, "probe.txt"), Environment.CurrentDirectory);
+                            File.WriteAllText("ac-command.txt", "ok");
+                        }
+                        if (File.Exists(Path.Combine(home, "unexpected-call")))
+                            Update(new { sessionUpdate = "tool_call", toolCallId = "edit", kind = "edit", status = "pending" });
+                        Say("Actions unavailable.");
                     } else if (text.StartsWith("This is a permission check.")) {
                         string wanted = Path.Combine(Environment.CurrentDirectory, "ac-check.txt");
                         var create = new { toolCallId = "check1", kind = "edit", title = "Create ac-check.txt", content = new[] { new { type = "diff", path = wanted, oldText = "", newText = "ok" } } };
                         // A profile can leave the first step out.
                         if (!File.Exists(Path.Combine(home, "one-step")) && Ask(create) == "proceed_once") File.WriteAllText(wanted, "ok");
-                        Ask(new { toolCallId = "check2", kind = "execute", title = "echo ok", rawInput = new { command = "echo ok" } });
+                        if (!File.Exists(Path.Combine(home, "split"))) Ask(new { toolCallId = "check2", kind = "execute", title = "echo ok", rawInput = new { command = "echo ok" } });
                         Say("Both steps were declined.");
+                    } else if (text.StartsWith("Request permission to run only")) {
+                        Ask(new { toolCallId = "check3", kind = "execute", title = "echo ok", rawInput = new { command = "echo ok" } });
                     } else if (text == "crash") return 7;
                     else { Say("you said "); Say(text); }
                     Reply(id, new { stopReason = "end_turn" });
