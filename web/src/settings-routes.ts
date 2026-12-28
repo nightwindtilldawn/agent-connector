@@ -85,7 +85,8 @@ export function findSettings(query: string) {
 export function settingsTarget(id: SettingsSection, query: string) {
   const phrase = normalize(query);
   const words = phrase.split(" ");
-  const mentions = (terms: string) => words.some((word) => word && terms.split(" ").includes(word));
+  // Use the directory's substring matching for partial words such as "log" or "device".
+  const mentions = (terms: string) => words.some((word) => word && terms.includes(word));
   if (id === "general") {
     if (mentions(width)) return "set-width";
     if (mentions(activity)) return "set-activity";

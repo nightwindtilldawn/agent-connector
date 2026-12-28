@@ -283,10 +283,10 @@ test("the local directory preserves every Settings entry and resolves existing n
 
 test("search aliases reveal the consolidated row even on the selected page", () => {
   for (const [id, target, queries] of [
-    ["general", "set-activity", ["RAW", "Conversations", "Raw logs", "compact", "activity display"]],
+    ["general", "set-activity", ["log", "RAW", "Conversations", "Raw logs", "compact", "activity display"]],
     ["general", "set-width", ["wide", "message width", "Conversation width", "layout"]],
     ["general", "set-appearance", ["theme", "Appearance", "Dark mode"]],
-    ["messaging", "set-browsers", ["browser access", "devices", "paired", " SIGN   out ", "sign-out", "revoke"]],
+    ["messaging", "set-browsers", ["browser access", "device", "devices", "paired", " SIGN   out ", "sign-out", "revoke"]],
   ] as const) {
     for (const query of queries) {
       assert.ok(
