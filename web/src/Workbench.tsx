@@ -57,6 +57,7 @@ import { FORM_TITLES, TaskActions, TaskFormBody } from "./TaskForms.tsx";
 import {
   workspace,
   activityOf,
+  inspectorObjective,
   current,
   active,
   needsOwner,
@@ -2192,6 +2193,7 @@ export function Workspace({
     );
   }
   function taskDetails(q: Task) {
+    const objective = inspectorObjective(q);
     const p = q.proposal ?? q.confirmed;
     const latest = (p?.reviews ?? []).filter((v) => current(q, v));
     const visibleReviews = [...latest.filter((v) => v.counts === true), ...latest.filter(active), ...latest.filter((v) => v.counts === false)];
@@ -2213,7 +2215,7 @@ export function Workspace({
             <Tag t={q} />
           </div>
           <h2 ref={taskHeading}>{q.title}</h2>
-          {q.objective && <p className="objective">{q.objective}</p>}
+          {objective && <p className="objective">{objective}</p>}
         </header>
         {q.participants.length ? (
           q.participants.map((id) => (

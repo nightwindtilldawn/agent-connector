@@ -53,6 +53,19 @@ export interface Placement {
 /** The place of a project's tasks that have no placement. It is no workstream, whatever one is named. */
 export const defaultStream = (project: string) => groupKey({ project, name: DEFAULT_GROUP });
 export const placementKey = (t: BoardTask) => JSON.stringify([t.project, t.id, t.createdAt]);
+
+/** Compare only where the title is already visible. Keep word boundaries and the original display text. */
+export function inspectorObjective({ title, objective }: Pick<BoardTask, "title" | "objective">) {
+  if (!objective?.trim()) return null;
+  const key = (text: string) =>
+    text
+      .trim()
+      .replace(/\s+/gu, " ")
+      .replace(/[\p{P} ]+$/u, "")
+      .toLowerCase();
+  return key(objective) === key(title) ? null : objective;
+}
+
 export const active = (r: Review) => r.state === "active";
 export function current(t: Task, v: Review) {
   const p = t.proposal ?? t.confirmed;

@@ -111,6 +111,10 @@ app
     assert.ok(await focused(".stream-links button"));
     await click(".selectTask", "Take card payments");
     await until(() => !!document.querySelector(".record-inspector .reviewReport"));
+    assert.deepEqual(await run(() => {
+      const header = document.querySelector(".record-inspector > header");
+      return [header.querySelector("h2").textContent, header.querySelector(".objective")?.textContent ?? null];
+    }), ["Take card payments", null]);
     assert.ok(await run(() => {
       const call = document.querySelector(".reviewReport"), edit = document.querySelector(".taskActions");
       return call.getBoundingClientRect().bottom <= edit.getBoundingClientRect().top;
