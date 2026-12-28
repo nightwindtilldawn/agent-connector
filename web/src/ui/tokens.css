@@ -38,6 +38,10 @@
   --gap-section: var(--space-6); /* between groups on a page */
   --page-inline: var(--space-7); /* a settings page's side margin */
 
+  --inspector-gutter: var(--space-5);
+  --subsection-indent: var(--space-4);
+  --context-trigger: 34px;
+
   /* Control heights: every button, input, select and segmented control in a row lines up. */
   --control-height-sm: 24px;
   --control-height-md: 28px;
