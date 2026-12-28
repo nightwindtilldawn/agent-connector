@@ -604,7 +604,7 @@ export function subscribe(onChange: () => void, onDomain?: (data: string) => voi
  * Each agent as the page shows it.
  * For Statistics: `chart`, its colour in charts (validated together with
  * statsModel's SPARE_COLORS; an agent without one takes a spare); `tokens:
- * false` when it reports no token counts at all; `statsNote`, anything
+ * false` when it reports no token counts, `optional` for partial coverage; `statsNote`, anything
  * particular about how its figures are counted.
  */
 export interface AgentInfo {
@@ -612,7 +612,7 @@ export interface AgentInfo {
   short: string;
   color: string;
   chart?: string;
-  tokens?: false;
+  tokens?: false | "optional";
   statsNote?: string;
 }
 export const AGENTS: Record<string, AgentInfo> = {
@@ -633,11 +633,29 @@ export const AGENTS: Record<string, AgentInfo> = {
     color: "#4285f4",
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
-  "grok-acp": { name: "Grok Build", short: "Grok", color: "#9ca3af", tokens: false },
+  "grok-acp": {
+    name: "Grok Build",
+    short: "Build",
+    color: "#9ca3af",
+    tokens: "optional",
+    statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
+  },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
+
+export function sessionReportsTokens(s: Session) {
+  const mode = AGENTS[s.agent]?.tokens;
+  return mode !== false && (mode !== "optional" || s.tokens.total > 0);
+}
+
+/** Partial reports can include tokens without a corresponding call count. */
+export function sessionTokenSummary(s: Session) {
+  if (!sessionReportsTokens(s)) return;
+  const total = formatTokens(s.tokens.total);
+  return AGENTS[s.agent]?.tokens === "optional" ? `Reported tokens · ${total}` : `Tokens · ${total} in ${s.tokens.calls} calls`;
+}
 
 export function formatTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";

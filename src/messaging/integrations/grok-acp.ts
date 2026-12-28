@@ -1,4 +1,5 @@
 // Native ACP capabilities for one owner-launched Grok Build session.
+import { buildUsage, recordBuildUsage } from "../../agents/grok-build-usage.ts";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import type { NativeConversation } from "../../native-session.ts";
@@ -291,7 +292,29 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   }
   const expired = () => active !== undefined && Date.now() >= active.until;
   const totals = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 };
-  let countedPrompt: string | undefined;
+  // Installed conversations have a private home outside the CLI reader.
+  // Keep a bounded set of issued prompts for final notifications arriving
+  // after the RPC result. This never extends delivery or tool permissions.
+  const usageSession = conversation ? "grok-acp:" + randomUUID() : undefined;
+  const pendingUsage = new Set<string>();
+  function count(prompt: string, raw: unknown, ...frames: Record<string, unknown>[]) {
+    if (!pendingUsage.has(prompt)) return;
+    for (const frame of [...frames, object(raw) ?? {}]) {
+      const meta = object(frame._meta);
+      if (
+        [frame.isReplay, meta?.isReplay].some((v) => v !== undefined && v !== false) ||
+        [frame.promptId, frame.prompt_id, meta?.promptId, meta?.prompt_id].some((v) => v !== undefined && v !== prompt) ||
+        [frame.sessionId, meta?.sessionId].some((v) => v !== undefined && v !== remoteId)
+      )
+        return;
+    }
+    const usage = buildUsage(raw, options.expectedModel ?? "Unknown");
+    if (!usage || !Number.isSafeInteger(totals.total + usage.totals.total) || !Number.isSafeInteger(totals.calls + usage.totals.calls)) return;
+    pendingUsage.delete(prompt);
+    for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] += usage.totals[k];
+    if (usageSession) recordBuildUsage(options.db, usageSession, prompt, usage);
+    changed();
+  }
   let plans = 0;
   const started = Date.now();
   let updated = started;
@@ -457,6 +480,22 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       }
       return;
     }
+    if (
+      params &&
+      remoteId &&
+      params.sessionId === remoteId &&
+      (method === "_x.ai/session_notification" || (conversation && (method === "_x.ai/session/update" || method === "session/update")))
+    ) {
+      const update = object(params.update);
+      if (
+        update?.sessionUpdate === "turn_completed" &&
+        typeof update.prompt_id === "string" &&
+        (conversation || (active?.promptId === update.prompt_id && pipe.waiting && !expired()))
+      ) {
+        count(update.prompt_id, update.usage, params, update);
+        return;
+      }
+    }
     if (!active || !pipe.waiting || !params) return;
     // No other session or prompt may contribute an answer on the private
     // trial pipe. Reject mixed output even when the bound answer looks right.
@@ -476,36 +515,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       if (options.modelTurns && active.responses >= options.modelTurns) return expire("Managed Grok reached its model turn limit.");
       return;
     }
-    // Only the completed turn reports aggregate counts. Never treat a token
-    // total as a charge, or add it again on a duplicate notification.
-    if (method === "_x.ai/session_notification") {
-      const u = object(params.update);
-      if (u?.sessionUpdate !== "turn_completed" || u.prompt_id !== active.promptId || countedPrompt === active.promptId) return;
-      const usage = object(u.usage);
-      if (!usage) return;
-      const counts = [
-        usage.inputTokens,
-        usage.outputTokens,
-        usage.reasoningTokens ?? 0,
-        usage.cachedReadTokens ?? 0,
-        usage.cacheCreationTokens ?? 0,
-        usage.modelCalls,
-      ];
-      if (!counts.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) return;
-      const [input, output, reasoning, read, write, calls] = counts as number[];
-      if (read + write > input || reasoning > output || !Number.isSafeInteger(totals.total + input + output) || !Number.isSafeInteger(totals.calls + calls))
-        return;
-      countedPrompt = active.promptId;
-      totals.input += input - read - write;
-      totals.output += output;
-      totals.reasoning += reasoning;
-      totals.cacheRead += read;
-      totals.cacheWrite += write;
-      totals.total += input + output;
-      totals.calls += calls;
-      changed();
-      return;
-    }
+    if (method === "_x.ai/session_notification") return;
     if (method === "_x.ai/queue/changed" && params.runningKind === "prompt" && params.runningPromptId === active.promptId) {
       remember(active.messageId);
       return;
@@ -821,6 +831,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       // Record the prompt in order, but defer change listeners until the write.
       transcript.push({ id: active.promptId, role: "user", at: Date.now(), text: message.text.slice(0, 32000) });
       if (transcript.length > 100) transcript.shift();
+      const issued = active.promptId;
+      if (pendingUsage.size >= 16) pendingUsage.delete(pendingUsage.values().next().value!);
+      pendingUsage.add(issued);
       const turn = pipe.call(
         "session/prompt",
         {
@@ -845,6 +858,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
               }
             }
             const result = object(raw);
+            if (conversation && result && (result.stopReason === "end_turn" || result.stopReason === "cancelled"))
+              count(issued, object(result._meta)?.usage, result);
             if (result?.stopReason === "end_turn") {
               if (options.installedTrial) {
                 const answer = transcript.at(-1);

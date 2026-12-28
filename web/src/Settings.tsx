@@ -801,7 +801,10 @@ function Agents({
         setReleases(result.releaseLists ?? (result.releases ? [result.releases] : []));
       }
     } catch (e) {
-      if (strict && launcherShown.current < version) throw e;
+      if (launcherShown.current < version) {
+        setReleases((old) => old.map((r) => (r.weeklyAllowance ? { ...r, weeklyAllowance: undefined } : r)));
+        if (strict) throw e;
+      }
     }
   }, []);
   // Each read that succeeds is shown, even when another fails; any failure is reported, never "updated".
@@ -1260,6 +1263,7 @@ function NativeReleasePicker({
       agent={agent}
       title={title}
       connected={open}
+      weeklyAllowance={releases.weeklyAllowance}
       warn={!!startup?.warning || unknownStartup || !!releases.error}
       status={
         (open

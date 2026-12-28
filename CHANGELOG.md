@@ -80,6 +80,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - In a narrow window the value beside a long label, such as "Passed", no longer breaks into single letters in lists that show their values in full.
+- Grok Build now saves reported turns from managed conversations and shows a verified shared weekly allowance when available. Switch to Grok CLI for its separate history and credits.
+
 - Fixed Muse Collaboration and Team tool discovery and approval when Muse announces an MCP call without requesting permission. The new launch profile requires a fresh review in Settings. Connector starts these sessions in an empty temporary workspace and keeps the selected project for routing.
 
 - Grok Build shows session type and model separately. Desktop owners can load the reviewed account’s models, see which may use Grok subscription allowances and which incur separate charges, and review another model without sharing trust across models.

@@ -1,4 +1,5 @@
-import type { AgentUsage } from "../../src/api-types.ts";
+import { useEffect, useState } from "react";
+import type { AgentUsage, NativeReleaseView } from "../../src/api-types.ts";
 import { paidLabels } from "../../src/billing-types.ts";
 import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
@@ -96,12 +97,58 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
   );
 }
 
-export function AccountSummary({ quotas, failed, charges, missing }: { quotas?: QuotaReading[]; failed?: boolean; charges: Charges; missing?: string }) {
+type Weekly = NativeReleaseView["weeklyAllowance"];
+function BuildAllowance({ reading }: { reading: Weekly }) {
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (!reading) return;
+    const timer = setTimeout(() => refresh((v) => v + 1), Math.max(0, reading.validUntil - Date.now() + 1));
+    return () => clearTimeout(timer);
+  }, [reading]);
+  if (!reading || reading.validUntil <= Date.now() || reading.observedAt > Date.now())
+    return (
+      <>
+        <small>Grok Build allowance</small>
+        <strong>Unavailable</strong>
+        <small>No current shared reading for this setup. Check Usage in the Grok dashboard.</small>
+      </>
+    );
+  const { observedAt, usedPercent, resetAt } = reading;
+  return (
+    <Allowance
+      quota={{
+        agent: "grok-acp",
+        observedAt,
+        source: "Grok Bot cache",
+        notice: "Shared across Grok apps for included models.",
+        windows: [{ id: "weekly", name: "Shared weekly", short: "Week", usedPercent, resetAt, windowSeconds: 604800 }],
+      }}
+    />
+  );
+}
+
+export function AccountSummary({
+  quotas,
+  failed,
+  charges,
+  missing,
+  build,
+  weeklyAllowance,
+}: {
+  quotas?: QuotaReading[];
+  failed?: boolean;
+  charges: Charges;
+  missing?: string;
+  build: boolean;
+  weeklyAllowance?: Weekly;
+}) {
   return (
     <div className="usage-account">
       <div>
-        {failed && <Notice tone="warning">Account refresh failed. Any readings shown are from the last successful update.</Notice>}
-        {quotas?.length ? (
+        {!build && failed && <Notice tone="warning">Account refresh failed. Any readings shown are from the last successful update.</Notice>}
+        {build ? (
+          <BuildAllowance reading={weeklyAllowance} />
+        ) : quotas?.length ? (
           quotas.map((q) => <Allowance key={q.agent} quota={q} failed={failed} />)
         ) : (
           <>
