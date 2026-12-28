@@ -28,6 +28,11 @@ export interface ReportDeps {
   headless?(project: string, since: number): HeadlessRuns;
   /** The tasks a task waits for, by id, as its record has them. Absent: no dependencies between runs are listed. */
   dependencies?(task: string): string[];
+  /**
+   * Who did a finished task: the session whose proposal of it was confirmed, on a claim in this project. Null where
+   * no such proposal is, as for a task the owner marked done by hand. Absent: read from the task's own view.
+   */
+  doneBy?(task: string, project: string): string | null;
   clock(): number;
 }
 
@@ -50,7 +55,9 @@ function sharedOf(runs: TeamReportRun[], deps: ReportDeps): TeamReport["shared"]
     if (session) parts.set(session, (parts.get(session) ?? new Set()).add(run));
   };
   for (const r of open) {
-    part(r.leaders.at(-1)?.session ?? null, r.run);
+    // Who leads it now. A leader the owner removed has no part in the run any more.
+    const leads = r.leaders.at(-1);
+    part(leads && leads.until === null ? leads.session : null, r.run);
     for (const t of r.tasks) if (t.status !== "done" && t.status !== MOVED) for (const s of [t.worker, t.reviewer]) part(s, r.run);
   }
   // A task that was moved to another project is no place a dependency is said to lead, and waits for nothing here.
@@ -78,7 +85,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** What a run's task is called once it is in another project: its place in the run, and nothing of what it is there. */
 export const MOVED = "moved";
 
-function taskOf(t: TeamTaskView, here: boolean, seen: (session: string | null) => string | null): TeamReportTask {
+function taskOf(t: TeamTaskView, here: boolean, seen: (session: string | null) => string | null, doneBy: (task: string) => string | null): TeamReportTask {
   if (!here)
     return {
       task: t.task,
@@ -95,8 +102,9 @@ function taskOf(t: TeamTaskView, here: boolean, seen: (session: string | null) =
     };
   const counting = t.reviews.filter((r) => r.counts);
   // Who does it now: the session that holds it, or the one the run names for it. A claim that ended names nobody for
-  // work that is still open. Done work names who did it.
-  const worker = t.status === "done" ? (t.claim?.session ?? t.proposal?.by ?? t.reservedFor) : t.claim?.state === "active" ? t.claim.session : t.reservedFor;
+  // work that is still open. Done work names who did it, by the proposal that was confirmed: a session that only
+  // held it once, or was only named for it, did not finish it, and a task the owner marked done names nobody.
+  const worker = t.status === "done" ? doneBy(t.task) : t.claim?.state === "active" ? t.claim.session : t.reservedFor;
   return {
     task: t.task,
     key: t.key,
@@ -139,7 +147,11 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
     .filter(({ record }) => !(reader.agents && record.leaderScope && (streams.get(record.leaderScope)?.hidden ?? true)));
   const runs: TeamReportRun[] = all.slice(0, REPORT_RUNS).map(({ run, record }) => {
     const held = deps.tasks(run.id);
-    const tasks = held.map((t) => taskOf(t, deps.project(t.task) === project, seen));
+    const tasks = held.map((t) =>
+      taskOf(t, deps.project(t.task) === project, seen, (task) =>
+        deps.doneBy ? deps.doneBy(task, project) : t.proposal?.state === "confirmed" ? t.proposal.by : null,
+      ),
+    );
     const view = deps.autonomy?.(run.id);
     const acts = deps.acts?.(run.id, from, to) ?? [];
     const stalls = Number((db.prepare("SELECT count(*) AS n FROM team_stalls WHERE run = ? AND at BETWEEN ? AND ?").get(run.id, from, to) as { n: number }).n);
@@ -164,7 +176,8 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
   const forOwner = tasks
     .filter(({ t }) => t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null))
     .map(({ run, t }) => ({ run: run.run, task: t.task, key: t.key, title: t.title, reasons: [...t.needsOwner, ...(t.listed ? [t.listed.reason] : [])] }));
-  const headless = deps.headless?.(project, from).runs ?? [];
+  // For an agent, none that is shown in a workstream hidden from agents: not in a count, and so not in the text.
+  const headless = (deps.headless?.(project, from).runs ?? []).filter((h) => !(reader.agents && h.workstream && (streams.get(h.workstream)?.hidden ?? true)));
   const counts = (kind: "review" | "run"): Record<HeadlessState, number> => {
     const out: Record<HeadlessState, number> = { active: 0, completed: 0, interrupted: 0, unknown: 0 };
     for (const h of headless) if (h.kind === kind && (h.updatedAt ?? 0) >= from) out[h.state]++;

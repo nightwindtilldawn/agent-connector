@@ -35,7 +35,7 @@ import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
-import { HEADLESS_SCAN, headlessRuns } from "./headless-runs.ts";
+import { headlessRuns } from "./headless-runs.ts";
 import { type ReportFor, teamReport } from "./team-report.ts";
 import { TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
@@ -484,8 +484,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         workstreams: (at) => new Map(organizer.view(at, visible).sessions.map((s) => [s.session, s.place.workstream])),
       },
       project,
-      // One stretch of time is read whole, as far back as sessions are looked at: a count is never of a page.
-      ...(stretch ? [HEADLESS_SCAN, stretch.since] : []),
+      // One stretch of time is read whole, every session written to in it: a count is never of a page.
+      ...(stretch ? [Number.POSITIVE_INFINITY, stretch.since] : []),
     );
   /**
    * The consolidated report (docs/team-report.md): what a project's runs did over the last hours, across its
@@ -495,7 +495,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamReport(
       db,
       {
-        runs: (at) => teamRuns.list(at),
+        // Every run the project ever had: the report takes the ones of its stretch and of its reader itself, so
+        // no page of a listing stands between a run that belongs and its reader.
+        runs: (at) => teamRuns.list(at, -1),
         record: (run) => teamRuns.record(run),
         tasks: (run) => workClaims.runTasks(run),
         project: (task) => workingState.task(task)?.project ?? null,
@@ -506,6 +508,17 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
           return { ...runs, runs: runs.runs.filter((r) => reader.visible?.(r.session) ?? true) };
         },
         dependencies: (task) => workingState.task(task)?.dependencies ?? [],
+        // The newest confirmed proposal of the task on a claim in this project, by the ledger's order of events.
+        doneBy: (task, at) =>
+          (
+            db
+              .prepare(
+                `SELECT c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim
+                  WHERE p.task = ? AND p.state = 'confirmed' AND c.project = ?
+                  ORDER BY (SELECT min(e.seq) FROM work_events e WHERE e.proposal = p.id) DESC LIMIT 1`,
+              )
+              .get(task, at) as { session: string } | undefined
+          )?.session ?? null,
         clock: () => Date.now(),
       },
       project,

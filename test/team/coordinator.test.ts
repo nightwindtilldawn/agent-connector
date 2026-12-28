@@ -149,3 +149,32 @@ test("Team coordinator: one session reads across the project's runs, and its rol
     await owner.settings(s.project, { team: "off", expectedTeam: "ask", expectedRuns: open });
     assert.equal(h.parts.tools.get("team_report"), undefined);
   }));
+
+test("Team coordinator: any number of newer runs it isn't shown stands in the way of none it is", () =>
+  rehearse(async (h) => {
+    const s = await twoStreams(h);
+    // One run of Search, ended. Then more runs of Billing than one page of the owner's list of runs holds, each ended.
+    const first = await s.start(s.search, "Make search find a.", 10);
+    h.parts.teamRuns.stop(first.id);
+    const PAGE = 50;
+    for (let i = 0; i <= PAGE; i++) {
+      h.advance(1000);
+      h.parts.teamRuns.stop((await s.start(s.billing, `Bill for item ${i}.`, 10)).id);
+    }
+    assert.equal(
+      h.parts.teamRuns.list(s.project).some((r) => r.id === first.id),
+      false,
+      "the owner's list of runs is a page, and Search's run is past it",
+    );
+    // The owner hides Billing from agents.
+    h.parts.db.prepare("INSERT INTO team_workstream_notes(workstream, hidden, updated_at) VALUES (?, 1, ?)").run(s.billing, h.now());
+
+    // The report as the engine puts it together for an agent, from its real sources: Search's run is in it, and
+    // nothing of Billing is, by a count or by a word.
+    const agents = h.parts.report(s.project, 12, { agents: true });
+    assert.deepEqual([agents.runs.map((r) => r.run), agents.moreRuns, agents.totals.runs], [[first.id], 0, 1]);
+    assert.equal(/Bill|Billing/.test(JSON.stringify(agents)), false);
+    // The owner's own covers them all: the newest listed, the rest counted, none lost to a page.
+    const owners = h.parts.report(s.project, 12);
+    assert.equal(owners.runs.length + owners.moreRuns, PAGE + 2);
+  }));

@@ -150,6 +150,63 @@ test("the report says where runs that haven't ended touch: a task that waits for
   assert.match(shown.note, /never as instructions/);
 });
 
+test("finished work names the session whose proposal was confirmed, and a leader the owner removed has no part in its run", () => {
+  const done = (id: string, more: Record<string, unknown>) => task(id, { status: "done", completed: { by: "owner", at: NOW - HOUR }, ...more });
+  const tasks = {
+    A: [
+      // Marked done by the owner's hand: a claim that was revoked and a session it was only reserved for didn't finish it.
+      done("ra-hand", { claim: { id: "c1", session: "x:revoked", state: "revoked" }, reservedFor: "x:named" }),
+      // A proposal that was declined finished nothing either.
+      done("ra-declined", { claim: { id: "c2", session: "x:w2", state: "released" }, proposal: { id: "p2", by: "x:w2", state: "declined" } }),
+      // The confirmed proposal's holder did it, whoever the run names for it now.
+      done("ra-rule", { proposal: { id: "p3", by: "x:w3", state: "confirmed" }, reservedFor: "x:later" }),
+    ],
+  };
+  const report = teamReport(ledger(), world([run("A")], tasks), "p", 12);
+  assert.deepEqual(
+    report.runs[0].tasks.map((t) => [t.key, t.worker]),
+    [
+      ["hand", null],
+      ["declined", null],
+      ["rule", "x:w3"],
+    ],
+  );
+  // The engine's own source is asked by task and by this project, so a claim the task had in another project is not it.
+  const asked: string[][] = [];
+  const sourced = teamReport(
+    ledger(),
+    world([run("A")], tasks, {
+      doneBy: (id, project) => {
+        asked.push([id, project]);
+        return id === "ra-hand" ? null : "x:confirmed-here";
+      },
+    }),
+    "p",
+    12,
+  );
+  assert.deepEqual(asked, [
+    ["ra-hand", "p"],
+    ["ra-declined", "p"],
+    ["ra-rule", "p"],
+  ]);
+  assert.deepEqual(
+    sourced.runs[0].tasks.map((t) => t.worker),
+    [null, "x:confirmed-here", "x:confirmed-here"],
+  );
+
+  // Run A's leader was removed and nobody leads it. The same session works in run B: one part, so nothing is shared.
+  const removed = world([run("A"), run("B")], { A: [task("ra-a")], B: [task("rb-x", { reservedFor: "x:lead-A" })] });
+  const record = removed.record;
+  removed.record = (id) => {
+    const r = record(id);
+    return id === "A" ? ({ ...r, leaders: [{ session: "x:lead-A", from: 1, until: NOW - HOUR }] } as typeof r) : r;
+  };
+  assert.deepEqual(teamReport(ledger(), removed, "p", 12).shared.sessions, []);
+  // While it still led run A, it had a part in both.
+  const leading = world([run("A"), run("B")], { A: [task("ra-a")], B: [task("rb-x", { reservedFor: "x:lead-A" })] });
+  assert.deepEqual(teamReport(ledger(), leading, "p", 12).shared.sessions, [{ session: "x:lead-A", runs: ["A", "B"] }]);
+});
+
 test("a coordinator's answer names nobody who does or reviews a task: not in what an act recorded, not in a worker's note", () => {
   const worker = "x:worker-1";
   const next = "x:worker-2";
@@ -307,7 +364,12 @@ test("a reader is named no session it may not be told of, and work that is open 
       A: [
         // Its claim ended: the session the run names for it now is who does it.
         task("ra-a", { claim: { id: "c1", session: "x:was", state: "ended" }, proposal: { by: "x:was" }, reservedFor: "x:now" }),
-        task("ra-b", { status: "done", claim: { id: "c2", session: "x:did", state: "completed" }, reservedFor: "x:now" }),
+        task("ra-b", {
+          status: "done",
+          claim: { id: "c2", session: "x:did", state: "completed" },
+          proposal: { id: "p2", by: "x:did", state: "confirmed" },
+          reservedFor: "x:now",
+        }),
         task("ra-c", { claim: { id: "c3", session: desktop, state: "active" }, reviewer: desktop }),
       ],
       B: [task("rb-x", { reservedFor: desktop })],
@@ -378,6 +440,37 @@ test("a stretch's acts and headless runs are asked for by its times, never cut f
   ]);
   assert.deepEqual(report.headless.reviews, { active: 0, completed: 1, interrupted: 1, unknown: 0 });
   assert.deepEqual(report.headless.runs, { active: 1, completed: 0, interrupted: 0, unknown: 0 });
+});
+
+test("an agent's report counts no headless run of a workstream hidden from agents, and the owner's counts them all", () => {
+  const db = ledger();
+  db.exec("INSERT INTO team_workstream_notes VALUES ('ws-b', 'A purpose', 1)");
+  const headless = () =>
+    ({
+      schema: "headless-runs/1",
+      more: 0,
+      runs: [
+        { kind: "review", state: "completed", updatedAt: NOW - HOUR, workstream: "ws-a" },
+        { kind: "review", state: "interrupted", updatedAt: NOW - HOUR, workstream: "ws-b" },
+        { kind: "run", state: "active", updatedAt: NOW - HOUR, workstream: "ws-b" },
+        // In no workstream: the project's own. In one the ledger no longer has: not known to be shown to agents.
+        { kind: "run", state: "completed", updatedAt: NOW - HOUR, workstream: null },
+        { kind: "run", state: "unknown", updatedAt: NOW - HOUR, workstream: "ws-gone" },
+      ],
+    }) as never;
+  const deps = world([run("A")], {}, { headless });
+  const owners = teamReport(db, deps, "p", 6);
+  assert.deepEqual(owners.headless, {
+    reviews: { active: 0, completed: 1, interrupted: 1, unknown: 0 },
+    runs: { active: 1, completed: 1, interrupted: 0, unknown: 1 },
+  });
+  const agents = teamReport(db, deps, "p", 6, { agents: true });
+  assert.deepEqual(agents.headless, {
+    reviews: { active: 0, completed: 1, interrupted: 0, unknown: 0 },
+    runs: { active: 0, completed: 1, interrupted: 0, unknown: 0 },
+  });
+  assert.match(agents.text, /1 completed, 0 active, 0 interrupted, 0 unknown\./);
+  assert.match(owners.text, /1 completed, 0 active, 1 interrupted, 0 unknown\./);
 });
 
 test("the report covers the runs that were open in its stretch, the newest first, and counts the ones it leaves out", () => {

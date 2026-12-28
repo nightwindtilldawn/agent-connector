@@ -41,7 +41,8 @@ interface Row {
   agent: string;
   title: string | null;
   cwd: string | null;
-  access: "read-only" | "write" | null;
+  /** `unknown`: the ledger had the session before it kept this, so what its earlier turns could do isn't known. */
+  access: "read-only" | "write" | "unknown" | null;
   started_at: number | null;
   updated_at: number | null;
 }
@@ -51,15 +52,18 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
   const names = (db.prepare("SELECT DISTINCT agent, client FROM sessions WHERE client IS NOT NULL").all() as Array<{ agent: string; client: string }>).filter(
     (n) => deps.headless(n.agent, n.client),
   );
+  // A read of one stretch (`since`) takes every session written to in it: the time is asked for before anything is
+  // cut, so no number of newer sessions elsewhere stands in the way of one that belongs. Without a stretch, the
+  // newest of each client are looked at.
   const rows = names
     .flatMap(
       (n) =>
         db
           .prepare(
             `SELECT s.key, s.agent, s.title, s.cwd, a.access, s.started_at, s.updated_at FROM sessions s LEFT JOIN session_access a ON a.session = s.key
-              WHERE s.agent = ? AND s.client = ? ORDER BY s.updated_at DESC LIMIT ?`,
+              WHERE s.agent = ? AND s.client = ? AND coalesce(s.updated_at, 0) >= ? ORDER BY s.updated_at DESC LIMIT ?`,
           )
-          .all(n.agent, n.client, HEADLESS_SCAN) as unknown as Row[],
+          .all(n.agent, n.client, since, since > 0 ? -1 : HEADLESS_SCAN) as unknown as Row[],
     )
     .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0) || (a.key < b.key ? -1 : 1));
   // A folder's project is asked once: many runs share few folders.
@@ -74,8 +78,6 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
   for (const r of rows) {
     const at = projectOf(r.cwd);
     if (project !== undefined && at !== project) continue;
-    // `since`: only the runs written to from that time on, for a read of one stretch (the consolidated report).
-    if (since > 0 && (r.updated_at ?? 0) < since) continue;
     if (runs.length >= limit) {
       more++;
       continue;
@@ -89,7 +91,8 @@ export function headlessRuns(db: Db, deps: HeadlessDeps, project?: string | null
       title: r.title,
       project: at,
       workstream: (at && shown.get(at)?.get(r.key)) ?? null,
-      access: r.access,
+      // What isn't known is said as not known, and is no review: only a session every turn of which could only read is.
+      access: r.access === "unknown" ? null : r.access,
       kind: r.access === "read-only" ? "review" : "run",
       state: stateOf(turn),
       ended: turn?.ended ?? null,

@@ -21,7 +21,7 @@ const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { codex } = await import("../src/agents/codex.ts");
 const { TurnRecords } = await import("../src/turn-records.ts");
-const { headlessRuns } = await import("../src/headless-runs.ts");
+const { HEADLESS_SCAN, headlessRuns } = await import("../src/headless-runs.ts");
 type TurnEvidence = import("../src/turn-records.ts").TurnEvidence;
 
 const T = Date.parse("2026-12-27T03:00:00.000Z");
@@ -75,7 +75,7 @@ function ledger(name: string) {
     [beta, "p-beta"],
   ]);
   const placed = new Map<string, Map<string, string | null>>();
-  const runs = (project?: string | null, limit?: number) =>
+  const runs = (project?: string | null, limit?: number, since?: number) =>
     headlessRuns(
       db,
       {
@@ -85,6 +85,7 @@ function ledger(name: string) {
       },
       project,
       limit,
+      since,
     );
   return { db, clock, says, records, read, runs, placed, alpha, beta };
 }
@@ -186,6 +187,17 @@ test("a run that could only read is a review, and one that could ever write is n
   reads.begin(T - 5 * MIN, "workspace-write");
   l.read();
   assert.deepEqual(kind().get(reads.key), ["run", "write"]);
+  // A session the ledger had before it kept this record (as the upgrade marks each one): what its earlier turns could
+  // do isn't known, so a turn that can only read doesn't make it a review. One that can write is known from then on.
+  const earlier = thread("codex_exec", cwd, T);
+  l.db.prepare("INSERT INTO session_access(session, access) VALUES (?, 'unknown')").run(earlier.key);
+  earlier.begin(T + 1000, "read-only");
+  l.read();
+  assert.deepEqual(kind().get(earlier.key), ["run", null]);
+  earlier.finish(T + 2000);
+  earlier.begin(T + 3000, "workspace-write");
+  l.read();
+  assert.deepEqual(kind().get(earlier.key), ["run", "write"]);
 });
 
 test("each run is shown in its folder's project and the workstream its session is placed in", () => {
@@ -215,4 +227,28 @@ test("each run is shown in its folder's project and the workstream its session i
   // Bounded: the newest are listed and the rest are counted.
   const few = l.runs("p-alpha", 1);
   assert.deepEqual([few.runs.map((r) => r.session), few.more], [[a.key], 1]);
+});
+
+test("a read of one stretch takes every run written to in it, however many newer runs there are elsewhere", () => {
+  const l = ledger("stretch");
+  const mine = thread("codex_exec", l.alpha, T);
+  mine.begin(T + 1000, "read-only");
+  l.read();
+  const { client, updated_at: at } = l.db.prepare("SELECT client, updated_at FROM sessions WHERE key = ?").get(mine.key) as {
+    client: string;
+    updated_at: number;
+  };
+  // More newer runs of the same client, in another project, than one look at the newest takes.
+  const elsewhere = l.db.prepare("INSERT INTO sessions(key, agent, session_id, cwd, client, started_at, updated_at) VALUES (?, 'codex', ?, ?, ?, ?, ?)");
+  l.db.exec("BEGIN");
+  for (let i = 0; i <= HEADLESS_SCAN; i++) elsewhere.run(`codex:elsewhere-${i}`, `elsewhere-${i}`, l.beta, client, at + MIN, at + MIN + i);
+  l.db.exec("COMMIT");
+  // A listing with no stretch looks at the newest only, so this run is past it.
+  assert.deepEqual(l.runs("p-alpha").runs, []);
+  // A stretch is read whole: the time is asked for before anything is cut, and the project after it.
+  const stretch = l.runs("p-alpha", Number.POSITIVE_INFINITY, at - MIN);
+  assert.deepEqual([stretch.runs.map((r) => r.session), stretch.more], [[mine.key], 0]);
+  assert.equal(l.runs("p-beta", Number.POSITIVE_INFINITY, at - MIN).runs.length, HEADLESS_SCAN + 1);
+  // Nothing from before the stretch is in it.
+  assert.deepEqual(l.runs("p-alpha", Number.POSITIVE_INFINITY, at + 1).runs, []);
 });
