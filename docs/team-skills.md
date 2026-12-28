@@ -1,6 +1,6 @@
 # Default Team skills
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
+**Status: on `main` since 28 December 2026 (PR #322). Not deployed.**
 
 A skill is Agent Connector's default advice for one part a session has in a team run: leader, worker, reviewer or
 coordinator. In the tools the four are named for what the session is doing: `leading`, `working`, `reviewing` and

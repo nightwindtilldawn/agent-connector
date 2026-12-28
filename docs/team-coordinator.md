@@ -1,6 +1,6 @@
 # The project coordinator
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** Tested with test agents only. No page
+**Status: on `main` since 28 December 2026 (PR #322). Not deployed.** Tested with test agents only. No page
 designates a coordinator yet: the owner's designation route does.
 
 A project whose workstreams run by themselves ([ADR 0009](adr/0009-team-workstream-independence.md)) has a leader

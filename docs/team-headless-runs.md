@@ -1,6 +1,6 @@
 # Headless runs
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
+**Status: on `main` since 28 December 2026 (PR #322). Not deployed.**
 
 A headless run is a session that a command started with one prompt and nobody at it: `codex exec` from a script, for
 example, which is how independent reviews are often run. Agent Connector already read those logs like any session's.
