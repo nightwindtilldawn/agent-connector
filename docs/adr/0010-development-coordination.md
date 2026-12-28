@@ -47,6 +47,8 @@ Whatever takes a while, as Git does, is followed by the same questions where the
 What an integration is made from and what its result is known by are read at one moment, after the last wait. Otherwise a dependency declared in between would be in the one and not in the other.
 Nothing one project found counts in another, not even with the same files: a check that passed there, or a finding that was told there.
 A finding can wait for hours before its session reads it. So whom it concerns is asked when it is written down, and again when it is counted, handed over or sent as a message, up to the last look before the message leaves.
+Whether it is still so is asked at the same moments: what is known to be old, or can't be judged since the owner has just chosen another target, is kept back until a look settles it.
+An owner's approval counts for the commits it was shown with, so the branches are looked at first, and what it starts by itself holds to the same.
 One that has become somebody else's is dropped unread, and whoever has the branch or leads by then finds it in `status`. Another project's integration is as unknown as one that doesn't exist.
 
 What the owner allows is asked in the same way, since a pass can take a while: before each session is woken and again before its message leaves, before each request to GitHub and each rerun, with nothing to wait for in between. For an integration that is running it is asked as soon as the settings are saved, and at each turn of the timer, also while a pass is waiting for something.
