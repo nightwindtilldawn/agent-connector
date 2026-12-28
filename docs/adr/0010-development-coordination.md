@@ -44,6 +44,8 @@ the owner's decision on a record, like accepting a proposal: all it allows is us
 What a session may do and see goes by what is its own now: the branches it has, and those of the tasks that its live leading role reaches. It sees an integration, what its checks said and a proposed resolution only if one
 of the branches in it is among those. It starts an integration of several branches if it leads all of them, or, where nobody leads any of them, if a finished branch of its own is one of them. Its own branch alone it can always check.
 Whatever takes a while, as Git does, is followed by the same questions where the answer is written: whose the branches are, who leads, and whether the commits are still the current ones.
+A finding can wait for hours before its session reads it. So whom it concerns is asked when it is written down, and again when it is counted, handed over or sent as a message, up to the last look before the message leaves.
+One that has become somebody else's is dropped unread, and whoever has the branch or leads by then finds it in `status`. Another project's integration is as unknown as one that doesn't exist.
 
 **6. Monitoring asks no model.** Classes of failure come from commits, attempts, steps and the target's own results. Where those don't decide it, the
 answer is `unknown`. That a check failed and that somebody has to correct it are told apart: one that no branch is the cause of is still shown as failed. A branch
