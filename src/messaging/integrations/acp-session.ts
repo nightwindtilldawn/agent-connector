@@ -16,11 +16,11 @@ import type { Requests } from "../../requests.ts";
 import type { AgentAccess } from "../access.ts";
 import { AuditLog } from "../audit.ts";
 import { Exchanges } from "../exchanges.ts";
-import type { AgentIntegration, Delivery, Eligibility, SessionInfo, StopStatus } from "../integration.ts";
+import type { Integrations, AgentIntegration, Delivery, Eligibility, SessionInfo, StopStatus } from "../integration.ts";
 import { IN_FLIGHT, Journal } from "../journal.ts";
 import type { AgentSessionPrincipal } from "../principal.ts";
 import { canonicalPath } from "../projects.ts";
-import { type AcpTool, connectorCall, contradicts, declaredCommand, diffsIn, fileKeys, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
+import { type AcpTool, type Verdict, connectorCall, contradicts, declaredCommand, diffsIn, fileKeys, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
 import { managedTeamTools } from "./managed-tools.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { managedRelay } from "./managed-relay.ts";
@@ -36,6 +36,8 @@ export interface AcpDialect {
   askingMode: string;
   /** A host with native writes and commands disabled may still ask for Connector tools. */
   readOnlyWorkspace?: boolean;
+  /** Some clients announce MCP calls without an ACP permission exchange. */
+  approveAtRelay?: boolean;
 }
 
 interface AcpSessionOptions {
@@ -54,7 +56,7 @@ interface AcpSessionOptions {
   disconnected(): void;
   changed?(): void;
   requests?: Requests;
-  relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
+  relay?: { child: ChildProcessWithoutNullStreams; dataDir: string; cwd?: string; integrations?: Integrations };
   /** The engine's own list, so a revocation ends the session at once. */
   access: AgentAccess;
 }
@@ -297,8 +299,16 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   const team = conversation === "team";
   const peers = conversation === "collaboration" || team;
   if (!!options.relay !== peers || !!options.requests !== (conversation !== "owner")) throw Error("Invalid native session capabilities.");
-  const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
-  if (!workspace) throw Error("A managed session needs an existing absolute workspace.");
+  const project = (isAbsolute(options.workspace) && canonicalPath(options.workspace)) || "";
+  if (!project) throw Error("A managed session needs an existing absolute workspace.");
+  // Keep project identity for routing and cards. File checks follow the actual host cwd.
+  const workspace: string = options.relay?.cwd ?? project;
+  if (
+    peers &&
+    dialect.approveAtRelay &&
+    (!options.relay?.integrations || !isAbsolute(workspace) || canonicalPath(workspace) !== workspace || workspace === project)
+  )
+    throw Error("This client needs a private relay workspace.");
   if (options.relay && (options.input !== options.relay.child.stdin || options.output !== options.relay.child.stdout || !isAbsolute(options.relay.dataDir)))
     throw Error("Managed messaging needs the launched child's private pipes and an absolute engine directory.");
   options.signal.throwIfAborted();
@@ -309,7 +319,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   const journal = new Journal(db);
   const exchanges = new Exchanges(db);
   const audit = new AuditLog(db);
-  const info: SessionInfo = { agent: AGENT, sessionId: randomUUID(), title: NAME, workspace };
+  const info: SessionInfo = { agent: AGENT, sessionId: randomUUID(), title: NAME, workspace: project };
   const started = Date.now();
   let updated = started;
   let closedReason = CLOSED;
@@ -429,7 +439,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         note("Declined. The client changed the request while it was waiting.");
         retire(tool);
       }
-    } else if ((tool.state === "granted" || tool.state === "done") && contradicts(tool, update, workspace as string))
+    } else if ((tool.state === "granted" || tool.state === "done") && contradicts(tool, update, workspace))
       return reject(NAME + " reported another action than the one that was allowed.");
     if (typeof kind === "string" && kind !== tool.kind) {
       if (tool.state !== "announced") return reject(NAME + " changed a tool after asking about it.");
@@ -442,8 +452,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     if (status === "completed" || status === "failed") active.calls = active.calls.filter((call) => call.id !== id);
     if (status === "completed") {
       if (tool.state === "denied") return reject(NAME + " used a tool after it was declined.");
-      if (tool.state === "requested" || (tool.state === "announced" && ranUnasked(tool, workspace as string)))
-        return reject(NAME + " used a tool without asking.");
+      if (tool.state === "requested" || (tool.state === "announced" && ranUnasked(tool, workspace))) return reject(NAME + " used a tool without asking.");
       tool.state = "done";
     } else if (status === "failed") {
       // A command can have effects before it fails. Other tools report a failure when nothing was done.
@@ -557,6 +566,20 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       return true;
     }
     if (dialect.readOnlyWorkspace && !verdict.call) return refuse("Workspace changes and commands are disabled for this client.");
+    return ask(turn, tool, id, verdict, refuse, (ok) => answer(ok ? allowed : turn.cancelling ? cancelled : declined));
+  };
+
+  function ask(
+    turn: Turn,
+    tool: AcpTool,
+    id: string,
+    verdict: Extract<Verdict, { action: "ask" }>,
+    refuse: (reason: string) => boolean,
+    answer: (ok: boolean) => void,
+    relayCall?: { signal: AbortSignal; key: string },
+  ) {
+    const allowed = {},
+      declined = {};
     const requests = options.requests;
     if (!requests || cards.size >= MAX_CARDS) return refuse("Too many requests were waiting.");
     const stamp = fileStamp(workspace, verdict.files);
@@ -564,12 +587,13 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     const same = () => canonical(judge(tool, conversation, workspace, SERVER)) === canonical(verdict) && fileStamp(workspace, verdict.files) === stamp;
     tool.state = "requested";
     const ready = () => live() && pipe.waiting && active === turn && !turn.cancelling && tool.state === "requested";
+    const cancel = () => requests.settle(card);
     const card = requests.add(
       AGENT,
       {
         kind: "permission",
         sessionId: info.sessionId,
-        cwd: workspace,
+        cwd: project,
         toolName: verdict.name,
         summary: verdict.summary,
         detail: verdict.detail,
@@ -578,21 +602,22 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         questions: [],
       },
       (response) => {
+        relayCall?.signal.removeEventListener("abort", cancel);
         cards.delete(card);
-        if (!pipe.open || active !== turn) return;
+        if (!pipe.open || active !== turn) return relayCall ? answer(false) : undefined;
         if (response !== allowed) {
           tool.state = "denied";
-          return answer(turn.cancelling ? cancelled : declined);
+          return answer(false);
         }
-        if (!ready()) return;
+        if (!ready()) return answer(false);
         if (!same()) {
           refuse("The file changed while the request was waiting.");
           return;
         }
         tool.state = "granted";
-        if (verdict.call) turn.calls.push({ id, shape: verdict.call.shape });
+        if (verdict.call) turn.calls.push({ id, shape: verdict.call.shape, key: relayCall?.key });
         append({ id: "tool:" + randomUUID(), role: "tool", at: Date.now(), tool: { name: verdict.name, input: verdict.summary } });
-        answer(allowed);
+        answer(true);
       },
       (_request, decision) => {
         if (decision.kind === "deny") return declined;
@@ -600,8 +625,41 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       },
     );
     cards.set(card, tool);
+    relayCall?.signal.addEventListener("abort", cancel, { once: true });
+    if (relayCall?.signal.aborted) cancel();
     changed();
     return true;
+  }
+
+  /** The announcement alone grants nothing. Hold the actual authenticated request for a one-use decision. */
+  const requestCall: NonNullable<AgentIntegration["requestCall"]> = async (session, { tool: name, args, idempotencyKey }, signal) => {
+    const turn = active;
+    if (!matches(session) || !turn || turn.cancelling || !pipe.waiting || signal.aborted) return false;
+    const { shape } = connectorCall(name, args);
+    if (turn.calls.some((c) => c.shape === shape && (c.key === undefined || c.key === idempotencyKey))) return true;
+    const candidates = [...tools].filter(
+      ([, t]) => t.state === "announced" && t.kind === "other" && t.title === "mcp__" + SERVER + "__" + name && canonical(t.rawInput ?? {}) === canonical(args),
+    );
+    if (candidates.length !== 1) return false;
+    const [id, tool] = candidates[0];
+    tool.rawInput = args;
+    const verdict = judge(tool, conversation, workspace, SERVER);
+    if (verdict.action !== "ask" || verdict.call?.shape !== shape) return false;
+    return new Promise<boolean>((resolve) =>
+      ask(
+        turn,
+        tool,
+        id,
+        verdict,
+        () => {
+          tool.state = "denied";
+          resolve(false);
+          return true;
+        },
+        resolve,
+        { signal, key: idempotencyKey },
+      ),
+    );
   };
 
   /** Why a message that waited may no longer be sent. */
@@ -657,7 +715,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         clearTimeout(turnTimer);
         if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
         active = undefined;
-        for (const card of [...cards.keys()]) options.requests?.withdraw(card);
+        for (const card of [...cards.keys()]) options.requests?.settle(card);
         cards.clear();
         tools.clear();
         next();
@@ -708,7 +766,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     unsubscribe();
     options.signal.removeEventListener("abort", close);
     dropWaiting("The session closed before this message was sent.");
-    for (const card of [...cards.keys()]) options.requests?.withdraw(card);
+    for (const card of [...cards.keys()]) options.requests?.settle(card);
     cards.clear();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
     changed();
@@ -766,6 +824,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     name: NAME,
     ...(relay && {
       identity: relay.identity,
+      ...(dialect.approveAtRelay && { requestCall }),
       tools: team ? managedTeamTools : peerTools,
       ...(team && { teamOverview: true as const }),
       // The client reports one call and makes another through its own MCP connection. Only the one the owner allowed goes out.
@@ -790,7 +849,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
               {
                 key: AGENT + ":" + info.sessionId,
                 ...info,
-                cwd: workspace,
+                cwd: project,
                 client: NAME + " ACP",
                 startedAt: started,
                 updatedAt: updated,
@@ -842,7 +901,11 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     },
   };
 
+  let endDiscovery: (() => void) | undefined;
   try {
+    // A client may list tools before session/new returns. No sessions or delivery during discovery.
+    if (relay && options.relay?.integrations)
+      endDiscovery = options.relay.integrations.enroll({ id: AGENT, identity: relay.identity, tools: integration.tools });
     const opened = await openSession(pipe, NAME, workspace, relay ? [relay.server] : [], authorized);
     const { nativeId } = opened;
     listsMode = await configure(pipe, opened, options.model, dialect.askingMode, authorized);
@@ -851,6 +914,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   } catch (error) {
     pipe.close();
     throw error;
+  } finally {
+    endDiscovery?.();
   }
   return { integration, close };
 }

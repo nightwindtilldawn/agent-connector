@@ -134,6 +134,16 @@ async function setup(t: TestContext, muse = false, guided = false) {
     const tools = new AgentTools()
       .register(whoamiTool)
       .register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
+    for (const name of ["list_tasks", "assign_task", "review_task"])
+      tools.register({
+        name,
+        description: name,
+        inputSchema: { type: "object", properties: {} },
+        requiredTrust: "corroborated",
+        async run() {
+          return { ok: true };
+        },
+      });
     const options = { access, db, registry, integrations, requests, dataDir, changed: () => events.emit("change") };
     const releases = muse ? acpReleases(museClient, options, registry) : antigravityReleases(options, registry);
     const port = await freePort();
@@ -343,6 +353,7 @@ test("coding shows each edit and command on a card and does nothing that was dec
 for (const [mode, muse] of [
   ["collaboration", false],
   ["team", false],
+  ["collaboration", true],
   ["team", true],
 ] as const)
   test(`${muse ? "Muse" : "Antigravity"} ${mode} works in both directions, and a second message waits for the first turn`, windows, async (t) => {
@@ -368,6 +379,11 @@ for (const [mode, muse] of [
       },
     });
     const s = await e.open(id, true);
+    if (muse) {
+      assert.ok(f.log().includes("listed send_message"));
+      assert.equal(f.log().includes("listed assign_task"), mode === "team");
+      assert.equal(f.log().includes("listed review_task"), mode === "team");
+    }
     const enrolled = e.integrations.get(agent)!;
     assert.equal(enrolled.tools?.includes("team_overview"), mode === "team");
     assert.equal(enrolled.tools?.includes("team_workers"), mode === "team");
@@ -420,7 +436,9 @@ for (const [mode, muse] of [
     await eventually(async () => (await s.last()) === "answered");
     assert.deepEqual(
       f.log().filter((line) => line.startsWith("refused")),
-      ["send_message", "whoami", "send_message"].map((name) => "refused " + name + ": The owner did not allow this exact call."),
+      ["send_message", "whoami", "send_message"].map(
+        (name) => "refused " + name + (muse ? ": No current owner approval for this call." : ": The owner did not allow this exact call."),
+      ),
     );
     assert.equal(received.length, 3);
     assert.equal(JSON.stringify(received).includes("never shown"), false);
@@ -451,6 +469,20 @@ for (const [mode, muse] of [
     await eventually(async () => (await s.last()) === "you said hello");
     assert.equal(prompts(), 6);
     assert.equal(f.log().includes("session/cancel"), true);
+
+    if (muse && mode === "team") {
+      await s.send("list-tasks");
+      const listing = await s.card();
+      assert.equal(listing.summary, "mcp__agent_connector__list_tasks");
+      assert.deepEqual(JSON.parse(listing.detail), {});
+      await s.decide(listing, "deny");
+      await eventually(async () => (await s.last()) === "not listed");
+      await s.send("list-tasks");
+      const revoked = await s.card();
+      e.access.revoke({ kind: "session", agent, sessionId: s.id }, "test");
+      await eventually(async () => !(await e.request("/api/requests")).some((c: { id: string }) => c.id === revoked.id));
+      assert.equal(f.log().includes("list succeeded"), false);
+    }
 
     // Close ends the session, its trust and its place among the message destinations.
     await e.request(launch, { id: agent + "-" + mode, action: "close" });
@@ -735,6 +767,11 @@ test("Muse accepts only the default bundled extension folders", windows, async (
   mkdirSync(join(f.home, "muse", "plugins", "cache", "builtin"), { recursive: true });
   mkdirSync(join(f.home, "muse", "skills", "bundled", "built-in~unavailable"), { recursive: true });
   assert.ok(plainMuse(f.home, f.workspace));
+  for (const path of [join(f.home, "muse", "mcp_servers.json"), join(f.home, "AGENTS.md")]) {
+    writeFileSync(path, "{}");
+    assert.equal(plainMuse(f.home, f.workspace), false);
+    rmSync(path);
+  }
   mkdirSync(join(f.home, "muse", "skills", "another-skill"));
   assert.equal(plainMuse(f.home, f.workspace), false);
 });
