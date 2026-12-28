@@ -289,6 +289,7 @@ export function TeamComposer({
         busy={busy}
         held={to.held !== null || to.session === null}
         action="Send"
+        dense={shortRoom}
         to={
           <>
             <span className="team-to-label">To</span>

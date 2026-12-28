@@ -49,7 +49,8 @@ export function openRuns(data: TeamPageData): TurnRun[] {
   );
 }
 
-const namesOf = (data: TeamPageData): Names => ({
+/** How an act's ids are said: a session's name, a workstream's, and the workstream a run is in. */
+export const namesOf = (data: TeamPageData): Names => ({
   session: (key) => sessionName(data, key),
   stream: (id) => streamName(data, id),
   run: (id) => {

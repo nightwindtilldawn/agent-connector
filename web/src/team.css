@@ -219,7 +219,10 @@
 .team[data-short] .ui-composer-wrap:has(> .ui-composer-status > .sr-only) { gap: 0; }
 .team[data-short] .ui-composer-status:has(> .sr-only) { min-height: 0; }
 .team[data-short] .ui-composer-foot { flex-wrap: nowrap; }
-.team[data-short] .ui-composer-foot > .ui-composer-tools { flex-basis: 0; }
+.team[data-short] .ui-composer-foot:not([data-dense]) > .ui-composer-tools { flex-basis: 0; }
+/* In the foot the recipient takes what the prompts and the button leave: its name is cut, never the controls. */
+.team[data-short] .ui-composer-foot[data-dense] .team-compose-to { flex: 1 1 0; overflow: hidden; }
+.team[data-short] .ui-composer-foot[data-dense] .team-compose-to > .team-name { overflow: hidden; text-overflow: ellipsis; }
 .team[data-short] .ui-composer-tools > .ui-menu { flex: none; }
 .team .details-resize:focus-visible::after { background: var(--color-focus-ring); }
 
@@ -346,6 +349,27 @@
 .team-coordinator > .ui-identity { min-width: 0; }
 .team-coordinator-acts, .team-coordinator-allows { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .team-coordinator-acts > li { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+/* Activity: what the owner sent from what is shown, each with the button for its receipt, and what was done without them. */
+.team-activity { display: flex; flex-direction: column; align-items: flex-start; gap: var(--gap-stack); width: 100%; min-width: 0; }
+.team-activity-list { display: flex; flex-direction: column; align-self: stretch; margin: 0; padding: 0; list-style: none; }
+.team-activity-list > li { padding-block: var(--space-2-5); border-bottom: var(--border-width) solid var(--color-border-subtle); min-width: 0; }
+.team-activity-list > li:last-child { border-bottom: 0; }
+.team-activity-sent, .team-activity-act { display: flex; align-items: flex-start; gap: var(--space-2-5); }
+.team-activity-sent > .ui-button { flex: none; align-self: center; }
+.team-activity-text { flex: 1; display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; overflow-wrap: anywhere; }
+.team-activity-text > p { margin: 0; }
+.team-activity-text > .team-said { margin-block-start: var(--space-1); }
+.team-activity-to { display: flex; align-items: baseline; gap: var(--space-1-5); min-width: 0; font-weight: var(--font-weight-medium); }
+.team-activity-to > span:first-child { flex: none; font-weight: var(--font-weight-regular); color: var(--color-fg-muted); }
+.team-activity-words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); }
+/* A receipt: how many sessions it reached first, then its facts, then the words that were sent. */
+.team-receipt-reach { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-receipt-to { display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; vertical-align: middle; }
+.team-receipt .team-facts > div { grid-template-columns: 96px minmax(0, 1fr); }
+.team-receipt-text {
+  max-height: 160px; margin: 0; padding: var(--space-2) var(--space-2-5); overflow-y: auto; border-radius: var(--radius-lg); background: var(--color-bg-inset);
+  font-size: var(--font-size-md); color: var(--color-fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .team-coordinator-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); align-items: start; }
 .team-costs { display: flex; flex-direction: column; gap: var(--space-1-5); margin: 0; }
 .team-costs > div { display: flex; justify-content: space-between; gap: var(--space-4); }

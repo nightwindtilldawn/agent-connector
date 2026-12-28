@@ -12,7 +12,7 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { onFolded, onGrew } from "./rich/grew.ts";
-import { address, type KeptAddress, type TeamView, viewKey } from "./team-address.ts";
+import { address, type KeptAddress, keptAfterChoice, type TeamView, viewKey } from "./team-address.ts";
 import { composeTeam, standingVerdict, type TeamContext, withOwn } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { alreadyAsked, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
@@ -173,7 +173,8 @@ import {
   writeOf,
 } from "./team-autonomy-view.ts";
 import { TeamAutonomy } from "./TeamAutonomy.tsx";
-import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, ProjectTurns } from "./TeamCoordinator.tsx";
+import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
+import { TeamActivity } from "./TeamActivity.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -189,6 +190,7 @@ import {
   Disclosure,
   EmptyState,
   FieldMessage,
+  Identity,
   LeaderIcon,
   ListIcon,
   Menu,
@@ -235,7 +237,17 @@ type Props = {
   createWorkstream?: (name: string) => Promise<void>;
 };
 
-type Tab = "talk" | "plan" | "tasks";
+type Tab = "talk" | "plan" | "tasks" | "activity";
+/** What each view can show. All workstreams has no plan or tasks of its own: its workstreams have them. */
+const TABS: ReadonlyArray<readonly [Tab, string]> = [
+  ["talk", "Conversation"],
+  ["plan", "Plan"],
+  ["tasks", "Tasks and rubrics"],
+  ["activity", "Activity"],
+];
+const OVERVIEW_TABS = TABS.filter(([tab]) => tab === "talk" || tab === "activity");
+/** In a short room the header is one line, so the four take the room the three had: the tasks' tab by its first word. */
+const SHORT_TABS = TABS.map(([tab, label]): readonly [Tab, string] => [tab, tab === "tasks" ? "Tasks" : label]);
 type Sheet = "start" | "who-leads" | "read" | "new-stream" | "organize" | null;
 
 const browser = (): Storage | undefined => {
@@ -1022,6 +1034,9 @@ export function TeamPage({
         ))}
       </div>
     ) : null;
+  // All workstreams shows its conversation or its activity: a plan or tasks left open in a workstream aren't its own.
+  const overTab: Tab = tab === "activity" ? "activity" : "talk";
+  const activity = <TeamActivity data={data} view={view} sent={sent} names={namesOf(data)} openSession={sample ? undefined : openSession} />;
   const conversation = (
     <Conversation
       data={talk}
@@ -1137,19 +1152,15 @@ export function TeamPage({
             </Badge>
           )}
           <div className="team-main-tools">
+            <Segmented
+              label="What to show"
+              size="sm"
+              value={overview ? overTab : tab}
+              onChange={setTab}
+              options={overview ? OVERVIEW_TABS : short ? SHORT_TABS : TABS}
+            />
             {!overview && (
               <>
-                <Segmented
-                  label="What to show"
-                  size="sm"
-                  value={tab}
-                  onChange={setTab}
-                  options={[
-                    ["talk", "Conversation"],
-                    ["plan", "Plan"],
-                    ["tasks", "Tasks and rubrics"],
-                  ]}
-                />
                 <Menu
                   label="Leader"
                   align="end"
@@ -1329,7 +1340,11 @@ export function TeamPage({
           )}
           {!overview && tab === "talk" && ownNotes}
         </div>
-        {overview ? (
+        {overview && overTab === "activity" ? (
+          <div className="team-scroll-wrap">
+            <div className="team-scroll team-scroll--page">{activity}</div>
+          </div>
+        ) : overview ? (
           <AllWorkstreams
             {...shared}
             openSession={openSession}
@@ -1362,6 +1377,7 @@ export function TeamPage({
               {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} savedEdit={savedEdit} />}
               {tab === "plan" && <RunHistory data={data} />}
               {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} heading={jumpedTo} openTask={openTask} inPlan={inPlan} />}
+              {tab === "activity" && activity}
             </div>
           </div>
         )}
@@ -1397,7 +1413,7 @@ export function TeamPage({
             to={to}
             toNow={() => addressedAt(fresh === "stale" ? fresh : room.fresh()).to}
             addressed={addressed}
-            onChoose={(chosen) => remember({ session: chosen.session, id: chosen.id, chosen: true })}
+            onChoose={(chosen) => remember(keptAfterChoice(addressed.auto, chosen, draft !== ""))}
             sent={sent}
             send={mail.send}
             draft={draft}
@@ -1439,7 +1455,8 @@ export function TeamPage({
             {...shared.control("pause-all")}
             {...pressSends(shared, "pause-all", pauseAll)}
           >
-            {data.pausedAll ? "Resume all" : "Pause all"}
+            {/* Its scope is in its name: a run's own pause and a project's stand under it, each named for what it covers. */}
+            {data.pausedAll ? "Resume all projects" : "Pause all projects"}
           </PressButton>
         </div>
         {shared.outcome("pause-all")}
@@ -1454,6 +1471,33 @@ export function TeamPage({
             ))}
         {/* Who coordinates comes first: it is whom this view writes to, and whose requests come next. */}
         {overview && <CoordinatorWho {...shared} openSession={sample ? undefined : (session) => setPlace({ stream: null, session })} />}
+        {/* In a workstream, or a project with one leader, who leads it: named as the composer names it. Where nobody
+            leads, "Needs you" says so with the way to choose one, and nothing is said twice here. */}
+        {!overview && data.leader && (
+          <section aria-label="Leader">
+            <h2>Leader</h2>
+            <div className="team-coordinator">
+              <Identity
+                agent={agentOf(data.leader.session)}
+                title={sessionName(data, data.leader.session)}
+                meta={`${sessionOf(data, data.leader.session)?.agentName ?? "Session"} · ${independent && shown !== null ? streamName(data, shown) : "Whole project"}`}
+                missing={sessionOf(data, data.leader.session)?.open === false}
+              />
+              <Badge tone={lead.tone}>{lead.label}</Badge>
+            </div>
+            {lead.note && <p className="team-meta">{lead.note}</p>}
+            <Actions peers={!sample}>
+              <PressButton size="sm" aria-haspopup="dialog" subject={pressOn(data, ["who-leads", data.leader.designation])} onPress={seeLeader}>
+                Change leader
+              </PressButton>
+              {!sample && (
+                <PressButton size="sm" subject={data.leader.session} onPress={() => data.leader && setPlace({ stream: shown, session: data.leader.session })}>
+                  Open session
+                </PressButton>
+              )}
+            </Actions>
+          </section>
+        )}
         <section aria-label="Needs you">
           <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
           {owed === 0 && !asking.said ? (

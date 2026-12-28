@@ -488,6 +488,11 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   .ui-composer-foot:has(.ui-composer-acts > .ui-button) .ui-composer-tools { flex-basis: 100%; }
   .ui-composer-acts { margin-left: auto; }
 }
+/* In a short window who it goes to stands in the foot, between the tools and the button that sends, and takes what
+   they leave: the foot stays one row at every width, so these come after the narrow column's rules and outrank them. */
+.ui-composer .ui-composer-foot[data-dense] { flex-wrap: nowrap; }
+.ui-composer .ui-composer-foot[data-dense]:has(.ui-composer-acts) > .ui-composer-tools { flex: none; }
+.ui-composer .ui-composer-foot[data-dense] > .ui-composer-to { flex: 1 1 0; min-height: 0; padding-bottom: 0; border-bottom: 0; }
 
 /* ---- List rows, avatars, progress ---- */
 .ui-list-row { display: flex; align-items: center; min-width: 0; border-radius: var(--radius-lg); }

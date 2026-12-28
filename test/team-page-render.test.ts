@@ -669,9 +669,11 @@ test("the whole room: who is in the team, the one conversation with its composer
       / \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| What leaders can read \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
       // How many work is said of the project, apart from how the run stands.
-      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
+      // What was sent and done without the owner is one press away too.
+      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Activity \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
       // The composer stays under it, names the one session a message goes to over its field, and says that writing isn't approving.
-      /To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| Quick prompts \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
+      // The overview begins with the one pause that covers every project, named so, and with who leads what is shown.
+      /To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| Quick prompts \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all projects \| Leader \| Claude Code · Lead the login work \| Claude Code · Whole project \| Ready \| Change leader \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
@@ -683,19 +685,19 @@ test("the whole room: who is in the team, the one conversation with its composer
     const states = {
       // Nobody to write to: the header and the composer both lead to choosing one, and the run's card says what it waits for.
       "no-leader":
-        /Running · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| .*Choose who leads this run \| No leader \| /,
+        /Running · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Activity \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| Running \| Pause all projects \| Needs you \(8\) \| Choose who leads this run \| No leader \| /,
       "leader-closed":
         /Running · Leader closed · Across the project: [^|]* \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
-      "subscription-only": /Overview \| Running \| Pause all \| Billing holds some agents \| .*Subscription Only/,
-      paused: /Overview \| Run paused \| Pause all \| This run is paused \| .*Resume this run \| Stop run/,
-      "paused-all": /Overview \| Everything paused \| Resume all \| Everything is paused \| /,
-      limit: /Overview \| Turn limit reached \| Pause all \| The turn limit is reached \| /,
-      nothing: /Overview \| Nothing to do \| Pause all \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
+      "subscription-only": /Overview \| Running \| Pause all projects \| Billing holds some agents \| .*Subscription Only/,
+      paused: /Overview \| Run paused \| Pause all projects \| This run is paused \| .*Resume this run \| Stop run/,
+      "paused-all": /Overview \| Everything paused \| Resume all projects \| Everything is paused \| /,
+      limit: /Overview \| Turn limit reached \| Pause all projects \| The turn limit is reached \| /,
+      nothing: /Overview \| Nothing to do \| Pause all projects \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
       // Before a run and after one the room is the same room: the leader can be written to, and a run is one press away.
       "no-run":
         /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
       ended:
-        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| [^|]* \| Overview \| Run ended \| Pause all \| This run has ended \| /,
+        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To \| Claude Code · Lead the login work \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| [^|]* \| Overview \| Run ended \| Pause all projects \| This run has ended \| /,
     } as const;
     for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
   } finally {

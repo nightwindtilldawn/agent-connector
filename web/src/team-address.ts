@@ -70,6 +70,17 @@ export interface KeptAddress {
   chosen: boolean;
 }
 
+/**
+ * What a view keeps once the owner picked a session in it. One they picked instead of the view's own recipient stays
+ * the view's until they change it. The view's own recipient, picked again (after another began to lead, say), is no
+ * choice against the view: a draft is held to it as it is now, and with nothing typed the view follows its own
+ * recipient again. So an owner who confirmed the leader once isn't asked again at every later change of leader.
+ */
+export function keptAfterChoice(own: KeptAddress | null, picked: Pick<AddressOption, "session" | "id">, drafting: boolean): KeptAddress | undefined {
+  if (own && own.session === picked.session && own.id === picked.id) return drafting ? own : undefined;
+  return { session: picked.session, id: picked.id, chosen: true };
+}
+
 export interface Addressed {
   to: Recipient;
   /** Everybody the owner could pick here, in the order the page lists them. */

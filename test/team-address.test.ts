@@ -3,7 +3,7 @@
 // was. Read from what the page has: nothing here asks the engine.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { address, addressOptions, findOptions, type KeptAddress, optionLine, type TeamView, viewKey } from "../web/src/team-address.ts";
+import { address, addressOptions, findOptions, type KeptAddress, keptAfterChoice, optionLine, type TeamView, viewKey } from "../web/src/team-address.ts";
 import type { TeamPageData } from "../web/src/team-contract.ts";
 import { againAs, outgoing, outgoingAs, roster, sendAgain, sendOn } from "../web/src/team-room.ts";
 import { teamSample } from "../web/src/team-sample.ts";
@@ -111,6 +111,21 @@ test("a draft is for whoever it was begun for: when another session leads, nothi
   };
   assert.deepEqual([pick(DOCS).to.session, pick(DOCS).to.direct, pick(DOCS).to.held], [DOCS, undefined, null]);
   assert.deepEqual([pick(LEAD).to.session, pick(LEAD).to.direct, pick(LEAD).to.held], [LEAD, { project: run.project, stamp: stamp(1) }, null]);
+
+  // Confirming who leads now is no choice against the view: the draft is held to that leader as it is, and once it is
+  // sent the view follows whoever leads. Picking the former leader as itself is a choice, and stays one.
+  const own = held.auto;
+  const leads = held.options.find((o) => o.session === DOCS)!;
+  assert.deepEqual(own, { session: DOCS, id: leads.id, chosen: false });
+  assert.deepEqual(keptAfterChoice(own, leads, true), own, "with a draft, held to it as it leads now");
+  assert.equal(keptAfterChoice(own, leads, false), undefined, "with nothing typed, the view's own recipient again");
+  assert.equal(at(changed, { kind: "all" }, keptAfterChoice(own, leads, true)).to.held, null);
+  const former = held.options.find((o) => o.session === LEAD)!;
+  assert.deepEqual(keptAfterChoice(own, former, false), { session: LEAD, id: former.id, chosen: true });
+  // The leader changes once more. A view that follows its own recipient asks nothing; the draft confirmed for DOCS is held again.
+  const back = { ...run, leader: { ...run.leader!, session: LEAD, designation: "designation-back" } };
+  assert.deepEqual([at(back, { kind: "all" }).to.session, at(back, { kind: "all" }).to.held], [LEAD, null]);
+  assert.equal(at(back, { kind: "all" }, keptAfterChoice(own, leads, true)).to.held?.choose, true);
 
   // The same session was replaced and appointed again: it leads under another designation, and the draft is not for
   // it as it leads now until the owner says so. A run that begins or ends under one designation changes nothing.

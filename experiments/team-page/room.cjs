@@ -123,7 +123,9 @@ app
     const radio = (group, text) => `[...document.querySelectorAll('[aria-label=${JSON.stringify(group)}] [role=radio]')].find((b) => b.textContent === ${JSON.stringify(text)})`;
     const field = (label, inside = ".team") =>
       `(() => { const l = [...document.querySelectorAll(${JSON.stringify(`${inside} label`)})].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); return l && document.getElementById(l.htmlFor); })()`;
-    const row = (text) => `[...document.querySelectorAll(".team-rail .ui-list-row-main")].find((b) => b.textContent.includes(${JSON.stringify(text)}))`;
+    // The row that is called so, before any that only says so: a session's row can name a workstream in what it does.
+    const row = (text) =>
+      `(() => { const rows = [...document.querySelectorAll(".team-rail .ui-list-row-main")]; return rows.find((b) => b.querySelector(".ui-list-row-label")?.textContent.trim() === ${JSON.stringify(text)}) ?? rows.find((b) => b.textContent.includes(${JSON.stringify(text)})); })()`;
     const item = (text) => `[...document.querySelectorAll("[role=menu] [role^=menuitem]")].find((b) => b.textContent.includes(${JSON.stringify(text)}))`;
     const says = (text, inside = ".team") => `document.querySelector(${JSON.stringify(inside)})?.textContent.includes(${JSON.stringify(text)})`;
     const click = async (code, what = code) => {
@@ -166,8 +168,13 @@ app
           range.selectNodeContents(n);
           for (const r of range.getClientRects()) {
             const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
-            if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) || x < 0 || x > innerWidth) continue;
-            if (!alone(x, y) && (short || !document.elementFromPoint(x, y)?.closest(".team-latest"))) mixed.push(n.nodeValue.trim().slice(0, 40));
+            // A line cut in half by the conversation's lower edge has its middle on that edge, and at a zoom that
+            // point is counted to the next box's first row: within a pixel of the edge nothing is said of it.
+            if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) - 1 || x < 0 || x > innerWidth) continue;
+            // What it runs into is named with it: the first thing at that point that isn't the conversation's own.
+            const over = () => { const there = document.elementsFromPoint(x, y); return there.map((el) => el.closest(others + ", .team-latest")).find(Boolean) ?? there[0]; };
+            if (!alone(x, y) && (short || !document.elementFromPoint(x, y)?.closest(".team-latest")))
+              mixed.push(n.nodeValue.trim().slice(0, 40) + " (under " + (String(over()?.className ?? "").split(" ")[0] || over()?.tagName) + ")");
           }
         }
         return { clear, mixed, box: Math.round(b.height) };
@@ -262,7 +269,7 @@ app
     }
     // The project coordinator: appointed, given authority, acting, asked of the owner, and removed (coordinator.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "coordinator") {
-      await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, composer, sleep, THEMES });
+      await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES });
       return done();
     }
     // A run's turns, background tasks and long messages in the conversation (conversation.cjs).
@@ -336,7 +343,7 @@ app
         check(!(await run(says("Get login stable by Friday", ".team-talk"))), "A workstream's conversation shows the run's goal, which is the project's");
         await shot(`room-workstream-${theme}-1440x900`);
         await click(row("Codex · Auth"), "the Codex · Auth session");
-        await wait(says("Team activity for Codex · Auth.", ".team-filter"), "the session's filter");
+        await wait(says("Codex · Auth's own conversation, with what it sent the team.", ".team-filter"), "the session's filter");
         check(await run(`document.querySelectorAll(".team-talk .team-msg").length === 1`), "A session's filter shows other sessions' updates");
         await shot(`room-agent-${theme}-1440x900`);
         await click(button("Show everything", ".team-filter"), "Show everything");
@@ -644,8 +651,22 @@ app
     await real("ended");
 
     // ---- what becomes of a message the owner writes ----
-    const send = `[...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Message leader")`;
+    const send = `[...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Send")`;
     const mine = (text) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${JSON.stringify(text)})`;
+    /**
+     * A draft begun for one leader, once another leads: it is held with its words, it goes to nobody, and the owner
+     * confirms who it goes to now. Then the composer writes to that session, with the draft as it was.
+     */
+    const confirmTo = async (name, what) => {
+      const draft = await run(`${composer}.value`);
+      await wait(says("Confirm the recipient again.", ".team-compose"), `the draft held, for ${what}`);
+      check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", `${what}: a held draft can be sent before its recipient is confirmed`);
+      await click(button("Change", ".team-compose"), `Change, for ${what}`);
+      await wait(says("Your draft is saved.", "dialog[open]"), "the picker saying why, and that the draft is kept");
+      await click(`[...document.querySelectorAll("dialog[open] .team-pick .ui-list-row-main")].find((b) => b.textContent.includes(${JSON.stringify(name)}))`, `${name}, in the picker`);
+      await wait(`${composer}.getAttribute("aria-label")?.includes(${JSON.stringify(name)}) && ${send}.getAttribute("aria-disabled") !== "true"`, what);
+      check((await run(`${composer}.value`)) === draft, `${what}: confirming the recipient changed the draft`);
+    };
     const toEnd = () => run(`${scroller}.scrollTop = ${scroller}.scrollHeight; void 0`);
     // The owner leaves Team while the engine hasn't answered a send, and comes back: the message has its answer, and
     // the composer sends again.
@@ -694,7 +715,8 @@ app
     await room("");
     await ask({ step: "take-replies" });
 
-    // A press on Send that began for one leader sends nothing once another leads. A whole press for the one that leads does.
+    // A press on Send that began for one leader sends nothing once another leads, and the draft goes to nobody the
+    // owner didn't confirm: it is held with its words, and a whole press sends it once they chose who it goes to now.
     await type(composer, "For whoever led when I pressed.", "the composer");
     const press = async (type) => {
       const at = await run(`(() => { const r = ${send}.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
@@ -703,11 +725,12 @@ app
     };
     await press("mouseDown");
     await ask({ step: "lead-again" });
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work")`, "the composer writing to the leader that was appointed under the press");
+    await wait(says("Confirm the recipient again.", ".team-compose"), "the draft held once another was appointed under the press");
     await press("mouseUp");
     await sleep(700);
     check((await run(`${composer}.value`)) === "For whoever led when I pressed.", "A press on Send that began for another leader sent the message");
     check(!(await run(`Boolean(${mine("For whoever led when I pressed.")})`)), "A press on Send that began for another leader put a message in the feed");
+    await confirmTo("Lead the login work", "the composer writing to the leader the owner confirmed");
     await press("mouseDown");
     await press("mouseUp");
     await wait(`${mine("For whoever led when I pressed.")}?.dataset.state === "started"`, "the message, sent by a whole press");
@@ -746,7 +769,7 @@ app
       w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
       await sleep(40);
     }
-    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Message leader", "Pause all"])
+    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Send", "Pause all"])
       check(
         seen.some((s) => s.includes(name)),
         `Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`,
@@ -883,7 +906,7 @@ app
     await wait(retry, "Try again, at the composer");
     await run(`window.r2.deaf = false; ${retry}.click(); void 0`);
     await wait(`${leaderButton}.textContent.includes("Lead the login work") && !${says("Team not updated")}`, "the team read again");
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to who leads now");
+    await confirmTo("Lead the login work", "the composer writing to who leads now");
     await enter();
     await wait(`${mine("For the leader this page shows.")}?.dataset.state === "started"`, "the message, delivered to who leads now");
     const sent = await posts("/reply");
@@ -941,7 +964,7 @@ app
     await shot("real-leader-changing-light-1440x900");
     await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
     await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room read again");
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader");
+    await confirmTo("Docs and reviews", "the composer writing to the new leader");
     await enter();
     await wait(`${mine("Written while the leader changes.")}?.dataset.state === "started"`, "the message, delivered to the new leader");
     let urls = await posts("/reply");
@@ -996,7 +1019,7 @@ app
     // The change is answered to the page that is gone. The room on the page reads again all the same.
     await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
     await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room that is drawn now read again");
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader, in the room drawn again");
+    await confirmTo("Docs and reviews", "the composer writing to the new leader, in the room drawn again");
     await enter();
     await wait(`${mine("Written before I looked elsewhere.")}?.dataset.state === "started"`, "the message, delivered to the new leader from the room drawn again");
     urls = await posts("/reply");

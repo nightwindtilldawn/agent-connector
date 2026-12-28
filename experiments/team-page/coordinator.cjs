@@ -3,7 +3,7 @@
 // workstreams with their own leaders, runs and turn limits, and one free session the owner appoints. The owner's part
 // is pressed in the page, the authority included: this window is the desktop app's, as the engine sees it. The
 // coordinator's part is played through its own tool.
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, composer, sleep, THEMES }) => {
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES }) => {
   const wide = [1440, 900];
   const SIDE = ".team-side";
   const COORDINATOR = `${SIDE} [aria-label="Project coordinator"]`;
@@ -108,6 +108,53 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
     await wait(says("Needs you (2)", NEEDS), "the requests after a reload");
     await click(`[...document.querySelectorAll(${JSON.stringify(`${SIDE} summary`)})].find((el)=>el.textContent.includes("Coordinator activity"))`);
     await picture("acting", theme);
+  }
+  await room();
+  await wait(says("Needs you (2)", NEEDS), "the requests after a reload");
+
+  // ---- activity: what the owner sent from here, with the one session it went to, beside what the coordinator did ----
+  await run(`(() => { const real = window.fetch; window.replies = []; window.fetch = (input, init = {}) => { if ((init.method ?? "GET") === "POST" && /\\/reply$/.test(String(input))) window.replies.push(String(input)); return real(input, init); }; })()`);
+  await type(composer, "Which workstream is closest to done?", "a message to the coordinator");
+  await click(button("Send", ".team-compose"), "Send");
+  await wait(`${composer}.value === ""`, "the message, sent");
+  const ACTIVITY = '.team-main [aria-label="Activity"]';
+  const openActivity = async () => {
+    await click(radio("What to show", "Activity"), "Activity");
+    await wait(says("Moved 6 turns from Checkout to Mobile app.", ACTIVITY), "the coordinator's move in the activity");
+    await wait(says("Which workstream is closest to done?", ACTIVITY), "the owner's message in the activity");
+  };
+  await openActivity();
+  check((await run("window.replies.length")) === 1, `One message made ${await run("window.replies.length")} deliveries`);
+  check(await run(`document.querySelectorAll(${JSON.stringify(`${ACTIVITY} [data-kind=sent]`)}).length === 1`), "The activity doesn't list the one message once");
+  check(await run(`document.querySelectorAll(${JSON.stringify(`${ACTIVITY} [data-kind=act]`)}).length === 2`), "The activity doesn't list the coordinator's two acts");
+  check(await run(says("Checkout is waiting on a fixture", ACTIVITY)), "An act in the activity is shown without the coordinator's reason");
+  await click(radio("Which activity", "Sent by you"), "Sent by you");
+  await wait(`!${says("Moved 6 turns", ACTIVITY)}`, "only what the owner sent");
+  check(await run(says("Which workstream is closest to done?", ACTIVITY)), "Sent by you doesn't list the owner's message");
+  await click(radio("Which activity", "Automatic"), "Automatic");
+  await wait(`!${says("Which workstream is closest to done?", ACTIVITY)}`, "only what was done without the owner");
+  check(await run(says("Moved 6 turns", ACTIVITY)), "Automatic doesn't list the coordinator's move");
+  await click(radio("Which activity", "All"), "All");
+  // The receipt: one session, named with its agent and its id, and no other.
+  const receipt = button("Receipt", ACTIVITY);
+  // As a person presses it: the button has the focus, and gets it back when the receipt closes.
+  await wait(receipt, "Receipt");
+  await run(`${receipt}.focus(); void 0`);
+  await click(receipt, "Receipt");
+  await wait(says("0 other sessions", "dialog[open]"), "the receipt");
+  await wait(says("1 recipient · 0 other sessions", "dialog[open]"), "the receipt of a delivered message");
+  for (const part of [FREE, "Claude Code", "This session, as itself", "from All workstreams", "Session id", "Delivery id"])
+    check(await run(says(part, "dialog[open]")), `The receipt doesn't say: ${part}`);
+  check(await run(`document.querySelector("dialog[open] .team-receipt-text").textContent === "Which workstream is closest to done?"`), "The receipt doesn't carry the words that were sent");
+  await shot("coordinator-receipt-light-1440x900");
+  await click(button("Done", "dialog[open]"), "Done");
+  await wait(`!document.querySelector("dialog[open]")`, "the receipt closed");
+  check(await run(`document.activeElement === ${receipt}`), "Closing the receipt didn't give the focus back to its button");
+  for (const theme of THEMES) {
+    await room("", theme);
+    await wait(says("Needs you (2)", NEEDS), "the requests after a reload");
+    await openActivity();
+    await picture("activity", theme);
   }
   await room();
   await wait(says("Needs you (2)", NEEDS), "the requests after a reload");

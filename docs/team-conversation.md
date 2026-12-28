@@ -37,6 +37,14 @@ goes to one session. There is no way to write to a group.
 - A draft is for whoever it was begun for. If that session is no longer what it was (another leads, its roles changed,
   it closed), the draft stays, nothing is sent, and the owner confirms or chooses the recipient again. The page never
   moves a draft or a waiting message to another session by itself (`web/src/team-address.ts`).
+- Confirming the view's own recipient is no choice against the view. The draft is held to that session as it is now,
+  and once it is sent the view follows its own recipient again, so one confirmation doesn't make every later change of
+  leader ask again (`keptAfterChoice`). A session the owner picked instead of the view's own stays the view's until
+  they change it.
+
+In a short room (under 600px, `SHORT_ROOM` in `web/src/team-view.ts`) the recipient row moves from over the field into
+the composer's foot, where the keyboard hint otherwise is, so the conversation keeps its lines and the recipient is
+still named with "Change" beside it (`dense` on the shared `Composer`).
 
 Sending a message is only that. It starts no run, approves no plan, changes no leader and grants nothing.
 
@@ -77,3 +85,32 @@ with nothing to observe, after the last check. The ADR lists it with what would 
 Each message the owner sent from the page is kept with the view it was sent from, the recipient as it was named then
 and how the delivery stands: sent, held with its reason, or refused with the engine's code. A held or refused message
 keeps its text, and sending it again is a new decision by the owner about a recipient the page names again.
+
+The record is this browser's: the last hundred messages sent from the page in each project, with the delivery id the
+engine answered (`web/src/team-sent.ts`). It is evidence of what the page asked for and what the engine answered, not
+a second ledger.
+
+### Activity and delivery receipts
+
+"Activity" is the fourth choice beside Conversation, Plan and Tasks and rubrics, and the second from all workstreams.
+It lists, newest first, what the owner sent from the view shown and what the project's coordinator did without asking,
+each coordinator act with its reason. With both kinds present a filter offers All, Sent by you and Automatic. Fifty
+rows are drawn before "Show earlier" (`web/src/TeamActivity.tsx`, `web/src/team-receipt.ts`).
+
+Each sent message has a receipt, opened from its row in Activity or from the message's own actions in the
+conversation. It says first how many sessions the message reached, and never more than one:
+
+| The delivery stands | The receipt says |
+|---|---|
+| Delivered | 1 recipient · 0 other sessions |
+| Waiting, taken or on its way | 1 session named, with how it stands · 0 other sessions |
+| Refused | 0 recipients: it was refused, and no session received it |
+| Not sent | 0 recipients: it wasn't sent |
+| Not known | 1 session at most · 0 other sessions |
+
+Under it are the session with its agent, as what it was written to (itself, or the leader of a workstream or of the
+project), the workstream, when and from which view it was sent, the engine's reason where it was held or refused, the
+session's id, the delivery's id and the words that were sent. Closing the receipt returns the focus to what opened it.
+
+What a run's leader or its stand-in did without asking stays in the inspector, under "Without asking", with the run
+it belongs to. Activity doesn't repeat it.
