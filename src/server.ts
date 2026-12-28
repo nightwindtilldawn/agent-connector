@@ -560,12 +560,15 @@ export function startServer({
               if (installed) views.push({ ...installed.view(true), native: releases.status() });
             }
             if (!desktopOwner || !nativeReleases.length) return json(res, 200, { launchers: views });
-            const releaseLists = nativeReleases.map((r) => r.view());
+            const releaseLists = nativeReleases.map((r) => {
+              const view = r.view();
+              // Only the desktop's Grok Build catalog receives a display-only
+              // reading. The launcher can retain its view between requests.
+              const weeklyAllowance = r.legacy && grokBuildAllowance(view);
+              return weeklyAllowance ? { ...view, weeklyAllowance } : view;
+            });
             // A page open during an engine upgrade still expects one object in releases.
             const releases = releaseLists[nativeReleases.findIndex((r) => r.legacy)];
-            // The single legacy catalog is Grok Build. Keep its display-only
-            // reading out of quota polling, billing, startup and the registry.
-            if (releases) releases.weeklyAllowance = grokBuildAllowance(releases);
             return json(res, 200, { launchers: views, releaseLists, releases });
           }
           if (method === "POST" && path === "/api/v1/workbench/launchers/release") {
