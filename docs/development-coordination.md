@@ -16,6 +16,7 @@ reasons are in [ADR 0010](adr/0010-development-coordination.md).
   A session that leads a workstream, or that stands in for the leader of one run, hears and sees that part only, and combines only branches that are all its own to lead.
 - **Integrations.** Finished branches are combined with the target in a checkout of the engine's own, in an order that keeps dependencies, and the owner's checks run on the result. If a check fails, the branches at fault
   are found by trying smaller combinations. The result names the exact commits and tree, and is outdated as soon as one of them moves.
+  A session starts one if it leads all the branches in it, or, where nobody leads any of them, if a finished branch of its own is in it. Those whose branch is in it, and those who lead one of them, see it.
 - **Checks.** GitHub Actions and the integration's own checks are followed for each branch's exact commit. A new failure goes to the session that has the branch, with what the log names. An infrastructure
   failure is run again a limited number of times. What also fails on the target isn't the branch's. After three corrections that don't help, the owner and the leader hear of it once and the worker is left alone.
 - **Deployments.** Every version that runs is on record, with who put it there and on whose approval, or that nobody recorded it.
@@ -64,17 +65,17 @@ More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `nod
 | Feature | Code | Status |
 |---|---|---|
 | Conflict detection | `src/development/git.ts`, `branches.ts` | reviewed at `499bbbe1` |
-| Integration manager | `src/development/integration.ts` | reviewed at `942eb72d` |
+| Integration manager | `src/development/integration.ts` | reviewed at `942eb72d`. Who may start and settle one was corrected after the tenth review, eleventh look next |
 | CI monitoring | `src/development/ci.ts`, `ci-rules.ts`, `ci-github.ts` | reviewed at `499bbbe1` |
 | Deployment history | `src/deployment/history.ts`, `engine.ts` | reviewed at `499bbbe1` |
-| Rollback | `src/deployment/checkpoint.ts`, `plan.ts`, `carry.ts`, `place.ts`, `reconcile.ts`, `kept.ts`, `gate.ts`, `run.ts` | built. The findings of nine reviews corrected, tenth look next |
-| Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | reviewed at `499bbbe1` |
+| Rollback | `src/deployment/checkpoint.ts`, `plan.ts`, `carry.ts`, `place.ts`, `reconcile.ts`, `kept.ts`, `gate.ts`, `run.ts` | built. The findings of ten reviews corrected, eleventh look next |
+| Engine, agent tool, routes | `src/development/development.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | reviewed at `499bbbe1`. What a session sees of others' integrations was corrected after the tenth review, eleventh look next |
 | Page | `web/src/Development.tsx`, `Deployments.tsx`, `development-view.ts` | reviewed at `499bbbe1`. Pictures in `docs/screenshots/development-*.png` |
 | Acceptance rehearsal | `test/development-rehearsal.test.ts` | reviewed at `499bbbe1`. 17 steps, with the engine started again after each |
 
 ## Reviews and checks
 
-As of 28 December 2026. **The code as a whole has no approval yet.** The first six reviews are by one Codex session, the later ones by another that hadn't seen the code before. All are read-only.
+As of 28 December 2026. **The code as a whole has no approval yet.** The first six reviews are by one Codex session, the next three by a second and the tenth by a third. Neither of those had seen the code before. All are read-only.
 
 | Reviewed commit | Verdict | What followed |
 |---|---|---|
@@ -87,7 +88,8 @@ As of 28 December 2026. **The code as a whole has no approval yet.** The first s
 | `5bad005e`, all of it, by the second session | Approved: the merge with main's Workbench. No separate finding on approval binding, opt-in, isolation of integrations, CI monitoring or migration 52. Changes needed: 3 high in rollback (a rename that is tried again acted on old checks, files prepared beside the live ones could be changed or a stranger's overwritten, and on the way back the gate was opened without a last look), 1 medium on what the experiment `inside` judged, and the documents that said otherwise | Corrected in `a44ee653`, `f3b60bd4`, `d647139a`, `f30266e0` and `6b47801a`: no file is written over any more, and opening the gate is the only step that can't be taken back. With 12 new tests, one more point at which a test kills it, and the experiments `rollback.ts held`, `looks` and `returns` |
 | `e934cac8`, all of it, by the second session | Approved: the merge with main's #324 and #325. No separate finding on desktop authority, approvals that are used once, or migration 52. Changes needed: 2 high in rollback (undoing a restoration that was cut short while it was undone could take the owner's setting away, where it had the bytes of the approved one, and "leave it as it is" opened the gate although the ledger or a setting had changed while the owner was asked), 2 medium (a settings file in a folder couldn't go back, and the experiment judged the way back only by its commit and schema), and the documents that promised more | Corrected in `0cc2fc2c`, with 2 new tests and 1 extended one, a stricter judge in the experiment, planted faults that it has to find (`rollback.ts controls`), and the experiment `rollback.ts again` |
 | `fdacce2f`, by the second session | Approved: the experiments with their planted faults, what authority a restoration leaves, migration 52, these documents, and the merges before. The findings of the eighth review are closed. Changes needed: 1 high in rollback (the prepared ledger kept a second name in the run's folder until the gate was open. Where another program had it open by that name the name stayed, and nobody was told) | Corrected in `3086980c`: which file was put in place is on record by the drive's number of it, the second name has to be gone before the run goes on, there and back, and the gate opens only where there is none. With 3 new tests and the experiment `rollback.ts names` |
-| The final combined commit, with main's #322 | Asked of the second session next | |
+| `7ff49af1`, by the third session | Approved: the merge with main's #322. Changes needed: 1 high in rollback (the gate was opened on a file to which somebody else had given another name, since only the run's own two names were looked for), 1 high on who starts an integration (any finished branch of its own let a session combine others' branches, where nobody leads those), 3 medium (a session saw integrations it has no part in, a resolution was written although its session's part had ended while Git worked, and the experiment `names` passed where nothing had come up) | Corrected: one way to open the gate, which counts the names the drive has for each file; one rule for what concerns a session, asked where it acts, reads and writes. With 2 new tests and 2 extended ones, each of which fails on `7ff49af1`, the experiment `rollback.ts linked`, and in every part of `rollback.ts` a claim of what has to have come up |
+| The corrected commit | Asked of the third session next | |
 
 - **Hosted CI at `5b977e63`,** the corrected code with main at `40485f15`: the source checks and all 8 parts of the tests passed at the first attempt. Only this document, pictures and results follow. The run of the final commit is on the pull request.
 - **Here, on that code:** all 74 tests of deployments and restorations passed. So did the acceptance rehearsal, the tests of this branch's other parts, 205 tests of the parts of Team and of working state that it meets, both type checks, the format check, the web build and `npm run test:design`, which finds no added design debt.

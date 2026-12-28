@@ -1,7 +1,7 @@
 // Milestone 5: is an installation whole after a deployment or a restoration was cut short anywhere, and does the owner
 // see beforehand exactly what a restoration loses?
 //
-//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | returns | again | names | controls | random | offsets | plain | loss | real]
+//   node experiments/development/rollback.ts [cuts | foreign | meanwhile | inside | held | looks | returns | again | names | linked | controls | random | offsets | plain | loss | real]
 //
 // `cuts` kills the command at every point it passes, tries to start the application on what is left, and settles it; and
 // kills the settling too. `foreign` kills at every point of a restoration, and then somebody else writes one of the files
@@ -20,7 +20,9 @@
 // has the very bytes of the one that goes back, was missing, or is made anew in between
 // (results/rollback-again-before.json: the code of e934cac8). `names`: a file has two names for a moment as it gets its
 // place, and another program has it open by the one in the run's folder, for 400 ms or until the command has ended: no
-// engine may get a file that has a second name (results/rollback-names-before.json: the code of fdacce2f).
+// engine may get a file that has a second name (results/rollback-names-before.json: the code of fdacce2f). `linked`: the
+// second name is somebody else's, anywhere. It has to stay, and nothing may be started on that file, not even as it is
+// (results/rollback-linked-before.json: the code of 7ff49af1).
 // `random` kills at any moment,
 // with a ledger large enough that copying it takes a while. Its first run killed at 42 moments and found one fault: see
 // results/rollback-random-before.json, and answered() in host.ts. `offsets` does the same at fixed times after two of the
@@ -29,6 +31,10 @@
 // its own, on the real ledger's tables at their real size. `real` moves this very repository, installed in a disposable
 // folder, from main to this branch and back, with its real engine. Each installation, ledger and engine is the
 // experiment's own. No production folder is opened.
+//
+// Before any part a deployment and a restoration run that nobody disturbs. Where they don't end as done, as on a drive
+// without hard links, nothing that follows would say anything: then the answer is INCONCLUSIVE, the exit code 2, and no
+// result is written. Each part also says what has to have come up in it.
 import { execFileSync, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -36,7 +42,7 @@ import { freemem } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
-import { type Carry, carryOut, recover } from "../../src/deployment/carry.ts";
+import { type Carry, carryOut, recover, settleAsItIs } from "../../src/deployment/carry.ts";
 import { copyLedger, LEDGER, manifestOf, tablesOf, verifyCheckpoint } from "../../src/deployment/checkpoint.ts";
 import * as gate from "../../src/deployment/gate.ts";
 import { DeploymentHistory } from "../../src/deployment/history.ts";
@@ -45,7 +51,7 @@ import { type PlanBody, planDeployment, planRestoration, restoredLedger } from "
 import { kindOf, ruleOf } from "../../src/deployment/reconcile.ts";
 import { installed } from "../../test/deployment-app.ts";
 import { tempDir } from "../../test/temp-dir.ts";
-import { type Chance, chance, lab, measured, report, round, spread, type Verdict } from "./lab.ts";
+import { type Chance, chance, lab, measured, reached, report, round, spread, type Verdict } from "./lab.ts";
 
 const CUT = resolve(import.meta.dirname, "../../test/deployment-cut.ts");
 const KINDS = ["deployment", "deployment with packages", "restoration", "restoration with packages"] as const;
@@ -714,6 +720,94 @@ async function names(goes: Named["goes"], file: string, point: string, hold: num
   });
 }
 
+interface Linked {
+  kind: Kind;
+  goes: "forward" | "back";
+  file: string;
+  point: string;
+  ms: number;
+  /** What settles a run that stops: going on with it, or leaving it as it is. */
+  by: "recover" | "as it is";
+  /** Whether the gate was open already when the name was given. */
+  when: "before" | "after";
+  state: string;
+  /** Where it stopped: what the next command said while the name was there, whether an engine ran then, and what came of it once the name was gone. */
+  still: string | null;
+  runs: boolean;
+  then: string | null;
+  /** Whether nobody but the experiment took that name away. */
+  kept: boolean;
+  went: Went;
+}
+/** A command, and somebody else who gives one of the files in their places another name. */
+async function linked(kind: Kind, goes: Linked["goes"], file: string, point: string, ms: number, by: Linked["by"]): Promise<Linked> {
+  return lab(async (scope) => {
+    const { a, plan, target } = await ready(scope, kind);
+    const watch = watched(scope, a, kind, target);
+    const theirs = join(a.dataDir, "fixture-copy.db");
+    let when: Linked["when"] = "before";
+    let waits: Promise<void> | undefined;
+    const links = () => {
+      when = watch.went.opened ? "after" : "before";
+      linkSync(join(a.dataDir, file), theirs);
+    };
+    const state = await during(a, plan.id, watch, point, () => void (waits ??= ms ? wait(ms).then(links) : Promise.resolve(links())), (here) => {
+      if (goes === "back" && here === (kind === "restoration" ? "data: done" : "code: done")) throw new Error("Made up, so that it goes back.");
+    });
+    if (!waits) throw new Error(`It never came to ${point}.`);
+    await waits;
+    const settles = () =>
+      (by === "recover" ? recover({ ...a.carry, at: (here) => watch.note(here) }) : settleAsItIs(a.carry, async () => true)).then(
+        (d) => String(d?.state),
+        (error: Error) => `stopped: ${error.message}`,
+      );
+    const stopped = state.startsWith("stopped");
+    const still = stopped ? await settles() : null;
+    const runs = (await a.host.running()) !== null;
+    const kept = existsSync(theirs);
+    rmSync(theirs, { force: true });
+    const then = stopped ? await settles() : null;
+    return { kind, goes, file, point, ms, by, when, state, still, runs, then, kept, went: watch.went };
+  });
+}
+
+/** Whether a command that nobody disturbs does its work here at all. */
+interface Fit {
+  kind: Kind;
+  state: string;
+  detail: string | null;
+  went: Went;
+}
+async function undisturbed(kind: Kind): Promise<Fit> {
+  return lab(async (scope) => {
+    const { a, plan, target } = await ready(scope, kind);
+    const watch = watched(scope, a, kind, target);
+    const state = await during(a, plan.id, watch, "", () => {});
+    return { kind, state, detail: a.history.list(1)[0]?.detail ?? null, went: watch.went };
+  });
+}
+async function unfit(): Promise<string | null> {
+  try {
+    const all = await pool<Fit>((["deployment", "restoration"] as const).map((kind) => ({ do: "undisturbed", kind })));
+    const wrong = all.find((o) => o.state !== "done" || o.went.opened?.for !== "approved" || !openedRight(o));
+    return wrong ? `a ${wrong.kind} that nobody disturbed ended as ${wrong.state}: ${wrong.detail ?? wrong.went.opened?.wrong.join(" and ")}` : null;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+/** A drive that gives no file a second name, for every program that is started with this. */
+const NO_LINKS = `data:text/javascript,${encodeURIComponent(
+  'import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; fs.linkSync = () => { throw Object.assign(new Error("Made up: no hard links"), { code: "ENOTSUP" }); }; syncBuiltinESMExports();',
+)}`;
+/** What this experiment says of itself on such a drive: its exit code and its words. */
+function onSuchADrive(part: string): Promise<{ code: number | null; said: string }> {
+  const { KEEP: _, ...env } = process.env;
+  const child = fork(import.meta.filename, [part], { execArgv: ["--import", NO_LINKS], env, stdio: ["ignore", "pipe", "ignore", "ipc"] });
+  let said = "";
+  child.stdout!.on("data", (d) => (said += d));
+  return new Promise((done) => child.once("close", (code) => done({ code, said })));
+}
+
 const ends = (all: ReadonlyArray<{ state: string }>) => ({
   ...Object.fromEntries(["done", "undone", "failed"].map((s) => [s, all.filter((o) => o.state === s).length])),
   stopped: all.filter((o) => o.state.startsWith("stopped")).length,
@@ -779,15 +873,20 @@ async function pool<T>(jobs: readonly unknown[], most = 8): Promise<T[]> {
 
 /** How much the ledger holds where a command is killed at a time and not at a point: about 45 MB. */
 const ROWS = 40_000;
-async function atTimes(jobs: readonly unknown[]) {
+async function atTimes(jobs: readonly unknown[], came: Record<string, (o: Outcome) => boolean>): Promise<{ results: Record<string, unknown>; verdicts: Verdict[] }> {
   const all = (await pool<Outcome | null>(jobs, 12)).filter((o) => o !== null);
   const files = Object.fromEntries(["not moved", "partly", "moved"].map((f) => [f, all.filter((o) => o.files === f).length]));
   return {
     results: { tried: jobs.length, ...summary(all), files, each: all },
-    verdicts: [...whole(all), { what: "most of them were cut short", held: all.length > jobs.length * 0.6, measured: all.length }],
+    verdicts: [...whole(all), { what: "most of them were cut short", held: all.length > jobs.length * 0.6, measured: all.length, covers: true }, reached(all, came)],
   };
 }
 
+/** One question for each of these, by its name. */
+const each = <K extends string, T>(names: readonly K[], is: (name: K) => (o: T) => boolean, suffix = "") => Object.fromEntries(names.map((name) => [name + suffix, is(name)]));
+const wentFor = (what: "approved" | "former") => (o: { went: Went }) => o.went.opened?.for === what;
+const OPENED = { "opened for the approved version": wentFor("approved"), "opened for the former one": wentFor("former") };
+const STOPPED = { "stopped, and not opened": (o: { state: string; went: Went }) => o.state.startsWith("stopped") && !o.went.opened };
 const whole = (all: readonly Outcome[]): Verdict[] => [
   {
     what: "whatever was left, no version was ever started on parts that don't belong together",
@@ -831,7 +930,7 @@ const whileItLooks = (point: string): Moments =>
       .filter((deed) => deed !== "nothing more" && !deed.includes("prepared"))
       .flatMap((deed) => [0, 60, 160].map((ms) => ({ do: "moment" as const, kind, point, open: null, ms, deed }))),
   );
-async function moments(jobs: Moments): Promise<{ results: unknown; verdicts: Verdict[] }> {
+async function moments(jobs: Moments, came: Record<string, (o: Moment) => boolean>): Promise<{ results: unknown; verdicts: Verdict[] }> {
   const all = (await pool<Moment | null>(jobs, 10)).filter((o) => o !== null);
   const those = (which: (o: Moment) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.point} +${o.ms}${o.open ? ` with ${o.open} open` : ""}, ${o.deed}: ${o.state.slice(0, 60)}`);
   const lost = those((o) => o.when === "before" && o.kept === false);
@@ -851,7 +950,8 @@ async function moments(jobs: Moments): Promise<{ results: unknown; verdicts: Ver
       { what: "files that aren't the application's, beside those it replaces, are left alone", held: !consumed.length, measured: consumed },
       { what: "it ends as approved, or with the version and the schema from before, or stops and says why; and what came after the opening is said", held: all.every(right), measured: those((o) => !right(o)) },
       { what: "where it stops, nothing runs", held: all.every((o) => !o.state.startsWith("stopped") || !o.runs), measured: those((o) => o.state.startsWith("stopped") && o.runs) },
-      { what: "most of it came before the gate was opened", held: count("before") > all.length / 2, measured: [count("before"), all.length] },
+      { what: "most of it came before the gate was opened", held: count("before") > all.length / 2, measured: [count("before"), all.length], covers: true },
+      reached(all, came),
     ],
   };
 }
@@ -872,7 +972,12 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       results: { points: Object.fromEntries(KINDS.map((k, i) => [k, points[i]!.passed.length])), ...summary(all), each: all },
       verdicts: [
         ...whole(all),
-        { what: "the command was cut short at every one of its points", held: all.length >= jobs.length - KINDS.length, measured: [all.length, jobs.length] },
+        { what: "the command was cut short at every one of its points", held: all.length >= jobs.length - KINDS.length, measured: [all.length, jobs.length], covers: true },
+        reached(all, {
+          ...each<Kind, Outcome>(KINDS, (kind) => (o) => o.kind === kind && o.end === "before", ", put back"),
+          ...each<Kind, Outcome>(KINDS, (kind) => (o) => o.kind === kind && o.end === "after", ", finished"),
+          ...each<string, Outcome>(["closed", "running", "whole"], (how) => (o) => o.opened === how, " in between"),
+        }),
       ],
     };
   },
@@ -893,6 +998,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         { what: "where it is refused, no engine is started on it", held: all.every((o) => o.came !== "refused" || !o.runs), measured: those((o) => o.came === "refused" && o.runs) },
         { what: "it is put back, refused or finished, and nothing else", held: all.every((o) => ["undone", "refused", "done"].includes(o.came)), measured: those((o) => o.came.startsWith("failed")) },
         { what: "once they have moved their file away, the next command ends with exactly what was there before", held: all.every((o) => o.then !== "MIXED"), measured: those((o) => o.then === "MIXED") },
+        reached(all, Object.assign({}, ...[LIMITS, LEDGER].map((file) => each<string, Meddled>(["undone", "refused", "done"], (came) => (o) => o.file === file && o.came === came, `, ${file}`)))),
       ],
     };
   },
@@ -913,6 +1019,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         { what: "where the checkpoint has it, the command is done, or it is still there", held: all.every((o) => !o.aside || o.state === "done" || o.kept), measured: those((o) => o.aside && o.state !== "done" && !o.kept) },
         { what: "it ends as approved, or with the version and the schema from before, or stops and says why", held: all.every(settledRight), measured: those((o) => !settledRight(o)) },
         { what: "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before", held: all.every(openedRight), measured: those((o) => !openedRight(o)) },
+        reached(all, { "in the checkpoint": (o) => o.aside, "later than that": (o) => !o.aside, ...OPENED, ...STOPPED }),
       ],
     };
   },
@@ -941,6 +1048,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
         { what: "none is said to be done whose own checkpoint can't be gone back to", held: !stranded.length, measured: stranded },
         { what: "the record says of its own checkpoint whether it can be used, as a reading afterwards finds it", held: !unsaid.length, measured: unsaid },
         { what: "it ends as approved, or with the version and the schema from before, or says why not", held: all.every(right), measured: those((o) => !right(o)) },
+        reached(all, { ...each<string, Inside>(INSIDE, (what) => (o) => o.what === what), ...OPENED }),
       ],
     };
   },
@@ -949,10 +1057,10 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     // It wants to replace a file, or to put the former one back, and can't until the other program lets go of it.
     for (const [point, open] of [["data: begun", LEDGER], ["data: the ledger is replaced", "session-limits.json"], ["back: begun", "session-limits.json"], ["back: a setting is put back", LEDGER]] as const)
       for (const deed of Object.keys(DEEDS) as Deed[]) jobs.push({ do: "moment", kind: "restoration", point, open, ms: 350, deed });
-    return moments(jobs);
+    return moments(jobs, Object.assign({}, ...[LEDGER, LIMITS].map((file) => Object.fromEntries(Object.entries({ ...OPENED, ...STOPPED }).map(([name, is]) => [`${file}, ${name}`, (o: Moment) => o.open === file && is(o)])))));
   },
-  looks: () => moments(whileItLooks("start: begun")),
-  returns: () => moments(whileItLooks("back: done")),
+  looks: () => moments(whileItLooks("start: begun"), { ...OPENED, ...STOPPED }),
+  returns: () => moments(whileItLooks("back: done"), { "opened for the former one": wentFor("former"), ...STOPPED }),
   again: async () => {
     const points = ["begun", "a setting is moved", "a setting is put back", "the ledger is moved", "the ledger is put back", "done"].map((x) => `back: ${x}`);
     const jobs = ["data: a setting is moved", "data: a setting is replaced", "start: begun"].flatMap((first) =>
@@ -966,6 +1074,7 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
       verdicts: [
         { what: "each of them is undone in the end", held: all.every((o) => o.state === "undone"), measured: those((o) => o.state !== "undone") },
         { what: "and the gate is opened on exactly the rows, the version, the setting and the other files that were there, and on what somebody made since", held: !wrong.length && all.every((o) => o.went.opened?.for === "former"), measured: wrong },
+        reached(all, { ...each<string, Again>(Object.keys(THERE), (there) => (o) => o.there === there), "cut short twice": (o) => o.cut === 2 }),
       ],
     };
   },
@@ -979,13 +1088,52 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     const those = (which: (o: Named) => boolean) => all.filter(which).map((o) => `${o.goes}, ${o.point}, ${o.file}, ${o.hold}: ${o.state.slice(0, 60)}, ${o.went.opened?.wrong.join(" and ")}, ${o.links}`);
     const wrong = those((o) => !openedRight(o));
     const left = those((o) => o.links.some((n) => n !== 1));
-    const right = (o: Named) => (o.state.startsWith("stopped") ? o.then === "undone" : o.state === "undone" || (o.goes === "forward" && o.state === "done"));
+    // Kept for good, the version isn't started on it, and nor is the former one until the next command. Otherwise it is waited for.
+    const forGood = (o: Named) => o.held && o.hold === null;
+    const right = (o: Named) =>
+      o.goes === "forward" ? o.state === (forGood(o) ? "undone" : "done") : forGood(o) ? o.state.startsWith("stopped") && o.then === "undone" : o.state === "undone";
+    const kept = jobs.flatMap(({ goes, file, hold }) => ({ goes, file, hold }));
     return {
       results: { cases: all.length, held: all.filter((o) => o.held).length, ...ends(all), openedOnSomethingElse: wrong.length, secondNameLeft: left.length, each: all },
       verdicts: [
         { what: "wherever the gate was opened, each file had one name, and all of it was what it has to be", held: !wrong.length && all.every((o) => o.went.opened), measured: wrong },
         { what: "and at the end each has one name too", held: !left.length, measured: left },
-        { what: "it is done, or put back, or stops, and then the next command puts it back", held: all.every(right), measured: those((o) => !right(o)) },
+        { what: "it is done where the name is let go of, and put back where it isn't; and on the way back it goes on then, or stops until the next command", held: all.every(right), measured: those((o) => !right(o)) },
+        reached(all, Object.fromEntries(kept.map((k) => [`${k.goes}, ${k.file} open ${k.hold === null ? "to the end" : `for ${k.hold} ms`}`, (o: Named) => o.held && o.goes === k.goes && o.file === k.file && o.hold === k.hold]))),
+      ],
+    };
+  },
+  linked: async () => {
+    const jobs: Array<{ do: "linked"; kind: Kind; goes: Linked["goes"]; file: string; point: string; ms: number; by: Linked["by"] }> = [];
+    const add = (kind: Kind, goes: Linked["goes"], file: string, bys: ReadonlyArray<Linked["by"]>, points: Record<string, readonly number[]>) => {
+      for (const [point, offsets] of Object.entries(points)) for (const ms of offsets) for (const by of bys) jobs.push({ do: "linked", kind, goes, file, point, ms, by });
+    };
+    // The offsets are within the last look, which takes 0.2 to 0.5 s here.
+    for (const [file, what] of [[LEDGER, "the ledger"], [LIMITS, "a setting"]] as const) {
+      add("restoration", "forward", file, ["recover"], { [`data: ${what} is replaced`]: [0], "data: done": [0], "start: begun": [0, 60, 160] });
+      add("restoration", "back", file, ["recover", "as it is"], { [`back: ${what} is put back`]: [0], "back: done": [0, 60] });
+    }
+    add("deployment", "forward", LEDGER, ["recover", "as it is"], { "checkpoint: done": [0], "code: done": [0], "start: begun": [0, 60, 160] });
+    add("deployment", "back", LEDGER, ["recover", "as it is"], { "back: done": [0, 60] });
+    const all = await pool<Linked>(jobs, 10);
+    const those = (which: (o: Linked) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.goes}, ${o.point} +${o.ms}, ${o.file}, ${o.by}: ${o.state.slice(0, 60)}, ${o.still?.slice(0, 60)}, ${o.then}, ${o.went.opened?.wrong.join(" and ")}`);
+    const wrong = those((o) => !openedRight(o));
+    const gone = those((o) => !o.kept);
+    // A restoration that goes on has put another file in place, so the former one goes back under its one name. Any other
+    // run has nothing else to start on.
+    const right = (o: Linked) => {
+      if (o.when === "after") return ["done", "undone"].includes(o.state);
+      if (o.kind === "restoration" && o.goes === "forward") return o.state === "undone";
+      return o.state.startsWith("stopped") && o.still!.startsWith("stopped") && !o.runs && o.then === (o.by === "recover" ? "undone" : "failed");
+    };
+    const early = all.filter((o) => o.when === "before");
+    return {
+      results: { cases: all.length, beforeTheGateWasOpened: early.length, ...ends(all), openedOnSomethingElse: wrong.length, takenAway: gone.length, each: all },
+      verdicts: [
+        { what: "wherever the gate was opened, each file had one name, and all of it was what it has to be", held: !wrong.length, measured: wrong },
+        { what: "a name that somebody else gave stays", held: !gone.length, measured: gone },
+        { what: "a restoration is put back; any other run stops, nothing runs, and the next command stops too until that name is gone", held: all.every(right), measured: those((o) => !right(o)) },
+        reached(early, Object.fromEntries(jobs.map(({ kind, goes, file, by }) => [`${kind}, ${goes}, ${file}, ${by}`, (o: Linked) => o.kind === kind && o.goes === goes && o.file === file && o.by === by]))),
       ],
     };
   },
@@ -1004,16 +1152,21 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     const should = (o: Control) => (PLANTED[o.planted] ? [PLANTED[o.planted]] : []);
     const those = (which: (o: Control) => boolean) => all.filter(which).map((o) => `${o.kind}, ${o.goes}, ${o.planted}: ${o.wrong?.join(" and ")}, ${o.state.slice(0, 60)}`);
     const missed = those((o) => !same(o.wrong, should(o)));
+    // And the experiment itself, where nothing that it does can work.
+    const { code, said } = await onSuchADrive("names");
     return {
-      results: { cases: all.length, planted: all.filter((o) => should(o).length).length, missed: missed.length, each: all },
-      verdicts: [{ what: "the judge names exactly what was planted, and nothing where nothing was", held: !missed.length, measured: missed }],
+      results: { cases: all.length, planted: all.filter((o) => should(o).length).length, missed: missed.length, withoutHardLinks: { code, said }, each: all },
+      verdicts: [
+        { what: "the judge names exactly what was planted, and nothing where nothing was", held: !missed.length, measured: missed },
+        { what: "on a drive without hard links it says that it can't tell, and not that all is well", held: code === 2 && said.startsWith("INCONCLUSIVE") && !said.includes("held"), measured: [code, said.trim()] },
+      ],
     };
   },
   random: async () => {
     const c = chance(41);
     const lasts = await pool<{ ms: number }>(KINDS.slice(0, 3).map((kind) => ({ do: "points", kind, rows: ROWS })), 3);
     const jobs = Array.from({ length: 30 }, (_, i) => ({ do: "cut", kind: KINDS[i % 3]!, cut: round(c.next() * lasts[i % 3]!.ms, 0), then: null, rows: ROWS }));
-    const { results, verdicts } = await atTimes(jobs);
+    const { results, verdicts } = await atTimes(jobs, each<Kind, Outcome>(KINDS.slice(0, 3), (kind) => (o) => o.kind === kind && o.end === "before", ", put back"));
     return { results: { lastsMs: lasts.map((l) => round(l.ms, 0)), ...results }, verdicts };
   },
   offsets: async () => {
@@ -1023,7 +1176,11 @@ const parts: Record<string, () => Promise<{ results: unknown; verdicts: Verdict[
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `start: the gate is open +${40 + 45 * i}`, then: null, rows });
     // And after the step that moves the files has begun, which takes about as long as this. How far they were is recorded.
     for (let i = 0; i < 12; i++) jobs.push({ do: "cut", kind: KINDS[(i % 2) * 2]!, cut: `code: begun +${5 + 12 * i}`, then: null, rows });
-    return atTimes(jobs);
+    const both = ["deployment", "restoration"] as const;
+    return atTimes(jobs, {
+      ...each<Kind, Outcome>(both, (kind) => (o) => o.kind === kind && o.end === "before", ", put back"),
+      ...each<Kind, Outcome>(both, (kind) => (o) => o.kind === kind && o.end === "after", ", finished"),
+    });
   },
   /** By hand, as deployments were done here: copy ledger.db, switch, start. Going back: copy it back, switch, start. */
   plain: async () => {
@@ -1320,7 +1477,7 @@ async function real(scope: { after(fn: () => void): void }) {
 }
 
 if (process.argv[2] === "job") {
-  const job = JSON.parse(process.argv[3]!) as { hold: number | null; goes: Control["goes"]; planted: Planted; there: Again["there"]; first: string; do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string; open: string | null; ms: number; deed: Deed };
+  const job = JSON.parse(process.argv[3]!) as { hold: number | null; goes: Control["goes"]; planted: Planted; there: Again["there"]; first: string; do: string; kind: Kind; cut: string | number; then: string | null; rows?: number; after: string; file: string; point: string; open: string | null; ms: number; deed: Deed; by: Linked["by"] };
   const done =
     job.do === "plain"
       ? await plain(job.after)
@@ -1334,6 +1491,10 @@ if (process.argv[2] === "job") {
               ? await control(job.kind, job.goes, job.planted)
             : job.do === "names"
               ? await names(job.goes, job.file, job.point, job.hold)
+            : job.do === "linked"
+              ? await linked(job.kind, job.goes, job.file, job.point, job.ms, job.by)
+            : job.do === "undisturbed"
+              ? await undisturbed(job.kind)
             : job.do === "again"
               ? await again(job.there, job.first, job.then!)
             : job.do === "inside"
@@ -1347,7 +1508,12 @@ if (process.argv[2] === "job") {
   process.send?.(done, undefined, undefined, () => process.disconnect?.());
 } else {
   const asked = process.argv.slice(2);
-  for (const [name, part] of Object.entries(parts)) {
+  const why = await unfit();
+  if (why) {
+    console.log(`INCONCLUSIVE Nothing can be said here: ${why}`);
+    process.exitCode = 2;
+  }
+  for (const [name, part] of why ? [] : Object.entries(parts)) {
     if (asked.length && !asked.includes(name)) continue;
     const began = performance.now();
     const { results, verdicts } = await part();

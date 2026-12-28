@@ -29,8 +29,14 @@ process.exit(broken.length ? 1 : 0);
 `;
 const check = (command = "node check.mjs", id = "test"): CheckCommand => ({ id, label: "Tests", command, minutes: 2 });
 
-async function world(t: TestContext, settings: { checks?: CheckCommand[]; setup?: CheckCommand | null } = {}, run?: Runner) {
-  const w = development(t, { files: { "check.mjs": CHECK, "src/a.txt": lines(), "src/b.txt": lines() }, settings: { checks: [check()], ...settings }, run });
+async function world(
+  t: TestContext,
+  settings: { checks?: CheckCommand[]; setup?: CheckCommand | null } = {},
+  run?: Runner,
+  reaches?: (designation: string, task: string) => boolean,
+) {
+  const files = { "check.mjs": CHECK, "src/a.txt": lines(), "src/b.txt": lines() };
+  const w = development(t, { files, settings: { checks: [check()], ...settings }, run, reaches });
   /** A branch with its worktree, registered by a session and reported complete. */
   const finished = async (ref: string, files: Record<string, string | null>, session = `claude:${ref}`, more: { needs?: string[]; from?: string } = {}) => {
     const at = w.repo.branch(ref, files, more.from ?? "main");
@@ -406,7 +412,7 @@ test("a conflict is settled by a commit the owner approved, for these commits on
   assert.throws(() => w.repo.git(["merge", "two"], at));
   const commit = w.repo.commit({ "src/a.txt": lines({ 5: "one and two" }), "extra.txt": "x\n" }, "One and two", at);
   await assert.rejects(w.integrations.resolve(w.caller(BETA), v.id, w.repo.head("one")), /both conflicting branches/);
-  await assert.rejects(w.integrations.resolve(w.caller("claude:stranger"), v.id, commit), /proposes a resolution/);
+  await assert.rejects(w.integrations.resolve(w.caller("claude:stranger"), v.id, commit), /no such integration/);
   const proposed = await w.integrations.resolve(w.caller(BETA), v.id, commit);
   assert.deepEqual(proposed.files, [
     { path: "extra.txt", asked: false },
@@ -427,6 +433,48 @@ test("a conflict is settled by a commit the owner approved, for these commits on
   assert.throws(() => w.db.prepare("UPDATE development_resolutions SET state = 'approved'").run(), /exact commit/);
   const later = await w.integrate(["one", "two"]);
   assert.equal(later.state, "conflict");
+});
+
+test("a resolution is written only while its session still has a part in the two, and the integration is still current", async (t) => {
+  let part = true;
+  const w = await world(t, {}, undefined, (_, task) => part && task === "its-task");
+  await w.finished("one", { "src/a.txt": lines({ 5: "one" }) }, ALPHA);
+  await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  await w.finished("three", { "three.txt": "3\n" }, "claude:third");
+  w.db.prepare("UPDATE development_branches SET task = 'its-task' WHERE ref = 'one'").run();
+  w.leads(LEAD, "a workstream");
+  const v = await w.integrate();
+  assert.equal(v.state, "conflict");
+  const at = w.repo.branch("settled", null, "one");
+  assert.throws(() => w.repo.git(["merge", "two"], at));
+  const commit = w.repo.commit({ "src/a.txt": lines({ 5: "one and two" }) }, "One and two", at);
+  // Its own branch is in the integration, and isn't one of the two.
+  await assert.rejects(w.integrations.resolve(w.caller("claude:third"), v.id, commit), /proposes a resolution/);
+  // By the time Git has kept the commit, something is another way.
+  const meanwhile = async (who: string, what: () => unknown) => {
+    const kept = t.mock.method(w.source, "keep", async (...of: Parameters<typeof w.source.keep>) => {
+      kept.mock.restore();
+      await w.source.keep(...of);
+      await what();
+    });
+    await w.integrations.resolve(w.caller(who), v.id, commit).finally(() => assert.equal(kept.mock.callCount(), 1));
+  };
+  await assert.rejects(
+    meanwhile(LEAD, () => (part = false)),
+    /proposes a resolution/,
+  );
+  await assert.rejects(
+    meanwhile(BETA, () => w.branches.release(w.caller(BETA), "two")),
+    /proposes a resolution/,
+  );
+  await assert.rejects(
+    meanwhile(ALPHA, async () => {
+      w.repo.commit({ "main.txt": "x\n" }, "Main moves on");
+      await w.look();
+    }),
+    /out of date: main moved on/,
+  );
+  assert.deepEqual(w.integrations.resolutions(w.repo.path), []);
 });
 
 test("an engine that stops in the middle leaves it interrupted, and the next one goes on from what had passed", async (t) => {

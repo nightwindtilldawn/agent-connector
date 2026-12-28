@@ -1,0 +1,1209 @@
+{
+  "experiment": "rollback-linked",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "wherever the gate was opened, each file had one name, and all of it was what it has to be",
+      "held": false,
+      "measured": [
+        "restoration, forward, data: the ledger is replaced +0, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, data: done +0, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +0, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +60, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +160, ledger.db, recover: done, undefined, null, one name",
+        "restoration, back, back: the ledger is put back +0, ledger.db, recover: undone, undefined, null, one name",
+        "restoration, back, back: the ledger is put back +0, ledger.db, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +0, ledger.db, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +0, ledger.db, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +60, ledger.db, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +60, ledger.db, as it is: undone, undefined, null, one name",
+        "restoration, forward, data: a setting is replaced +0, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, data: done +0, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +0, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +60, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +160, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, back, back: a setting is put back +0, session-limits.json, recover: undone, undefined, null, one name",
+        "restoration, back, back: a setting is put back +0, session-limits.json, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +0, session-limits.json, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +0, session-limits.json, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +60, session-limits.json, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +60, session-limits.json, as it is: undone, undefined, null, one name",
+        "deployment, forward, checkpoint: done +0, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, checkpoint: done +0, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, code: done +0, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, code: done +0, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, start: begun +0, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, start: begun +0, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, start: begun +60, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, start: begun +60, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, start: begun +160, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, start: begun +160, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, back, back: done +0, ledger.db, recover: undone, undefined, null, one name",
+        "deployment, back, back: done +0, ledger.db, as it is: undone, undefined, null, one name",
+        "deployment, back, back: done +60, ledger.db, recover: undone, undefined, null, one name",
+        "deployment, back, back: done +60, ledger.db, as it is: undone, undefined, null, one name"
+      ]
+    },
+    {
+      "what": "a name that somebody else gave stays",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "a restoration is put back; any other run stops, nothing runs, and the next command stops too until that name is gone",
+      "held": false,
+      "measured": [
+        "restoration, forward, data: the ledger is replaced +0, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, data: done +0, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +0, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +60, ledger.db, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +160, ledger.db, recover: done, undefined, null, one name",
+        "restoration, back, back: the ledger is put back +0, ledger.db, recover: undone, undefined, null, one name",
+        "restoration, back, back: the ledger is put back +0, ledger.db, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +0, ledger.db, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +0, ledger.db, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +60, ledger.db, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +60, ledger.db, as it is: undone, undefined, null, one name",
+        "restoration, forward, data: a setting is replaced +0, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, data: done +0, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +0, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +60, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, forward, start: begun +160, session-limits.json, recover: done, undefined, null, one name",
+        "restoration, back, back: a setting is put back +0, session-limits.json, recover: undone, undefined, null, one name",
+        "restoration, back, back: a setting is put back +0, session-limits.json, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +0, session-limits.json, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +0, session-limits.json, as it is: undone, undefined, null, one name",
+        "restoration, back, back: done +60, session-limits.json, recover: undone, undefined, null, one name",
+        "restoration, back, back: done +60, session-limits.json, as it is: undone, undefined, null, one name",
+        "deployment, forward, checkpoint: done +0, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, checkpoint: done +0, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, code: done +0, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, code: done +0, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, start: begun +0, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, start: begun +0, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, start: begun +60, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, start: begun +60, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, forward, start: begun +160, ledger.db, recover: done, undefined, null, one name",
+        "deployment, forward, start: begun +160, ledger.db, as it is: done, undefined, null, one name",
+        "deployment, back, back: done +0, ledger.db, recover: undone, undefined, null, one name",
+        "deployment, back, back: done +0, ledger.db, as it is: undone, undefined, null, one name",
+        "deployment, back, back: done +60, ledger.db, recover: undone, undefined, null, one name",
+        "deployment, back, back: done +60, ledger.db, as it is: undone, undefined, null, one name"
+      ]
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "restoration, forward, ledger.db, recover": 5,
+        "restoration, back, ledger.db, recover": 3,
+        "restoration, back, ledger.db, as it is": 3,
+        "restoration, forward, session-limits.json, recover": 5,
+        "restoration, back, session-limits.json, recover": 3,
+        "restoration, back, session-limits.json, as it is": 3,
+        "deployment, forward, ledger.db, recover": 5,
+        "deployment, forward, ledger.db, as it is": 5,
+        "deployment, back, ledger.db, recover": 2,
+        "deployment, back, ledger.db, as it is": 2
+      },
+      "covers": true
+    }
+  ],
+  "results": {
+    "cases": 36,
+    "beforeTheGateWasOpened": 36,
+    "done": 20,
+    "undone": 16,
+    "failed": 0,
+    "stopped": 0,
+    "openedOnSomethingElse": 36,
+    "takenAway": 0,
+    "each": [
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: the ledger is replaced",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "744a88da7c930d6244972f924fa89cfb4a9e7538",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "744a88da7c930d6244972f924fa89cfb4a9e7538",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "744a88da7c930d6244972f924fa89cfb4a9e7538",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "744a88da7c930d6244972f924fa89cfb4a9e7538",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "744a88da7c930d6244972f924fa89cfb4a9e7538",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is put back",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4d07f9fcb6b2abb7364069188aa6753483f6a887",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is put back",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "136426cd6246e90a382112d6951cca40df53e565",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "136426cd6246e90a382112d6951cca40df53e565",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "136426cd6246e90a382112d6951cca40df53e565",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "69b0600bfc6d30973a6ebf787012cc51e00f0d18",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "69b0600bfc6d30973a6ebf787012cc51e00f0d18",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: a setting is replaced",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a9f2b51bfcbd8e57ca8cc32df8955006b6f0f22f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7c3cf5f6d28fa84f5a59cd841c83c9ac009dce49",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7c3cf5f6d28fa84f5a59cd841c83c9ac009dce49",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7c3cf5f6d28fa84f5a59cd841c83c9ac009dce49",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7c3cf5f6d28fa84f5a59cd841c83c9ac009dce49",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is put back",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "477c437e28927c2fdbf0a4904b69c5ae7e97dda0",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is put back",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "477c437e28927c2fdbf0a4904b69c5ae7e97dda0",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0cd35e6027dffb6153de2d5757029631dac466ab",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0cd35e6027dffb6153de2d5757029631dac466ab",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5f0b920670df37e0ad45672ec85870150cb46cdd",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5f0b920670df37e0ad45672ec85870150cb46cdd",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "checkpoint: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "51a5eccac6c02d36a16f70d045e739f6e0fc4618",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "checkpoint: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "51a5eccac6c02d36a16f70d045e739f6e0fc4618",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "code: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8b7569c536f8a0bc266e8c9ceca991a7369b0674",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "code: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8b7569c536f8a0bc266e8c9ceca991a7369b0674",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "c8d990ebb52072f7f9b0d179ca2e553892acf394",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "c8d990ebb52072f7f9b0d179ca2e553892acf394",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "ad1b4b1ece984814141de268e7b4f5174e4de4bd",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "17e108710a5172b37daed63eab759a4290b15d1a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "recover",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "82c112ca722d429353075dd4beb80b920567fdcb",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "ms": 160,
+        "by": "as it is",
+        "when": "before",
+        "state": "done",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "82c112ca722d429353075dd4beb80b920567fdcb",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "91de881ef45f6a29fb754e7ea1669064610357ad",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 0,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "91de881ef45f6a29fb754e7ea1669064610357ad",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "recover",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "91de881ef45f6a29fb754e7ea1669064610357ad",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "ms": 60,
+        "by": "as it is",
+        "when": "before",
+        "state": "undone",
+        "still": null,
+        "runs": true,
+        "then": null,
+        "kept": true,
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "54e06ea619c0fee6a1bf9b40e0037cb93e2d29fe",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

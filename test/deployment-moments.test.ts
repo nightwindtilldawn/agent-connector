@@ -2,7 +2,7 @@
 // while a file it wants is open, while it waits for that, and between its last look and the opening of the gate. The cases
 // were reported by the seventh independent review. Here the other program is a real one that has the ledger open.
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -228,6 +228,56 @@ test("where a second name can't be taken away, the version isn't started on it, 
   for (const reader of readers) reader.close();
   assert.equal((await recover(a.carry))!.state, "undone");
   assert.deepEqual([...former(a), nameless()], [a.versions.two, 2, "New", 60, 1]);
+});
+
+test("a name that somebody else gave a file stays, and nothing is started on that file, there or back or as it is", async (t) => {
+  const { a, plan } = await goingBack(t);
+  const [ledger, theirs] = [join(a.dataDir, "ledger.db"), join(a.dataDir, "fixture-copy.db")];
+  const has = (file: string) => statSync(file).nlink;
+  // The prepared one gets another name after everything was put in place: the version isn't started on it.
+  const r = await carryOut(
+    when(a, "start: begun", () => linkSync(ledger, theirs)),
+    plan.id,
+  );
+  assert.deepEqual([r.state, ...former(a), has(ledger), existsSync(theirs)], ["undone", a.versions.two, 2, "New", 60, 1, true]);
+  assert.match(r.detail!, /ledger\.db has 2 names\..*fsutil hardlink list/);
+  renameSync(theirs, join(a.dataDir, "kept-by-them.db"));
+
+  // The owner's own one gets another, as it is put back: nothing is started, by whatever command, until that name is gone.
+  const next = async () => (await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] })).id;
+  for (const [name, settled] of [
+    ["ledger.db", "undone"],
+    [LIMITS, "undone"],
+    ["ledger.db", "failed"],
+  ] as const) {
+    const file = join(a.dataDir, name);
+    const at = (point: string) => {
+      if (point === "data: done") throw new Error("Made up.");
+      if (point === "back: done") linkSync(file, theirs);
+    };
+    const refused = (error: Error) => error.message.includes(`${file} has 2 names`);
+    await assert.rejects(carryOut({ ...a.carry, at }, await next()), refused);
+    await assert.rejects(recover(a.carry), refused);
+    await assert.rejects(
+      settleAsItIs(a.carry, async () => true),
+      refused,
+    );
+    assert.deepEqual([has(file), existsSync(theirs), await a.host.running()], [2, true, null]);
+    assert.match(gate.closed(a.dataDir)!, /isn't finished/);
+    unlinkSync(theirs);
+    const end = settled === "undone" ? await recover(a.carry) : await settleAsItIs(a.carry, async () => true);
+    assert.deepEqual([end!.state, ...former(a), has(file), gate.closed(a.dataDir)], [settled, a.versions.two, 2, "New", 60, 1, null]);
+  }
+
+  // One that had another name before is found before anything stops: in the plan, and where it came after the plan.
+  const planned = await next();
+  await a.host.start();
+  const { pid } = (await a.host.running())!;
+  linkSync(ledger, theirs);
+  await assert.rejects(carryOut(a.carry, planned), /ledger\.db has 2 names/);
+  const again = await planRestoration(a.history, a.ask, a.history.list().at(-1)!.id, { settings: [LIMITS] });
+  assert.match((again.body as { blockers: string[] }).blockers.join(), /ledger\.db has 2 names/);
+  assert.deepEqual([(await a.host.running())!.pid, gate.closed(a.dataDir), existsSync(theirs)], [pid, null, true]);
 });
 
 test("what is left as it is has one name too, and the owner is told where the ledger isn't in its place", async (t) => {

@@ -75,6 +75,13 @@ export function idOf(path: string): string | null {
 /** Whether two names are of one file. */
 export const oneFile = (a: string, b: string): boolean => idOf(a) !== null && idOf(a) === idOf(b);
 
+/** What is wrong with a file that has more names than one, whoever gave it the others. Null: it has one, or isn't there. */
+export function otherNames(path: string): string | null {
+  const names = statSync(path, { throwIfNoEntry: false })?.nlink ?? 0;
+  if (names < 2) return null;
+  return `${path} has ${names} names. Whoever has it open by another one would write into it unseen. Take the others away and ask again: fsutil hardlink list "${path}" says where they are.`;
+}
+
 /** Takes names away in this very moment. It throws where one stays, as Windows has it while another program has the file open. */
 export function unname(...paths: readonly string[]): void {
   for (const path of paths) {

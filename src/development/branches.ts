@@ -605,6 +605,13 @@ export class Branches {
   leaders(project: string, tasks: ReadonlyArray<string | null> = []): string[] {
     return [...new Set(this.roles(project).flatMap((r) => (r.whole || tasks.some(r.reaches) ? [r.session] : [])))];
   }
+  /** What concerns a session now, by the names of branches: its own ones, those it leads, or all of them where it leads the project. */
+  concerns(project: string, session: string): (refs: readonly string[]) => boolean {
+    const its = this.roles(project).filter((r) => r.session === session);
+    if (its.some((r) => r.whole)) return () => true;
+    const rows = this.rows(project).filter((r) => r.session === session || its.some((role) => role.reaches(r.task)));
+    return (refs) => rows.some((r) => refs.includes(r.ref));
+  }
   /** Whether a session leads each of these tasks. With none named: the whole project. A branch without a task is the project's. */
   leads(project: string, session: string, tasks: ReadonlyArray<string | null> = []): boolean {
     const its = this.roles(project).filter((r) => r.session === session);

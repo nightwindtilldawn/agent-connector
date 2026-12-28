@@ -69,22 +69,49 @@ test("a session that leads a part of the project hears of that part, and combine
     [false, ["one"], [["one", "two"]], 1],
     "two and three conflict as well, which isn't its part",
   );
-  for (const [who, branch] of [
-    [ALPHA, "one"],
-    [BETA, "two"],
-    [GAMMA, "three"],
-  ] as const)
-    assert.ok((await call(who, { action: "complete", branch, commit: w.repo.head(branch) })).ok);
+  const completes = async (who: string, branch: string) => assert.ok((await call(who, { action: "complete", branch, commit: w.repo.head(branch) })).ok);
+  await completes(ALPHA, "one");
+  await completes(BETA, "two");
   const start = async (who: string, ...branches: string[]) => {
     const said = await call(who, { action: "integrate", ...(branches.length && { branches }) });
     await w.integrations.settled(w.repo.path);
     return said.ok ? "started" : said.reason;
   };
   const refused = "Only the session that leads all of them integrates several branches. You can check your own.";
+  const notIn = "Report your own branch complete first. It has to be one of those you combine.";
+  assert.deepEqual(
+    [await start(ALPHA, "two", "three"), await start(ALPHA, "three"), await start(GAMMA, "two", "three"), await start(ALPHA, "one")],
+    [notIn, notIn, notIn, "started"],
+    "a finished branch of one's own that isn't among them gives no say in them, and nor does an unfinished one",
+  );
+  await completes(GAMMA, "three");
   assert.deepEqual(
     [await start(LEAD), await start(LEAD, "one", "two"), await start(LEAD, "one"), await start(GAMMA, "one", "three"), await start(GAMMA, "two", "three")],
     [refused, refused, "started", refused, "started"],
     "where nobody leads any of them, whoever finished one may still start",
+  );
+  // What was combined concerns those whose branch is in it, and whoever leads one of them.
+  const both = w.integrations.list(w.repo.path).find((v) => v.inputs.length === 2)!;
+  assert.deepEqual([both.by, both.inputs.map((i) => i.ref).sort()], [GAMMA, ["three", "two"]]);
+  const at = w.repo.branch("settled", null, "two");
+  assert.throws(() => w.repo.git(["merge", "three"], at));
+  const commit = w.repo.commit({ "src/b.txt": lines({ 5: "two and three" }) }, "Two and three", at);
+  const proposal = { action: "resolve", integration: both.id, commit };
+  assert.deepEqual([(await call(LEAD, proposal)).code, (await call(ALPHA, proposal)).code, (await call(BETA, proposal)).ok], ["unknown", "unknown", true]);
+  const hears = async (who: string) => {
+    const { integrations, resolutions } = await call(who, { action: "status" });
+    const read = await call(who, { action: "result", integration: both.id });
+    return [integrations.some((i: { id: string }) => i.id === both.id), resolutions.length, read.ok];
+  };
+  assert.deepEqual(await Promise.all([LEAD, ALPHA, BETA, GAMMA].map(hears)), [
+    [false, 0, false],
+    [false, 0, false],
+    [true, 1, true],
+    [true, 1, true],
+  ]);
+  assert.deepEqual(
+    (await call(LEAD, { action: "status" })).integrations.map((i: { branches: Array<{ branch: string }> }) => i.branches.map((b) => b.branch)),
+    [["one"]],
   );
 });
 

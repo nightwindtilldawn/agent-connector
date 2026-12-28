@@ -49,25 +49,23 @@ const integration = (i: IntegrationView, whole = false) => ({
 export function developmentTool(development: Development, refused: (call: Pick<ToolCall, "principal">, why: string) => void): AgentTool {
   const { branches, integrations, notices } = development;
 
-  /** What concerns the caller: its own branches and what they meet, and for a session that leads, all of what it leads. */
+  /** What concerns the caller: its own branches with what they meet and are combined in, and for a session that leads, all of what it leads. */
   const status = (project: string, session: string) => {
     const view = development.view(project);
-    const leads = branches.leads(project, session);
-    const own = new Set(view.branches.filter((b) => b.session === session).map((b) => b.id));
-    const led = new Set(view.branches.filter((b) => leads || branches.leads(project, session, [b.task])).map((b) => b.id));
+    const concerns = branches.concerns(project, session);
     const named = new Map(view.branches.map((b) => [b.id, b]));
-    const concerns = (o: OverlapView) =>
-      own.has(o.one) ||
-      (o.other !== null && own.has(o.other)) ||
-      (o.kind === "conflict" && (leads || led.has(o.one) || (o.other !== null && led.has(o.other))));
+    const refsOf = (...ids: Array<string | null>) => ids.flatMap((id) => (id === null ? [] : (named.get(id)?.ref ?? [])));
+    const own = (id: string | null) => id !== null && named.get(id)?.session === session;
+    // What Git merges by itself is only for those whose work it is.
+    const meets = (o: OverlapView) => own(o.one) || own(o.other) || (o.kind === "conflict" && concerns(refsOf(o.one, o.other)));
     return {
       project,
       target: view.target,
       lookedAt: view.lookedAt,
       trouble: view.trouble,
-      leads,
-      branches: view.branches.filter((b) => led.has(b.id) || own.has(b.id)).map(short),
-      meets: view.overlaps.filter(concerns).map((o) => ({
+      leads: branches.leads(project, session),
+      branches: view.branches.filter((b) => concerns([b.ref])).map(short),
+      meets: view.overlaps.filter(meets).map((o) => ({
         kind: o.kind,
         branches: [named.get(o.one)?.ref ?? null, o.other === null ? (view.target?.ref ?? null) : (named.get(o.other)?.ref ?? null)],
         sessions: [named.get(o.one)?.session ?? null, o.other === null ? null : (named.get(o.other)?.session ?? null)],
@@ -75,10 +73,13 @@ export function developmentTool(development: Development, refused: (call: Pick<T
         order: { first: o.first === null ? (view.target?.ref ?? null) : (named.get(o.first)?.ref ?? null), why: o.why },
       })),
       failures: view.failures
-        .filter((f) => (leads || led.has(f.branch) || own.has(f.branch)) && f.state !== "superseded")
+        .filter((f) => concerns(refsOf(f.branch)) && f.state !== "superseded")
         .map((f) => ({ ...f, branch: named.get(f.branch)?.ref ?? null })),
-      integrations: view.integrations.slice(0, 3).map((i) => integration(i)),
-      resolutions: view.resolutions.slice(0, 5),
+      integrations: view.integrations
+        .filter((i) => concerns(i.inputs.map((x) => x.ref)))
+        .slice(0, 3)
+        .map((i) => integration(i)),
+      resolutions: view.resolutions.filter((r) => concerns(r.parts.map((p) => p.ref))).slice(0, 5),
       news: notices.take(project, session).map((n) => ({ ...n, next: NEXT[n.kind] })),
       note: NOTE,
     };
@@ -106,7 +107,8 @@ export function developmentTool(development: Development, refused: (call: Pick<T
     }
     if (action === "result") {
       const found = integrations.list(project).find((i) => i.id === args.integration);
-      if (!found) throw new DevelopmentError("unknown", "There is no such integration here, or it is an old one.");
+      if (!found || !branches.concerns(project, session)(found.inputs.map((x) => x.ref)))
+        throw new DevelopmentError("unknown", "There is no such integration here, or it is an old one.");
       return { integration: integration(found, true), note: NOTE };
     }
     return { resolution: await integrations.resolve(caller, args.integration, args.commit), next: "The owner approves or declines it." };

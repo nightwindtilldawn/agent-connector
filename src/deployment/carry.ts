@@ -21,8 +21,8 @@
 // No file of the owner's is written over (src/deployment/place.ts). What a restoration replaces is moved to the run's own
 // folder and compared there, so a write that came at the last moment is in it, and goes back with it. Which file
 // it puts in place is on record by the drive's own number of it: by that it is known when it is taken away again, and not by
-// what is in it, since the owner's own file can have the same bytes. No file of the application has a second name when an
-// engine gets it.
+// what is in it, since the owner's own file can have the same bytes. The gate is opened only while each file that goes with
+// the version has one name, whoever gave it another. A name that somebody else made is never taken away.
 //
 // So the one thing that can't be taken back is opening the gate. All of it is looked at for that, also when what was there
 // is put back, and right before it opens nothing of that may have been touched since. The checkpoint made after the stop is
@@ -38,7 +38,7 @@ import { inspect, KEPT, LEDGER, LEDGER_MS, MANIFEST, manifestOf, room, schemaOf,
 import * as gate from "./gate.ts";
 import { type Authorization, type Check, type Deployment, type DeploymentHistory, digestOf, type Plan, type Version } from "./history.ts";
 import { changedBySomebody, Installation } from "./installation.ts";
-import { idOf, marks, onSight, oneFile, put, unname } from "./place.ts";
+import { idOf, marks, onSight, oneFile, otherNames, put, unname } from "./place.ts";
 import { digestsOf, type PlanBody, type Rehearsed, rehearse, restoredLedger, upgradeScope, withTry } from "./plan.ts";
 
 /** The engine, from outside. */
@@ -198,6 +198,9 @@ async function stillSo(c: Carry, body: PlanBody, stopped = false): Promise<void>
   if (schemaOf(join(c.dataDir, LEDGER)) !== body.schema.now) throw new Refused("The ledger has another schema than when this was planned. Plan it again.");
   const missing = room(c.dataDir);
   if (missing) throw new Refused(missing);
+  // Found before anything stops: no gate is opened on such a file, not even to go back.
+  const named = stopped ? null : [LEDGER, KEPT, ...body.settings].map((name) => otherNames(join(c.dataDir, name))).find((x) => x);
+  if (named) throw new Refused(named);
   if (!body.checkpoint) return;
   const taken = c.history.checkpoints().find((x) => x.id === body.checkpoint!.id);
   const problem = taken?.digest === body.checkpoint.digest ? await verifyCheckpoint(taken) : "It isn't the one that was planned with.";
@@ -590,9 +593,21 @@ class Run {
     const id = idOf(to);
     return id !== null && this.steps(placing(name), "done")?.detail === id ? "compared" : null;
   }
-  /** Names in this run's folder that are of a file in its place. An engine that has one of these files must not find a second name of it. */
-  private secondNames = () =>
-    [LEDGER, KEPT, ...this.body.settings].map(this.places).flatMap(({ to, was, next }) => [was, next].filter((file) => oneFile(file, to)));
+  /** The files of the data folder that go with a version: the ledger, what stays, and the settings that go back. */
+  private live = () => [LEDGER, KEPT, ...this.body.settings].map(this.places);
+  /**
+   * Opens the gate, which can't be taken back. In the same moment each file that goes with the version has one name,
+   * wherever another one would be. So all of the ways to open it end here.
+   */
+  private open(): void {
+    const wrong = this.live()
+      .flatMap(({ to, beside }) => [to, ...beside].map(otherNames))
+      .find((x) => x);
+    if (wrong) throw new Error(wrong);
+    gate.open(this.c.dataDir);
+  }
+  /** Names in this run's folder that are of a file in its place. */
+  private secondNames = () => this.live().flatMap(({ to, was, next }) => [was, next].filter((file) => oneFile(file, to)));
   /** Takes a second name away. Nothing goes on before it is gone. */
   private gone = (file: string) =>
     onSight(
@@ -680,8 +695,8 @@ class Run {
 
   /** Every file that says whether all of it belongs together. The gate is opened only while none is touched. The ledger is the last to be looked at. */
   private async seen(): Promise<string[]> {
-    const live = [...this.body.settings, KEPT, LEDGER].map(this.places).flatMap(({ to, beside }) => [to, ...beside]);
-    return [...(await this.installation.files()), ...live];
+    const live = this.live().reverse();
+    return [...(await this.installation.files()), ...live.flatMap(({ to, beside }) => [to, ...beside])];
   }
   /** The files of this run's own checkpoint. */
   private inside(): string[] {
@@ -702,11 +717,11 @@ class Run {
       await this.step("start", async () => {
         // The last moment to say no, unless it was opened already.
         const look = async () => {
-          const wrongBefore = (this.opened ? null : ((await this.wayBack()) ?? this.named())) ?? (await this.unclear(true));
+          const wrongBefore = (this.opened ? null : await this.wayBack()) ?? (await this.unclear(true));
           if (wrongBefore) throw new Error(wrongBefore);
         };
         if (this.opened) await look();
-        else await onSight([...this.inside(), ...(await this.seen())], look, () => gate.open(c.dataDir));
+        else await onSight([...this.inside(), ...(await this.seen())], look, () => this.open());
         whole = true;
         c.at?.("start: the gate is open");
         c.say("Starting it again.");
@@ -753,10 +768,10 @@ class Run {
         await onSight(
           await this.seen(),
           async () => {
-            const wrong = (await this.unclear()) ?? this.named();
+            const wrong = await this.unclear();
             if (wrong) throw new Error(wrong);
           },
-          () => gate.open(c.dataDir),
+          () => this.open(),
         );
     } catch (error) {
       throw this.unfinished((error as Error).message);
@@ -820,16 +835,11 @@ class Run {
     const look = async () => {
       if (marks(await this.seen()) !== files) throw new Refused("It isn't any more what the owner has agreed to. Nothing was changed. Look at it again.");
     };
-    // Where a second name can't be taken away, the gate stays closed.
+    // The names this run made go. Where one stays, or somebody else made one, the gate stays closed.
     await onSight(await this.seen(), look, () => {
       unname(...this.secondNames());
-      gate.open(this.c.dataDir);
+      this.open();
     });
-  }
-  /** Whether a file has a second name in this run's folder, in a sentence, or null. */
-  private named(): string | null {
-    const names = this.secondNames();
-    return names.length ? `${names.join(", ")} is still a second name of a file in its place.` : null;
   }
 
   /** What was only prepared. The former packages stay with the run, for going back, and so does each file that was replaced. */

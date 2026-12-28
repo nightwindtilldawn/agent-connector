@@ -212,8 +212,15 @@ export interface Verdict {
   what: string;
   held: boolean;
   measured: unknown;
+  /** Says that there was something to judge. Where it doesn't hold, the others say nothing, however well they hold. */
+  covers?: true;
 }
-/** Writes the results beside the experiment and says which expectations held. One that didn't fails the run. */
+/** The claim that each of these came up at least once. */
+export function reached<T>(all: readonly T[], what: Record<string, (o: T) => boolean>): Verdict {
+  const measured = Object.fromEntries(Object.entries(what).map(([name, is]) => [name, all.filter(is).length]));
+  return { what: "each of these came up, so there was something to judge", held: Object.values(measured).every((n) => n > 0), measured, covers: true };
+}
+/** Writes the results beside the experiment and says which expectations held. One that didn't fails the run: with 1, or with 2 where nothing is wrong and too little came up. */
 export function report(name: string, results: Record<string, unknown>, verdicts: readonly Verdict[]) {
   const machine = { node: process.version, windows: release(), processor: cpus()[0]?.model.trim(), threads: availableParallelism() };
   const file = join(import.meta.dirname, "results", `${name}.json`);
@@ -222,6 +229,7 @@ export function report(name: string, results: Record<string, unknown>, verdicts:
   const parts = homedir().split(/[\\/]+/);
   const home = new RegExp(parts.map((p) => p.replace(/[^\w]/g, "\\$&")).join("[\\\\/]+"), "gi");
   writeFileSync(file, `${JSON.stringify({ experiment: name, machine, verdicts, results }, null, 2).replace(home, "~")}\n`);
-  for (const v of verdicts) console.log(`${v.held ? "held  " : "FAILED"} ${v.what}: ${JSON.stringify(v.measured)}`);
-  if (verdicts.some((v) => !v.held)) process.exitCode = 1;
+  for (const v of verdicts) console.log(`${v.held ? "held  " : v.covers ? "INCONCLUSIVE" : "FAILED"} ${v.what}: ${JSON.stringify(v.measured)}`);
+  if (verdicts.some((v) => !v.held && !v.covers)) process.exitCode = 1;
+  else if (verdicts.some((v) => !v.held)) process.exitCode ||= 2;
 }

@@ -143,22 +143,24 @@ export class IntegrationManager {
     return this.begin(project, refs, { principal: { kind: "user" }, session: null, allowed });
   }
 
-  /** A start by a session: one that leads all of what it combines, or where nobody leads any of it, one whose branch is in it. */
+  /** A start by a session: one that leads all of what it combines, or where nobody leads any of it, one whose finished branch is in it. */
   async startAs(caller: AgentCaller, refs: unknown = null): Promise<IntegrationView> {
     const { project, session } = this.deps.branches.admitted(caller);
     const allowed = (asked: AgentCaller, chosen = Array.isArray(refs) ? (refs as readonly string[]) : null) => {
       const { branches } = this.deps;
       branches.admitted(asked);
-      const rows = branches.rows(project);
-      const tasks = rows.filter((r) => (chosen ? chosen.includes(r.ref) : r.state === "complete")).map((r) => r.task);
+      const combined = branches.rows(project).filter((r) => (chosen ? chosen.includes(r.ref) : r.state === "complete"));
+      const tasks = combined.map((r) => r.task);
       const led = branches.leaders(project, tasks).length > 0;
-      const its = rows.filter((r) => r.session === session && r.source === "registered");
+      const its = combined.filter((r) => r.session === session && r.source === "registered");
       // Its own branch on the target concerns nobody else. Several together are the leader's to start, where one leads.
       const alone = Array.isArray(refs) && refs.length === 1 && its.some((r) => r.ref === refs[0]);
       if (!alone && !branches.leads(project, session, tasks) && (led || !its.some((r) => r.state === "complete")))
         throw new DevelopmentError(
           "refused",
-          led ? "Only the session that leads all of them integrates several branches. You can check your own." : "Report your own branch complete first.",
+          led
+            ? "Only the session that leads all of them integrates several branches. You can check your own."
+            : "Report your own branch complete first. It has to be one of those you combine.",
         );
     };
     allowed(caller);
@@ -189,9 +191,9 @@ export class IntegrationManager {
     const id = `di-${randomUUID().slice(0, 12)}`;
     const same = writeTransaction(this.db, () => {
       // All of it took a while, and is asked again where it counts: who starts it, and what it was made from.
-      by.allowed(refsOf);
       const why = this.outdated(project, target, inputs, terms.key);
       if (why) throw new DevelopmentError("stale", `${why[0]!.toUpperCase()}${why.slice(1)} just now. Start it again.`);
+      by.allowed(refsOf);
       // The same commits in the same order, under the same checks and resolutions, give the same answer: it is there already.
       const same = this.db
         .prepare("SELECT * FROM development_integrations WHERE project = ? AND key = ? AND stale IS NULL AND state <> 'interrupted' ORDER BY at DESC LIMIT 1")
@@ -214,9 +216,9 @@ export class IntegrationManager {
     const stop = new AbortController();
     const still = () => {
       stop.signal.throwIfAborted();
-      by.allowed(refsOf);
       const why = this.outdated(project, target, inputs, terms.key);
       if (why) throw new DevelopmentError("stale", why);
+      by.allowed(refsOf);
     };
     const done = this.work(id, project, target, { inputs, needs, ...terms }, stop.signal, still)
       .catch((error: Error) => {
@@ -658,13 +660,17 @@ export class IntegrationManager {
   async resolve(caller: AgentCaller, integration: unknown, commit: unknown): Promise<ResolutionView> {
     const { project, session } = this.deps.branches.admitted(caller);
     const row = typeof integration === "string" ? this.row(integration) : undefined;
-    if (!row || row.project !== project) throw new DevelopmentError("unknown", "There is no such integration here.");
-    const { stale } = this.shown(row);
-    if (stale) throw new DevelopmentError("stale", `That integration is out of date: ${stale}. Start it again.`);
+    const inputs = row?.project === project ? (JSON.parse(row.inputs) as IntegrationInput[]) : [];
+    if (!row || !this.deps.branches.concerns(project, session)(inputs.map((i) => i.ref)))
+      throw new DevelopmentError("unknown", "There is no such integration here.");
+    const current = () => {
+      const { stale } = this.shown(this.row(row.id)!);
+      if (stale) throw new DevelopmentError("stale", `That integration is out of date: ${stale}. Start it again.`);
+    };
+    current();
     const source = this.deps.source(project);
     const named = typeof commit === "string" && /^[0-9a-f]{40,64}$/.test(commit) ? await source.commit(commit) : null;
     if (named?.commit !== commit || !named) throw new DevelopmentError("invalid", "Name the resolution's full commit id.");
-    const inputs = JSON.parse(row.inputs) as IntegrationInput[];
     const at = new Map(inputs.map((i) => [i.ref, i]));
     const open = inputs.filter((i) => i.outcome === "conflict" && i.against !== null && at.has(i.against));
     let fits: { input: IntegrationInput; against: IntegrationInput } | undefined;
@@ -675,14 +681,12 @@ export class IntegrationManager {
     }
     if (!fits) throw new DevelopmentError("invalid", "A resolution is a commit that has both conflicting branches in it, at the integration's commits.");
     const { input, against } = fits;
-    const rows = this.deps.branches.rows(project);
-    const two = [input.ref, against.ref].map((ref) => rows.find((r) => r.ref === ref));
-    const leaders = this.deps.branches.leaders(
-      project,
-      two.map((r) => r?.task ?? null),
-    );
-    if (!two.some((r) => r?.session === session) && !leaders.includes(session))
-      throw new DevelopmentError("refused", "One of the two branches' own sessions, or one that leads there, proposes a resolution.");
+    const allowed = () => {
+      this.deps.branches.admitted(caller);
+      if (!this.deps.branches.concerns(project, session)([input.ref, against.ref]))
+        throw new DevelopmentError("refused", "One of the two branches' own sessions, or one that leads there, proposes a resolution.");
+    };
+    allowed();
     // What it does beside Git's own merge is what the owner has to look at.
     const [merge] = await source.merges([ask(against.commit, input.commit)], row.target_commit);
     if (!merge || "failed" in merge) throw new DevelopmentError("stale", "Git can no longer merge the two.");
@@ -692,7 +696,9 @@ export class IntegrationManager {
     const id = `dr-${randomUUID().slice(0, 12)}`;
     await source.keep(`resolution/${id}`, named.commit);
     const made = writeTransaction(this.db, () => {
-      this.deps.branches.admitted(caller); // asked again where it is written
+      // Git took a while. All of it is asked again where it is written.
+      current();
+      allowed();
       const now = this.clock();
       const before = this.db.prepare("SELECT id FROM development_resolutions WHERE integration = ? AND commit_id = ?").get(row.id, named.commit);
       if (before) return String(before.id);

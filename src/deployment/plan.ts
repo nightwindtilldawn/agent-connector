@@ -11,6 +11,7 @@ import { copyLedger, inspect, isKey, isSetting, KEPT, LEDGER, LEFT_OUT, manifest
 import type { By, Check, Checkpoint, DeploymentHistory, Plan, Version } from "./history.ts";
 import { Installation } from "./installation.ts";
 import { putAside } from "./kept.ts";
+import { otherNames } from "./place.ts";
 import { fingerprint, kindOf, lostBetween, reconcile, rewritten } from "./reconcile.ts";
 import type { PlanBody, Upgraded } from "./types.ts";
 
@@ -133,6 +134,7 @@ async function common(ask: Ask, installation: Installation, from: Awaited<Return
       blockers.push(`${short(v)} doesn't take the data folder's lock, so it couldn't be kept from starting halfway.`);
   const missing = room(ask.dataDir);
   if (missing) blockers.push(missing);
+  blockers.push(...[LEDGER, KEPT].flatMap((name) => otherNames(join(ask.dataDir, name)) ?? []));
   for (const c of ask.checks ?? []) if (!c.ok) warnings.push(`${c.name}: ${c.detail}`);
   const known = from.commit && to.commit;
   const [pulls, without] = known ? await Promise.all([installation.pulls(from.commit!, to.commit!), installation.pulls(to.commit!, from.commit!)]) : [[], []];
@@ -244,6 +246,7 @@ export async function planRestoration(
   for (const name of settings)
     if (isKey(name)) c.blockers.push(`${name} is a key. An earlier one would let in who was shut out since.`);
     else if (!changed.includes(name)) c.blockers.push(`${name} is as it was at the checkpoint, or no settings file.`);
+  c.blockers.push(...settings.flatMap((name) => otherNames(join(ask.dataDir, name)) ?? []));
   const staying = changed.filter((f) => !settings.includes(f) && !isKey(f));
   if (staying.length) c.warnings.push(`Settings written since then stay as they are: ${staying.join(", ")}. ${short(to)} may not know all that is in them.`);
   restored = { ...restored, scope: { ...restored.scope, ...upgradeScope(upgrade) } };
