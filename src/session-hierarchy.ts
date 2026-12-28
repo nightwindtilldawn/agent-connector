@@ -115,6 +115,17 @@ export function guardSessions(agent: string, source: SessionSource, ownerOf: Own
   };
   const folderNow = source.folderNow?.bind(source);
   if (folderNow) guarded.folderNow = folderNow;
+  const openNow = source.openNow?.bind(source);
+  // As `eligibility` above: a subordinate is none of this source's sessions, and one not classified can't be told.
+  if (openNow)
+    guarded.openNow = (sessionId) => {
+      const here = place(sessionId);
+      if (!here.ok) return "unavailable" in here && here.unavailable ? undefined : false;
+      return openNow(sessionId);
+    };
+  // Only refreshes what `openNow` reads, and `openNow` above still says nothing of a session that isn't this source's.
+  const lookAgain = source.lookAgain?.bind(source);
+  if (lookAgain) guarded.lookAgain = lookAgain;
   const list = source.list?.bind(source);
   if (list) {
     guarded.list = async (): Promise<SessionInfo[]> => (await list()).filter((s) => place(s.sessionId).ok);

@@ -1,0 +1,213 @@
+// What a team run may do without asking (docs/team-autonomy.md): the owner reads how it stands and what was done
+// under it, and allows it for a night, changes it or withdraws it. The engine checks every step itself: this panel
+// shows and asks, and decides nothing. Allowing is the desktop app's alone, as the engine says. The project's report
+// is beside it (TeamReport.tsx).
+import { useEffect, useRef, useState } from "react";
+import { api } from "./api.ts";
+import {
+  type AutonomyDraft,
+  AUTONOMY_FORM,
+  autonomyActs,
+  autonomyAllows,
+  autonomyStatus,
+  draftOf,
+  policyStands,
+  REVIEWER_RULE,
+  writeOf,
+} from "./team-autonomy-view.ts";
+import { clock } from "./team-view.ts";
+import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, Notice, NumberField, Select } from "./ui/index.ts";
+
+type View = Awaited<ReturnType<typeof api.teamAutonomy>>;
+type Props = {
+  run: { id: string };
+  /** The project's sessions the owner can name, and how each is written. */
+  sessions: readonly string[];
+  nameOf: (session: string) => string;
+  disabled?: boolean;
+  onChange?: () => void;
+};
+
+const ACTS_SHOWN = 12;
+
+/** One draft per run. Nothing is read until the owner opens it. */
+export function TeamAutonomy(props: Props) {
+  return <Panel key={props.run.id} {...props} />;
+}
+
+function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
+  const [view, setView] = useState<View>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // What the owner changed in the form, with whether the policy it was opened over stood then.
+  const [edited, setDraft] = useState<{ form: AutonomyDraft; over: boolean }>();
+  const act = async (work: () => Promise<View>, changed = true) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await work();
+      if (next.run !== run.id) return;
+      setView(next);
+      setDraft(undefined);
+      if (changed) onChange?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const refresh = () => act(() => api.teamAutonomy(run.id), false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const details = box.current?.querySelector("details");
+    if (!details) return;
+    const toggled = () => {
+      if (details.open && !view && !busy) void refresh();
+    };
+    details.addEventListener("toggle", toggled);
+    return () => details.removeEventListener("toggle", toggled);
+  });
+  const policy = view?.policy ?? null;
+  const status = view && autonomyStatus(view, clock);
+  // A form changed over a policy that stood is dropped once that policy is withdrawn or its time passes: saving it
+  // would put back everything that ended. The form then opens empty, and the engine refuses the earlier one anyway.
+  const stands = policyStands(policy, Date.now());
+  const draft = edited && edited.over === stands ? edited.form : undefined;
+  const form = draft ?? draftOf(policy, Date.now());
+  const change = (part: Partial<AutonomyDraft>) => setDraft({ form: { ...form, ...part }, over: stands });
+  const toggle = (list: "workers" | "standby", session: string, on: boolean) =>
+    change({ [list]: on ? [...form[list], session] : form[list].filter((s) => s !== session) });
+  const write = writeOf(form, run, policy?.revision ?? 0, stands);
+  const acts = view ? autonomyActs(view.acts) : [];
+  // Every session the form would send is one the owner can see and take out: one the policy names that the page no
+  // longer lists (closed, moved, or leading now) is offered with the rest, by its key where it has no name here.
+  const offered = (list: "workers" | "standby") => [...sessions, ...form[list].filter((s) => !sessions.includes(s))];
+  return (
+    <div ref={box} style={{ overflowWrap: "anywhere" }}>
+      <Disclosure section summary="Without asking" meta={view ? (view.stands ? "Allowed" : "Off") : "Desktop owner"}>
+        <CardHelp>
+          Off until you allow it. What you allow has an end, and each step taken under it is listed here. The run's turn limit stays yours to set, and nothing
+          here spends anything: each provider's own billing settings still decide that.
+        </CardHelp>
+        <Actions>
+          <Button busy={busy} size="sm" onClick={refresh}>
+            Refresh
+          </Button>
+        </Actions>
+        {error && <Notice tone="danger">{error}</Notice>}
+        {view && status && (
+          <>
+            <CardSection>
+              <strong>
+                <Badge tone={status.tone === "info" ? "info" : status.tone === "warning" ? "warning" : "neutral"}>{view.stands ? "Allowed" : "Off"}</Badge>
+              </strong>
+              <CardHelp>{status.text}</CardHelp>
+              {policy && view.stands && autonomyAllows(policy, nameOf).map((line) => <CardHelp key={line}>{line}</CardHelp>)}
+              {policy && policy.withdrawnAt === null && view.why !== "run-ended" && (
+                <Actions>
+                  <Button
+                    disabled={busy || !!disabled}
+                    subject={`withdraw:${policy.revision}`}
+                    onClick={() => act(async () => (await api.changeTeamAutonomy({ action: "withdraw", run: run.id, revision: policy.revision })).result)}
+                  >
+                    Withdraw
+                  </Button>
+                </Actions>
+              )}
+            </CardSection>
+            {acts.length > 0 && (
+              <CardSection>
+                <strong>Done without asking</strong>
+                {acts.slice(0, ACTS_SHOWN).map((a) => (
+                  <CardHelp key={a.seq}>
+                    {clock(a.at)} · {a.what} · Agent Connector: {a.reason}
+                  </CardHelp>
+                ))}
+                {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the project's report.</CardHelp>}
+              </CardSection>
+            )}
+            {view.why !== "run-ended" && (
+              <Disclosure summary={policy && view.stands ? "Change what is allowed" : "Allow for a night"}>
+                <NumberField
+                  label={policy && stands ? "A new end, from now" : "For"}
+                  help={policy && stands ? `Leave empty to keep the end at ${clock(policy.until)}. A change to anything else never lengthens it.` : undefined}
+                  unit="hours"
+                  min={AUTONOMY_FORM.hours.min}
+                  max={AUTONOMY_FORM.hours.max}
+                  value={form.hours}
+                  onChange={(e) => change({ hours: e.target.value })}
+                />
+                <Select
+                  label="Reviewers appointed without asking"
+                  value={form.reviewers}
+                  onChange={(e) => change({ reviewers: e.target.value as AutonomyDraft["reviewers"] })}
+                >
+                  {Object.entries(REVIEWER_RULE).map(([rule, words]) => (
+                    <option key={rule} value={rule}>
+                      {words}
+                    </option>
+                  ))}
+                </Select>
+                {offered("workers").length > 0 && (
+                  <>
+                    <CardHelp>May stand in for a worker that is gone:</CardHelp>
+                    {offered("workers").map((s) => (
+                      <Checkbox key={`w:${s}`} label={nameOf(s)} checked={form.workers.includes(s)} onChange={(e) => toggle("workers", s, e.target.checked)} />
+                    ))}
+                    <Checkbox
+                      label="End a gone worker's claim, so another can take its task"
+                      help="Off, the task waits for you or until the claim lapses by the project's own rule."
+                      checked={form.endGoneClaims && form.workers.length > 0}
+                      disabled={form.workers.length === 0}
+                      onChange={(e) => change({ endGoneClaims: e.target.checked })}
+                    />
+                  </>
+                )}
+                {offered("standby").length > 0 && (
+                  <>
+                    <CardHelp>May lead if the leader is gone:</CardHelp>
+                    {offered("standby").map((s) => (
+                      <Checkbox key={`s:${s}`} label={nameOf(s)} checked={form.standby.includes(s)} onChange={(e) => toggle("standby", s, e.target.checked)} />
+                    ))}
+                  </>
+                )}
+                <NumberField
+                  label="A session counts as gone after"
+                  help="How long a worker, a reviewer or the leader must be gone before another is named in its place."
+                  unit="minutes"
+                  min={AUTONOMY_FORM.grace.min}
+                  max={AUTONOMY_FORM.grace.max}
+                  value={form.grace}
+                  onChange={(e) => change({ grace: e.target.value })}
+                />
+                <NumberField
+                  label="Steps without asking, at most"
+                  help="Each replacement and appointment is one step. When they are used, the run waits for you."
+                  unit="steps"
+                  min={AUTONOMY_FORM.acts.min}
+                  max={AUTONOMY_FORM.acts.max}
+                  value={form.acts}
+                  onChange={(e) => change({ acts: e.target.value })}
+                />
+                {"error" in write && draft && <Notice tone="warning">{write.error}</Notice>}
+                <Actions>
+                  <Button
+                    variant="primary"
+                    disabled={busy || !!disabled || "error" in write}
+                    subject={`allow:${policy?.revision ?? 0}`}
+                    onClick={() => {
+                      if ("body" in write) void act(async () => (await api.changeTeamAutonomy(write.body)).result);
+                    }}
+                  >
+                    {policy && view.stands ? "Change" : "Allow"}
+                  </Button>
+                </Actions>
+              </Disclosure>
+            )}
+          </>
+        )}
+      </Disclosure>
+    </div>
+  );
+}

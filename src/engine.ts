@@ -10,6 +10,7 @@ import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
+import { noteAccess } from "./session-access.ts";
 import { CHUNK, Listener } from "./turn-marks.ts";
 
 /** A turn's start or end as the engine gives it ("turn" and "turns" events). */
@@ -53,6 +54,11 @@ interface FileRow {
 }
 
 export class Engine extends EventEmitter {
+  /** Whether this engine reads the logs of an agent by that name. */
+  reads(agent: string): boolean {
+    return this.agents.has(agent);
+  }
+
   private agents: Map<string, Agent>;
   private db: Db;
   private chunk: number;
@@ -287,6 +293,8 @@ export class Engine extends EventEmitter {
         const task = roleText(u.role?.task);
         const nickname = roleText(u.role?.nickname);
         if (task || nickname) role.run({ task: task ?? null, nickname: nickname ?? null, key });
+        // The most a turn of the session was ever given (src/session-access.ts): once it could write, it stays so.
+        if (u.access === "read-only" || u.access === "write") noteAccess(db, key, u.access);
       },
       event(e: UsageEvent, merge) {
         const key = keyOf(e.sessionId);

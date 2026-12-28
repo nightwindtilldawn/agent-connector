@@ -159,6 +159,20 @@ import { BackgroundRow } from "./TeamBackground.tsx";
 import { type MessageActions, OwnerMessage } from "./TeamOwnerMessage.tsx";
 import { LIMIT_MAX } from "./turn-limit.ts";
 import { AllWorkstreams, ExecutionSetting, LeaderPreview, type LeaderRequest, RunHistory, UnresolvedDeliveries } from "./TeamStreams.tsx";
+import type { ReviewerRule } from "../../src/api-types.ts";
+import {
+  type AllowedFor,
+  allowedForGoal,
+  allowedForStands,
+  allowedKept,
+  AUTONOMY_FORM,
+  firstPolicy,
+  NOTHING_ALLOWED,
+  REVIEWER_RULE,
+  writeOf,
+} from "./team-autonomy-view.ts";
+import { TeamAutonomy } from "./TeamAutonomy.tsx";
+import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
   Actions,
@@ -182,6 +196,7 @@ import {
   ProgressBar,
   SearchIcon,
   Segmented,
+  Select,
   StatusItem,
   StatusList,
   TextArea,
@@ -617,6 +632,13 @@ export function TeamPage({
   const loadedScope = independent ? load.answers.scope : shown;
   const changing = independent && loadedScope !== shown;
   const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
+  // One agent's sessions together, where no single session is picked and that agent has a session here.
+  const provider = only === null && place.agent && team?.sessions.some((s) => s.agent === place.agent) ? place.agent : null;
+  // Its sessions in the group its row was pressed in: an agent's sessions listed in another group are another row's.
+  const providerGroup = provider === null ? null : (team?.groups.find((g) => g.id === place.group) ?? null);
+  // An agent's row is one group's. Where that group or the agent's row in it is no longer there, it has no sessions:
+  // never every session of that agent in the project.
+  const among = provider === null ? null : (providerGroup?.providers.find((p) => p.agent === provider)?.sessions.map((s) => s.session) ?? []);
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
   if (opened.stream !== shown) setOpened({ stream: shown, seen });
@@ -733,7 +755,9 @@ export function TeamPage({
       </div>
     );
 
-  const selectPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
+  const selectPlace = (to: Pick<RoomPlace, "stream" | "session" | "agent" | "group">) => {
+    // A place names its agent and that agent's group, or neither: one picked earlier never stays under another selection.
+    const next = { ...to, agent: to.agent ?? null, group: to.agent ? (to.group ?? null) : null };
     keep((now) => withPlace(now, project.id, next));
     setSearch(null);
     setDrawer(null);
@@ -808,7 +832,7 @@ export function TeamPage({
   const asking = deciding("organization");
   const placing = deciding("organize");
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
-  const setPlace = (next: Pick<RoomPlace, "stream" | "session">) => {
+  const setPlace = (next: Pick<RoomPlace, "stream" | "session" | "agent" | "group">) => {
     if (independent && next.session) next.stream = team.sessions.find((s) => s.session === next.session)?.place.workstream ?? shown;
     if (independent && next.stream !== shown) {
       setTab("talk");
@@ -892,9 +916,17 @@ export function TeamPage({
   const to = destination(fresh);
   const sent = independent ? mail.sent.filter((m) => m.stream === shown) : mail.sent;
   const options = leaderOptions(data);
-  const items = feed(data, { stream: shown, session: only, text: search ?? "" }, sent, seenAtOpen);
+  const items = feed(data, { stream: shown, session: only, agent: provider, among, text: search ?? "" }, sent, seenAtOpen);
   const end = feedEnd(items);
-  const filteredBy = only !== null ? sessionName(data, only) : shown !== null ? streamName(data, shown) : null;
+  const providerName = provider === null ? null : (data.sessions.find((s) => s.agent === provider)?.agentName ?? provider);
+  const filteredBy =
+    only !== null
+      ? sessionName(data, only)
+      : providerName !== null
+        ? `${providerName} sessions${shown !== null ? ` in ${streamName(data, shown)}` : ""}`
+        : shown !== null
+          ? streamName(data, shown)
+          : null;
   const title = overview
     ? "All Workstreams"
     : independent
@@ -946,8 +978,9 @@ export function TeamPage({
       <TeamRail
         roster={team}
         headed={organized}
-        place={{ ...place, stream: shown, session: only }}
+        place={{ ...place, stream: shown, session: only, agent: provider, group: provider === null ? null : (place.group ?? null) }}
         onPlace={setPlace}
+        agentName={(agent) => data.sessions.find((s) => s.agent === agent)?.agentName ?? agent}
         project={sample ? { id: project.id, name: "Sample project" } : project}
         projects={sample ? [] : projects}
         onProject={onProject}
@@ -1161,7 +1194,9 @@ export function TeamPage({
                 <p className="team-meta">
                   {only !== null
                     ? `Team activity for ${filteredBy}.`
-                    : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
+                    : provider !== null
+                      ? `Team activity of ${filteredBy}, in the order it happened. Each line is under the session it is from.${short ? "" : " A message from here goes to the leader only."}`
+                      : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
                   <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
                     {independent ? "All workstreams" : "Show everything"}
                   </PressButton>
@@ -1175,11 +1210,12 @@ export function TeamPage({
         ) : tab === "talk" ? (
           <Scroller
             short={short}
-            key={JSON.stringify([shown, only])}
+            key={JSON.stringify([shown, only, provider])}
             stamp={`${items.length}:${items.at(-1)?.id}`}
             unread={unreadCount(items, Math.max(seen, seenAtOpen))}
             onEnd={() => {
-              if (end > seen && !only && !search?.trim()) keep((now) => readTo(now, project.id, end, shown));
+              // Reading one session's lines, or one agent's, isn't reading the thread.
+              if (end > seen && !only && !provider && !search?.trim()) keep((now) => readTo(now, project.id, end, shown));
             }}
           >
             <Conversation
@@ -1388,6 +1424,19 @@ export function TeamPage({
             onChange={() => refresh.dispatchEvent(new Event("change"))}
           />
         )}
+        {data.run && data.run.state !== "ended" && !sample && (
+          <TeamAutonomy
+            key={data.run.id}
+            run={{ id: data.run.id }}
+            // Whoever leads the run now isn't offered as its own stand-in.
+            sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
+            nameOf={nameOf}
+            disabled={fresh !== "current" || sending.busy !== null}
+            onChange={() => refresh.dispatchEvent(new Event("change"))}
+          />
+        )}
+        {/* The project's report stays after a run ends: that is when a night's run is read. */}
+        {data.run && !sample && <TeamReport key={data.project} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}
         {(!independent || overview) && <ExecutionSetting {...shared} />}
       </aside>
@@ -2928,6 +2977,21 @@ export function StartRun({
   const wanted = Number(limit);
   const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
   const closed = leader && sessionOf(data, leader.session)?.open !== true;
+  // What the run may do without asking, given with the goal as one decision (docs/team-autonomy.md). Off unless the
+  // owner turns it on here. The engine takes it from the desktop app alone, and says so where it refuses.
+  // It is allowed for one goal and one leader: another goal put in this one's place, or another leader, starts with
+  // nothing allowed until the owner ticks it again (allowedForStands).
+  const [allowedFor, setAllowedFor] = useUnsaved<AllowedFor>(`start-unattended:${key}`);
+  const unattended = allowedForStands(allowedFor, goal, pick.value);
+  // What no longer stands is forgotten as soon as the form has another goal or leader, not only left unused: going
+  // back to the first leader, or writing the first goal again, starts with nothing allowed (allowedKept).
+  const allowedNow = allowedKept(allowedFor, goal, pick.value);
+  useEffect(() => {
+    if (allowedNow?.goal !== allowedFor?.goal || allowedNow?.leader !== allowedFor?.leader) setAllowedFor(allowedNow);
+  }, [allowedNow, allowedFor, setAllowedFor]);
+  const [hours = String(AUTONOMY_FORM.hours.default), setHours] = useUnsaved<string>(`start-hours:${key}`);
+  const [reviewers = "prefer-cross-provider", setReviewers] = useUnsaved<ReviewerRule>(`start-reviewers:${key}`);
+  const allowed = unattended ? writeOf({ ...NOTHING_ALLOWED, hours, reviewers }, { id: "" }, 0) : null;
   const start: TeamAction | null = leader
     ? {
         to: "runs",
@@ -2938,6 +3002,7 @@ export function StartRun({
           leader: leader.designation,
           turnLimit: wanted,
           ...(data.target?.scope && { scope: data.target.scope, epoch: data.target.epoch }),
+          ...(allowed && "body" in allowed && { autonomy: firstPolicy(allowed.body) }),
         },
       }
     : null;
@@ -2953,7 +3018,12 @@ export function StartRun({
         value={goal}
         // A message can be longer than a goal: none of it is cut without the owner.
         error={over > 0 ? `This is ${over} characters over what a goal can have. Shorten it to start the run.` : undefined}
-        onChange={(e) => setGoal(e.target.value)}
+        onChange={(e) => {
+          // The owner's own edit of the goal keeps what they allowed for it. A goal put in its place doesn't, and
+          // neither does what is written after the goal was emptied.
+          if (unattended) setAllowedFor(allowedForGoal(e.target.value, pick.value));
+          setGoal(e.target.value);
+        }}
       />
       {asked && (
         <FieldMessage tone="warning">
@@ -3012,12 +3082,46 @@ export function StartRun({
           {off}
         </Notice>
       )}
+      <Disclosure summary="Without asking" meta={unattended ? `On, for ${hours} hours` : "Off"}>
+        <Checkbox
+          label="Let this run go on without asking"
+          help="For a set time, within what you choose here, for this goal and this leader. You can change or withdraw it while the run goes on, in the desktop app. The turn limit below is the most the whole run may use, and it never allows spending."
+          checked={unattended}
+          disabled={busy || !goal.trim()}
+          onChange={(e) => setAllowedFor(e.target.checked ? allowedForGoal(goal, pick.value) : undefined)}
+        />
+        {!goal.trim() && <FieldMessage tone="info">Write the goal first. This is allowed for one goal.</FieldMessage>}
+        {allowedFor && !unattended && !!goal.trim() && (
+          <FieldMessage tone="warning">You allowed this for another goal or leader. Tick it again to allow it for this one.</FieldMessage>
+        )}
+        {unattended && (
+          <>
+            <NumberField
+              label="For"
+              unit="hours"
+              min={AUTONOMY_FORM.hours.min}
+              max={AUTONOMY_FORM.hours.max}
+              value={hours}
+              disabled={busy}
+              onChange={(e) => setHours(e.target.value)}
+            />
+            <Select label="Reviewers appointed without asking" value={reviewers} disabled={busy} onChange={(e) => setReviewers(e.target.value as ReviewerRule)}>
+              {Object.entries(REVIEWER_RULE).map(([rule, words]) => (
+                <option key={rule} value={rule}>
+                  {words}
+                </option>
+              ))}
+            </Select>
+            {allowed && "error" in allowed && <FieldMessage tone="warning">{allowed.error}</FieldMessage>}
+          </>
+        )}
+      </Disclosure>
       <div className="ui-form-row">
         <NumberField label="Turn limit" unit="turns" min={1} max={LIMIT_MAX} value={limit} disabled={busy} onChange={(e) => setLimit(e.target.value)} />
         <PressButton
           variant="primary"
           {...control("start")}
-          disabled={control("start").disabled || !goal.trim() || over > 0 || !valid || !leader || why !== null}
+          disabled={control("start").disabled || !goal.trim() || over > 0 || !valid || !leader || why !== null || (allowed !== null && "error" in allowed)}
           // Also the run that is shown though it has ended: one started and ended meanwhile is another state to start from.
           subject={pressOn(data, start, data.run?.id ?? null)}
           onPress={async () => {
@@ -3026,6 +3130,10 @@ export function StartRun({
               savedGoal(goal);
               setLimit(undefined);
               pick.forget();
+              // What was allowed was for that run: the next one starts with nothing allowed.
+              setAllowedFor(undefined);
+              setHours(undefined);
+              setReviewers(undefined);
               setFrom(undefined);
               keepOnly(keptBeside(goal, keptGoals(key)));
               done?.(goal.trim(), from);

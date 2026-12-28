@@ -7,6 +7,9 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
+import { teamAutonomySchema } from "./team-autonomy-schema.ts";
+import { teamWaitsSchema } from "./team-waits.ts";
+import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
@@ -16,6 +19,19 @@ export interface Migration {
   version: number;
   description: string;
   up(db: Db): void;
+  /**
+   * Tables only this migration makes. Named where another line of development is known to have given the same
+   * version number to something else, or where a draft of this version made fewer: a ledger that says it has this
+   * version and lacks one of them was made there. It is refused as it stands (supportedVersion), never run with
+   * parts it doesn't have.
+   */
+  makes?: string[];
+  /**
+   * A column a draft of this version gave one of its tables before the version was first merged, and the merged one
+   * doesn't have. A ledger that has it was made by that draft: its rows aren't what this version writes, and it is
+   * refused as it stands like any ledger of another line.
+   */
+  draft?: { table: string; column: string };
 }
 
 /**
@@ -3407,6 +3423,21 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 51,
+    description:
+      "Team: a run's autonomy policy, the record of what was done under it, what a holder waits on in the background, and what a session's turns could do to its folder",
+    // Another branch in development gave 51 to its own tables, and a ledger somebody keeps was opened with it. And
+    // while this version was in development it grew: a ledger a draft made has the first table and not the last.
+    makes: ["team_autonomy", "desktop_only_agents"],
+    // While this version was in development an act named who asked for it. None does now: every act is the engine's.
+    draft: { table: "team_autonomy_acts", column: "actor" },
+    up(db) {
+      teamAutonomySchema(db);
+      teamWaitsSchema(db);
+      sessionAccessSchema(db);
+    },
+  },
 ];
 
 /**
@@ -3515,6 +3546,22 @@ export function supportedVersion(db: Db, migrations: Migration[] = MIGRATIONS): 
   const current = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version) || 1;
   const latest = Math.max(1, ...migrations.map((m) => m.version));
   if (current > latest) throw new Error(`The ledger is schema version ${current}, newer than this Agent Connector (${latest}). Update Agent Connector.`);
+  // A version number says what a ledger has only along one line of development. Where a version names what it makes,
+  // a ledger that claims the version without it came from another line: nothing is read from it or written to it.
+  const absent = migrations
+    .flatMap((m) => (m.version <= current ? (m.makes ?? []).map((table) => ({ table, version: m.version })) : []))
+    .find(({ table }) => !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table));
+  if (absent)
+    throw new Error(
+      `The ledger says schema version ${current}, but it has no ${absent.table} table, which version ${absent.version} adds in this Agent Connector. It was made by another line of development and is left as it is.`,
+    );
+  const drafted = migrations.find(
+    (m) => m.draft && m.version <= current && db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(m.draft.table, m.draft.column),
+  );
+  if (drafted?.draft)
+    throw new Error(
+      `The ledger's ${drafted.draft.table} table has the column ${drafted.draft.column}, which version ${drafted.version} doesn't have in this Agent Connector. It was made by a draft of that version in development and is left as it is.`,
+    );
   return current;
 }
 

@@ -1,0 +1,311 @@
+// What the Team page says of a run's autonomy (web/src/team-autonomy-view.ts; docs/team-autonomy.md): how it stands,
+// what it allows, what was done under it, and the one write the form asks for. It reads the engine's view and decides
+// nothing.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { AUTONOMY_ACTS, type AutonomyAct, type AutonomyPolicy, type AutonomyView, REVIEWER_RULES } from "../src/api-types.ts";
+import { AUTONOMY_LIMITS, autonomyFor } from "../src/team-autonomy.ts";
+import {
+  ALLOWED_FOR_ANOTHER,
+  type AllowedFor,
+  allowedForGoal,
+  allowedForStands,
+  allowedKept,
+  AUTONOMY_FORM,
+  autonomyActs,
+  autonomyAllows,
+  autonomyStatus,
+  draftOf,
+  firstPolicy,
+  policyStands,
+  REVIEWER_RULE,
+  writeOf,
+} from "../web/src/team-autonomy-view.ts";
+
+const HOUR = 3_600_000;
+const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
+  run: "r1",
+  revision: 2,
+  writtenAt: 0,
+  until: 10 * HOUR,
+  workers: ["codex:spare"],
+  reviewers: "prefer-cross-provider",
+  standby: [],
+  endGoneClaims: true,
+  graceMs: 600_000,
+  actsMax: 40,
+  withdrawnAt: null,
+  ...more,
+});
+const view = (more: Partial<AutonomyView> = {}): AutonomyView => ({ run: "r1", policy: policy(), stands: true, why: null, actsUsed: 3, acts: [], ...more });
+const time = (at: number) => `t${at / HOUR}`;
+const name = (s: string) => s.toUpperCase();
+const panel = readFileSync(new URL("../web/src/TeamAutonomy.tsx", import.meta.url), "utf8");
+
+test("how it stands is one line: until when and how much is used, or why nothing is allowed", () => {
+  assert.deepEqual(autonomyStatus(view(), time), { tone: "info", text: "Allowed until t10. 3 of 40 steps taken without asking." });
+  const off = (why: AutonomyView["why"]) => autonomyStatus(view({ stands: false, why }), time);
+  assert.deepEqual(off("none").tone, "neutral");
+  assert.match(off("none").text, /Nothing is allowed without asking/);
+  assert.deepEqual([off("expired").tone, off("withdrawn").tone, off("paused").tone, off("acts-used").tone], ["warning", "warning", "warning", "warning"]);
+  assert.match(off("expired").text, /time you allowed has passed/);
+  assert.match(off("paused").text, /until you resume it/);
+  assert.deepEqual(off("run-ended"), { tone: "neutral", text: "The run has ended." });
+  // A view that stands with no reason, and one with no policy at all, both read as something.
+  assert.match(autonomyStatus(view({ policy: null, stands: false, why: null }), time).text, /Nothing is allowed/);
+});
+
+test("what a policy allows is said a line for each thing, and what it doesn't allow is said too", () => {
+  assert.deepEqual(autonomyAllows(policy(), name), [
+    "A worker that is gone can be replaced by: CODEX:SPARE. Its claim is ended first.",
+    "Reviewers appointed without asking: a reviewer from another provider where there is one.",
+    "If the leader is gone, the run waits for you.",
+    "A session counts as gone after 10 minutes. At most 40 steps are taken without asking.",
+  ]);
+  assert.deepEqual(
+    autonomyAllows(policy({ workers: [], reviewers: "off", standby: ["claude:b"], endGoneClaims: false, graceMs: 3_600_000, actsMax: 1 }), name),
+    [
+      "A worker that is gone isn't replaced.",
+      "Reviewers appointed without asking: nobody: a task without a reviewer waits for you.",
+      "If the leader is gone, leading passes to: CLAUDE:B.",
+      "A session counts as gone after 60 minutes. At most 1 steps are taken without asking.",
+    ],
+  );
+  assert.match(autonomyAllows(policy({ endGoneClaims: false }), name)[0], /Not while it still holds the task\.$/);
+  // Every rule and every kind of act the engine has is worded here.
+  assert.deepEqual(Object.keys(REVIEWER_RULE), [...REVIEWER_RULES]);
+  for (const kind of AUTONOMY_ACTS) {
+    const [line] = autonomyActs([{ seq: 1, run: "r1", revision: 1, kind, task: null, detail: {}, reason: "x", at: 0 }]);
+    assert.notEqual(line.what, kind, kind);
+  }
+  // A run's turn limit is the owner's own, set on the run: no policy and no act is about it, and the form has no
+  // field for it.
+  assert.equal((AUTONOMY_ACTS as readonly string[]).includes("raise-limit"), false);
+  assert.equal(autonomyAllows(policy(), name).join(" ").includes("turn limit"), false);
+  assert.doesNotMatch(panel, /unit="turns"/);
+});
+
+test("what was done is listed newest first, in Agent Connector's own words, and a reader is named no session it isn't told of", () => {
+  const act = (seq: number, more: Partial<AutonomyAct>): AutonomyAct => ({
+    seq,
+    run: "r1",
+    revision: 2,
+    kind: "replace-worker",
+    task: null,
+    detail: {},
+    reason: "",
+    at: seq * 10,
+    ...more,
+  });
+  assert.deepEqual(
+    autonomyActs([
+      act(1, { kind: "appoint-reviewer", task: "t-b", reason: "A proposal waited for a review and the task named no reviewer." }),
+      act(2, { task: "t-c", reason: "The named worker's session is gone, and the task waited for it." }),
+    ]),
+    [
+      { seq: 2, what: "Worker replaced", at: 20, reason: "The named worker's session is gone, and the task waited for it." },
+      { seq: 1, what: "Reviewer appointed", at: 10, reason: "A proposal waited for a review and the task named no reviewer." },
+    ],
+  );
+  // Every step is the engine's own and the panel says so: there is no other author to tell apart.
+  assert.match(panel, /\{a\.what\} · Agent Connector: \{a\.reason\}/);
+  assert.doesNotMatch(panel, /leader's reason/i);
+
+  // A reader that isn't told of every session (a browser): one it isn't told of is in no list of the policy and in
+  // nothing an act recorded.
+  const hidden = "x:desktop-only";
+  const whole = view({
+    policy: policy({ workers: ["codex:spare", hidden], standby: [hidden] }),
+    acts: [
+      act(1, { task: "t-c", detail: { from: "codex:spare", to: hidden }, reason: "fixed words" }),
+      act(2, { kind: "failover", detail: { from: hidden, to: "claude:b", fromDesignation: "d1" }, reason: "fixed words" }),
+      act(3, { kind: "appoint-reviewer", detail: { from: null, to: "claude:b", crossProvider: true }, reason: "fixed words" }),
+    ],
+  });
+  const browsers = autonomyFor(whole, (s) => s !== hidden);
+  assert.equal(JSON.stringify(browsers).includes("desktop-only"), false);
+  assert.deepEqual([browsers.policy?.workers, browsers.policy?.standby], [["codex:spare"], []]);
+  assert.deepEqual(
+    browsers.acts.map((a) => a.detail),
+    [
+      { from: "codex:spare", to: null },
+      { from: null, to: "claude:b", fromDesignation: "d1" },
+      { from: null, to: "claude:b", crossProvider: true },
+    ],
+  );
+  // The desktop owner's read is the view itself.
+  assert.equal(
+    autonomyFor(whole, () => true),
+    whole,
+  );
+  // It is drawn from the shared components alone: no element of its own that takes a press or text.
+  assert.doesNotMatch(panel, /<(button|input|select|textarea)\b/);
+});
+
+test("the form opens on what stands, and asks for one write the engine's own limits allow", () => {
+  const nothing = { hours: "10", reviewers: "off", workers: [], standby: [], endGoneClaims: false, grace: "10", acts: "40" };
+  assert.deepEqual(draftOf(null, 0), nothing);
+  // What stands is what the form shows, with both of its limits. Its hours are empty: the end it has is kept.
+  assert.deepEqual(draftOf(policy(), 7.5 * HOUR), {
+    hours: "",
+    reviewers: "prefer-cross-provider",
+    workers: ["codex:spare"],
+    standby: [],
+    endGoneClaims: true,
+    grace: "10",
+    acts: "40",
+  });
+  // One the owner withdrew, or whose time passed, is offered back as nothing: none of what it allowed is chosen again.
+  assert.deepEqual(draftOf(policy({ withdrawnAt: 5 }), 0), nothing);
+  assert.deepEqual(draftOf(policy({ standby: ["claude:b"] }), 10 * HOUR), nothing);
+  // Changing one thing changes nothing else: one step allowed with an hour's grace stays that when the reviewers change.
+  const narrow = policy({ graceMs: 3_600_000, actsMax: 1 });
+  const changed = writeOf({ ...draftOf(narrow, 0), reviewers: "any" }, { id: "r1" }, 2, true);
+  assert.deepEqual("body" in changed && [changed.body.graceMinutes, changed.body.actsMax, changed.body.reviewers], [60, 1, "any"]);
+
+  const run = { id: "r1" };
+  const draft = draftOf(policy(), 0);
+  assert.deepEqual(writeOf(draft, run, 2, policyStands(policy(), 0)), {
+    body: {
+      action: "set",
+      run: "r1",
+      revision: 2,
+      // What the form was opened over stood: the engine refuses the write once that is no longer so.
+      standing: true,
+      // No hours asked for: the end stays where it is, however late the form is saved.
+      minutes: null,
+      workers: ["codex:spare"],
+      reviewers: "prefer-cross-provider",
+      standby: [],
+      endGoneClaims: true,
+      graceMinutes: 10,
+      actsMax: 40,
+    },
+  });
+  // Hours the owner typed are a new end, counted from the save.
+  const renewed = writeOf({ ...draft, hours: "3" }, run, 2, true);
+  assert.equal("body" in renewed && renewed.body.minutes, 180);
+  // Nothing but the time: every other thing stays off.
+  assert.deepEqual(writeOf(draftOf(null, 0), run, 0), {
+    body: {
+      action: "set",
+      run: "r1",
+      revision: 0,
+      standing: false,
+      minutes: 600,
+      workers: [],
+      reviewers: "off",
+      standby: [],
+      endGoneClaims: false,
+      graceMinutes: 10,
+      actsMax: 40,
+    },
+  });
+  // With nothing standing there is no end to keep: empty hours are asked for, never sent.
+  const unsaid = writeOf({ ...draftOf(null, 0), hours: "" }, run, 0, false);
+  assert.match("error" in unsaid ? unsaid.error : "", /1 to 24 whole hours/);
+  const refused = (change: Partial<typeof draft>) => {
+    const w = writeOf({ ...draft, ...change }, run, 2, true);
+    return "error" in w ? w.error : null;
+  };
+  assert.match(refused({ hours: "0" }) ?? "", /1 to 24 whole hours/);
+  assert.match(refused({ hours: "2.5" }) ?? "", /whole hours/);
+  assert.match(refused({ hours: "25" }) ?? "", /whole hours/);
+  assert.match(refused({ standby: ["a:1", "a:2", "a:3", "a:4", "a:5"] }) ?? "", /At most 4/);
+  // A limit left empty is never sent as the engine's default: the form says what is missing.
+  assert.match(refused({ grace: "" }) ?? "", /1 to 60 whole minutes/);
+  assert.match(refused({ grace: "61" }) ?? "", /whole minutes/);
+  assert.match(refused({ acts: "" }) ?? "", /1 to 200 steps/);
+  assert.match(refused({ acts: "0" }) ?? "", /steps without asking/);
+  // Ending a claim is asked only with someone to take the task.
+  const alone = writeOf({ ...draft, workers: [], endGoneClaims: true }, run, 2, true);
+  assert.equal("body" in alone && alone.body.endGoneClaims, false);
+  // Given with the goal, the same policy without what names a run: the engine's own shape for a first policy.
+  const first = writeOf(draftOf(null, 0), run, 0);
+  assert.deepEqual("body" in first && Object.keys(firstPolicy(first.body)), [
+    "minutes",
+    "workers",
+    "reviewers",
+    "standby",
+    "endGoneClaims",
+    "graceMinutes",
+    "actsMax",
+  ]);
+  // The form's limits are the engine's.
+  assert.deepEqual(
+    [AUTONOMY_FORM.hours.max * 60, AUTONOMY_FORM.workers, AUTONOMY_FORM.standby],
+    [AUTONOMY_LIMITS.minutes.max, AUTONOMY_LIMITS.workers, AUTONOMY_LIMITS.standby],
+  );
+  assert.deepEqual({ ...AUTONOMY_FORM.grace }, { ...AUTONOMY_LIMITS.grace });
+  assert.deepEqual({ ...AUTONOMY_FORM.acts }, { min: 1, ...AUTONOMY_LIMITS.acts });
+  // The panel offers every session the form would send, listed on the page or not, and shows both limits.
+  assert.match(panel, /\[\.\.\.sessions, \.\.\.form\[list\]\.filter\(\(s\) => !sessions\.includes\(s\)\)\]/);
+  assert.match(panel, /value=\{form\.grace\}/);
+  assert.match(panel, /value=\{form\.acts\}/);
+  // And it says, over a policy that stands, that empty hours keep its end.
+  assert.match(panel, /Leave empty to keep the end at/);
+  assert.ok(AUTONOMY_FORM.hours.min * 60 >= AUTONOMY_LIMITS.minutes.min);
+});
+
+test("what the start form allows is for one goal and one leader", () => {
+  const allowed = { goal: "Make search faster.", leader: "claude:lead" };
+  assert.equal(allowedForStands(allowed, "Make search faster.", "claude:lead"), true);
+  // Another goal in its place, or another leader: nothing prepared for one run starts with another.
+  assert.equal(allowedForStands(allowed, "Bill for x.", "claude:lead"), false);
+  assert.equal(allowedForStands(allowed, "Make search faster.", "codex:lead"), false);
+  assert.equal(allowedForStands(undefined, "Make search faster.", "claude:lead"), false);
+  // The start form reads it that way, carries the owner's own edit of the goal along, and says when it no longer holds.
+  const page = readFileSync(new URL("../web/src/TeamPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /const unattended = allowedForStands\(allowedFor, goal, pick\.value\);/);
+  assert.match(page, /if \(unattended\) setAllowedFor\(allowedForGoal\(e\.target\.value, pick\.value\)\);/);
+  assert.match(page, /\{allowedFor && !unattended && !!goal\.trim\(\) && \(/);
+
+  // An emptied goal ends it. The owner allowed it for one goal, cleared the field, put the form away, came back
+  // and wrote another goal for the same leader: nothing is carried into that one, keystroke by keystroke or at all.
+  let kept: ReturnType<typeof allowedForGoal> = allowedForGoal("Make search faster.", "claude:lead");
+  let goal = "Make search faster.";
+  const type = (next: string) => {
+    // As the form's own goal field does it.
+    if (allowedForStands(kept, goal, "claude:lead")) kept = allowedForGoal(next, "claude:lead");
+    goal = next;
+  };
+  type("Make search faster");
+  assert.equal(allowedForStands(kept, goal, "claude:lead"), true, "the owner's own edit keeps it");
+  type("");
+  assert.deepEqual([kept, allowedForStands(kept, goal, "claude:lead")], [undefined, false]);
+  for (const next of ["D", "De", "Delete the old index."]) type(next);
+  assert.deepEqual([kept, allowedForStands(kept, goal, "claude:lead")], [undefined, false]);
+  // What no longer stands is forgotten, not only left unused. Allowed for a goal and a leader, then another leader is
+  // chosen, the goal is cleared, the first leader is chosen again and the first goal written again: nothing comes back
+  // without another tick. The form forgets through `allowedKept` each time it has another goal or leader.
+  assert.match(page, /const allowedNow = allowedKept\(allowedFor, goal, pick\.value\);/);
+  assert.match(page, /if \(allowedNow\?\.goal !== allowedFor\?\.goal \|\| allowedNow\?\.leader !== allowedFor\?\.leader\) setAllowedFor\(allowedNow\);/);
+  let saved: AllowedFor | undefined = { goal: "Make search faster.", leader: "claude:lead" };
+  const form = (text: string, leader: string) => {
+    saved = allowedKept(saved, text, leader);
+    return allowedForStands(saved, text, leader);
+  };
+  assert.equal(form("Make search faster.", "claude:lead"), true);
+  assert.equal(form("Make search faster.", "codex:lead"), false, "another leader");
+  assert.deepEqual(saved, ALLOWED_FOR_ANOTHER, "kept only so the form can say it was for another");
+  assert.equal(form("", "codex:lead"), false);
+  assert.equal(saved, undefined, "with no goal nothing is kept at all");
+  assert.equal(form("", "claude:lead"), false);
+  assert.equal(form("Make search faster.", "claude:lead"), false, "the first leader and the first goal again");
+  // The same with the goal never cleared: another leader and back.
+  saved = { goal: "Make search faster.", leader: "claude:lead" };
+  form("Make search faster.", "codex:lead");
+  assert.equal(form("Make search faster.", "claude:lead"), false);
+  // And with another goal put in its place and the first one put back.
+  saved = { goal: "Make search faster.", leader: "claude:lead" };
+  form("Bill for x.", "claude:lead");
+  assert.equal(form("Make search faster.", "claude:lead"), false);
+  // Nor can it be ticked for no goal and then filled in: the box is off until there is a goal.
+  assert.equal(allowedForGoal("  ", "claude:lead"), undefined);
+  assert.equal(allowedForStands({ goal: "", leader: "claude:lead" }, "", "claude:lead"), false);
+  assert.match(
+    page,
+    /disabled=\{busy \|\| !goal\.trim\(\)\}\s+onChange=\{\(e\) => setAllowedFor\(e\.target\.checked \? allowedForGoal\(goal, pick\.value\) : undefined\)\}/,
+  );
+});

@@ -13,6 +13,9 @@ import {
 import type { AgentTool, ToolCall } from "./messaging/agent-tools.ts";
 import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
+import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
+import { WAIT_KINDS, WAIT_LIMITS } from "./team-waits.ts";
+import { REVIEW_HISTORY_NOTE } from "./team-review-history.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
 import { REVIEW_LIMITS } from "./working-reviews.ts";
@@ -182,7 +185,7 @@ export const callerOf = (call: ToolCall): AgentCaller => ({
  * is left out of the digest, so a call with no report digests as it did before reports existed.
  */
 const claimArgs = (a: Record<string, unknown>) => ({ task: a.task, offer: a.offer });
-const reportArgs = ({ claim, note, progress, blocker, blockedOn, proposal, report }: Record<string, unknown>) => ({
+const reportArgs = ({ claim, note, progress, blocker, blockedOn, proposal, report, waitingOn }: Record<string, unknown>) => ({
   claim,
   note,
   progress,
@@ -190,6 +193,8 @@ const reportArgs = ({ claim, note, progress, blocker, blockedOn, proposal, repor
   blockedOn,
   proposal,
   report,
+  // Only where it was sent: a call without it is bound to its request id by exactly what it always was.
+  ...(waitingOn !== undefined && { waitingOn }),
 });
 const releaseArgs = (a: Record<string, unknown>) => ({ claim: a.claim, reason: a.reason, offer: a.offer });
 /** The designation, task, session and offer ids a leader's call names are all part of what its request id is bound to. */
@@ -234,7 +239,63 @@ export interface GuidelinesVersions {
   currentVersion(project: string): number | null;
 }
 
-export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVersions, organizer?: Pick<Organizer, "takes" | "asks">): AgentTool[] {
+/** What report_progress takes whether or not any project has Team on. */
+const REPORT_PROPERTIES = {
+  claim: CLAIM_ID,
+  note: { type: "string", maxLength: 10_000 },
+  progress: { type: "string", enum: ["in_progress", "blocked"] },
+  blocker: { type: "string", maxLength: 500, description: "Required with blocked progress, and only then." },
+  blockedOn: {
+    ...TASK_ID,
+    description:
+      "Optional, with blocked progress only: the id of another task in your view that this one waits on. It is shown to the owner; it changes no dependency.",
+  },
+  report: PROGRESS_REPORT,
+  proposal: {
+    type: "object",
+    description: "Propose completion: the task revision you read in list_tasks, and evidence links.",
+    properties: {
+      revision: { type: "integer", minimum: 1 },
+      evidence: {
+        type: "array",
+        minItems: 1,
+        maxItems: 20,
+        items: {
+          type: "object",
+          properties: { label: { type: "string", maxLength: 120 }, ref: { type: "string", maxLength: 500 } },
+          required: ["label", "ref"],
+          additionalProperties: false,
+        },
+      },
+      report: COMPLETION_REPORT,
+    },
+    required: ["revision", "evidence"],
+    additionalProperties: false,
+  },
+};
+/** In a team run: something the holder started that finishes by itself (src/team-waits.ts). */
+const WAITING_ON = {
+  type: "object",
+  description:
+    "Only for a task of a team run, and not with a proposal or blocked progress: what you started that finishes by itself, and about how long it takes. You are woken for the task when that time has come.",
+  properties: {
+    kind: { type: "string", enum: [...WAIT_KINDS] },
+    minutes: { type: "integer", minimum: WAIT_LIMITS.minutes.min, maximum: WAIT_LIMITS.minutes.max },
+    note: { type: "string", maxLength: WAIT_LIMITS.noteChars, description: "One line: what is running." },
+  },
+  required: ["kind", "minutes"],
+  additionalProperties: false,
+};
+
+export function workingStateTools(
+  claims: WorkClaims,
+  guidelines?: GuidelinesVersions,
+  organizer?: Pick<Organizer, "takes" | "asks">,
+  /** Whether an integration's sessions are offered the tool the skills are read with. Without it, nobody is pointed to it. */
+  readsSkills?: (integration: string) => boolean,
+  /** The same for the coordinator's report: a session whose client isn't offered it is told of no coordinating role. */
+  readsReport?: (integration: string) => boolean,
+): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
    * is made before any session is known, so this goes with propose_plan (`listed`): while some project has Team on.
@@ -262,6 +323,16 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
         const view = claims.view(callerOf(call));
         const organized = !!view.project && claims.organizesAnywhere() && !!organizer?.takes(callerOf(call));
         const organization = organized ? organizer?.asks(callerOf(call)) : null;
+        // The caller's roles in a team run, from this view alone. None outside one: the answer is then as it was.
+        // And only for a caller whose client is offered the tool they are read with: nobody is pointed to what it can't call.
+        const roles = readsSkills?.(callerOf(call).integration)
+          ? teamRolesOf(view, {
+              on: !!view.project && claims.teamIn(view.project),
+              inRun: (task) => claims.inTeamRun(task),
+              // The coordinator's read would answer this caller now, for this project, and its client is offered it.
+              coordinates: !!view.project && !!readsReport?.(callerOf(call).integration) && claims.coordinates(callerOf(call)) === view.project,
+            })
+          : [];
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -281,6 +352,9 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           ...(view.tasks.some((t) => t.overseen?.needsAttention) && { attentionNote: ATTENTION_IS_ENGINES }),
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
+          // And when earlier review rounds of a task are shown, to its reviewer or to the session that holds or is offered it.
+          ...(view.tasks.some((t) => t.earlierReviews || t.review?.history) && { historyNote: REVIEW_HISTORY_NOTE }),
+          ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),
           ...(view.run?.workstreams.some((w) => w.organized) && { organizedNote: ORGANIZED_IS_DATA }),
@@ -319,45 +393,21 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
         return `Reports progress on a task you hold: a note, a progress change (in_progress, or blocked with a blocker), or a completion proposal with evidence links and the task revision you read. ${inTeam(
           "Only the owner marks a task done. ",
           "The owner marks a task done. In a team run the project's rule completes it after an approving review of a proposal with a completion report, unless something about it needs the owner. ",
-        )}Each call keeps your claim from lapsing. A call may also carry a structured report: a progress report beside the note, or a completion report inside the proposal. A report names acceptance criteria by position, counted from 0. It is your own account, shown to the owner as agent-reported.`;
+        )}Each call keeps your claim from lapsing. A call may also carry a structured report: a progress report beside the note, or a completion report inside the proposal. A report names acceptance criteria by position, counted from 0. It is your own account, shown to the owner as agent-reported.${inTeam(
+          "",
+          " In a team run, when you started something that finishes by itself (tests, a build, a CI check), report waitingOn with its kind and the minutes it should take, then end your turn: you are woken for the task when that time has come, and are not counted as stalled meanwhile. Your next report ends the wait.",
+        )}`;
       },
-      inputSchema: {
-        type: "object",
-        properties: {
-          claim: CLAIM_ID,
-          note: { type: "string", maxLength: 10_000 },
-          progress: { type: "string", enum: ["in_progress", "blocked"] },
-          blocker: { type: "string", maxLength: 500, description: "Required with blocked progress, and only then." },
-          blockedOn: {
-            ...TASK_ID,
-            description:
-              "Optional, with blocked progress only: the id of another task in your view that this one waits on. It is shown to the owner; it changes no dependency.",
+      get inputSchema() {
+        return {
+          type: "object",
+          properties: {
+            ...REPORT_PROPERTIES,
+            ...(claims.teamAnywhere() && { waitingOn: WAITING_ON }),
           },
-          report: PROGRESS_REPORT,
-          proposal: {
-            type: "object",
-            description: "Propose completion: the task revision you read in list_tasks, and evidence links.",
-            properties: {
-              revision: { type: "integer", minimum: 1 },
-              evidence: {
-                type: "array",
-                minItems: 1,
-                maxItems: 20,
-                items: {
-                  type: "object",
-                  properties: { label: { type: "string", maxLength: 120 }, ref: { type: "string", maxLength: 500 } },
-                  required: ["label", "ref"],
-                  additionalProperties: false,
-                },
-              },
-              report: COMPLETION_REPORT,
-            },
-            required: ["revision", "evidence"],
-            additionalProperties: false,
-          },
-        },
-        required: ["claim"],
-        additionalProperties: false,
+          required: ["claim"],
+          additionalProperties: false,
+        };
       },
       requiredTrust: "routing",
       async run(call) {

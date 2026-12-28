@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs";
 import { basename, dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
@@ -325,6 +325,35 @@ const pendingLimit = 64;
 const digest = (root: string) => createHash("sha256").update(root).digest("hex");
 type Pending = { sessionId: string; root: string; at: number; title?: string; cwd?: string; check?: symbol };
 
+/**
+ * Whether Claude Code has written a transcript for this conversation: it keeps one file per conversation, named by its
+ * id, in a folder per project, and writes it with the first prompt. Throws where its folder can't be listed.
+ */
+export function claudeTranscriptWritten(id: string, home: string = config.claudeHome): boolean {
+  const projects = join(home, "projects");
+  // Only "there is no such thing" is an answer of no. A folder or a file that couldn't be looked at (no permission, a
+  // lock, a failing disk) is not known to be absent, and throws: `existsSync` would have said false for both.
+  const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException)?.code ?? "");
+  let folders: string[];
+  try {
+    folders = readdirSync(projects);
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+  // Every entry is looked into, whatever it is: a project's folder can be a link or a junction to another place, and
+  // a transcript written through one is as much a first prompt. A plain file has nothing under it, which reads as no.
+  return folders.some((name) => {
+    try {
+      statSync(join(projects, name, `${id}.jsonl`));
+      return true;
+    } catch (error) {
+      if (missing(error)) return false;
+      throw error;
+    }
+  });
+}
+
 export function claudeStart(
   channel: Pick<ClaudeChannel, "canReach">,
   launch: (
@@ -335,6 +364,21 @@ export function claudeStart(
     model?: string,
   ) => Promise<Pick<import("node:events").EventEmitter, "once">> = interactiveTerminal,
   verified: () => Promise<ReadonlyMap<string, { cwd?: string; name?: string }>> = async () => (await claudeSessionsVerified()).live,
+  /** What is read from the installed client itself. A test gives its own, and no client is touched. */
+  installed: Pick<NativeStart, "unavailable"> & { models: NonNullable<NativeStart["models"]> } = {
+    unavailable: () =>
+      !claudeBin() || !existsSync(shell())
+        ? "Interactive Claude Code is unavailable."
+        : !channelConfigured()
+          ? "Set up the Agent Connector plugin in Claude Code first."
+          : undefined,
+    async models() {
+      const { exe, current } = pinInstallation(claudeBin);
+      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
+    },
+  },
+  /** Whether the client has written a transcript for this conversation, read from its own folder now. */
+  written: (id: string) => boolean = claudeTranscriptWritten,
 ): NativeStart {
   const launched = new Map<string, Pending>();
   let file: string | undefined;
@@ -391,13 +435,21 @@ export function claudeStart(
     return confirmed;
   }
   return {
+    // What the contract asks, and where each part is met. A new conversation: every launch names a session id made
+    // here for it, which no conversation has. Its folder: the terminal is started in the reviewed project, and the
+    // session counts for nothing until the client's own table of live sessions shows that id in that folder and its
+    // plugin has checked in (`ready`, and the worker's own readiness check). Its model: only one the pinned
+    // installation offered, on the command line. No turn: the terminal is given no prompt. A native prompt the
+    // client shows first waits for the owner in that terminal, and the session isn't ready until it is answered.
+    // Before a task is offered to it, `untouched` is asked: a terminal somebody typed into first is never a worker.
+    // Not verified here: the model the client really runs, which its records show only after a first turn. So the
+    // contract this adapter offers is the narrower one, and it says so: a worker of it is created only where the
+    // owner accepted exactly that for the delegation (NativeStart.modelUnverified).
+    blankWorker: true,
+    modelUnverified: true,
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
-    unavailable: () =>
-      !claudeBin() || !existsSync(shell())
-        ? "Interactive Claude Code is unavailable."
-        : !channelConfigured()
-          ? "Set up the Agent Connector plugin in Claude Code first."
-          : undefined,
+    modelNote: "Claude Code is started with this model. Agent Connector can't confirm the model it really uses until the session's first turn is on record.",
+    unavailable: installed.unavailable,
     restore(dir) {
       file = join(dir, "claude-pending-starts.json");
       const saved = readJsonFile(file);
@@ -410,10 +462,7 @@ export function claudeStart(
     async reconnect(id) {
       await reconnect(id);
     },
-    async models() {
-      const { exe, current } = pinInstallation(claudeBin);
-      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
-    },
+    models: installed.models,
     async open(root, name, recheck, model) {
       const hash = digest(root);
       for (const s of launched.values()) {
@@ -458,5 +507,19 @@ export function claudeStart(
       );
     },
     indexed: forget,
+    // Still the conversation `open` made, in that folder, with nothing said in it. Two things say so, and both are
+    // read now, with nothing awaited: this adapter's own record of the launch, with the folder the client's table
+    // showed for it, and the client's folder of transcripts, which has none for this id until a first prompt is
+    // given. The second doesn't wait for anything to index that transcript. A terminal somebody used first, one
+    // opened elsewhere, any id this adapter didn't make, and a folder that can't be read are all not this.
+    untouched(id, root) {
+      const started = launched.get(id);
+      if (!started || !fresh(started.at) || started.root !== digest(root) || started.cwd !== root) return false;
+      try {
+        return !written(id);
+      } catch {
+        return false;
+      }
+    },
   };
 }

@@ -101,6 +101,12 @@ export class Harness {
   private readonly instance: string;
   private readonly workbenchKey: string;
   private current: EngineParts | null = null;
+  /**
+   * Every request any engine of this rehearsal's was sent that isn't an agent's own (its relay's, under
+   * /api/v1/agent/), by path, counted at the server itself. Each is a page's or the owner's: a stretch in which
+   * nothing is added had no page connected.
+   */
+  readonly pageRequests: string[] = [];
   /** Whether the running engine's parts are out of a test's reach (handsOff). */
   private apart = false;
   private ticking = false;
@@ -357,6 +363,9 @@ export class Harness {
       workbenchKey: this.workbenchKey,
       instance: this.instance,
     });
+    server.on("request", (req) => {
+      if (!req.url?.startsWith("/api/v1/agent/")) this.pageRequests.push(`${req.method} ${req.url}`);
+    });
     await once(server, "listening");
     const turns = watchTurns(parts);
     // What main.ts does once at start: reconcile what the last run left unsettled, never resending.
@@ -434,9 +443,29 @@ export class Owner {
     return this.ws("offer", "offers", { action: "offer", task, revision, session });
   }
 
-  /** Starts a run in the project: the owner's goal, and the designation that leads it. */
-  async startRun(project: string, goal: string, leader: string, turnLimit?: number): Promise<TeamRun> {
-    return (await this.ws("start-run", "runs", { action: "start", project, goal, leader, turnLimit })).result;
+  /**
+   * Starts a run in the project: the owner's goal, and the designation that leads it. With `autonomy`, what the run
+   * may do without asking is part of the same act (docs/team-autonomy.md).
+   */
+  async startRun(project: string, goal: string, leader: string, turnLimit?: number, autonomy?: Record<string, unknown>): Promise<TeamRun> {
+    return (await this.ws("start-run", "runs", { action: "start", project, goal, leader, turnLimit, ...(autonomy && { autonomy }) })).result;
+  }
+
+  /** What a run is allowed without asking, and what was done under it. */
+  autonomy(run: string): Promise<import("../../src/team-autonomy.ts").AutonomyView> {
+    return this.read(`/api/v1/working-state/autonomy?run=${encodeURIComponent(run)}`);
+  }
+
+  /** Writes a run's policy as the next revision after the one the page showed, or withdraws that one. */
+  async setAutonomy(run: string, revision: number, policy: Record<string, unknown>) {
+    // What the page sends with it: whether the policy it showed stood (its own, not withdrawn, its time not passed).
+    const shown = (await this.autonomy(run)).policy;
+    const standing = !!shown && shown.withdrawnAt === null && shown.until > Date.now();
+    return (await this.ws("set-autonomy", "autonomy", { action: "set", run, revision, standing, ...policy })).result;
+  }
+
+  async withdrawAutonomy(run: string, revision: number) {
+    return (await this.ws("withdraw-autonomy", "autonomy", { action: "withdraw", run, revision })).result;
   }
 
   /** The project's runs, newest first, each with its tasks and where each stands with the engine (`work`). */

@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { LaunchRefusal, NativeStarts, nativeRoot } from "./native-start.ts";
 import { attachWorkers } from "./team-worker-tools.ts";
 import { ownerCommand } from "./team-worker-api.ts";
+import { autonomyFor } from "./team-autonomy.ts";
 import { readdirSync, statSync } from "node:fs";
 import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
@@ -21,7 +22,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, presence, summary } from "./queries.ts";
-import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
+import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
@@ -53,10 +54,11 @@ import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
-import { leadingRefusal, type TeamRuns } from "./team-runs.ts";
+import { agentsLeftBehind, leadingRefusal, sessionInLedger, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import type { Organizer } from "./organize.ts";
+import { REPORT_HOURS } from "./team-report.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
 import { WorkstreamError, type Workstreams } from "./workstreams.ts";
@@ -74,9 +76,16 @@ const TYPES: Record<string, string> = {
 };
 const MAX_BODY = 4 * 1024 * 1024;
 
+// What an answer passes through before it is sent, where its reader isn't told everything in it: set once for a
+// request, at the one place that knows who asks, so no route of that kind answers past it.
+const readers = new WeakMap<ServerResponse, (body: unknown) => unknown>();
+// Requests whose body may name no stand-in: a browser's page shows one in place of a session, and may send it back.
+const noStandIns = new WeakSet<IncomingMessage>();
+
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-  res.end(JSON.stringify(body));
+  const told = readers.get(res);
+  res.end(JSON.stringify(told ? told(body) : body));
 }
 
 class RequestBodyError extends Error {
@@ -117,6 +126,10 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
       }
       if (!isObject(body)) {
         reject(new RequestBodyError(400, "Request body must be a JSON object."));
+        return;
+      }
+      if (noStandIns.has(req) && DESKTOP_ONLY_NAMED.test(JSON.stringify(body))) {
+        reject(new RequestBodyError(400, "This names a session only the desktop app shows. Nothing changed. Make this change in the Agent Connector app."));
         return;
       }
       resolve(body);
@@ -189,12 +202,18 @@ export interface ServerOptions {
   teamWakes?: TeamWakes;
   /** A run's plans and the owner's decisions on them (docs/team.md); without it, their routes are off. */
   teamPlans?: TeamPlans;
+  /** What the owner allowed a run without asking (docs/team-autonomy.md); without it, its routes are off. */
+  teamAutonomy?: import("./team-autonomy.ts").TeamAutonomy;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
   workstreams?: Workstreams;
   /** Where a project's sessions are placed by themselves (docs/adr/0008-session-organization.md); without it, its route is off. */
   organizer?: Organizer;
+  /** Sessions a command ran by itself (docs/team-headless-runs.md); without it, its route is off. */
+  headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
+  /** The consolidated report of a project's runs (docs/team-report.md); without it, its route is off. */
+  report?: (project: string, hours?: number, reader?: import("./team-report.ts").ReportFor) => import("./api-types.ts").TeamReport;
 
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
@@ -244,9 +263,12 @@ export function startServer({
   teamRuns,
   teamWakes,
   teamPlans,
+  teamAutonomy,
   workGuidelines,
   workstreams,
   organizer,
+  headless,
+  report,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -260,7 +282,18 @@ export function startServer({
     teamRuns &&
     teamWakes &&
     workClaims &&
-    attachWorkers(db, teamRuns, teamWakes, workClaims, starts, messaging.tools, integrations, registry, () => engine.emit("change"));
+    attachWorkers(
+      db,
+      teamRuns,
+      teamWakes,
+      workClaims,
+      starts,
+      messaging.tools,
+      integrations,
+      registry,
+      () => engine.emit("change"),
+      teamAutonomy && ((run) => teamAutonomy.standing(run)?.until ?? null),
+    );
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
@@ -278,6 +311,23 @@ export function startServer({
     return replies && { replies, id: key.slice(at + 1) };
   };
   const desktopSession = (key: string) => integrations.get(key.split(":", 1)[0])?.workbench?.desktopOnly === true;
+  const desktopOnlyAgents = () => integrations.all().flatMap((i) => (i.workbench?.desktopOnly === true ? [i.id] : []));
+  // Whose sessions a browser isn't told of: an agent only the desktop app shows, and one the ledger has records of
+  // that nothing accounts for now. An agent that was desktop-only and has been released, or hasn't been started
+  // since the engine was, is the second kind: its records stay, and what it was is written down when it registers.
+  const sessionKnown = sessionInLedger(db);
+  const untoldInBrowser = () => ({
+    agents: [...new Set([...desktopOnlyAgents(), ...agentsLeftBehind(db, (agent) => integrations.get(agent) !== undefined || engine.reads(agent))])],
+    // Asked only where a sentence in an answer reads like such a session's key.
+    known: sessionKnown,
+  });
+  // For one answer about working state: whether its reader is told of a session by name. The same agents as above,
+  // so what an answer leaves out of a list while an agent is registered it leaves out once the agent is released.
+  const toldOf = (desktopOwner: boolean): ((key: string) => boolean) => {
+    if (desktopOwner) return () => true;
+    const untold = new Set(untoldInBrowser().agents);
+    return (key) => !untold.has(key.split(":", 1)[0]);
+  };
   const reachableKeys = () => {
     const out = new Set<string>();
     for (const { id, replies } of integrations.all()) {
@@ -437,6 +487,17 @@ export function startServer({
           const checked = auth.check(req, path === "/api/stream" ? url.searchParams.get("bind") : null);
           if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
           desktopOwner = checked.via === "app";
+          // A browser is told of no session only the desktop app shows, in the list of sessions and in every answer
+          // about working state: who leads, works on, reviews, proposed, was woken or wrote an update is named by a
+          // stand-in, in a read and in what an action answers, in a field and inside a sentence. What it sends back
+          // there with a stand-in in it is refused: a stand-in is no session, and nothing is stored under one. The
+          // two go together: no route rewrites what it answers without refusing the same back. Other routes are as
+          // they were before working state named sessions (the list of sessions aside): the workstreams' own pages,
+          // the messages and the stream.
+          if (!desktopOwner && path.startsWith("/api/v1/working-state/")) {
+            readers.set(res, (body) => withoutSessionsOf(body, untoldInBrowser()));
+            noStandIns.add(req);
+          }
           if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
           // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.
           if (method === "POST" && path === "/api/v1/workbench/pair-codes") {
@@ -784,7 +845,7 @@ export function startServer({
             if (!scoped && execution?.mode === "workstreams")
               return json(res, 409, { error: "Update the Team page to see this project's independent workstreams." });
             const includeHistory = scoped && !!execution?.revision;
-            return json(res, 200, {
+            const answer = {
               ...(scoped && execution && { execution }),
               pausedAll: teamRuns.pausedAll(),
               planless: teamRuns.planlessAgents(),
@@ -799,14 +860,38 @@ export function startServer({
                 planBlocked: teamRuns.planBlocked(run.id),
                 planStalled: workClaims?.planStalled(run.id) ?? null,
               })),
-            });
+            };
+            // For a browser, who leads, works on and reviews a task is named by a stand-in where it is a session only
+            // the desktop app shows: every working-state answer is put that way where it is sent (`readers`).
+            return json(res, 200, answer);
           }
           // A project's sessions and where each is shown (src/organize.ts), whether or not they are in a run; and the owner's
           // word on what waits or was placed. Placing by hand stays with the workstreams.
           if (organizer && path === "/api/v1/working-state/organization" && method === "GET") {
             const project = url.searchParams.get("project");
-            const visible = (key: string) => desktopOwner || !desktopSession(key);
+            const visible = toldOf(desktopOwner);
             return json(res, 200, project ? organizer.view(project, visible) : organizer.places(visible));
+          }
+          // Sessions a command ran by itself, such as a review from a script: where each belongs and how it ended. A read.
+          if (headless && path === "/api/v1/working-state/headless" && method === "GET") {
+            const project = url.searchParams.get("project");
+            const visible = toldOf(desktopOwner);
+            const runs = headless(project ?? undefined, visible);
+            return json(res, 200, { ...runs, runs: runs.runs.filter((r) => visible(r.session)) });
+          }
+          // What a project's runs did over the last hours, across its workstreams, with what waits for the owner first. A read.
+          if (report && path === "/api/v1/working-state/report" && method === "GET") {
+            const project = url.searchParams.get("project");
+            const hours = Number(url.searchParams.get("hours") ?? REPORT_HOURS.default);
+            if (!project) return json(res, 400, { error: "Name a project." });
+            if (!Number.isSafeInteger(hours) || hours < REPORT_HOURS.min || hours > REPORT_HOURS.max)
+              return json(res, 400, { error: `The hours are a whole number from ${REPORT_HOURS.min} to ${REPORT_HOURS.max}.` });
+            return json(
+              res,
+              200,
+              // A browser is told of no session only the desktop app shows: not by name anywhere in the report.
+              report(project, hours, { visible: toldOf(desktopOwner) }),
+            );
           }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {
             try {
@@ -835,9 +920,15 @@ export function startServer({
               let result: unknown;
               if (body?.action === "resolve-handoff") result = await teamRuns.resolveHandoff(body.project, body.id);
               else if (body?.action === "execution") result = teamRuns.setExecution(body.project, body.mode, body.revision);
-              else if (body?.action === "start" && typeof body.scope === "string" && Number.isSafeInteger(body.epoch))
-                result = teamRuns.start(body.project, body);
-              else if (body?.action === "set-leader" && Number.isSafeInteger(body.epoch)) result = teamRuns.chooseLeader(body.run, body.leader, body.epoch);
+              else if (body?.action === "start" && typeof body.scope === "string" && Number.isSafeInteger(body.epoch)) {
+                // As for a project's run: with `autonomy`, the goal and what the run may do without asking are one decision.
+                if (body.autonomy !== undefined) {
+                  if (!teamAutonomy) return json(res, 400, { error: "This engine has no Team autonomy." });
+                  if (!desktopOwner) return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
+                  const { autonomy, ...start } = body;
+                  result = teamAutonomy.start(() => teamRuns.start(body.project, start), autonomy);
+                } else result = teamRuns.start(body.project, body);
+              } else if (body?.action === "set-leader" && Number.isSafeInteger(body.epoch)) result = teamRuns.chooseLeader(body.run, body.leader, body.epoch);
               else return json(res, 400, { error: "Check the workstream, action and leader revision." });
               notify();
               return json(res, 200, { ok: true, result });
@@ -855,7 +946,15 @@ export function startServer({
               if (body?.action === "approve-task" || body?.action === "set-agent")
                 await workClaims?.readForTask(body.task, body.action === "set-agent" ? body.agent : undefined);
               // The exact project id from the board, as for a setting; the run's own id for everything after.
-              if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
+              // With `autonomy`, the goal and what the run may do without asking are one decision (docs/team-autonomy.md).
+              if (body?.action === "start" && body.autonomy !== undefined) {
+                if (!teamAutonomy) return json(res, 400, { error: "This engine has no Team autonomy." });
+                if (!desktopOwner) return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
+                result = teamAutonomy.start(
+                  () => teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit }),
+                  body.autonomy,
+                );
+              } else if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
               else if (body?.action === "resume") result = teamRuns.resume(body.run);
               else if (body?.action === "stop") result = teamRuns.stop(body.run);
@@ -864,6 +963,15 @@ export function startServer({
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              // A task that exists already joins the run as it is (docs/team-adoption.md).
+              else if (body?.action === "adopt-task")
+                result = teamRuns.adoptTask(
+                  body.run,
+                  body.task,
+                  // What the owner read: the revision, and the claim on it or null. Left out, nothing is adopted.
+                  { revision: body.revision, claim: body.claim },
+                  { key: body.key, agent: body.agent, reviewer: body.reviewer },
+                );
               else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task, body.held);
               // `held` and `mark` name what the page showed: what happened since is kept for the owner to see.
               else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark, body.reason);
@@ -874,6 +982,25 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // Team autonomy (docs/team-autonomy.md): the owner reads what a run is allowed without asking and what was
+          // done under it, and writes or withdraws that policy. Writing one is new standing authority, so only the
+          // desktop app's owner can: a browser page can read it and withdraw it.
+          if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "GET") {
+            const run = url.searchParams.get("run");
+            if (!run) return json(res, 400, { error: "Name a run." });
+            return json(res, 200, autonomyFor(teamAutonomy.view(run), toldOf(desktopOwner)));
+          }
+          if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action !== "withdraw" && !desktopOwner)
+                return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
+              return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
             }
           }

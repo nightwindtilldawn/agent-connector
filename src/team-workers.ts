@@ -9,7 +9,7 @@ import { LaunchRefusal, type NativeStarts, type WorkerStart } from "./native-sta
 import { assertParticipant, executionMode, targetEpoch } from "./team-execution.ts";
 import { approvedRunTaskOf, hiddenScope, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
-import type { WorkerAction, WorkerOwner, WorkerPolicy, WorkerView } from "./team-worker-api.ts";
+import { WORKER_MINUTES, type WorkerAction, type WorkerOwner, type WorkerPolicy, type WorkerView } from "./team-worker-api.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -24,6 +24,11 @@ interface Dependencies {
   unavailable: (session: string) => Promise<boolean>;
   unavailableNow: (session: string) => boolean;
   idle: (session: string) => Promise<boolean>;
+  /**
+   * Until when the owner's policy for a run stands now (src/team-autonomy.ts), or null with none. A delegation longer
+   * than an hour is given only inside that time. Absent: none is longer than an hour.
+   */
+  window?: (run: string) => number | null;
   onChange: () => void;
   clock?: () => number;
 }
@@ -239,7 +244,11 @@ export class TeamWorkers {
     const { project } = this.scope(input);
     if ((!input.choices.length && !input.reuse.length) || input.total < input.simultaneous) return deny();
     const candidates = await this.deps.claims.candidates(project);
-    const expires = this.now() + input.minutes * 60000;
+    // An hour by itself. Longer only for the time of the run's policy, and never past its end.
+    const long = input.minutes > WORKER_MINUTES.short;
+    const until = long ? (this.deps.window?.(input.run) ?? null) : null;
+    if (long && until === null) return deny("worker-window");
+    const expires = Math.min(this.now() + input.minutes * 60000, until ?? Number.POSITIVE_INFINITY);
     const leases: Lease[] = [];
     for (const choice of input.choices) {
       this.scope(input);
@@ -253,11 +262,13 @@ export class TeamWorkers {
       if (input.binding !== this.selection(input, current) || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated")
         return deny();
       if (input.reuse.some((s) => !candidates.some((c) => c.session === s) || !this.possible(s, input, project))) return deny();
+      // The policy it was measured by still stands for that long, in the transaction that writes the grant.
+      if (long && (this.deps.window?.(input.run) ?? 0) < expires) return deny("worker-window");
       for (const item of leases) item.start.current();
       this.db.prepare("UPDATE team_worker_grants SET revoked=? WHERE task=? AND revoked IS NULL AND expires<=?").run(this.now(), input.task, this.now());
       this.db
-        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,replacement,reuse,choices,simultaneous,total,created,expires)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,replacement,reuse,choices,simultaneous,total,created,expires,for_policy)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           id,
           input.run,
@@ -272,6 +283,8 @@ export class TeamWorkers {
           input.total,
           this.now(),
           expires,
+          // Given for the policy's time, however short what was left of it made the grant: it ends with that policy.
+          long ? 1 : 0,
         );
     });
     this.leases.set(id, leases);
@@ -323,19 +336,22 @@ export class TeamWorkers {
     const sessions = [...(JSON.parse(grant.reuse) as string[]), ...creations.flatMap((r) => (r.session && r.state === "waiting" ? [r.session] : []))];
     const eligible: string[] = [];
     for (const s of sessions) {
-      if (await this.deps.wakes.workerReady(s, project)) eligible.push(s);
+      const made = creations.find((r) => r.session === s && r.state === "waiting");
+      if ((await this.settled(g.id, made, s)) && (await this.deps.wakes.workerReady(s, project))) eligible.push(s);
       writeTransaction(this.db, () => this.check(caller, approved));
     }
     return writeTransaction(this.db, () => {
       this.check(caller, approved);
-      const workers = eligible.filter((s) =>
-        this.possible(
-          s,
-          a,
-          project,
-          creations.some((c) => c.session === s && this.receipt(c.id).state === "waiting"),
-        ),
-      );
+      // Decided here, after everything that was awaited. A worker this grant created is one while its start still
+      // waits and its conversation is still the blank one made for it, by the ledger and by its adapter, as `assign`
+      // asks: a terminal somebody used meanwhile is an ordinary session, and no worker of the leader's to choose.
+      const reuse = new Set(JSON.parse(grant.reuse) as string[]);
+      const workers = eligible.filter((s) => {
+        const made = creations.find((c) => c.session === s && this.receipt(c.id).state === "waiting");
+        if (!made && !reuse.has(s)) return false;
+        if (made && !this.fresh(g.id, made.id, s)) return false;
+        return this.possible(s, a, project, !!made);
+      });
       return {
         ok: true,
         grant: g.id,
@@ -520,15 +536,46 @@ export class TeamWorkers {
     }
   }
 
+  /** By the ledger, whatever the client: no turn of the session is on record and it has used nothing. */
+  private blank(session: string): boolean {
+    return !this.db.prepare("SELECT 1 FROM turn_records WHERE session = ?1 UNION ALL SELECT 1 FROM events WHERE session = ?1 LIMIT 1").get(session);
+  }
+
+  /**
+   * A worker this grant created: its adapter says for itself that the session is in its reviewed folder and checked
+   * in, before anything else is asked of it. The engine asks here, on the way to an offer, so a run with no page open
+   * goes on (the Workbench's poll asks the same and is only one asker). A session the grant didn't create has nothing
+   * to ask. Awaited: every check that follows is made again after it.
+   */
+  private async settled(grant: string, creation: Pick<Receipt, "payload"> | undefined, session: string): Promise<boolean> {
+    if (!creation) return true;
+    const made = JSON.parse(creation.payload);
+    const lease = this.leases.get(grant)?.find((l) => l.id === made.provider && l.model === made.model);
+    return !!lease && (await lease.start.ready(session).catch(() => false));
+  }
+
+  /**
+   * Whether a worker this grant created is still the blank conversation that was made for it: nothing of it in the
+   * ledger, and its own adapter says nobody used it. Read now, with nothing awaited.
+   */
+  private fresh(grant: string, creation: string, session: string): boolean {
+    const made = JSON.parse(this.receipt(creation).payload);
+    const lease = this.leases.get(grant)?.find((l) => l.id === made.provider && l.model === made.model);
+    return !!lease && this.blank(session) && lease.start.untouched(session);
+  }
+
   private async assign(caller: AgentCaller, a: WorkerAction, id: string) {
     const { grant, project, agent } = writeTransaction(this.db, () => this.ready(caller, a));
     const worker = a.worker;
     if (!worker || worker === agent) return deny();
     const creation = this.db
-      .prepare("SELECT id FROM team_worker_requests WHERE permission=? AND session=? AND action='create' AND state='waiting'")
-      .get(grant.id, worker) as { id: string } | undefined;
+      .prepare("SELECT id, payload FROM team_worker_requests WHERE permission=? AND session=? AND action='create' AND state='waiting'")
+      .get(grant.id, worker) as { id: string; payload: string } | undefined;
     if (!creation && !(JSON.parse(grant.reuse) as string[]).includes(worker)) return deny();
-    if (!(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
+    if (!(await this.settled(grant.id, creation, worker)) || !(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
+    // A worker this run created is offered its first task only while it is still the blank conversation that was
+    // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.
+    if (creation && !this.fresh(grant.id, creation.id, worker)) return deny("worker-not-ready");
     writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
     const answer = await this.deps.claims.assignTask(
@@ -546,6 +593,9 @@ export class TeamWorkers {
             const option = this.leases.get(grant.id)?.find((l) => l.id === selected.provider && l.model === selected.model);
             if (!option) return deny();
             option.start.current();
+            // Asked again here, in the step that makes the offer: whatever was looked up since the first answer, the
+            // conversation is still blank now, by the ledger and by its adapter.
+            if (!this.blank(worker) || !option.start.untouched(worker)) return deny("worker-not-ready");
           }
           if (agent) {
             if (!this.deps.unavailableNow(agent)) return deny("worker-available");

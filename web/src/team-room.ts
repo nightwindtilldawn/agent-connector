@@ -38,6 +38,17 @@ import {
 export interface RoomPlace {
   stream: string | null;
   session: string | null;
+  /**
+   * One agent's sessions together: the feed keeps what any of them said and what was written to any of them, in the
+   * order it happened, each line under the session it is from. Left out or null: every agent's.
+   */
+  agent?: string | null;
+  /**
+   * With `agent`: the group of the left column its row was pressed in (a workstream's id, or the column's own names
+   * for the whole project and for sessions not organized yet). Two groups can stand for no workstream at all, and an
+   * agent's row in one shows that group's sessions only.
+   */
+  group?: string | null;
   /** The time of the newest line the owner has seen at the foot of the feed. */
   seen: number;
   seenByStream?: Record<string, number>;
@@ -71,6 +82,7 @@ export function readRoom(storage: Pick<Storage, "getItem"> | undefined): RoomPre
         places[project] = {
           stream: text(p.stream),
           session: text(p.session),
+          ...(text(p.agent) && { agent: text(p.agent), ...(text(p.group) && { group: text(p.group) }) }),
           seen: Number.isFinite(p.seen) ? Number(p.seen) : 0,
           ...(p.seenByStream &&
             typeof p.seenByStream === "object" && { seenByStream: Object.fromEntries(Object.entries(p.seenByStream).filter(([, at]) => Number.isFinite(at))) }),
@@ -675,15 +687,23 @@ export type FeedItem =
 export interface FeedFilter {
   stream: Filter;
   session: string | null;
+  /** One agent's sessions, all of them: each line stays under the session it is from. */
+  agent?: string | null;
+  /** With `agent`: the sessions of the group its row is in. Others of that agent, listed in another group, are left out. */
+  among?: readonly string[] | null;
   /** Words to find, in what was said and in who said it. */
   text: string;
 }
+/** The agent a session belongs to: as the page lists it, or, for one it doesn't list, the first part of its key. */
+export const agentOfSession = (data: Pick<TeamPageData, "sessions">, session: string): string =>
+  sessionOf(data, session)?.agent ?? session.slice(0, Math.max(0, session.indexOf(":")));
+
 /** The activity strip follows the same selection as the feed, independently of text search. */
 export const sentIn = (sent: readonly SentMessage[], stream: Filter, session: string | null) =>
   sent.filter((m) => (stream === null || m.stream === stream) && (session === null || m.session === session));
 
 export const NO_FILTER: FeedFilter = { stream: null, session: null, text: "" };
-export const filtered = (f: FeedFilter): boolean => f.stream !== null || f.session !== null || f.text.trim() !== "";
+export const filtered = (f: FeedFilter): boolean => f.stream !== null || f.session !== null || (f.agent ?? null) !== null || f.text.trim() !== "";
 
 /** An update that only repeats or supersedes the one before it from the same session about the same task. */
 const supersedes = (next: Update, last: Update): boolean =>
@@ -726,11 +746,18 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
   const card = data.card?.plan.id;
   const out: FeedItem[] = [];
   const only = filter.session;
+  const agent = filter.agent ?? null;
+  // The feed is narrowed to one session, or to one agent's sessions: lines that are nobody's in particular are left out.
+  const narrowed = only !== null || agent !== null;
+  const among = agent === null ? null : (filter.among ?? null);
+  const within = (session: string | null | undefined) =>
+    (only === null || session === only) &&
+    (agent === null || (!!session && agentOfSession(data, session) === agent && (among === null || among.includes(session))));
   for (const e of data.conversation) {
     const stream = ("workstream" in e && e.workstream) || data.target?.scope;
     if (filter.stream !== null && stream !== filter.stream) continue;
     if (e.kind === "update") {
-      if (only !== null && e.session !== only) continue;
+      if (!within(e.session)) continue;
       const last = out.at(-1);
       if (last?.kind === "update" && supersedes(e, last.entry)) {
         out[out.length - 1] = { ...last, id: e.id, at: e.at, entry: e, earlier: [...last.earlier, last.entry] };
@@ -738,9 +765,9 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
       }
       out.push({ kind: "update", id: e.id, at: e.at, entry: e, earlier: [], needsOwner: e.task !== null && waiting.has(e.task) });
     } else if (e.kind === "owner") {
-      if (only === null) out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: true, to: null, sent: null });
+      if (!narrowed) out.push({ kind: "owner", id: e.id, at: e.at, text: e.text, goal: true, to: null, sent: null });
     } else if (e.kind === "to-leader") {
-      if (only !== null && e.session !== only) continue;
+      if (!within(e.session)) continue;
       const record = mine.get(e.id);
       // Shown as it was sent: the record's own text, which is what the owner wrote.
       if (record)
@@ -756,11 +783,10 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
         });
       else out.push({ kind: "note", ...(e.workstream && { stream: e.workstream }), id: e.id, at: e.at, text: e.text, to: e.session ?? null });
     } else if (e.kind === "leader-said") {
-      if (only === null || e.session === only)
-        out.push({ kind: "said", ...(e.workstream && { stream: e.workstream }), id: e.id, at: e.at, session: e.session, text: e.text });
+      if (within(e.session)) out.push({ kind: "said", ...(e.workstream && { stream: e.workstream }), id: e.id, at: e.at, session: e.session, text: e.text });
     } else if (e.kind === "background") {
-      if (only === null || e.session === only) out.push({ kind: "background", id: e.id, at: e.at, session: e.session, event: e.event, text: e.text });
-    } else if (only === null) {
+      if (within(e.session)) out.push({ kind: "background", id: e.id, at: e.at, session: e.session, event: e.event, text: e.text });
+    } else if (!narrowed) {
       const text = e.kind === "leader-changed" ? leaderChanged(data, e.to) : e.kind === "missing" ? missingText(data, e) : runEvent(e.event);
       const last = out.at(-1);
       if (last?.kind === "line" && last.text === text) continue;
@@ -770,7 +796,7 @@ export function feed(data: TeamPageData, filter: FeedFilter = NO_FILTER, sent: r
   // What no line of a conversation stands for yet: still on its way, or never arrived.
   for (const m of pending) {
     if (filter.stream !== null && m.stream !== filter.stream) continue;
-    if (only !== null && m.session !== only) continue;
+    if (!within(m.session)) continue;
     // One that was delivered and isn't in the conversation that was read belongs to a part of it that isn't shown.
     if (m.state === "started" && data.conversation.length > 0 && m.at < data.conversation[0].at) continue;
     // The feed keeps the order it was put together in (oneConversation): the message goes before the first later line.
