@@ -192,11 +192,11 @@ export interface ClaimDeps {
    */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /**
-   * The folder a session's own source says it is in now, read without waiting (SessionSource.folderNow): null when
-   * it has none, as a session that closed, and undefined when that can't be told now. `otherwise` is answered where
-   * the source has no such reading. For the one look that can be made inside a write.
+   * Whether a session is one its own source finds eligible now, read without waiting (SessionSource.openNow): its
+   * folder where it is, false where it is closed or gone, undefined where that can't be told now or the source has
+   * no such reading. For the one look that can be made inside a write. What can't be told is never taken as open.
    */
-  folderNow?: (session: string, otherwise: string | null) => string | null | undefined;
+  openNow?: (session: string) => { workspace: string | null } | false | undefined;
   /**
    * The sessions the integrations list now, each with the folder its integration reports: what the owner's picker is
    * drawn from. Sessions that take no part in messaging (subordinate ones) aren't among them.
@@ -2638,15 +2638,16 @@ export class WorkClaims {
       if (!this.deps.access.check(principal, integration).ok)
         throw new ClaimError("access-revoked", "That session's access to Agent Connector is revoked. Restore it before you designate the session.");
       // The caller's last look was awaited after this method's own lookup of the session, so that lookup is the older
-      // of the two by now. What the session's source can say of it without waiting is read again here, in the write
-      // itself: a session that closed or changed folder during that look is judged by where it is now.
+      // of the two by now. Whether the session is still open, and where, is read again here, in the write itself,
+      // from its own source and by the evidence its eligibility goes by: one that closed or changed folder during
+      // that look is judged as it is now. A source that can't say so without waiting gives no such evidence, and
+      // nothing is designated on the older lookup: what can't be told is never taken as open.
       let workspace = listed.workspace;
-      if (looked && this.deps.folderNow) {
-        const now = this.deps.folderNow(sessionKey(principal), workspace);
+      if (looked) {
+        const now = this.deps.openNow?.(sessionKey(principal));
         if (now === undefined) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
-        if (now === null && workspace !== null)
-          throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be designated.");
-        workspace = now;
+        if (now === false) throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be designated.");
+        workspace = now.workspace;
       }
       const scope = scoped?.scope ?? "";
       const evidence = scoped?.verify() ?? null;

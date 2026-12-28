@@ -440,19 +440,19 @@ test("Team autonomy: a standby that closes during the last look at the leader is
     const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [first, next] });
     await h.settle();
     h.agents.close(team.leader);
-    // A session source that can say where a session is without waiting, as Claude Code's and Codex's can. The test
-    // agents' has no such reading, so it is given one here: the folder of a session that is open, none of one that closed.
+    // What the engine asks the sessions' own source inside the write is counted here, and nothing of it is replaced:
+    // the answer is the test agents' own, by what their eligibility goes by, as Codex's and Claude Code's is.
     const claims = h.parts.workClaims as unknown as {
       deps: {
         sessionNow: (principal: { agent: string; sessionId: string }, integration: string) => Promise<unknown>;
-        folderNow?: (session: string, otherwise: string | null) => string | null | undefined;
+        openNow: (session: string) => { workspace: string | null } | false | undefined;
       };
     };
-    const open = new Set([first, next]);
+    const source = claims.deps.openNow;
     const read: string[] = [];
-    claims.deps.folderNow = (session, otherwise) => {
+    claims.deps.openNow = (session) => {
       read.push(session);
-      return open.has(session) ? otherwise : null;
+      return source(session);
     };
     // The designation looks the first standby up, and it is there. The last look at the leader comes after that, and
     // the standby's client closes while it runs: the lookup that found it is the older one by the time of the write.
@@ -460,7 +460,7 @@ test("Team autonomy: a standby that closes during the last look at the leader is
     let found = 0;
     claims.deps.sessionNow = async (principal, integration) => {
       const answer = await real(principal, integration);
-      if (`${principal.agent}:${principal.sessionId}` === first && !found++) open.delete(first);
+      if (`${principal.agent}:${principal.sessionId}` === first && !found++) h.agents.close(first);
       return answer;
     };
     await approveNow(h, run);
@@ -477,9 +477,35 @@ test("Team autonomy: a standby that closes during the last look at the leader is
 
     // The owner's own designation asks for no last look, so it reads nothing more than it did.
     read.length = 0;
+    h.agents.reopen(first);
     h.owner.phase = "setup";
     await h.owner.designate(team.project, first, "reviewer");
     assert.deepEqual(read, []);
+  }));
+
+test("Team autonomy: a standby whose agent can't say without waiting that it is open is not given the run", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const standby = await another(h, team, STEADY, SECOND, "Standby leader", leader({ plan: (goal) => teamPlan(goal, team) }));
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, graceMinutes: 1, standby: [standby] });
+    await h.settle();
+    h.agents.close(team.leader);
+    // An agent whose session source has no such reading, as one that must wait for its client to answer. The standby
+    // is open and listed, and every lookup that waits finds it. That is the older look by the time of the write, and
+    // nothing in the write says the session is still there: the run is handed to nobody on it.
+    const claims = h.parts.workClaims as unknown as { deps: { openNow?: unknown } };
+    let asked = 0;
+    claims.deps.openNow = () => void asked++;
+    await approveNow(h, run);
+    await wait(h, 30);
+    assert.ok(asked > 0, "the engine got as far as designating its standby");
+    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), []);
+    assert.equal((await shown(h, team)).run.leaderSession, team.leader);
+    assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM work_designations WHERE session = ?").get(standby)?.n, 0);
+    // With no reading at all it is the same: what is absent is not taken as open.
+    delete claims.deps.openNow;
+    await wait(h, 5);
+    assert.deepEqual(kinds((await h.owner.autonomy(run.id)).acts), []);
   }));
 
 test("Team autonomy: a standby leads its own run and nothing else in the project", () =>

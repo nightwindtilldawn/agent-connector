@@ -491,7 +491,15 @@ export class TestAgents {
         stillMatches: (principal, _anchor, context) => named(context) === principal.sessionId && !!mine(principal.sessionId),
         grantContextKey: (context) => (spec.identity === "corroborated" ? "session" : `thread:${String(context.meta?.threadId ?? "none")}`),
       },
-      sessions: { eligibility, list: () => [...this.sessions.values()].filter((s) => s.agent === spec.id && s.open).map(info) },
+      sessions: {
+        eligibility,
+        // The same answer without waiting, as Codex's source and Claude Code's give: a closed client is closed.
+        openNow: (id) => {
+          const e = eligibility(id);
+          return e.ok ? { workspace: e.session.workspace } : false;
+        },
+        list: () => [...this.sessions.values()].filter((s) => s.agent === spec.id && s.open).map(info),
+      },
       delivery: {
         availability: (id) => (mine(id) ? { ok: true, needsWake: false } : { ok: false, reason: `That ${spec.name} session isn't open.` }),
         dispatch: async (id, message): Promise<DispatchResult> => {

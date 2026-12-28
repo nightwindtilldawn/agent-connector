@@ -262,11 +262,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     projectNow: (workspace) => projects.onlyProject(workspace),
     // For the owner's approval of a request, or designation of a session.
     sessionNow,
-    // The one look a designation can make inside its write, where the session's source has a reading that doesn't wait.
-    folderNow: (session, otherwise) => {
+    // The one look a designation can make inside its write: whether the session's own source finds it open now. A
+    // source with no reading that doesn't wait answers nothing, and that is not taken as open.
+    openNow: (session) => {
       const split = session.indexOf(":");
-      const sessions = integrations.get(session.slice(0, split))?.sessions;
-      return sessions?.folderNow ? sessions.folderNow(session.slice(split + 1)) : otherwise;
+      return integrations.get(session.slice(0, split))?.sessions?.openNow?.(session.slice(split + 1));
     },
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
     // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no

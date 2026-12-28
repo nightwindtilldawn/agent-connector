@@ -548,6 +548,31 @@ export function claudeFolderNow(session: string): string | null | undefined {
   return one ? folders[0] : undefined;
 }
 
+/**
+ * Whether Claude Code has a session open now, read without waiting: its folder where it has, false where its process
+ * is gone or its number is another program's now, undefined where that can't be told from what is known already (no
+ * fresh evidence of its process, a registry that couldn't be read whole, two folders). It goes by the evidence
+ * claudeSessionsVerified() waits for, as fresh as that asks, and looks nothing up: a check that has to wait is that
+ * function's.
+ */
+export function claudeOpenNow(session: string, evidence: ProcessEvidence = processEvidence): { workspace: string | null } | false | undefined {
+  const entries = claudeRegistry();
+  const own = entries.filter((v) => v.sessionId === session);
+  if (!own.length) return entries.incomplete ? undefined : false;
+  const folder = claudeFolderNow(session);
+  if (folder === undefined) return undefined;
+  let untold = false;
+  for (const v of own) {
+    if (!evidence.runs(v.pid)) continue; // no process has that number now
+    // An entry without a start time is taken as running there too.
+    if (typeof v.procStart !== "string") return { workspace: folder };
+    const e = evidence.peek(v.pid, STRICT_EVIDENCE_MS);
+    if (e?.kind === "start" && sameStart(v.procStart, e.start)) return { workspace: folder };
+    if (e === undefined || e.kind === "unavailable") untold = true;
+  }
+  return untold ? undefined : false;
+}
+
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({
   pid: v.pid,
   sessionId: v.sessionId,

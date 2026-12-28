@@ -110,6 +110,14 @@ export interface SessionSource {
    * access. A source whose sessions never change folder leaves it out: the folder `eligibility` gave still holds.
    */
   folderNow?(sessionId: string): string | null | undefined;
+  /**
+   * Whether the session is one this source would find eligible now, read without waiting: its folder where it is
+   * (null: it has none), false where it is closed, gone or not a session the source admits, undefined where that
+   * can't be told from what is known now. The same evidence `eligibility` goes by, never weaker. For a decision made
+   * inside a write, which can wait for nothing (a standby given a run: WorkClaims.designate). A source that can't
+   * say without waiting leaves it out, and such a decision is then not made for its sessions.
+   */
+  openNow?(sessionId: string): { workspace: string | null } | false | undefined;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }

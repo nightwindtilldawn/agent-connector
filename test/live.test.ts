@@ -6,8 +6,18 @@ import { after, test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "ac-live-"));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { BackgroundCanon, claudeFolderNow, claudeProcesses, claudeSessionsVerified, grokSessionsPresent, lookUpStartTimesAsync, ProcessEvidence, sameStart } =
-  await import("../src/live.ts");
+const {
+  BackgroundCanon,
+  claudeFolderNow,
+  claudeOpenNow,
+  claudeProcesses,
+  claudeSessionsVerified,
+  grokSessionsPresent,
+  lookUpStartTimesAsync,
+  ProcessEvidence,
+  sameStart,
+  STRICT_EVIDENCE_MS,
+} = await import("../src/live.ts");
 
 const register = (name: string, v: object) => {
   mkdirSync(join(home, "sessions"), { recursive: true });
@@ -63,6 +73,38 @@ test("a session's folder is read from the registry as it is now, without waiting
   writeFileSync(join(home, "sessions", "c.json"), "{");
   assert.equal(claudeFolderNow("s1"), undefined);
   clearRegistry();
+});
+
+test("whether a session is open now is read without waiting, by the evidence a strict check waits for; what isn't known already is undefined", async () => {
+  clearRegistry();
+  let now = 1_000_000;
+  const { lookUp, stats } = fakeLookUp((pids) => new Map(pids.map((p) => [p, START])));
+  const gone = 2147483647;
+  const evidence = new ProcessEvidence({ lookUp, isAlive: (pid) => pid !== gone, now: () => now });
+  mkdirSync(join(home, "sessions"));
+  assert.equal(claudeOpenNow("s1", evidence), false, "a registry read whole, and no such session");
+  register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: START });
+  // Its file is there and some process has its number. Whether that is still Claude Code's isn't known yet, and
+  // nothing is looked up to find out: the folder alone is no evidence that it is open.
+  assert.deepEqual([claudeFolderNow("s1"), claudeOpenNow("s1", evidence), stats.calls], ["C:\\one", undefined, 0]);
+  // Once a strict check has waited for the evidence, the same reading answers at once.
+  await evidence.get([process.pid], STRICT_EVIDENCE_MS);
+  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [{ workspace: "C:\\one" }, 1]);
+  // Evidence older than a strict check takes is not known any more.
+  now += STRICT_EVIDENCE_MS + 1;
+  assert.deepEqual([claudeOpenNow("s1", evidence), stats.calls], [undefined, 1]);
+  // The process's number belongs to another program now: closed.
+  await evidence.get([process.pid], STRICT_EVIDENCE_MS);
+  register("a", { pid: process.pid, sessionId: "s1", cwd: "C:\\one", procStart: "134404575024806555" });
+  assert.equal(claudeOpenNow("s1", evidence), false);
+  // No process has its number: closed, with nothing to look up.
+  register("a", { pid: gone, sessionId: "s1", cwd: "C:\\one", procStart: START });
+  assert.equal(claudeOpenNow("s1", evidence), false);
+  // A registry that couldn't be read whole proves no session's absence.
+  writeFileSync(join(home, "sessions", `${process.pid}.json`), "{");
+  assert.equal(claudeOpenNow("s2", evidence), undefined);
+  clearRegistry();
+  assert.equal(claudeOpenNow("s1", evidence), undefined, "no registry at all");
 });
 
 test("a partial Claude registry identifies unreadable live PID files and ignores stale or stray files", async () => {
