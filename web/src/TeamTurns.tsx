@@ -106,7 +106,11 @@ export function LimitDialog({
     );
   const { wanted, says } = limitDraft(typed.value, run.turnsUsed);
   const step = (by: number) => typed.choose(stepLimit(typed.value, by, run.turnsUsed, run.turnLimit));
-  const save = pressSends(shared, "limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted ?? run.turnLimit } }, undefined, close);
+  // With the limit this dialog shows and the version of the project's turns it was read at: where turns can move
+  // between runs, a limit typed over one total is never set over another.
+  const seen = shared.data.turnsTotal && { limit: run.turnLimit, revision: shared.data.turnsTotal.revision };
+  const turnLimit = wanted ?? run.turnLimit;
+  const save = pressSends(shared, "limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit, ...(seen && { seen }) } }, undefined, close);
   const press = () => {
     setTried(true);
     save.onPress();

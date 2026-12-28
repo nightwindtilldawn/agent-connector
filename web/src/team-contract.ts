@@ -62,6 +62,8 @@ export interface TeamExecution {
 /** GET /api/v1/working-state/runs?project=…&scoped=1 */
 export interface TeamRunsAnswer {
   execution?: TeamExecution;
+  /** What the project's open runs may use together, and the version of that. An earlier engine doesn't say. */
+  turns?: { revision: number; authorized: number };
   /** Pause all, for the whole app. */
   pausedAll: { paused: boolean; at: number };
   /** The agents whose sessions aren't given the tool that proposes a plan, by id. An earlier engine doesn't say. */
@@ -216,7 +218,12 @@ export type TeamRunChange =
   /** `autonomy`: what the run may do without asking, given with the goal as one decision (docs/team-autonomy.md). */
   | { action: "start"; project: string; goal: string; leader: string; turnLimit: number; scope?: string; epoch?: number; autonomy?: Record<string, unknown> }
   | { action: "pause" | "resume" | "stop"; run: string }
-  | { action: "limit"; run: string; turnLimit: number }
+  /** `seen`: the limit the dialog was opened over and the project's turns version then. The engine refuses when either moved. */
+  | { action: "limit"; run: string; turnLimit: number; seen?: { limit: number; revision: number } }
+  /** Unused turns from one run of the project to another. The project's total stays what it was. */
+  | { action: "move-turns"; project: string; from: string; to: string; turns: number; revision: number }
+  /** Every open run of one project, as the page listed them. */
+  | { action: "pause-project" | "resume-project"; project: string; runs: string[] }
   /** The leader is named by its designation's id. */
   | { action: "set-leader"; run: string; leader: string; epoch?: number }
   | { action: "approve-task"; task: string; revision: number }
@@ -475,6 +482,8 @@ export interface EarlierRun {
 
 export interface TeamPageData {
   execution?: TeamExecution;
+  /** What the project's open runs may use together, and the version of that, as the engine answered it. */
+  turnsTotal?: TeamRunsAnswer["turns"];
   /** Rows are present only in independent mode. No target on the overview or when the workstream is unavailable. */
   streams?: Array<{ scope: string; run: TeamRunsAnswer["runs"][number] | null; tasks: TeamTask[]; attention: string[] }>;
   target?: TeamTarget;

@@ -53,7 +53,7 @@ export interface AddressOption {
   /** The workstream it is placed in, by name; "Whole project"; or null. */
   place: string | null;
   /** As what it would be written to: the leader of what is shown, or itself. */
-  as: "leader" | "session";
+  as: "leading" | "session";
   /** What it is now, as one string: a draft begun for it goes only while this stays the same. */
   id: string;
   direct?: Direct;
@@ -127,7 +127,7 @@ export function addressOptions(data: TeamPageData, team: Roster, view: TeamView,
       agentName: agentName(s.agent),
       place: s.place.workstream !== null ? streamName(data, s.place.workstream) : s.whole ? "Whole project" : null,
     };
-    if (leads) return { ...common, role: "Leader", as: "leader" as const, id: leaderId(s.session, base.leading), unavailable: closed ? "Unavailable" : null };
+    if (leads) return { ...common, role: "Leader", as: "leading" as const, id: leaderId(s.session, base.leading), unavailable: closed ? "Unavailable" : null };
     return {
       ...common,
       role: s.session === coordinator ? "Coordinator" : s.role,
@@ -159,7 +159,7 @@ export function address(
   const held = why === null ? null : { why, retry: fresh === "stale" };
   const options = addressOptions(data, team, view, agentName);
   const can = (o: AddressOption | undefined): o is AddressOption => !!o && o.unavailable === null;
-  const leader = options.find((o) => o.as === "leader");
+  const leader = options.find((o) => o.as === "leading");
   const coordinator = data.coordinator ? options.find((o) => o.session === data.coordinator?.session) : undefined;
 
   // The view's own recipient.
@@ -169,7 +169,7 @@ export function address(
   else if (view.kind === "group") {
     const theirs = options.filter((o) => view.sessions.includes(o.session) && can(o));
     // The one that leads here, else the one last heard of in what is shown, else the first listed.
-    own = theirs.find((o) => o.as === "leader") ?? theirs.toSorted((a, b) => recent(b.session) - recent(a.session))[0];
+    own = theirs.find((o) => o.as === "leading") ?? theirs.toSorted((a, b) => recent(b.session) - recent(a.session))[0];
     suggested = theirs.length > 1;
   } else own = view.kind === "all" && data.streams ? coordinator : leader;
 
@@ -209,13 +209,14 @@ export function address(
     auto,
   });
   // The leader that can't be written to says why in its own words, as it always did, with the way to choose another.
-  if (now?.as === "leader" && now.id === want.id && base.blocked) return { to: { ...to, blocked: base.blocked, held }, options, option: now, why: whyIt, auto };
+  if (now?.as === "leading" && now.id === want.id && base.blocked)
+    return { to: { ...to, blocked: base.blocked, held }, options, option: now, why: whyIt, auto };
   if (!can(now)) return again("Session unavailable. Choose another recipient.");
   if (now.id !== want.id)
     return again(
       !want.id.startsWith("L:")
         ? "This session's part changed. Confirm the recipient again."
-        : now.as === "leader"
+        : now.as === "leading"
           ? "The run or the leader's appointment changed. Confirm the recipient again."
           : "Leader changed. Confirm the recipient again.",
     );

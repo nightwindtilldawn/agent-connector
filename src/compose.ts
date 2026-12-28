@@ -31,6 +31,7 @@ import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
 import { TeamRecipients } from "./team-recipient.ts";
+import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
@@ -202,7 +203,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     state: workingState,
     runs: teamRuns,
     workstreams: {
-      ownerWithin: (at) => workstreams.ownerWithin(at),
+      ownerWithin: (at, by) => workstreams.ownerWithin(at, by),
       createRefusal: (project, name) => workstreams.createRefusal(project, name),
     },
     settings: (project) => workClaims.settings(project),
@@ -216,7 +217,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),
     offered,
-    delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
+    delegate: (task, scope, folder, at, component) => workClaims.delegateWithin(task, scope, folder, at, component),
     decided: (decision) => workClaims.planDecided(decision),
     shown: (shown) => workClaims.workstreamShown(shown),
     organized: (workstream) => organizer.wordsOf(workstream),
@@ -434,7 +435,21 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     openNow,
     registration: (agent) => integrations.registration(agent),
     identity: (project) => nativeRoot(projects, project),
+    placement: (session) => workstreams.placementMark(session),
   });
+  // The project coordinator's authority (docs/adr/0012-project-coordinator-and-team-conversation.md): what the owner
+  // allowed one designated session to decide across a project's workstreams. With no authority written it reads and
+  // does nothing, and its tool is in no list until an owner designates a coordinator that may direct.
+  const teamCoordination = new TeamCoordination(db, {
+    claims: workClaims,
+    runs: teamRuns,
+    plans: teamPlans,
+    state: workingState,
+    workstreams,
+    identity: (project) => nativeRoot(projects, project),
+    onChange: () => engine.emit("change"),
+  });
+  tools.register(teamCoordinateTool(teamCoordination));
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -574,6 +589,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamWakes,
     teamAutonomy,
     teamRecipients,
+    teamCoordination,
     turnLogs,
     snapshots,
     teamBaselines,

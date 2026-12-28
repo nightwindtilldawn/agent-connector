@@ -48,6 +48,8 @@ export interface ReportFor {
   agents?: boolean;
 }
 
+const STOPPED_WORDS = { paused: "is paused", ended: "has ended", "turn-limit": "has used every turn of its limit" } as const;
+
 /** Where runs that haven't ended touch each other: a session with a part in several, a task that waits for another run's. */
 function sharedOf(runs: TeamReportRun[], deps: ReportDeps): TeamReport["shared"] {
   const open = runs.filter((r) => r.state !== "ended");
@@ -62,8 +64,18 @@ function sharedOf(runs: TeamReportRun[], deps: ReportDeps): TeamReport["shared"]
     for (const t of r.tasks) if (t.status !== "done" && t.status !== MOVED) for (const s of [t.worker, t.reviewer]) part(s, r.run);
   }
   // A task that was moved to another project is no place a dependency is said to lead, and waits for nothing here.
+  // What it waits for isn't done, and that task's run goes no further by itself: paused, ended, or with every turn used.
+  const stoppedOf = (r: TeamReportRun): keyof typeof STOPPED_WORDS | null =>
+    r.state === "ended" ? "ended" : r.state === "paused" ? "paused" : r.turns.used >= r.turns.limit ? "turn-limit" : null;
   const where = new Map(
-    runs.flatMap((r) => r.tasks.filter((t) => t.status !== MOVED).map((t) => [t.task, { run: r.run, task: t.task, key: t.key, status: t.status }] as const)),
+    runs.flatMap((r) =>
+      r.tasks
+        .filter((t) => t.status !== MOVED)
+        .map((t) => {
+          const stopped = t.status === "done" ? null : stoppedOf(r);
+          return [t.task, { run: r.run, task: t.task, key: t.key, status: t.status, ...(stopped && { stopped }) }] as const;
+        }),
+    ),
   );
   return {
     sessions: [...parts].filter(([, in_]) => in_.size > 1).map(([session, in_]) => ({ session, runs: [...in_] })),
@@ -297,7 +309,9 @@ export function reportText(r: Omit<TeamReport, "text">): string {
     };
     lines.push("## Between runs", "");
     for (const d of r.shared.dependencies)
-      lines.push(`- ${d.key} in ${named(d.run)} waits for ${d.on.key} in ${named(d.on.run)}, which is ${d.on.status === "done" ? "done" : "not done"}.`);
+      lines.push(
+        `- ${d.key} in ${named(d.run)} waits for ${d.on.key} in ${named(d.on.run)}, which is ${d.on.status === "done" ? "done" : "not done"}${d.on.stopped ? `, and that run ${STOPPED_WORDS[d.on.stopped]}` : ""}.`,
+      );
     for (const s of r.shared.sessions)
       lines.push(`- One session has a part in ${plural(s.runs.length, "run")} that haven't ended: ${s.runs.map(named).join(", ")}.`);
     lines.push("");

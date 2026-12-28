@@ -33,7 +33,7 @@ test("each view has a recipient of its own: the leader for the team, the session
   assert.deepEqual([all.to.session, all.why, all.to.direct, all.to.blocked, all.to.held], [LEAD, "own", undefined, null, null]);
   assert.deepEqual(all.to.leading, { project: run.project, run: "run-sample", designation: run.leader!.designation });
   assert.deepEqual(outgoing(all.to, " Go ahead. "), { from: "Team chat", session: LEAD, text: "Go ahead.", leading: all.to.leading });
-  assert.deepEqual([all.option?.role, all.option?.as], ["Leader", "leader"]);
+  assert.deepEqual([all.option?.role, all.option?.as], ["Leader", "leading"]);
   assert.equal(all.options.length, 4, "from the whole team every session is offered");
 
   // One session: that session and no other, written to as itself with the engine's stamp for it.
@@ -47,7 +47,7 @@ test("each view has a recipient of its own: the leader for the team, the session
 
   // The leader looked at as a session is still written to as the leader of what it leads.
   const lead = at(run, { kind: "session", stream: null, session: LEAD });
-  assert.deepEqual([lead.to.session, lead.to.direct, lead.option?.as], [LEAD, undefined, "leader"]);
+  assert.deepEqual([lead.to.session, lead.to.direct, lead.option?.as], [LEAD, undefined, "leading"]);
 
   // An agent's two sessions in one workstream: the page suggests one, by who was last heard of in what is shown, and
   // says that it did.

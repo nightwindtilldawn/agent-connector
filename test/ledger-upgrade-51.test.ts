@@ -51,6 +51,8 @@ function fill(db: Db) {
   for (const guard of guards) db.exec(guard.sql);
   const event = db.prepare("INSERT INTO work_events(at, action, outcome, actor) VALUES (?, 'task-create', 'created', '{\"kind\":\"owner\"}')");
   event.run(4);
+  // A version that keeps where a run ended writes it as the run ends, by one of the triggers that were away here.
+  if (tables(db).includes("team_run_ends")) db.exec("INSERT INTO team_run_ends SELECT 'run-stopped', max(seq) FROM work_events");
   event.run(6);
 }
 

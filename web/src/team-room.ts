@@ -785,7 +785,7 @@ export function partIn(data: Pick<TeamPageData, "run">, entry: Pick<Update, "ses
 }
 
 /** The part a session has now, in a word, for a line of its own conversation: it leads, coordinates, holds a role, or none of these. */
-export function partNow(data: Pick<TeamPageData, "leader" | "coordinator" | "held">, session: string): string {
+export function partNow(data: TeamPageData, session: string): string {
   if (data.leader?.session === session) return "Leader";
   if (data.coordinator?.session === session) return "Coordinator";
   return data.held?.find((h) => h.session === session)?.label ?? "";

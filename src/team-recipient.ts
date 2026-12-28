@@ -49,6 +49,8 @@ export interface RecipientDeps {
   registration: (agent: string) => string | null;
   /** A project's folder identity as it is verified now, or null where it can't be. Read at every check. */
   identity: (project: string) => string | null;
+  /** Where the organization's record places a session, with what put it there (Workstreams.placementMark). Only compared. */
+  placement: (session: string) => unknown[] | null;
   clock?: () => number;
 }
 
@@ -120,29 +122,13 @@ export class TeamRecipients {
           channel,
           project,
           this.deps.identity(project),
-          this.placement(session),
+          this.deps.placement(session),
           roles.map((r) => r.designation).sort(),
           this.participation(session),
         ]),
       )
       .digest("hex");
     return { roles, stamp };
-  }
-
-  /**
-   * Where the organization's record places a session, with what put it there: the owner's newest choice, by its
-   * place in that history, or the checkout binding it was matched through, by its generation. Null where neither
-   * does. Only compared: which workstream a session is shown under gives it nothing.
-   */
-  private placement(session: string): unknown[] | null {
-    const choice = this.db
-      .prepare("SELECT seq, target, workstream, project FROM workstream_session_choices WHERE session = ? ORDER BY seq DESC LIMIT 1")
-      .get(session) as { seq: number; target: string; workstream: string | null; project: string | null } | undefined;
-    if (choice && choice.target !== "automatic") return ["choice", Number(choice.seq), choice.target, choice.workstream, choice.project];
-    const match = this.db.prepare("SELECT binding, generation, workstream, project FROM workstream_session_matches WHERE session = ?").get(session) as
-      | { binding: string; generation: number; workstream: string; project: string }
-      | undefined;
-    return match ? ["match", match.binding, Number(match.generation), match.workstream, match.project] : null;
   }
 
   /** The run a session takes part in and its participation epoch. Taking part in none is a value of its own. */

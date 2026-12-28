@@ -206,6 +206,8 @@ export interface ServerOptions {
   teamAutonomy?: import("./team-autonomy.ts").TeamAutonomy;
   /** Who a message from the Team page is for (docs/team-conversation.md); without it, a message that names a recipient is refused. */
   teamRecipients?: import("./team-recipient.ts").TeamRecipients;
+  /** What the owner allowed a project's coordinator (ADR 0012); without it, its routes are off. */
+  teamCoordination?: import("./team-coordination.ts").TeamCoordination;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -267,6 +269,7 @@ export function startServer({
   teamPlans,
   teamAutonomy,
   teamRecipients,
+  teamCoordination,
   workGuidelines,
   workstreams,
   organizer,
@@ -850,6 +853,9 @@ export function startServer({
             const includeHistory = scoped && !!execution?.revision;
             const answer = {
               ...(scoped && execution && { execution }),
+              // What the project's open runs may use together, and the version of that: a limit edit or a move names
+              // the version the page showed, so one opened before another change is never applied after it.
+              ...(scoped && project && { turns: { revision: teamRuns.turnsRevision(project), authorized: teamRuns.turnsAuthorized(project) } }),
               pausedAll: teamRuns.pausedAll(),
               planless: teamRuns.planlessAgents(),
               // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
@@ -961,7 +967,15 @@ export function startServer({
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
               else if (body?.action === "resume") result = teamRuns.resume(body.run);
               else if (body?.action === "stop") result = teamRuns.stop(body.run);
-              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
+              // `seen`: the limit the owner reviewed and the project's turns revision the page showed. Where turns can
+              // move between runs it is required, so an edit opened before a move is never applied after it.
+              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit, body.seen);
+              // The owner moves unused turns between two runs of one project: the project's total stays what it was.
+              else if (body?.action === "move-turns")
+                result = teamRuns.moveTurns({ project: body.project, from: body.from, to: body.to, amount: body.turns, revision: body.revision });
+              // Every run of one project, as the page listed them. Other projects go on.
+              else if (body?.action === "pause-project") result = teamRuns.pauseProject(body.project, body.runs);
+              else if (body?.action === "resume-project") result = teamRuns.resumeProject(body.project, body.runs);
               else if (body?.action === "set-leader") result = teamRuns.chooseLeader(body.run, body.leader);
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
@@ -1002,6 +1016,32 @@ export function startServer({
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
               return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // The project coordinator's authority (ADR 0012): the owner reads it with what was done under it and what
+          // the coordinator asks, writes or withdraws it, and decides an escalation. Writing one is new standing
+          // authority, so only the desktop app's owner can: a browser page can read it, withdraw it and decide an
+          // escalation (raising a run's limit is a browser page's to do already).
+          if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "GET") {
+            const project = url.searchParams.get("project");
+            if (!project) return json(res, 400, { error: "Name a project." });
+            return json(res, 200, teamCoordination.view(project));
+          }
+          if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action === "grant" && !desktopOwner)
+                return json(res, 403, { error: "Set what a coordinator may decide in the Agent Connector desktop app." });
+              let result: unknown;
+              if (body?.action === "grant") result = teamCoordination.grant(body.project, body.authority);
+              else if (body?.action === "withdraw") result = teamCoordination.withdraw(body.project, body.expected);
+              else if (body?.action === "decide") result = teamCoordination.decide(body.project, body);
+              else return json(res, 400, { error: "Unsupported coordination action." });
+              notify();
+              return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;

@@ -719,7 +719,7 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 
 | Field | Holds |
 |---|---|
-| `approvedBy` | `owner`. |
+| `approvedBy` | `owner`, or `delegated` where the engine approved the plan under the project coordinator's authority ([ADR 0012](adr/0012-project-coordinator-and-team-conversation.md)). |
 | `title`, `objective` | `true` where that text is an agent's. |
 | `acceptance` | The positions, counted from 0, of the acceptance criteria that are an agent's. |
 

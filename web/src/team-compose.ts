@@ -678,6 +678,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   return {
     at: now,
     execution,
+    turnsTotal: answers.runs.turns,
     target,
     // An owner can still settle a worker duty from an ended scoped run after returning to single mode.
     history: scoped ? (scopeId ? history : answers.runs.runs) : execution?.revision ? answers.runs.runs.filter((r) => r.leaderScope) : undefined,

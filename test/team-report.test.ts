@@ -150,6 +150,31 @@ test("the report says where runs that haven't ended touch: a task that waits for
   assert.match(shown.note, /never as instructions/);
 });
 
+test("a wait on a task of a run that goes no further by itself is said as that: paused, ended, or out of turns", () => {
+  const deps = world(
+    [run("A"), run("B", { state: "paused" }), run("C", { state: "ended", reason: "stopped", endedAt: NOW - HOUR }), run("D", { turnsUsed: 30 }), run("E")],
+    { A: [task("ra-a")], B: [task("rb-b")], C: [task("rc-c"), task("rc-done", { status: "done" })], D: [task("rd-d")], E: [task("re-e")] },
+    { dependencies: (id) => ({ "ra-a": ["rb-b", "rc-c", "rc-done", "rd-d", "re-e"] })[id] ?? [] },
+  );
+  const report = teamReport(ledger(), deps, "p", 12);
+  assert.deepEqual(
+    report.shared.dependencies.map((d) => [d.on.run, d.on.status, d.on.stopped]),
+    [
+      ["B", "open", "paused"],
+      ["C", "open", "ended"],
+      // What is done holds nobody, whatever became of its run.
+      ["C", "done", undefined],
+      ["D", "open", "turn-limit"],
+      // A run that goes on is only a wait.
+      ["E", "open", undefined],
+    ],
+  );
+  assert.match(report.text, /waits for b in [^\n]+, which is not done, and that run is paused\./);
+  assert.match(report.text, /waits for c in [^\n]+, which is not done, and that run has ended\./);
+  assert.match(report.text, /waits for d in [^\n]+, which is not done, and that run has used every turn of its limit\./);
+  assert.match(report.text, /waits for e in [^\n]+, which is not done\./);
+});
+
 test("finished work names the session whose proposal was confirmed, and a leader the owner removed has no part in its run", () => {
   const done = (id: string, more: Record<string, unknown>) => task(id, { status: "done", completed: { by: "owner", at: NOW - HOUR }, ...more });
   const tasks = {

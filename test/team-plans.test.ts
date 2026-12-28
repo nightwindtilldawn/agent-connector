@@ -50,14 +50,16 @@ const PLANS = MIGRATIONS.find((m) => m.description.startsWith("Team: a run's pla
 const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
 const OLD_LEADER = roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id;
 const REVIEWER = roleTemplates().find((r) => r.actions.includes("review"))!.id;
-// The role this revision adds to the catalogue (docs/team-coordinator.md). A ledger from before it records it at its
-// first start here, beside the roles it recorded, which stay as they were written.
-const ADDED_ROLE = roleTemplates().find((r) => r.actions.includes("coordinate"))!.id;
-/** The roles a ledger recorded before this revision, as text: every recorded role but the one this revision adds. */
+// The roles later revisions add to the catalogue (docs/team-coordinator.md; ADR 0012's coordinator with authority). A
+// ledger from before them records them at its first start here, beside the roles it recorded, which stay as written.
+const ADDED_ROLES = roleTemplates()
+  .filter((r) => r.actions.includes("coordinate"))
+  .map((r) => r.id);
+/** The roles a ledger recorded before this revision, as text: every recorded role but the ones added since. */
 const recordedRoles = (db: Db): string => {
   const rows = db.prepare("SELECT * FROM work_roles ORDER BY id").all() as Array<{ id: string }>;
-  assert.equal(rows.filter((r) => r.id === ADDED_ROLE).length, 1, "the added role is recorded once");
-  return JSON.stringify(rows.filter((r) => r.id !== ADDED_ROLE));
+  for (const added of ADDED_ROLES) assert.equal(rows.filter((r) => r.id === added).length, 1, "an added role is recorded once");
+  return JSON.stringify(rows.filter((r) => !ADDED_ROLES.includes(r.id)));
 };
 const REFUSED = { ok: false, code: "no-plan-request", refused: NO_PLAN_REQUEST };
 /**
@@ -3173,7 +3175,7 @@ test("an old ledger with the earlier leader role and a live designation of it st
   assert.deepEqual(
     (db.prepare("SELECT id FROM work_roles ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id),
     // The three it recorded, and the one this revision adds beside them.
-    [OLD_LEADER, TEAM_LEADER, REVIEWER, ADDED_ROLE].sort(),
+    [OLD_LEADER, TEAM_LEADER, REVIEWER, ...ADDED_ROLES].sort(),
   );
   const kept = db.prepare("SELECT role, actions, state FROM work_designations WHERE id = ?").get(oldLeader) as Record<string, unknown>;
   assert.deepEqual({ ...kept }, { role: OLD_LEADER, actions: '["offer"]', state: "live" });

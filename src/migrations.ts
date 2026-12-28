@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
+import { teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
@@ -3436,6 +3437,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       teamAutonomySchema(db);
       teamWaitsSchema(db);
       sessionAccessSchema(db);
+    },
+  },
+  {
+    // The number is this branch's until it lands: two other branches in development hold 52 and 53 for their own
+    // tables, and the one that lands later takes the next free number. `makes` refuses a ledger of theirs as it stands.
+    version: 52,
+    description:
+      "Team: a project coordinator's authority, what it did under it, the order of workstreams, what it asks the owner, and a version for a project's turn limits",
+    makes: ["team_coordination", "team_turn_revisions"],
+    up(db) {
+      teamCoordinationSchema(db);
     },
   },
 ];

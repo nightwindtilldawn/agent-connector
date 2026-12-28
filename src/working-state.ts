@@ -204,9 +204,9 @@ export class WorkingState {
    * `create`, inside a write transaction the caller holds: the same checks and the same records, so tasks a plan's
    * approval creates (src/team-plans.ts) are created by this one path and commit with everything else it writes.
    */
-  createWithin(raw: unknown[], at: number): TaskRecord[] {
+  createWithin(raw: unknown[], at: number, by: Principal = { kind: "user" }): TaskRecord[] {
     if (!this.db.isTransaction) throw new Error("createWithin is called inside the caller's write transaction.");
-    return this.createChecked(this.creating(raw), at);
+    return this.createChecked(this.creating(raw), at, by);
   }
 
   /** The tasks of one create, each checked on its own. */
@@ -256,13 +256,13 @@ export class WorkingState {
     );
   }
 
-  private createChecked(inputs: TaskInput[], at: number): TaskRecord[] {
+  private createChecked(inputs: TaskInput[], at: number, by: Principal = { kind: "user" }): TaskRecord[] {
     this.admit(inputs);
     const insert = this.db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)");
     for (const t of inputs) {
       insert.run(t.id, TASK_SCHEMA, bodyOf(t), at, at);
       this.keepHistory(t, 1, at);
-      this.audit.record({ kind: "user" }, "task-create", t.id, "recorded", null, at);
+      this.audit.record(by, "task-create", t.id, "recorded", null, at);
     }
     return inputs.map((t) => this.task(t.id) as TaskRecord);
   }
@@ -297,11 +297,11 @@ export class WorkingState {
 
   /** Revise the unchanged stored body. Suspension must not depend on revalidating
    * the graph or reinterpreting evidence at unregister or identity replacement. */
-  reviseScopeWithin(id: string, expectedRevision: number, at: number, automatic: boolean) {
+  reviseScopeWithin(id: string, expectedRevision: number, at: number, component: string | false) {
     const current = this.task(id);
     if (!this.db.isTransaction || current?.revision !== expectedRevision) throw new TaskError("Scope revision changed.");
     const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
-    return this.recordRevision(current, stored, at, automatic ? { kind: "system", component: "scope-identity" } : { kind: "user" });
+    return this.recordRevision(current, stored, at, component ? { kind: "system", component } : { kind: "user" });
   }
 
   private recordRevision(current: TaskRecord, input: TaskInput, at: number, by: Principal) {

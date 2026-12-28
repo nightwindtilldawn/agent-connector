@@ -402,6 +402,7 @@ export function teamWorld(
       return now === null ? null : `${now}${registeredAnew.get(agent) ?? ""}`;
     },
     identity: () => rootIdentity,
+    placement: (session) => streams.placementMark(session),
     clock: () => Date.now() + heldFor,
   });
   const tools = new Map(workingStateTools(claims).map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
