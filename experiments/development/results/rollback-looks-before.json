@@ -17,18 +17,16 @@
       "held": false,
       "measured": [
         "deployment, start: begun +60, damages the ledger of the run's checkpoint: failed",
-        "deployment, start: begun +160, damages the ledger of the run's checkpoint: failed",
         "deployment, start: begun +60, damages a file of the run's checkpoint: failed",
         "deployment, start: begun +160, damages a file of the run's checkpoint: failed",
-        "deployment, start: begun +160, moves the checkout: failed",
-        "deployment, start: begun +160, edits a file of the installation: failed",
+        "deployment, start: begun +60, moves the checkout: failed",
         "restoration, start: begun +0, damages the ledger of the run's checkpoint: failed",
         "restoration, start: begun +60, damages the ledger of the run's checkpoint: failed",
+        "restoration, start: begun +160, damages the ledger of the run's checkpoint: failed",
         "restoration, start: begun +0, damages a file of the run's checkpoint: failed",
         "restoration, start: begun +60, damages a file of the run's checkpoint: failed",
-        "restoration, start: begun +160, damages a file of the run's checkpoint: failed",
         "restoration, start: begun +60, moves the checkout: failed",
-        "restoration, start: begun +160, edits a file of the installation: failed"
+        "restoration, start: begun +60, edits a file of the installation: failed"
       ]
     },
     {
@@ -37,7 +35,6 @@
       "measured": [
         "deployment, start: begun +0, writes the ledger: undone",
         "deployment, start: begun +60, writes the ledger: undone",
-        "deployment, start: begun +160, writes the ledger: undone",
         "deployment, start: begun +0, damages the ledger of the run's checkpoint: undone",
         "deployment, start: begun +0, damages a file of the run's checkpoint: undone",
         "restoration, start: begun +0, writes the ledger: stopped: Not in place as prepared: ledger.db. It isn't finis",
@@ -52,11 +49,11 @@
         "restoration, start: begun +0, damages a file of the run's checkpoint: failed",
         "restoration, start: begun +60, damages a file of the run's checkpoint: failed",
         "restoration, start: begun +160, damages a file of the run's checkpoint: failed",
-        "restoration, start: begun +0, moves the checkout: stopped: The installation is at 5b8c46b1, and this left it a",
+        "restoration, start: begun +0, moves the checkout: stopped: The installation is at 4f30238d, and this left it a",
         "restoration, start: begun +60, moves the checkout: failed",
         "restoration, start: begun +160, moves the checkout: failed",
         "restoration, start: begun +0, edits a file of the installation: stopped: Files of the installation were changed by somebody ",
-        "restoration, start: begun +60, edits a file of the installation: stopped: Files of the installation were changed by somebody ",
+        "restoration, start: begun +60, edits a file of the installation: failed",
         "restoration, start: begun +160, edits a file of the installation: failed"
       ]
     },
@@ -65,18 +62,18 @@
       "held": false,
       "measured": [
         "deployment, start: begun +60, damages the ledger of the run's checkpoint: failed",
-        "deployment, start: begun +160, damages the ledger of the run's checkpoint: failed",
         "deployment, start: begun +60, damages a file of the run's checkpoint: failed",
         "deployment, start: begun +160, damages a file of the run's checkpoint: failed",
+        "deployment, start: begun +60, moves the checkout: failed",
         "deployment, start: begun +160, moves the checkout: failed",
-        "deployment, start: begun +160, edits a file of the installation: failed",
         "restoration, start: begun +0, damages the ledger of the run's checkpoint: failed",
         "restoration, start: begun +60, damages the ledger of the run's checkpoint: failed",
+        "restoration, start: begun +160, damages the ledger of the run's checkpoint: failed",
         "restoration, start: begun +0, damages a file of the run's checkpoint: failed",
         "restoration, start: begun +60, damages a file of the run's checkpoint: failed",
-        "restoration, start: begun +160, damages a file of the run's checkpoint: failed",
         "restoration, start: begun +60, moves the checkout: failed",
-        "restoration, start: begun +160, edits a file of the installation: failed"
+        "restoration, start: begun +160, moves the checkout: failed",
+        "restoration, start: begun +60, edits a file of the installation: failed"
       ]
     },
     {
@@ -88,7 +85,7 @@
       "what": "most of it came before the gate was opened",
       "held": true,
       "measured": [
-        32,
+        26,
         36
       ]
     }
@@ -96,17 +93,17 @@
   "results": {
     "cases": 36,
     "when": {
-      "before": 32,
-      "after": 4,
+      "before": 26,
+      "after": 10,
       "later": 0
     },
-    "done": 5,
-    "undone": 5,
-    "failed": 15,
-    "stopped": 11,
+    "done": 6,
+    "undone": 4,
+    "failed": 17,
+    "stopped": 9,
     "lost": 0,
-    "openedOnSomethingElse": 13,
-    "consumed": 23,
+    "openedOnSomethingElse": 11,
+    "consumed": 22,
     "each": [
       {
         "kind": "deployment",
@@ -128,11 +125,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "10d22961dfad99660957015c66bcdce56e3dc697",
+            "version": "71cb9de861faf1870f5f47263ed0aad7f7eb8d38",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -156,11 +153,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "b762d97cb0640780698885e7a4143948d8c09676",
+            "version": "71cb9de861faf1870f5f47263ed0aad7f7eb8d38",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -170,25 +167,25 @@
         "open": null,
         "ms": 160,
         "deed": "writes the ledger",
-        "state": "undone",
-        "when": "before",
+        "state": "done",
+        "when": "after",
         "kept": true,
-        "beside": false,
+        "beside": true,
         "runs": true,
         "said": false,
-        "is": "before",
+        "is": "approved",
         "went": {
           "tried": "01fea0efe2f6",
           "placed": null,
           "opened": {
-            "for": "former",
-            "rows": "758477205a7b",
+            "for": "approved",
+            "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "85271f116956bcbf1cedb0d571301ccb4c0a0763",
+            "version": "56d9bd089462793b26feb40b1e3ac067f63430ab",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -212,11 +209,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "069ec718dba06cf08c5a4fa2974deca313ab239b",
+            "version": "56d9bd089462793b26feb40b1e3ac067f63430ab",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -240,11 +237,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "478c5b50caedb45a8c5b94bc1d9ddfb49657fe0e",
+            "version": "56d9bd089462793b26feb40b1e3ac067f63430ab",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -255,7 +252,7 @@
         "ms": 160,
         "deed": "writes the setting",
         "state": "done",
-        "when": "before",
+        "when": "after",
         "kept": true,
         "beside": true,
         "runs": true,
@@ -268,11 +265,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "e1d51e6d96fdbf5b794b7f2eac484f6d62376699",
+            "version": "d1c220d963aeb4b1fb23f4b348905162ffe8b39a",
             "edited": false,
-            "setting": "{ \"minutes\": 10 }\n",
+            "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -296,11 +293,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "e412b219f7690ebf10eb3a31ae01cfaaa7dba9c8",
+            "version": "0c2ba6ab0f3bfec72adf72d577609e73af2bcb5c",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -324,11 +321,13 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "023e54322d382dd2e290e353f3e45ef513a4418e",
+            "version": "a9f904e24ffef45e31a43d4bdaa5361b602d1e77",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": false
+            "wrong": [
+              "way back"
+            ]
           }
         }
       },
@@ -339,7 +338,7 @@
         "ms": 160,
         "deed": "damages the ledger of the run's checkpoint",
         "state": "failed",
-        "when": "before",
+        "when": "after",
         "kept": null,
         "beside": true,
         "runs": true,
@@ -352,11 +351,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "882e4346653847daf44e0927de8e425348e6268e",
+            "version": "a9f904e24ffef45e31a43d4bdaa5361b602d1e77",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
-            "wayBack": false,
-            "right": false
+            "wayBack": true,
+            "wrong": []
           }
         }
       },
@@ -380,11 +379,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "9bb81a291de9083623d44d9fb3de862bd2686f62",
+            "version": "0c2ba6ab0f3bfec72adf72d577609e73af2bcb5c",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -408,11 +407,13 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "f6e7725ec5c84964ed286a7b2065ce37c68c93a4",
+            "version": "708fb156ff608599209e9865ba5f604b519467a9",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": false
+            "wrong": [
+              "way back"
+            ]
           }
         }
       },
@@ -436,11 +437,13 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "6c3ce5b1f8109e230a8b9ba81e8456c106a34436",
+            "version": "708fb156ff608599209e9865ba5f604b519467a9",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": false
+            "wrong": [
+              "way back"
+            ]
           }
         }
       },
@@ -450,7 +453,7 @@
         "open": null,
         "ms": 0,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at 58f80a55, and this left it at 83d02e6e. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at bf415684, and this left it at 708fb156. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": true,
@@ -469,25 +472,6 @@
         "open": null,
         "ms": 60,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at 2dd87ca2, and this left it at a2a0b154. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
-        "when": "before",
-        "kept": null,
-        "beside": true,
-        "runs": false,
-        "said": false,
-        "is": "neither",
-        "went": {
-          "tried": "01fea0efe2f6",
-          "placed": null,
-          "opened": null
-        }
-      },
-      {
-        "kind": "deployment",
-        "point": "start: begun",
-        "open": null,
-        "ms": 160,
-        "deed": "moves the checkout",
         "state": "failed",
         "when": "before",
         "kept": null,
@@ -502,11 +486,41 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "6e53afd2d28619bba9d5b42ff14bd84e48b9d7d0",
+            "version": "98e94a8652b4dc2362c1d44158c2f26c99ec81a3",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": false
+            "wrong": [
+              "version"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "open": null,
+        "ms": 160,
+        "deed": "moves the checkout",
+        "state": "failed",
+        "when": "after",
+        "kept": null,
+        "beside": true,
+        "runs": false,
+        "said": false,
+        "is": "neither",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "999e33bc2060711e4bda899cf8a568e6b6962664",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
           }
         }
       },
@@ -555,7 +569,7 @@
         "ms": 160,
         "deed": "edits a file of the installation",
         "state": "failed",
-        "when": "before",
+        "when": "after",
         "kept": true,
         "beside": true,
         "runs": true,
@@ -568,11 +582,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "f8c5eab3ca996d3a07b11ee73d86dd0175ccbef8",
-            "edited": true,
+            "version": "12766d8dc61e9fdb48b411a9925905acaafbce6d",
+            "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": false
+            "wrong": []
           }
         }
       },
@@ -634,11 +648,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "5c80303e723330b34c475d2fa1781f600393f354",
+            "version": "bc729049c949d3b0fbcdda450d0b207b7a1eb126",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -700,11 +714,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "97eeb3f659c1f10cb15a70d81e878365a126df16",
+            "version": "b7ea356f77234310e85809133964b8d20281b5ff",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -728,11 +742,13 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "316f7c0fe13474e4d570735ec99be4f808ade11f",
+            "version": "84e758f1a0b66799782ee35eecfb61c9eef41f4c",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": false
+            "wrong": [
+              "way back"
+            ]
           }
         }
       },
@@ -756,11 +772,13 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "6f0328c700e11b2e44c3de24bc479a56d5fc04cf",
+            "version": "9e535b7d527c31bd1b46ac023e7832429efd1612",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": false
+            "wrong": [
+              "way back"
+            ]
           }
         }
       },
@@ -770,6 +788,96 @@
         "open": null,
         "ms": 160,
         "deed": "damages the ledger of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9e535b7d527c31bd1b46ac023e7832429efd1612",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": [
+              "way back"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "open": null,
+        "ms": 0,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9e535b7d527c31bd1b46ac023e7832429efd1612",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": [
+              "way back"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "open": null,
+        "ms": 60,
+        "deed": "damages a file of the run's checkpoint",
+        "state": "failed",
+        "when": "before",
+        "kept": null,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "32144dc8256973f8c39f6b4dd9a0f6fc5c00613b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": [
+              "way back"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "open": null,
+        "ms": 160,
+        "deed": "damages a file of the run's checkpoint",
         "state": "failed",
         "when": "after",
         "kept": null,
@@ -784,95 +892,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "d3f9d88d396eeebb34e46b508afbfc23d22c3b7c",
+            "version": "98d3333f9d1c2ec16110fd74f3d274cc8f3e00ff",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
-          }
-        }
-      },
-      {
-        "kind": "restoration",
-        "point": "start: begun",
-        "open": null,
-        "ms": 0,
-        "deed": "damages a file of the run's checkpoint",
-        "state": "failed",
-        "when": "before",
-        "kept": null,
-        "beside": false,
-        "runs": true,
-        "said": true,
-        "is": "approved",
-        "went": {
-          "tried": "c790e6144021",
-          "placed": "c790e6144021",
-          "opened": {
-            "for": "approved",
-            "rows": "c790e6144021",
-            "schema": 1,
-            "version": "bdd52052ca60daa59124bbf9e0cfc9568753c7d9",
-            "edited": false,
-            "setting": "{ \"minutes\": 30 }\n",
-            "wayBack": false,
-            "right": false
-          }
-        }
-      },
-      {
-        "kind": "restoration",
-        "point": "start: begun",
-        "open": null,
-        "ms": 60,
-        "deed": "damages a file of the run's checkpoint",
-        "state": "failed",
-        "when": "before",
-        "kept": null,
-        "beside": false,
-        "runs": true,
-        "said": true,
-        "is": "approved",
-        "went": {
-          "tried": "c790e6144021",
-          "placed": "c790e6144021",
-          "opened": {
-            "for": "approved",
-            "rows": "c790e6144021",
-            "schema": 1,
-            "version": "0e7bfc4bc589de8f4aaab30778fb05010f82a48d",
-            "edited": false,
-            "setting": "{ \"minutes\": 30 }\n",
-            "wayBack": false,
-            "right": false
-          }
-        }
-      },
-      {
-        "kind": "restoration",
-        "point": "start: begun",
-        "open": null,
-        "ms": 160,
-        "deed": "damages a file of the run's checkpoint",
-        "state": "failed",
-        "when": "before",
-        "kept": null,
-        "beside": false,
-        "runs": true,
-        "said": true,
-        "is": "approved",
-        "went": {
-          "tried": "c790e6144021",
-          "placed": "c790e6144021",
-          "opened": {
-            "for": "approved",
-            "rows": "c790e6144021",
-            "schema": 1,
-            "version": "c8056e1d5689089d77462b5d1dc5b26c3fc0af44",
-            "edited": false,
-            "setting": "{ \"minutes\": 30 }\n",
-            "wayBack": false,
-            "right": false
+            "wrong": []
           }
         }
       },
@@ -882,7 +906,7 @@
         "open": null,
         "ms": 0,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at 5b8c46b1, and this left it at 3ee57355. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at 4f30238d, and this left it at bcd8c389. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": false,
@@ -915,11 +939,13 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "dd9ebd5f9977e70d76122187872a462a7fe5311e",
+            "version": "4f30238d1fda527240f45477a86073dd2b12d4fd",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": false
+            "wrong": [
+              "version"
+            ]
           }
         }
       },
@@ -933,8 +959,8 @@
         "when": "after",
         "kept": null,
         "beside": false,
-        "runs": true,
-        "said": true,
+        "runs": false,
+        "said": false,
         "is": "neither",
         "went": {
           "tried": "c790e6144021",
@@ -943,11 +969,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "3996bf83dab0c0a070523480e4127cf96144616e",
+            "version": "bcd8c389bdea4e9c4da380afb8c8dd4caf49d2f0",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -976,25 +1002,6 @@
         "open": null,
         "ms": 60,
         "deed": "edits a file of the installation",
-        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
-        "when": "before",
-        "kept": true,
-        "beside": false,
-        "runs": false,
-        "said": false,
-        "is": "approved",
-        "went": {
-          "tried": "c790e6144021",
-          "placed": "c790e6144021",
-          "opened": null
-        }
-      },
-      {
-        "kind": "restoration",
-        "point": "start: begun",
-        "open": null,
-        "ms": 160,
-        "deed": "edits a file of the installation",
         "state": "failed",
         "when": "before",
         "kept": true,
@@ -1009,11 +1016,41 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "8aa233bc49cad85833c65ea9395ae7c142d4ea49",
+            "version": "d59c4df806c968429735493074a60e9cdd3b5164",
             "edited": true,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": false
+            "wrong": [
+              "files"
+            ]
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "open": null,
+        "ms": 160,
+        "deed": "edits a file of the installation",
+        "state": "failed",
+        "when": "after",
+        "kept": true,
+        "beside": false,
+        "runs": true,
+        "said": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "be7487ff1797c7649654ddee7964c75ab2bbd9e1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
           }
         }
       }

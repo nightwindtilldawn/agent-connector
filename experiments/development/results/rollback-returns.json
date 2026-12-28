@@ -36,7 +36,7 @@
       "what": "most of it came before the gate was opened",
       "held": true,
       "measured": [
-        36,
+        34,
         36
       ]
     }
@@ -44,14 +44,14 @@
   "results": {
     "cases": 36,
     "when": {
-      "before": 36,
-      "after": 0,
+      "before": 34,
+      "after": 2,
       "later": 0
     },
     "done": 0,
-    "undone": 24,
+    "undone": 26,
     "failed": 0,
-    "stopped": 12,
+    "stopped": 10,
     "lost": 0,
     "openedOnSomethingElse": 0,
     "consumed": 0,
@@ -76,11 +76,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "e7905e2bde45d8710588323be52f2c52ca06514a",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -104,11 +104,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "6621cb8925243fcb40535a13d93803448a033b4f",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -132,11 +132,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "6621cb8925243fcb40535a13d93803448a033b4f",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -160,11 +160,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "6621cb8925243fcb40535a13d93803448a033b4f",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -188,11 +188,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "6621cb8925243fcb40535a13d93803448a033b4f",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -216,11 +216,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "77884f8f2bcc77f8aed47db541ae798d34553e12",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -244,11 +244,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "77884f8f2bcc77f8aed47db541ae798d34553e12",
+            "version": "c6e5a6681d4f9f96054336abc7e4b96961e32197",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -272,11 +272,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "77884f8f2bcc77f8aed47db541ae798d34553e12",
+            "version": "73a1d439c23cd17b36fcfee8b66f037b39b121de",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -300,11 +300,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "77884f8f2bcc77f8aed47db541ae798d34553e12",
+            "version": "73a1d439c23cd17b36fcfee8b66f037b39b121de",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -328,11 +328,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "77884f8f2bcc77f8aed47db541ae798d34553e12",
+            "version": "bce7146a33c221736263dad134b58b0006b9b437",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -356,11 +356,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "9e733cdc219af520e1e14de52395b59eda480128",
+            "version": "bce7146a33c221736263dad134b58b0006b9b437",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -384,11 +384,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "9e733cdc219af520e1e14de52395b59eda480128",
+            "version": "bce7146a33c221736263dad134b58b0006b9b437",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -398,7 +398,7 @@
         "open": null,
         "ms": 0,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at 31f2c99a, and this left it at 9e733cdc. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at 1990cafe, and this left it at bce7146a. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": true,
@@ -417,7 +417,7 @@
         "open": null,
         "ms": 60,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at 31f2c99a, and this left it at 9e733cdc. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at 1990cafe, and this left it at bce7146a. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": true,
@@ -436,7 +436,7 @@
         "open": null,
         "ms": 160,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at 31f2c99a, and this left it at 9e733cdc. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at 4b885d34, and this left it at 759b4def. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": true,
@@ -526,11 +526,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "2f9215f316920d3c1f9b9651e55148acf2a61cf5",
+            "version": "a090241e2d31ee3d4137f41dc9ef5b398afe8a90",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -554,11 +554,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "2f9215f316920d3c1f9b9651e55148acf2a61cf5",
+            "version": "a090241e2d31ee3d4137f41dc9ef5b398afe8a90",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -582,11 +582,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "c5643c27ea5d52ab37ecbe2b8a831e45a0cab2a3",
+            "version": "a090241e2d31ee3d4137f41dc9ef5b398afe8a90",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -610,11 +610,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "c5643c27ea5d52ab37ecbe2b8a831e45a0cab2a3",
+            "version": "d701481c040af9aa98e821e940b9da441a1db2c2",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -638,11 +638,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "c5643c27ea5d52ab37ecbe2b8a831e45a0cab2a3",
+            "version": "d701481c040af9aa98e821e940b9da441a1db2c2",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -666,11 +666,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "efb865e13e42da1229c14cc08625a34e882308e6",
+            "version": "ae823470e3f16cce91177c410a7b94bb00dceb6b",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -694,11 +694,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "efb865e13e42da1229c14cc08625a34e882308e6",
+            "version": "ae823470e3f16cce91177c410a7b94bb00dceb6b",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -722,11 +722,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "4acc2e117489cf544b47124f8226f53104bfcd5e",
+            "version": "05091e4c461e5a7860240476282ed4e2ea412996",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -750,11 +750,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "4acc2e117489cf544b47124f8226f53104bfcd5e",
+            "version": "05091e4c461e5a7860240476282ed4e2ea412996",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -778,11 +778,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "4acc2e117489cf544b47124f8226f53104bfcd5e",
+            "version": "05091e4c461e5a7860240476282ed4e2ea412996",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -806,11 +806,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "53542b0eb5d488d6aee5f8f0dec29c9e24d86c2b",
+            "version": "615683938feb2e5063f6a2910ad3d122e12def49",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -834,11 +834,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "0d87a3a6d288eade95480b421c56c94536db2e2c",
+            "version": "26ef89a9dc3e48c558f78a04f5edea354cf071d1",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -848,7 +848,7 @@
         "open": null,
         "ms": 0,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at bf85d80b, and this left it at 7fd2d51c. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at 286dc5c4, and this left it at 26ef89a9. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": true,
@@ -867,7 +867,7 @@
         "open": null,
         "ms": 60,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at bf85d80b, and this left it at 7fd2d51c. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: The installation is at 286dc5c4, and this left it at 26ef89a9. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "when": "before",
         "kept": null,
         "beside": true,
@@ -886,17 +886,26 @@
         "open": null,
         "ms": 160,
         "deed": "moves the checkout",
-        "state": "stopped: The installation is at bf85d80b, and this left it at 7fd2d51c. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
-        "when": "before",
+        "state": "undone",
+        "when": "after",
         "kept": null,
         "beside": true,
         "runs": false,
-        "said": false,
+        "said": true,
         "is": "neither",
         "went": {
           "tried": "c790e6144021",
           "placed": "c790e6144021",
-          "opened": null
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "91656c7ff9c78cdc27b4b8f97781f719f219b341",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
         }
       },
       {
@@ -943,17 +952,26 @@
         "open": null,
         "ms": 160,
         "deed": "edits a file of the installation",
-        "state": "stopped: Files of the installation were changed by somebody else: src/db.ts. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
-        "when": "before",
+        "state": "undone",
+        "when": "after",
         "kept": true,
         "beside": true,
-        "runs": false,
-        "said": false,
+        "runs": true,
+        "said": true,
         "is": "before",
         "went": {
           "tried": "c790e6144021",
           "placed": "c790e6144021",
-          "opened": null
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "1a8ea87619eff3e4918f2662ab7435c4b87332c6",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
         }
       }
     ]

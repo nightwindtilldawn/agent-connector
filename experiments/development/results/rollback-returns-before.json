@@ -102,11 +102,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "3eb971c4b471dbc6d295ae189d2704cfb5f6889c",
+            "version": "b329144be0ac177454de1bcc91195579c4d580a4",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -130,11 +130,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "7c22fc8a3680d47537b65c9c993dee1fe627b79d",
+            "version": "b329144be0ac177454de1bcc91195579c4d580a4",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -158,11 +158,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "1cd9570749451886a355bc6e75d3b024b169a3c6",
+            "version": "b329144be0ac177454de1bcc91195579c4d580a4",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -186,11 +186,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "7cc833a68062ad7afa529f94054f3f1f0fe51a24",
+            "version": "b329144be0ac177454de1bcc91195579c4d580a4",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -214,11 +214,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "8bc4cda58c795674233e7112d1bbc3d9402aeb55",
+            "version": "b329144be0ac177454de1bcc91195579c4d580a4",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -242,11 +242,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "19114c58e7a8190dd8dfc712228209e41773d860",
+            "version": "b329144be0ac177454de1bcc91195579c4d580a4",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -270,11 +270,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "14a83b2ee95cd03ecf4eba4e78ebbaafba6336d3",
+            "version": "22d9280e1d55087cab59f15ba1a781e490d3de3e",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -298,11 +298,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "1687c289709ffd1024f250ebc5e32246b27564c9",
+            "version": "22d9280e1d55087cab59f15ba1a781e490d3de3e",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -326,11 +326,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "50caa354285915df668813460496ad2e4f20fc1f",
+            "version": "22d9280e1d55087cab59f15ba1a781e490d3de3e",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -354,11 +354,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "0bb809b26278cc3a09bd9c828d64d49677aa0003",
+            "version": "22d9280e1d55087cab59f15ba1a781e490d3de3e",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": false,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -382,11 +382,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "c0d0d3238ab24a060899e6a16b910c3fa87cc8f6",
+            "version": "22d9280e1d55087cab59f15ba1a781e490d3de3e",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -410,11 +410,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "c164399a8a03a5d5926309ab898e32c0c29f0943",
+            "version": "22d9280e1d55087cab59f15ba1a781e490d3de3e",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -438,11 +438,13 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "e3261cf35fd3ffb96eb6704a7413f44738e6ea59",
+            "version": "53894d62d61e4c8edc64bd5da71614d5b321e18b",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": false
+            "wrong": [
+              "version"
+            ]
           }
         }
       },
@@ -466,11 +468,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "d52bb066a322f71939a9196ed790b036ffb1f95c",
+            "version": "700c301e82c9aa857deb234a336fd736265f2f8d",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -494,11 +496,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "279e3b36d831e106afbd9a8dec129990aed25566",
+            "version": "700c301e82c9aa857deb234a336fd736265f2f8d",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -522,11 +524,13 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "185b60436c7b80b11a4c314b815971b430bcdd1c",
+            "version": "700c301e82c9aa857deb234a336fd736265f2f8d",
             "edited": true,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": false
+            "wrong": [
+              "files"
+            ]
           }
         }
       },
@@ -550,11 +554,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "87fa5f23507b99451b84d9f68f53214805749362",
+            "version": "20692dfcaa993c16165cc213c94b0fe217865353",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -578,11 +582,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "adfc048787d9757cfcce09ee428b18bb96b79b27",
+            "version": "20692dfcaa993c16165cc213c94b0fe217865353",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       }

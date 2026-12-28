@@ -68,11 +68,11 @@
             "for": "approved",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "68e5b6330406613f2303f407fa471539d36f0677",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -92,11 +92,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "68e5b6330406613f2303f407fa471539d36f0677",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -116,11 +116,11 @@
             "for": "approved",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "68e5b6330406613f2303f407fa471539d36f0677",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -140,11 +140,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "defe10e944f409a3a2468172ff44fb9a6bce6a60",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -164,11 +164,11 @@
             "for": "approved",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "2ae345103f9f31ae39830fbd48d08ad340eecfee",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -188,11 +188,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "2ae345103f9f31ae39830fbd48d08ad340eecfee",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -212,11 +212,11 @@
             "for": "approved",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "b5a54961d8f1e4dcdd6480770d1dbe69a73ddd30",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -236,11 +236,11 @@
             "for": "approved",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "59583d510b1af4d23dc94a835873b6abb05efced",
+            "version": "6677f8d8a65f80a8db08254287042d36c0e3d3ea",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -260,11 +260,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "c71a217884b2ead032bfb8eca3c8e2b8f69ea66d",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -284,11 +284,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "782dad8026cf75e64721605716720eac7500f14a",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -308,11 +308,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "782dad8026cf75e64721605716720eac7500f14a",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -332,11 +332,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "782dad8026cf75e64721605716720eac7500f14a",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -356,11 +356,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "02e491dd3c180946cbaa2cb8640b2a7203313137",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -380,11 +380,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "02e491dd3c180946cbaa2cb8640b2a7203313137",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -404,11 +404,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "49c5129ec4b254d6a2c4262ae8e6e5671bc887e8",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -428,11 +428,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "5a1a72021145bfd23e75ab57bd88c5703ae3762e",
+            "version": "4dbfa1acd01c3a3b18ebb171dc57f30b05fbeb53",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -452,11 +452,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "5a1a72021145bfd23e75ab57bd88c5703ae3762e",
+            "version": "34b5cb4bc1b5cd9f29726ff1b41184ea4a70dc24",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -476,11 +476,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "2b9ffe5da35164443704ff9829dc5cbced83b50a",
+            "version": "34b5cb4bc1b5cd9f29726ff1b41184ea4a70dc24",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -500,11 +500,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "dceea125699fda57c78ffa799dd2d6d40a33ca92",
+            "version": "34b5cb4bc1b5cd9f29726ff1b41184ea4a70dc24",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -524,11 +524,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "dceea125699fda57c78ffa799dd2d6d40a33ca92",
+            "version": "34b5cb4bc1b5cd9f29726ff1b41184ea4a70dc24",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -548,11 +548,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "6f0ef7597a2b7da7f71e855d06b49c6191f52ec6",
+            "version": "34b5cb4bc1b5cd9f29726ff1b41184ea4a70dc24",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -572,11 +572,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "dbd58dced26c96035732e31e22f36f97aec2ac3c",
+            "version": "ca976e332bdbd21a4ad054322623163f22933b16",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -596,11 +596,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "ed8b5062fa4e3190a973754d1872bc3501141aa9",
+            "version": "ca976e332bdbd21a4ad054322623163f22933b16",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -620,11 +620,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "e36ef32e2235d9fa98b663fefa5fc2c3c23b1a51",
+            "version": "ca976e332bdbd21a4ad054322623163f22933b16",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -644,11 +644,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "abffc98a5462c4f9622f00a431cf4274835cf90e",
+            "version": "766341da703b97c8bec94a84d8a6b99a3d7bf384",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -668,11 +668,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "a09600e0c22c0848d8660fbb3854e508089cb955",
+            "version": "766341da703b97c8bec94a84d8a6b99a3d7bf384",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -692,11 +692,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "0f25d5a60a33078cde87c747b8dbbc0a26cfab0a",
+            "version": "766341da703b97c8bec94a84d8a6b99a3d7bf384",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -716,11 +716,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "720a760cd2c159b66fd79b7afc57fc5e921ff9b7",
+            "version": "766341da703b97c8bec94a84d8a6b99a3d7bf384",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -740,11 +740,11 @@
             "for": "former",
             "rows": "758477205a7b",
             "schema": 1,
-            "version": "6a66a0bee22e0a49bb836e0b54b51f2d0299d42d",
+            "version": "766341da703b97c8bec94a84d8a6b99a3d7bf384",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -764,11 +764,11 @@
             "for": "former",
             "rows": "01fea0efe2f6",
             "schema": 1,
-            "version": "a361c9ea98fc50ccbaf4bfcc6770544576e32376",
+            "version": "766341da703b97c8bec94a84d8a6b99a3d7bf384",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -788,11 +788,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "4ca857b067c93535976a30148e6a4fe021fab153",
+            "version": "cf1f7797e8f5d5105ec2f8dd6c80f3d919337df5",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -812,11 +812,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "08425752ad6152a1b40e196d3fd8f97b38d4eb19",
+            "version": "cae2240fd4c9616b81884c8a3f9cbcad65f5637f",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -836,11 +836,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "6d20e328add2fa4b61808ee7a9aec25bfdb7c57b",
+            "version": "12460970b075e472f853b4eec9e2aa998730853a",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -860,11 +860,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "df105abe5e84faa11911d111ebea6e2bacf459f2",
+            "version": "644466f5c7d3f400c333bfd9448514432b0ed480",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -884,11 +884,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "46830a5e0aef0826807d647a57635098ea5b3d38",
+            "version": "f44cf8f85cc2dff16a1b11896ab7804dab4d2630",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -908,11 +908,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "243d4ddb4e49cf0f215984baee4e645eea024c92",
+            "version": "651c32df3f6cf83ace15a15c6409bfe1cf7f53c8",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -932,11 +932,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "d842aa81733834783652ed43a441c31c864736e5",
+            "version": "f44cf8f85cc2dff16a1b11896ab7804dab4d2630",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -956,11 +956,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "11d6dbcf09682a9cfd676fd85af34b4989423540",
+            "version": "f44cf8f85cc2dff16a1b11896ab7804dab4d2630",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -980,11 +980,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "f1f1e790340da568ae7371e1ac6fee5d20fd6694",
+            "version": "7da414fc0c759c50215cbd1766e7eb98790a8f78",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1004,11 +1004,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "399cf3b3f7b4da8c269bfd848bba1b7c46fd7933",
+            "version": "8b88455596b21168f456d4f430600ba9b0559cfc",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1028,11 +1028,11 @@
             "for": "approved",
             "rows": "c790e6144021",
             "schema": 1,
-            "version": "075d82b9f108dbd61ac3f240b58247d03d352cfa",
+            "version": "f14b02053a49dba1d1c07e0016c9c02efab2c297",
             "edited": false,
             "setting": "{ \"minutes\": 30 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1052,11 +1052,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "40585cee393da836d1a3521bc045ac8b182dd00c",
+            "version": "63a5d904303e9d4359b91faeb8aa48d6ba3bbbbf",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1076,11 +1076,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "71aaedb8811aa4b2387bcbd59de75305d25b6d00",
+            "version": "26ea280feb389f05312055f9b239b3169ed863b1",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1100,11 +1100,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "99971e93eee66f59157594ac34f2f9b43f619dfb",
+            "version": "26ea280feb389f05312055f9b239b3169ed863b1",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1124,11 +1124,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "bd647b9aeb66ade13ddd1d7290587100ec65ba62",
+            "version": "26ea280feb389f05312055f9b239b3169ed863b1",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1148,11 +1148,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "490a967dfba9b2869d9bcae1323249ac5d7a651e",
+            "version": "26ea280feb389f05312055f9b239b3169ed863b1",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1172,11 +1172,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "b8d502447a7b8673e89add4c6dc7901c9da28bce",
+            "version": "82a8cc0b85834f2930aebbc15482ea904f714ebe",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1196,11 +1196,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "version": "67b7f4a6d609b55cd4ead31ed7b15fd7816f3341",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1220,11 +1220,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "version": "7fa1f2f3257cf8b6d9da68cb85b26ca4b1c5ede6",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1244,11 +1244,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "version": "7fa1f2f3257cf8b6d9da68cb85b26ca4b1c5ede6",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1268,11 +1268,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "3fb53e309de2b063ce4bb1bdceda0bba65e0b8c3",
+            "version": "0e0bac59241dac5fbd13be3ad2e62da47d6cfd2b",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1292,11 +1292,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "03c9b663574eb0c4c2a32d5b8ca4e4567db0e42c",
+            "version": "c097b83ee48c80427341e1661c7d6177ef465e98",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1316,11 +1316,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "03c9b663574eb0c4c2a32d5b8ca4e4567db0e42c",
+            "version": "c097b83ee48c80427341e1661c7d6177ef465e98",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1340,11 +1340,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "9132dded939f63ab120b5c5fcf9ea863ccc2a404",
+            "version": "c097b83ee48c80427341e1661c7d6177ef465e98",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1364,11 +1364,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "9132dded939f63ab120b5c5fcf9ea863ccc2a404",
+            "version": "8f1ea4b9dff35797c4f429bee3d80c4e34c93396",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1388,11 +1388,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "76877e3af18219e407a28df06a7d22bcbfe61ec2",
+            "version": "c2529ddd5ce10e88d90d4dc2b7a1811495ff410e",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1412,11 +1412,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "76877e3af18219e407a28df06a7d22bcbfe61ec2",
+            "version": "346fd98a9abaf00a9868b2d180f4327c52a3b200",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1436,11 +1436,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "b99f1ed85737254d6eb3614a1d0f5d2d26c29e6c",
+            "version": "adfffcc7eedc89433a3e9e0f454ca0621d5fdd24",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1460,11 +1460,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "b99f1ed85737254d6eb3614a1d0f5d2d26c29e6c",
+            "version": "1582289c84cd7282143499ff731e5b2e23dd6e4b",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1484,11 +1484,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "86dfe729a6168be48d8e00bfb0f169846bdf643a",
+            "version": "ce41e47731ccebb1ad3539c8e1b91432a2e9a9be",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1508,11 +1508,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "86dfe729a6168be48d8e00bfb0f169846bdf643a",
+            "version": "ce41e47731ccebb1ad3539c8e1b91432a2e9a9be",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1532,11 +1532,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "eced8c934eee88611cc1bfdfafb2e8f09ccdfeca",
+            "version": "ce41e47731ccebb1ad3539c8e1b91432a2e9a9be",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1556,11 +1556,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "eced8c934eee88611cc1bfdfafb2e8f09ccdfeca",
+            "version": "fcc1b510b82bcfc1208093ecb149974340e42c3b",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1580,11 +1580,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "75eaddf119c305526758d6bbfc8ff620603c5099",
+            "version": "cd1ed48059326b72a422fb92972493c62f58499c",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1604,11 +1604,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "75eaddf119c305526758d6bbfc8ff620603c5099",
+            "version": "83747df1045f20a2ad3a9b2d8c29293c4ac807b4",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1628,11 +1628,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "551471dc3a07391c06d640858c453e8811c371e1",
+            "version": "8f4859bbb5c7f13b5f72e2c54e89bfc042a8e080",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1652,11 +1652,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "551471dc3a07391c06d640858c453e8811c371e1",
+            "version": "5f239dce7560464d784017587572e2b245c2a006",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1676,11 +1676,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "a9619412e1d5608322c885224482fbbc37116adf",
+            "version": "e8688de3e2bb67b77c8b4128d3ccac245ef71ee8",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1700,11 +1700,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "a9619412e1d5608322c885224482fbbc37116adf",
+            "version": "e8688de3e2bb67b77c8b4128d3ccac245ef71ee8",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1724,11 +1724,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "9e2238a26d27e6e72085aecf967ea0fff6c4aaee",
+            "version": "8757c7b3430d96d2dfa804c3cd7f1986d9ec3d3b",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1748,11 +1748,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "9e2238a26d27e6e72085aecf967ea0fff6c4aaee",
+            "version": "1a454637813cadeeac3366a52703df347aeea9c1",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1772,11 +1772,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "5f32809a95199e16a3d8c98aad0bf40b10bb1996",
+            "version": "59dca77ef8c15e1a704f6ea66f0254ec94c13b44",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1796,11 +1796,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "5f32809a95199e16a3d8c98aad0bf40b10bb1996",
+            "version": "6b8ea40e74385458be67786f60a69e0ee3f5af77",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1820,11 +1820,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "5f32809a95199e16a3d8c98aad0bf40b10bb1996",
+            "version": "61f4f613843a32290c1f66809624e3a9b58dbc2f",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1844,11 +1844,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "1bd56cb1b5eb4e08df8d83eecdcc06064f7e08bf",
+            "version": "852a3ba9222266952cda48bb4c7702b7b6ccf19e",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1856,7 +1856,7 @@
         "kind": "restoration",
         "point": "data: the ledger is moved",
         "file": "ledger.db",
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-Q9HuHR\\ledger.db was made by somebody else at that moment. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-73UsbP\\ledger.db was made by somebody else at that moment. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
@@ -1883,11 +1883,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "8e63c32bca4277f31f281199ad9bd9402c774d08",
+            "version": "3937244fd6262393cca20a6f14fb7f8eaa9d4b6b",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1907,11 +1907,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "8e63c32bca4277f31f281199ad9bd9402c774d08",
+            "version": "3937244fd6262393cca20a6f14fb7f8eaa9d4b6b",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1946,11 +1946,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "275e4ab733876cbcc657c731d2a17532c74f10be",
+            "version": "353648b90f864dd554c8cf775e257d9194ec9571",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1970,11 +1970,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "d2d873d2bebdd0e3bfa58e8c8ae9e38f21c64e2d",
+            "version": "06e5d5fbf4793477ef844f1287ca7283626e5461",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -1997,7 +1997,7 @@
         "kind": "restoration",
         "point": "data: a setting is moved",
         "file": "session-limits.json",
-        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-c0kIsE\\session-limits.json was made by somebody else at that moment. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "state": "stopped: C:\\Users\\Jerry\\AppData\\Local\\Temp\\ac-app-data-MHm5i8\\session-limits.json was made by somebody else at that moment. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
         "aside": false,
         "started": null,
         "kept": true,
@@ -2024,11 +2024,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "870af53cfb02697de58593f5dca08bd02fdc6193",
+            "version": "f2d08f897f64109206223b647f581942e04e421f",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2078,11 +2078,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "d827b35a5a428f13211ce819a5aef9d9cd0ce7ed",
+            "version": "6cce0c3399c06387a73eddda416f6656a60fb628",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2132,11 +2132,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "5afa4fc652a335f027cd66997f762066b9d90022",
+            "version": "ec87845e26a96a84d80b5868950302a085bcabe3",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2186,11 +2186,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "d5a868a8d5d112574afdc927486424ef815f0b23",
+            "version": "3a2cd5bcda7a5f9d0563800de3eb47460e32fc9b",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2240,11 +2240,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "e9c94bf134137f5536136171edffda39172032e2",
+            "version": "7a4e007d9c1e14d9d689ec575b727896b5c04e6a",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2264,11 +2264,11 @@
             "for": "former",
             "rows": "4d23bffa6993",
             "schema": 2,
-            "version": "5f172fb38cf12b90978775aa785a392de1119e1a",
+            "version": "d9de863d39483817e492de50164157efe60154fb",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2288,11 +2288,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "5f172fb38cf12b90978775aa785a392de1119e1a",
+            "version": "fe29c20e35d9f589ba9f6a0ba46b11b736153e4e",
             "edited": false,
             "setting": "{ \"minutes\": 10 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       },
@@ -2312,11 +2312,11 @@
             "for": "former",
             "rows": "5a990b8c5ae8",
             "schema": 2,
-            "version": "5f172fb38cf12b90978775aa785a392de1119e1a",
+            "version": "596c037ddf6e5da46af7414a59e5072a6d68a177",
             "edited": false,
             "setting": "{ \"minutes\": 60 }\n",
             "wayBack": true,
-            "right": true
+            "wrong": []
           }
         }
       }

@@ -19,7 +19,9 @@
 // owner, and any other one ends the run.
 //
 // No file of the owner's is written over (src/deployment/place.ts). What a restoration replaces is moved to the run's own
-// folder and compared there, so a write that came at the last moment is in it, and goes back with it.
+// folder and compared there, so a write that came at the last moment is in it, and goes back with it. What it puts in place
+// keeps a second name in that folder until the gate is open: by that it is known when it is taken away again, and not by
+// what is in it, since the owner's own file can have the same bytes.
 //
 // So the one thing that can't be taken back is opening the gate. All of it is looked at for that, also when what was there
 // is put back, and right before it opens nothing of that may have been touched since. The checkpoint made after the stop is
