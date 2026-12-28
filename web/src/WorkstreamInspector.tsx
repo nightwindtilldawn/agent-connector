@@ -166,12 +166,10 @@ export function WorkstreamInspector(props: Props) {
       <div className="stream-scroll ui-inspector">
         {page ? (
           <>
-            <div className="stream-location">
-              <Button variant="quiet" className="stream-back" icon={<ChevronLeftIcon />} onClick={() => setPage(null)}>
-                Overview
-              </Button>
-              <h2>{pages[page]}</h2>
-            </div>
+            <Button variant="quiet" className="stream-back" icon={<ChevronLeftIcon />} onClick={() => setPage(null)}>
+              Overview
+            </Button>
+            <h2>{pages[page]}</h2>
             {status && <p role="status">{status}</p>}
             {page === "decisions" && (decisions.length ? decisions.map(props.taskLink) : <small>No pending decisions</small>)}
             {page === "blockers" && (blockers.length ? blockers.map(props.taskLink) : <small>No blockers reported</small>)}

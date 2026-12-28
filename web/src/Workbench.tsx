@@ -2218,7 +2218,7 @@ export function Workspace({
         </header>
         {q.participants.length ? (
           q.participants.map((id) => (
-            <Button wrap variant="quiet" key={id} className="record-owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
+            <Button wrap variant="quiet" key={id} className="owner record-owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
               {face(id)}
               <span className="record-holder">
                 {inspectorTitleOf(id)}

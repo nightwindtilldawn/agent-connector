@@ -34,7 +34,7 @@
   line-height: var(--line-height-tight);
   font-weight: var(--font-weight-semibold);
 }
-.stream-inspector .stream-location h2 {font-size:var(--font-size-xl); letter-spacing:normal}
+.stream-inspector .stream-scroll > h2 {font-size:var(--font-size-xl); letter-spacing:normal}
 .stream-inspector > header h2 { margin-top: var(--space-1); font-size: var(--font-size-xl); }
 .stream-inspector h3 { font-size: var(--font-size-lg); }
 .stream-inspector:not([data-tall]) > header {
@@ -48,7 +48,7 @@
   padding: var(--space-4) var(--gutter) var(--space-6);
   scroll-padding-block: var(--space-3);
 }
-.stream-location {display:grid; gap:var(--space-1); justify-items:start}
+.stream-scroll > .stream-back {justify-self:start}
 .stream-scroll > .wb-roles, .stream-scroll > .stream-folders { margin-top:var(--gap-stack); }
 .stream-scroll > .wb-roles {gap:var(--space-1)}
 .stream-scroll .wb-role-row.ui-button {padding-inline:0}
