@@ -25,6 +25,12 @@ export interface Migration {
    * It is refused as it stands (supportedVersion), never run with parts it doesn't have.
    */
   makes?: string;
+  /**
+   * A column a draft of this version gave one of its tables before the version was first merged, and the merged one
+   * doesn't have. A ledger that has it was made by that draft: its rows aren't what this version writes, and it is
+   * refused as it stands like any ledger of another line.
+   */
+  draft?: { table: string; column: string };
 }
 
 /**
@@ -3422,6 +3428,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       "Team: a run's autonomy policy, the record of what was done under it, what a holder waits on in the background, and what a session's turns could do to its folder",
     // Another branch in development gave 51 to its own tables, and a ledger somebody keeps was opened with it.
     makes: "team_autonomy",
+    // While this version was in development an act named who asked for it. None does now: every act is the engine's.
+    draft: { table: "team_autonomy_acts", column: "actor" },
     up(db) {
       teamAutonomySchema(db);
       teamWaitsSchema(db);
@@ -3544,6 +3552,13 @@ export function supportedVersion(db: Db, migrations: Migration[] = MIGRATIONS): 
   if (absent)
     throw new Error(
       `The ledger says schema version ${current}, but it has no ${absent.makes} table, which version ${absent.version} adds in this Agent Connector. It was made by another line of development and is left as it is.`,
+    );
+  const drafted = migrations.find(
+    (m) => m.draft && m.version <= current && db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(m.draft.table, m.draft.column),
+  );
+  if (drafted?.draft)
+    throw new Error(
+      `The ledger's ${drafted.draft.table} table has the column ${drafted.draft.column}, which version ${drafted.version} doesn't have in this Agent Connector. It was made by a draft of that version in development and is left as it is.`,
     );
   return current;
 }

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Db, openDb } from "../src/db.ts";
-import { MIGRATIONS, migrate } from "../src/migrations.ts";
+import { MIGRATIONS, migrate, supportedVersion } from "../src/migrations.ts";
 import { recordRelease } from "../src/native-qualification.ts";
 import { tmpdir } from "node:os";
 import { noteAccess } from "../src/session-access.ts";
@@ -154,6 +154,28 @@ test("a ledger another line of development made at its own version 51 is refused
   t.after(() => below.close());
   below.exec("CREATE TABLE billing_gateway_prompts (task TEXT PRIMARY KEY) STRICT");
   assert.ok(migrate(below).includes(TEAM));
+});
+
+test("a ledger a draft of version 51 made, whose acts named an actor, is refused as it stands", (t) => {
+  // While version 51 was in development its acts had a column for who asked, and a kind for a leader's own raise of
+  // its limit. Such a ledger has every table by name, so the names alone would pass it. None was kept. One restored
+  // from somewhere is refused: this version writes no actor, and reads no leader's reason.
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  assert.equal(supportedVersion(db), TARGET);
+  db.exec("ALTER TABLE team_autonomy_acts ADD COLUMN actor TEXT");
+  const before = schema(db);
+  assert.throws(() => migrate(db), /team_autonomy_acts table has the column actor, which version 51 doesn't have .* draft of that version/);
+  assert.throws(() => supportedVersion(db), /draft of that version in development and is left as it is/);
+  assert.deepEqual(schema(db), before);
+  // It is this version's own note of its draft that refuses it, and nothing else about the ledger.
+  assert.equal(
+    supportedVersion(
+      db,
+      MIGRATIONS.map(({ draft: _, ...m }) => m),
+    ),
+    TARGET,
+  );
 });
 
 test("a ledger with Team's parts is refused by an Agent Connector that knows only 50, and is left as it is", (t) => {

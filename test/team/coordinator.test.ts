@@ -29,7 +29,8 @@ test("Team coordinator: one session reads across the project's runs, and its rol
 
     h.agents.script(s.leadA, leader({ plan: () => chainIn(s.search, ["a", "b"], s.workA, s.seesA) }));
     h.agents.script(s.leadB, leader({ plan: () => chainIn(s.billing, ["x", "y"], s.workB, s.seesB) }));
-    const runA = await s.start(s.search, "Make search find a and b.", 30);
+    // The owner's goal names the worker by its session, as a person may.
+    const runA = await s.start(s.search, `Make search find a and b. ${s.workA} knows the index.`, 30);
     const runB = await s.start(s.billing, "Bill for x and y.", 30);
     await h.settle();
     for (const run of [runA, runB]) {
@@ -82,6 +83,11 @@ test("Team coordinator: one session reads across the project's runs, and its rol
     assert.equal(tasks.length, 4);
     for (const t of tasks) assert.deepEqual(["worker" in t, "reviewer" in t], [false, false]);
     assert.equal(JSON.stringify(report).includes(s.workA) || JSON.stringify(report).includes(s.seesB), false);
+    // Nor in the owner's words: the goal that named the worker reads "a session", in the field and in the text.
+    assert.equal(report.runs.find((r: any) => r.run === runA.id).goal, "Make search find a and b. a session knows the index.");
+    assert.match(report.text, /"Make search find a and b\. a session knows the index\."/);
+    const owners = await owner.read(`/api/v1/working-state/report?project=${encodeURIComponent(s.project)}&hours=6`);
+    assert.equal(owners.runs.find((r: any) => r.run === runA.id).goal, `Make search find a and b. ${s.workA} knows the index.`);
     assert.equal(got.badHours?.code, "invalid");
 
     // It did nothing in Billing: no plan, no offer, no turns, and it wasn't shown the run's allowance.
