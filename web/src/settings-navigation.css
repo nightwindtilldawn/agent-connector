@@ -1,21 +1,51 @@
-/* Fill the application area without unmounting the originating Workbench or its suspended editors. */
+/* Keep the entire Settings surface below the native caption, including at compact widths.
+   The real title bar stays draggable. Cover its suspended commands without hiding the focus return target. */
+.topbar.titlebar ~ .settings-frame {
+  --caption-height: calc(env(titlebar-area-height, 47px) + 1px);
+  top: var(--caption-height);
+}
+.topbar.titlebar ~ .settings-frame::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--caption-height);
+  background: var(--color-bg-raised);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.settings-frame .settings {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.settings-frame .ui-dialog:not(.ui-dialog--side) {
+  top: var(--caption-height, 0px);
+  max-height: min(86vh, 900px, 100dvh - var(--caption-height, 0px) - var(--space-4));
+}
+.settings-frame .ui-dialog:not(.ui-dialog--side) .ui-dialog-box { max-height: inherit; }
+
 .modal-backdrop.settings-frame {
-  padding: var(--space-2);
+  place-items: center;
+  padding: var(--space-4);
   grid-template-columns: minmax(0,1fr);
   grid-template-rows: minmax(0,1fr);
 }
 .settings-frame > .modal.settings {
   display: grid;
-  width: 100%;
-  height: 100%;
-  grid-template-columns: clamp(13rem, 20vw, 16rem) minmax(0,1fr);
+  width: min(100%, 65rem);
+  height: min(100%, 45rem);
+  grid-template-columns: 13rem minmax(0,1fr);
   grid-template-rows: minmax(0,1fr);
   padding: 0;
   overflow: hidden;
   max-height: none;
-  box-shadow: none;
-  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+  border-radius: var(--radius-2xl);
 }
+.settings-frame > .settings:is([data-section="general"],[data-section="notifications"]) {
+  width: min(100%, 55rem);
+  height: min(100%, 39rem);
+}
+.settings-frame > .settings[data-section="agents"] { width: min(100%, 80rem); height: min(100%, 52rem); }
 .settings-group-label {
   font-size: var(--font-size-xs);
   color: var(--color-fg-secondary);
@@ -34,25 +64,11 @@
 }
 .settings-frame .settings-main { --settings-inset: calc((100% - 50rem) / 2); }
 .settings-frame .settings-main:has(.agent-workspace) { --settings-inset: var(--page-inline); }
-.theme-preview {
-  display: grid;
-  gap: var(--space-1);
-  margin-top: var(--space-4);
-  padding: var(--space-5);
-  border: var(--border-width) solid var(--color-border-subtle);
-  border-inline-start: var(--space-1) solid var(--color-accent-fill);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-sidebar);
-  color: var(--color-fg-secondary);
-  font-size: var(--font-size-md);
-}
-.theme-preview strong { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
-
-
 .settings-origin { display:flex; align-items:center; min-height:var(--control-height-md); }
 .settings-origin:has(.ui-icon-button) #settings-title { padding-inline:var(--space-1); }
 .settings-top { display: grid; gap: var(--gap-stack); }
-.settings-frame :is(.settings-directory, .settings-panel:has(.theme-preview)) .ui-nav-row .ui-row-help { white-space: normal; }
+.settings-frame .settings-directory .ui-nav-row .ui-row-help,
+.settings-frame [data-section="messaging"] .settings-panel > .ui-nav-row .ui-row-help { white-space: normal; }
 .settings-frame .settings-nav .settings-group-label:nth-child(2) { padding-top: var(--space-2); }
 
 /* Compact navigation keeps the same tab, arrow keys and focus across resizes. The selected
@@ -66,6 +82,7 @@
     border: 0;
     border-radius: 0;
   }
+  .settings-frame > .settings[data-section] { height: 100%; }
   .settings-frame .settings-nav, .settings-frame .settings-main, .settings-frame .settings-head { display:contents; }
   .settings-top {
     grid-column:1/-1;

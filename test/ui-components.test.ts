@@ -1,7 +1,7 @@
 // The shared component system of docs/ui-components.md: its stylesheet uses only the design tokens and the
 // colour roles, every token it names exists, Settings composes the components instead of its own controls, and
 // the older control classes stay in the files that still use them (the list below can only shrink).
-import { settingsRoutes, findSettings } from "../web/src/settings-routes.ts";
+import { settingsRoutes, findSettings, settingsTarget } from "../web/src/settings-routes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -241,6 +241,10 @@ test("the local directory preserves every Settings entry and resolves existing n
     settingsRoutes.map((r) => r.id),
   );
   assert.equal(new Set(names("")).size, settingsRoutes.length);
+  assert.deepEqual(
+    settingsRoutes.map((r) => r.title),
+    ["General", "Notifications", "Integrations", "Usage & Billing", "Access & Security", "Knowledge", "Diagnostics"],
+  );
   for (const [query, id] of Object.entries({
     General: "general",
     Notifications: "notifications",
@@ -248,8 +252,23 @@ test("the local directory preserves every Settings entry and resolves existing n
     "Show when": "notifications",
     "Working sessions": "notifications",
     "Dark mode": "general",
-    " RAW   LOGS ": "conversations",
-    "sign out": "browsers",
+    " RAW   LOGS ": "general",
+    Appearance: "general",
+    Conversations: "general",
+    "sign out": "messaging",
+    "Browser access": "messaging",
+    "waiting strip": "notifications",
+    "Desktop waiting strip": "notifications",
+    "Keyboard shortcut": "notifications",
+    "Desktop notifications": "notifications",
+    "message width": "general",
+    "Conversation display": "general",
+    "Activity display": "general",
+    revoke: "messaging",
+    "Usage & Billing": "billing",
+    "Access & Security": "messaging",
+    Capabilities: "capabilities",
+    Agents: "agents",
     "Claude hooks": "agents",
     budgets: "billing",
     "account diagnostics": "capabilities",
@@ -260,4 +279,22 @@ test("the local directory preserves every Settings entry and resolves existing n
   }
   for (const name of ["Muse", "DeepSeek", "Grok Build", "Codex", "Antigravity"]) assert.deepEqual(names(name), ["agents"]);
   assert.deepEqual(names("Synthetic secret title 69"), []);
+});
+
+test("search aliases reveal the consolidated row even on the selected page", () => {
+  for (const [id, target, queries] of [
+    ["general", "set-activity", ["log", "RAW", "Conversations", "Raw logs", "compact", "activity display"]],
+    ["general", "set-width", ["wide", "message width", "Conversation width", "layout"]],
+    ["general", "set-appearance", ["theme", "Appearance", "Dark mode"]],
+    ["messaging", "set-browsers", ["browser access", "device", "devices", "paired", " SIGN   out ", "sign-out", "revoke"]],
+  ] as const) {
+    for (const query of queries) {
+      assert.ok(
+        findSettings(query).some((route) => route.id === id),
+        query,
+      );
+      assert.equal(settingsTarget(id, query), target, query);
+    }
+  }
+  assert.equal(settingsTarget("messaging", "agent access"), undefined);
 });
