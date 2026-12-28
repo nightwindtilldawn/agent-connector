@@ -18,6 +18,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
+import { isBuildRelease } from "./usage-sources.ts";
 import { SettingsDirectory } from "./SettingsDirectory.tsx";
 import { settingsRoutes, type SettingsSection } from "./settings-routes.ts";
 export type { SettingsSection } from "./settings-routes.ts";
@@ -195,6 +196,7 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
 }
 
 export function SettingsDialog({
+  onOpenUsage,
   open,
   onClose,
   section,
@@ -209,6 +211,7 @@ export function SettingsDialog({
   open: boolean;
   onClose: () => void;
   section: SettingsSection;
+  onOpenUsage?: () => void;
   onOpenSession: (key: string) => void;
   onSection: (s: SettingsSection) => void;
   changes: EventTarget;
@@ -238,6 +241,7 @@ export function SettingsDialog({
     if (guard.current) guard.current(proceed);
     else proceed();
   }, []);
+  const openUsage = onOpenUsage ? () => leave(onOpenUsage) : undefined;
   const close = useCallback(() => leave(onClose), [leave, onClose]);
   const focusTab = useRef<SettingsSection | null>(null);
   // Bound section history to this visit. Nested editors still own their own Back action.
@@ -367,7 +371,7 @@ export function SettingsDialog({
               )}
               <h2 id="settings-title">Settings</h2>
             </div>
-            <SettingsDirectory choose={(s, target) => choose(s, false, target)} />
+            <SettingsDirectory usage={openUsage} choose={(s, target) => choose(s, false, target)} />
           </div>
           <div role="tablist" aria-orientation={orientation} onKeyDown={navKeys} ref={tabList}>
             <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
@@ -427,7 +431,12 @@ export function SettingsDialog({
                   <MessagingSettings onSubpage={setSub} />
                 </>
               )}
-              {section === "billing" && <BillingSettings ref={guard} />}
+              {section === "billing" && (
+                <>
+                  {openUsage && <NavRow label="Open Usage" summary="Compare providers, allowances and budget consumption" onOpen={openUsage} />}
+                  <BillingSettings ref={guard} />
+                </>
+              )}
               {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
               {section === "agents" && (
@@ -853,7 +862,7 @@ function Agents({
   const grok = (l: LauncherView) => (l.integration ?? l.id) === "grok-acp";
   const extras = launchers.filter((l) => grok(l) && !l.native);
   const runningHelper = extras.some((l) => l.session);
-  const grokRelease = releases.find((r) => r.startup?.integration === "grok-acp" || r.provider === "Grok Build");
+  const grokRelease = releases.find(isBuildRelease);
   const launch = (launcher: LauncherView) => (
     <LauncherCard
       embedded={grok(launcher)}

@@ -586,7 +586,7 @@ export function boardRedirect(href: string) {
 export function viewAt(url: URL, emptyBoard?: boolean) {
   const view = url.searchParams.get("view");
   if (retiredBoard(view)) return "workspace";
-  if (view === "workspace" || view === "messages" || view === "stats") return view;
+  if (view === "workspace" || view === "messages" || view === "stats" || view === "usage") return view;
   if (!view && !url.searchParams.get("session")) return emptyBoard === undefined ? "home" : emptyBoard ? null : "workspace";
   return null;
 }

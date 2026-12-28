@@ -1,13 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, EmptyState, NavRow, SearchIcon, SettingsGroup, TextField } from "./ui/index.ts";
-import { findSettings, settingsRoutes, settingsTarget, type SettingsSection } from "./settings-routes.ts";
+import { usageShortcut, findSettings, settingsRoutes, settingsTarget, type SettingsSection } from "./settings-routes.ts";
 
 // Browse over the current editor. Only an explicit choice asks Settings to run its normal leave guard.
-export function SettingsDirectory({ choose }: { choose: (page: SettingsSection, target?: string) => void }) {
+export function SettingsDirectory({ choose, usage }: { usage?: () => void; choose: (page: SettingsSection, target?: string) => void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const results = useRef<HTMLDivElement>(null);
   const matches = findSettings(query);
+  const report =
+    usage && usageShortcut(query)
+      ? () => {
+          setOpen(false);
+          usage();
+        }
+      : undefined;
+  const count = matches.length + Number(!!report);
   useLayoutEffect(() => {
     if (open) results.current?.querySelector("input")?.focus();
   }, [open]);
@@ -43,14 +51,15 @@ export function SettingsDirectory({ choose }: { choose: (page: SettingsSection, 
                 e.preventDefault();
                 results.current?.querySelector<HTMLButtonElement>(".ui-nav-row")?.focus();
               }
-              if (e.key === "Enter" && query.trim() && matches.length === 1) {
+              if (e.key === "Enter" && query.trim() && count === 1) {
                 e.preventDefault();
-                select(matches[0].id);
+                if (report) report();
+                else select(matches[0].id);
               }
             }}
           />
           <span className="sr-only" role="status">
-            {matches.length} destinations
+            {count} destinations
           </span>
           {Array.from(new Set(settingsRoutes.map((r) => r.group))).map((group) => {
             const rows = matches.filter((r) => r.group === group);
@@ -64,7 +73,12 @@ export function SettingsDirectory({ choose }: { choose: (page: SettingsSection, 
               )
             );
           })}
-          {!matches.length && (
+          {report && (
+            <SettingsGroup id="directory-reports" title="Reports">
+              <NavRow label="Usage" summary="Provider comparisons, allowances and budgets" onOpen={report} />
+            </SettingsGroup>
+          )}
+          {!count && (
             <EmptyState
               action={
                 <Button

@@ -86,13 +86,14 @@ function readProblem(cause: unknown): string {
   return "Couldn’t load statistics. Check the engine connection and try again.";
 }
 
-export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (key: string) => void }) {
+export function StatsPage({ changes, onOpen, onUsage }: { onUsage?: () => void; changes: EventTarget; onOpen: (key: string) => void }) {
   const [query, setQuery] = useState<StatsQuery>(() => ({ range: "7d", first: dayStart(Date.now(), -13), last: dayStart(Date.now()) }));
   const [selected, setSelected] = useState<number | null>(null);
   const read = useCallback((signal: AbortSignal) => readStatistics(query.range, query, api.stats, signal), [query]);
   const usage = useUsage(changes, read);
   return (
     <StatsReport
+      onUsage={onUsage}
       query={query}
       onQuery={(next) => {
         setSelected(null);
@@ -109,6 +110,7 @@ export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (
 /** Render one request's snapshot and status together, including any failed
  * attempt to replace it. Local measure and agent filters never issue reads. */
 export function StatsReport({
+  onUsage,
   query,
   onQuery,
   usage,
@@ -118,6 +120,7 @@ export function StatsReport({
 }: {
   query: StatsQuery;
   onQuery: (next: StatsQuery) => void;
+  onUsage?: () => void;
   usage: UsageRead<StatsSnapshot> & { request?: () => void };
   onOpen: (key: string) => void;
   selected: number | null;
@@ -189,6 +192,11 @@ export function StatsReport({
         </div>
         <div className="stats-controls">
           <Actions>
+            {onUsage && (
+              <Button size="sm" onClick={onUsage}>
+                Usage
+              </Button>
+            )}
             {agents.length > 1 && <AgentFilter agents={agents} colors={colors} hidden={excluded} setHidden={setHidden} />}
             <Select aria-label="Period" value={range} onChange={(e) => onQuery({ ...query, range: e.target.value as Range })}>
               {RANGES.map(([r, label]) => (

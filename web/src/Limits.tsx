@@ -24,7 +24,7 @@ export function usePlanLimits(changes: EventTarget) {
     : quotas;
   // Retry a failed GET with a GET. Only an explicit provider refresh can POST.
   const refresh = !failure || failure.refresh;
-  return { rings, quotas, updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
+  return { rings, quotas, reread: () => request?.(), updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
 }
 
 function Bar({ w }: { w: QuotaWindow }) {

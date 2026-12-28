@@ -30,6 +30,7 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { PausedNotice } from "./PausedNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
+import { UsageWorkspace } from "./UsageWorkspace.tsx";
 import { StatsPage } from "./Stats.tsx";
 import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
 
@@ -69,7 +70,7 @@ export function App() {
   const { collapsed, width } = arrangement.prefs;
   const layoutAt = useCallback((size: number) => paneLayout(size, collapsed ? WIDTH.rail : width, collapsed ? WIDTH.rail : WIDTH.min), [collapsed, width]);
   const layout = layoutAt(viewport);
-  const showDetails = view !== "messages" && layout.detailsDrawer;
+  const showDetails = view !== "messages" && view !== "usage" && layout.detailsDrawer;
   const sideButton = useRef<HTMLButtonElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const closeDrawer = () => {
@@ -113,12 +114,12 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team") => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team" | "usage", fromSettings?: SettingsSection) => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
     url.searchParams.set("view", next);
-    window.history.pushState(null, "", url);
+    window.history.pushState(next === "usage" ? { usageBack: true, fromSettings } : null, "", url);
     setSelected(null);
     setDrawer(null);
     setView(next);
@@ -392,7 +393,7 @@ export function App() {
   const detailsTitle = current && view !== "stats" ? "Plan and details" : "Plan limits";
   const openSession = (key: string) => select(key, false, inWorkspace);
   return (
-    <div className={inWorkspace ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
+    <div className={inWorkspace || view === "usage" ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
       <TopBar
         quotas={limits.rings}
         today={today}
@@ -415,6 +416,14 @@ export function App() {
         {announcement}
       </span>
       <SettingsDialog
+        onOpenUsage={
+          view === "usage"
+            ? undefined
+            : () => {
+                closeSettings();
+                openView("usage", settingsSection);
+              }
+        }
         onOpenSession={(key) => {
           closeSettings();
           openSession(key);
@@ -432,7 +441,19 @@ export function App() {
       <PausedNotice changes={changes}>{error && <div className="error">{error}</div>}</PausedNotice>
       <UpdateNotice />
 
-      {inWorkspace ? (
+      {view === "usage" ? (
+        <UsageWorkspace
+          changes={changes}
+          limits={limits}
+          onBilling={() => openSettings("billing")}
+          onBack={() => {
+            const origin = window.history.state;
+            if (!origin?.usageBack) return openView("workspace");
+            window.history.back();
+            if (origin.fromSettings) openSettings(origin.fromSettings);
+          }}
+        />
+      ) : inWorkspace ? (
         <Workbench
           onLanding={view === "home" ? land : undefined}
           changes={changes}
@@ -518,7 +539,7 @@ export function App() {
               {!showDetails && <RightPanelDivider available={layout.available} />}
               <main className="conversation">
                 {inbox}
-                {view === "stats" ? <StatsPage changes={changes} onOpen={(key) => select(key)} /> : conversation()}
+                {view === "stats" ? <StatsPage onUsage={() => openView("usage")} changes={changes} onOpen={(key) => select(key)} /> : conversation()}
               </main>
 
               <Dialog

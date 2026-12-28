@@ -68,6 +68,13 @@ export const settingsRoutes = [
 ] as const;
 export type SettingsSection = (typeof settingsRoutes)[number]["id"];
 
+// A shortcut to the report, never an eighth settings section.
+export function usageShortcut(query: string) {
+  const phrase = normalize(query);
+  const terms = "usage report tokens models spending costs allowances resets trends pending reservations";
+  return !!phrase && phrase.split(" ").every((word) => terms.includes(word));
+}
+
 export function findSettings(query: string) {
   const phrase = normalize(query);
   const words = phrase.split(" ");
