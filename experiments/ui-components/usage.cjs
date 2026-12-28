@@ -26,6 +26,11 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       window.fetch=async(url,opts)=>{
         const path=String(url);
         if((opts?.method??"GET")!=="GET" && /billing|quotas|launchers/.test(path)) {unsafeCalls.push(path);throw Error("Unexpected write")};
+        if(path.includes("/workbench/native-sessions")) {
+          const {project,action}=JSON.parse(opts.body);
+          if(action!=="preview") throw Error("No launches in this rehearsal");
+          return Response.json({project,token:"preview",options:[{id:"a",name:"Available",note:"Preview"},{id:"b",name:"Unavailable",note:"Preview",disabled:"Unavailable"}]});
+        }
         if(path.includes("stats?view=agents")){
           if(window.usageCase==="failure")return new Response("",{status:503});
           if(window.usageCase==="empty")return Response.json({models:[],charges:[]});
@@ -33,6 +38,39 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         }
         return originalFetch(url,opts)
       };void 0`);
+    if(label==="after"&&width===1280&&theme==="light"){
+      const provider=q('dialog[open] select[name=provider]');
+      const name=q('dialog[open] input[maxlength="80"]');
+      const change=async(el,value)=>run("Object.getOwnPropertyDescriptor(Object.getPrototypeOf("+el+"),'value').set.call("+el+",'"+value+"');"+el+".dispatchEvent(new Event('input',{bubbles:true}));"+el+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
+      await click(q('[aria-label="Task workspace"]'));
+      await click(q('[aria-label="New session"]'));
+      const project=q("dialog[open] select[name=project]");
+      await wait(project);
+      const id=await run("[..."+project+".options].find(o=>o.value)?.value");
+      if(!id)throw Error("No preview project");
+      await run(project+".value="+JSON.stringify(id)+";"+project+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
+      await wait(name);
+      await change(name,"Keep this draft");
+      await change(provider,"b");
+      await click(button("Check capabilities"));
+      await click(q(".settings-browse"));
+      const search=q(".settings-directory input");
+      await wait(search);
+      await change(search,"usage report");
+      await wait(q(".settings-directory")+"?.textContent.includes('No matching settings')");
+      keyboard("Escape");
+      await wait("!"+search);
+      await click(q("#settings-tab-billing"));
+      await wait(q(".settings-panel")+"?.textContent.includes('Global defaults')");
+      if(await run(q(".settings-panel")+".textContent.includes('Open Usage')"))throw Error("Detour during a suspended session draft");
+      await click(q('[aria-label="Close settings"]'));
+      await wait(provider);
+      await change(provider,"a");
+      await wait(name+"?.value==='Keep this draft' && "+project+".value==="+JSON.stringify(id));
+      keyboard("Escape");
+      await wait("!"+provider);
+      console.log("Suspended named New session retained");
+    }
     await click(q("[aria-label=Settings]"));
     await click(q("#settings-tab-billing"));
     await wait(q(".settings-panel")+"?.textContent.includes('Global defaults')");
@@ -92,10 +130,14 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await click(q('[aria-label="Close settings"]'));
     if(theme==="light"&&width===1280){
       await click(q('[aria-label=Statistics]'));
+      const period=q(".stats-controls [aria-label=Period]");
+      await wait(period);
+      await run(period+".selectedIndex=0;"+period+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await click(button('Usage','.stats-controls'));
       await wait(usage);
       await click(q('.usage-shell [aria-label=Back]'));
-      await wait(q('.stats-controls'));
+      await wait("!"+usage+" && "+period+"?.selectedIndex===0 && document.activeElement.textContent==='Usage'");
+      console.log("Statistics range and focus retained");
     }
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");
     console.log("Usage checks passed",id);

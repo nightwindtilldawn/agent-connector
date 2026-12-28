@@ -20,7 +20,7 @@ export function costText(charges: Charges, detail = false) {
   if (cents !== null) parts.push(usd(cents) + (detail ? " USD confirmed" : ""));
   if (pending) parts.push(pending + " pending");
   if (charges.some((c) => c.cents === null && !c.pending)) parts.push("Unreported");
-  return parts.join(" · ") || (detail ? "No confirmed charges" : "Unreported");
+  return parts.join(" · ") || "Unreported";
 }
 const time = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean }) {

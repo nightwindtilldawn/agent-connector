@@ -1,5 +1,5 @@
 import { contacts, contactSignals, claimAnnouncement } from "./heldContacts.ts";
-import { useRef, useCallback, useEffect, useState } from "react";
+import { Activity, useRef, useCallback, useEffect, useState } from "react";
 import {
   AGENTS,
   sessionTokenSummary,
@@ -119,7 +119,7 @@ export function App() {
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
     url.searchParams.set("view", next);
-    window.history.pushState(next === "usage" ? { usageBack: true, fromSettings } : null, "", url);
+    window.history.pushState(next === "usage" ? { usageBack: true, fromSettings, fromStats: linkedView() === "stats" } : null, "", url);
     setSelected(null);
     setDrawer(null);
     setView(next);
@@ -184,13 +184,15 @@ export function App() {
     setRefused((r) => [...r.filter((x) => x.message.id !== message.id), { message: { ...message, text: null }, reason }]);
   const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
+  const [settingsOverDraft, setSettingsOverDraft] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback(
-    (section?: SettingsSection) => {
+    (section?: SettingsSection, suspended = false) => {
       if (settingsOpen) return;
       if (section) setSettingsSection(section);
+      setSettingsOverDraft(suspended);
       setSettingsOpen(true);
     },
     [settingsOpen],
@@ -306,6 +308,10 @@ export function App() {
     document.title = title;
   }, [title]);
 
+  // Keep the Statistics filters while exploring Usage. React suspends its reads
+  // and focus observers for the entire detour.
+  const visitingUsage = view === "usage";
+  const keepStats = visitingUsage && window.history.state?.fromStats === true;
   const inWorkspace = view === "home" || view === "workspace" || view === "team";
   const land = useCallback(
     (empty: boolean) => {
@@ -417,7 +423,7 @@ export function App() {
       </span>
       <SettingsDialog
         onOpenUsage={
-          view === "usage"
+          view === "usage" || settingsOverDraft
             ? undefined
             : () => {
                 closeSettings();
@@ -466,20 +472,8 @@ export function App() {
           onTeam={() => openView("team")}
           onWorkspace={() => openView("workspace")}
         />
-      ) : view === "usage" ? (
-        <UsageWorkspace
-          changes={changes}
-          limits={limits}
-          onBilling={() => openSettings("billing")}
-          onBack={() => {
-            const origin = window.history.state;
-            if (!origin?.usageBack) return openView("workspace");
-            window.history.back();
-            if (origin.fromSettings) openSettings(origin.fromSettings);
-          }}
-        />
-      ) : (
-        <>
+      ) : visitingUsage && !keepStats ? null : (
+        <Activity mode={visitingUsage ? "hidden" : "visible"}>
           {(layout.sideDrawer || showDetails) && (
             <div className="pane-tools">
               {layout.sideDrawer && (
@@ -539,7 +533,11 @@ export function App() {
               {!showDetails && <RightPanelDivider available={layout.available} />}
               <main className="conversation">
                 {inbox}
-                {view === "stats" ? <StatsPage onUsage={() => openView("usage")} changes={changes} onOpen={(key) => select(key)} /> : conversation()}
+                {view === "stats" || keepStats ? (
+                  <StatsPage onUsage={() => openView("usage")} changes={changes} onOpen={(key) => select(key)} />
+                ) : (
+                  conversation()
+                )}
               </main>
 
               <Dialog
@@ -562,7 +560,20 @@ export function App() {
               </Dialog>
             </>
           )}
-        </>
+        </Activity>
+      )}
+      {visitingUsage && (
+        <UsageWorkspace
+          changes={changes}
+          limits={limits}
+          onBilling={() => openSettings("billing")}
+          onBack={() => {
+            const origin = window.history.state;
+            if (!origin?.usageBack) return openView("workspace");
+            window.history.back();
+            if (origin.fromSettings) openSettings(origin.fromSettings);
+          }}
+        />
       )}
     </div>
   );

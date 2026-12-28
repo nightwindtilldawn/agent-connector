@@ -92,7 +92,7 @@ type Props = {
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
   onSessions: () => void;
-  onSettings: (section?: "general" | "messaging" | "capabilities") => void;
+  onSettings: (section?: "general" | "messaging" | "capabilities", suspended?: boolean) => void;
   settingsOpen?: boolean;
   disconnected: boolean;
   /** The Team room is shown in place of the workstreams: the app's Team destination (docs/team.md, "The Team room"). */
@@ -2696,7 +2696,7 @@ export function Workspace({
           projects={projects}
           initial={(session ? personFor(session)?.project : project.id) ?? ""}
           settingsOpen={settingsOpen}
-          onCapabilities={() => onSettings("capabilities")}
+          onCapabilities={() => onSettings("capabilities", true)}
           open={(key, title) => {
             if (title && !aliases[key]?.name) nameStartedSession(key, title);
             changes.dispatchEvent(new Event("change"));
@@ -2882,7 +2882,7 @@ export function Workspace({
               projects={projects}
               initial={startingIn}
               settingsOpen={settingsOpen}
-              onCapabilities={() => onSettings("capabilities")}
+              onCapabilities={() => onSettings("capabilities", true)}
               open={(key, title) => {
                 if (title && !aliases[key]?.name) nameStartedSession(key, title);
                 changes.dispatchEvent(new Event("change"));

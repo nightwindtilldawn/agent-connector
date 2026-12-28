@@ -134,8 +134,14 @@ export function StatsReport({
   const [measure, setMeasure] = useState<Measure>("output");
   // A set of exclusions so an agent seen for the first time is shown.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const usageButton = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
   const page = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    if (returning.current) {
+      returning.current = false;
+      usageButton.current?.focus();
+    }
     const el = page.current;
     if (!el) return;
     // Reflow can move the focused control below the fold, without a focus
@@ -193,7 +199,14 @@ export function StatsReport({
         <div className="stats-controls">
           <Actions>
             {onUsage && (
-              <Button size="sm" onClick={onUsage}>
+              <Button
+                size="sm"
+                ref={usageButton}
+                onClick={() => {
+                  returning.current = true;
+                  onUsage();
+                }}
+              >
                 Usage
               </Button>
             )}
