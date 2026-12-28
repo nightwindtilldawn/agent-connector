@@ -81,10 +81,11 @@ const RECORDS_MS = 10_000;
 export class Refused extends Error {}
 const CHECKPOINTS = "checkpoints";
 const STAGED = "staged.json";
-/** Where SQLite writes beside a ledger while a program works with it. */
+/** Where SQLite writes beside a database while a program works with it. */
 const WRITES = ["-wal", "-journal"];
-/** And an index, which whoever reads the ledger makes anew: that it was touched says nothing. */
+/** And an index, which whoever reads it makes anew: that it was touched says nothing. */
 const BESIDE = [...WRITES, "-shm"];
+const DATABASES: readonly string[] = [LEDGER, KEPT];
 const bodyOf = (plan: Plan) => plan.body as PlanBody;
 
 /** Only one command works on a data folder at a time. The lock is the file system's: it goes with the program that has it. */
@@ -576,12 +577,12 @@ class Run {
   }
   /**
    * Where a file belongs, where `data` moves the one that was there and has its own from, and where that goes when it is
-   * taken back. `beside`: where SQLite writes what belongs to that ledger, and to no other.
+   * taken back. `beside`: where SQLite writes what belongs to that database, and to no other: it would write it into another.
    */
   private places = (name: string) => {
     const [to, { work }] = [join(this.c.dataDir, name), this];
     const own = { was: join(work, "aside", name), out: join(work, "out", name), next: this.next(name) };
-    return { to, ...own, beside: name === LEDGER ? WRITES.map((end) => to + end) : [] };
+    return { to, ...own, beside: DATABASES.includes(name) ? WRITES.map((end) => to + end) : [] };
   };
   /**
    * Whether the file in that place is the prepared one: its second name is still there, or it was compared and is on record.
@@ -670,17 +671,23 @@ class Run {
     const wrong = Object.keys(should).filter((name) => now[name] !== should[name]);
     return wrong.length ? `Not in place as prepared: ${wrong.join(", ")}.` : null;
   }
-  /** Everything of the present ledger in its one file: no part of it is left beside another, and it can be told by its digest. */
+  /**
+   * Everything of the present ledger in its one file: no part of it is left beside another, and it can be told by its
+   * digest. The same for what stays, where an engine was killed while it wrote there.
+   */
   private async inOneFile(): Promise<void> {
-    const ledger = join(this.c.dataDir, LEDGER);
+    const [ledger, kept] = DATABASES.map((name) => join(this.c.dataDir, name)) as [string, string];
     if (!existsSync(ledger)) throw new Error("There is no ledger in the data folder.");
     for (const end = Date.now() + LEDGER_MS; ; await wait(100))
       try {
-        const db = new DatabaseSync(ledger);
-        try {
-          db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
-        } finally {
-          db.close();
+        for (const file of existsSync(kept) && WRITES.some((x) => existsSync(kept + x)) ? [ledger, kept] : [ledger]) {
+          const db = new DatabaseSync(file);
+          try {
+            // Whoever reads it first puts right what was left half written.
+            db.exec("SELECT count(*) FROM sqlite_schema; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
+          } finally {
+            db.close();
+          }
         }
         return this.nothingBeside();
       } catch (error) {
@@ -689,8 +696,9 @@ class Run {
       }
   }
   private nothingBeside() {
-    const ledger = join(this.c.dataDir, LEDGER);
-    for (const end of BESIDE) if (existsSync(ledger + end)) throw new Error("Another program still has the ledger open.");
+    for (const name of DATABASES)
+      if (BESIDE.some((end) => existsSync(join(this.c.dataDir, name + end))))
+        throw new Error(`Another program still has ${name === LEDGER ? "the ledger" : name} open.`);
   }
 
   /** Every file that says whether all of it belongs together. The gate is opened only while none is touched. The ledger is the last to be looked at. */

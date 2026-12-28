@@ -304,6 +304,31 @@ test("what is left as it is has one name too, and the owner is told where the le
   assert.deepEqual([gate.closed(a.dataDir), statSync(ledger).nlink, existsSync(join(work(), "aside", "ledger.db"))], [null, 1, false]);
 });
 
+test("what a killed engine left half written beside what stays is put right first, and isn't written into another file", async (t) => {
+  const { a, plan } = await goingBack(t);
+  const file = join(a.dataDir, "kept-records.db");
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE kept (id INTEGER PRIMARY KEY, name TEXT NOT NULL, columns TEXT); INSERT INTO kept VALUES (1, 'team_runs', NULL); CREATE TABLE rows_1 (id TEXT);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) INSERT INTO rows_1 SELECT printf('run-%0100d', i) FROM n;
+    PRAGMA cache_size = 1; BEGIN; UPDATE rows_1 SET id = 'half'; DELETE FROM rows_1 WHERE rowid > 20`);
+  // As the files are at that moment, and so after a kill.
+  const left = ["", "-journal"].map((end) => [end, readFileSync(file + end)] as const);
+  db.exec("ROLLBACK");
+  db.close();
+  const rows = () => {
+    const kept = new DatabaseSync(file, { readOnly: true });
+    const found = kept.prepare("SELECT count(*) AS n, count(DISTINCT id) AS ids, max(id) AS last FROM rows_1").get()!;
+    const sound = kept.prepare("PRAGMA integrity_check").get()!.integrity_check;
+    kept.close();
+    return [found.n, found.ids, found.last, sound];
+  };
+  const before = rows();
+  assert.deepEqual(before, [3000, 3000, `run-${"3000".padStart(100, "0")}`, "ok"]);
+  for (const [end, bytes] of left) writeFileSync(file + end, bytes);
+  const r = await carryOut(a.carry, plan.id);
+  assert.deepEqual([r.state, r.detail, existsSync(`${file}-journal`), rows()], ["done", null, false, before]);
+});
+
 test("a settings file in a folder goes back like any other, and what was there is put back like any other", async (t) => {
   const a = installed(t);
   await a.host.start();
