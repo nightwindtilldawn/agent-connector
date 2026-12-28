@@ -104,11 +104,22 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await check(id+"-build");
     await click(q('.manage-back'));
     await wait("document.activeElement?.textContent.includes('Grok Build')");
-    await click(button("Grok CLI",".usage-shell"));
+    const cli=button("Grok CLI",".usage-shell");
+    await run(cli+".scrollIntoView({block:'center'});void 0");
+    const cliScroll=await run(q(".settings-panel")+".scrollTop");
+    await click(cli);
     await wait(text+"?.includes('42% used at last reading') && !"+text+".includes('$1.23')");
     await wait("!"+button("Integration settings",".usage-shell"),"CLI never links to Build settings");
     await check(id+"-cli");
+    const picker=q(".usage-workspace [name=usage-model]");
+    await click(picker);
+    await click(q('.usage-workspace [role=option][value="grok-4.7"]'));
+    await click(button("Billing settings",".usage-shell"));
+    await wait(q(".modal.settings[data-section=billing]"));
+    await click(q(".manage-back"));
+    await wait(picker+"?.value==='grok-4.7'");
     await click(q('.manage-back'));
+    await wait("document.activeElement==="+cli+" && Math.abs("+q(".settings-panel")+".scrollTop-"+cliScroll+")<=1","filtered report returned to the same row");
     await run(q('.usage-shell [aria-checked=true]')+".focus()");
     keyboard("Right");
     await wait(q(".usage-shell .limits-agent"));
@@ -131,7 +142,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       }
     }
     await click(q('.manage-back'));
-    await wait("!"+usage);
+    await wait("!"+usage+"?.getClientRects().length");
     await wait(q(".modal.settings[data-section=billing]"));
     await click(q('[aria-label="Close settings"]'));
     if(theme==="light"&&width===1280){
@@ -144,6 +155,20 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q('.manage-back'));
       await wait("!"+usage+" && "+period+"?.selectedIndex===0 && document.activeElement.textContent==='Usage'");
       console.log("Statistics range and focus retained");
+      await click(button("Usage",".stats-controls"));
+      await click(button("Billing settings",".usage-shell"));
+      const only=q('.settings-panel input[name=subscription]');
+      await click(only);
+      await run("history.back();void 0");
+      await wait("document.body.innerText.includes('Unsaved billing changes')");
+      await click(button("Stay","dialog[open]"));
+      await wait(only+"?.checked===false");
+      await run("history.forward();void 0");
+      await wait("location.search.includes('view=usage') && "+only+"?.checked===false");
+      await run("history.back();void 0");
+      await click(button("Discard","dialog[open]"));
+      await wait("!"+q(".settings-frame")+" && "+period+"?.selectedIndex===0");
+      console.log("Native Back and Forward preserved the billing draft through Stay and Discard");
     }
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");
     console.log("Usage checks passed",id);

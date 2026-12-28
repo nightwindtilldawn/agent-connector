@@ -315,9 +315,11 @@ export function App() {
   // Keep the Statistics filters while exploring Usage. React suspends its reads
   // and focus observers for the entire detour.
   const visitingUsage = view === "usage";
-  useEffect(() => {
-    if (!visitingUsage) setUsageSection("usage");
-  }, [visitingUsage]);
+  // A native Back can change the URL while a report's editor has a draft.
+  // Keep that editor mounted until its ordinary leave guard releases it.
+  // Forward into Usage likewise cannot replace an open local Settings editor.
+  const report = !settingsOpen && (visitingUsage || usageSection !== "usage");
+  const modalOpen = settingsOpen || report;
   const keepStats = visitingUsage && window.history.state?.fromStats === true;
   const inWorkspace = view === "home" || view === "workspace" || view === "team" || view === "claude-agent";
   const land = useCallback(
@@ -430,29 +432,34 @@ export function App() {
       </span>
       <SettingsDialog
         limits={limits}
-        key={visitingUsage ? "report" : "settings"}
-        usageEntry={visitingUsage}
-        suspended={!visitingUsage && settingsOverDraft}
-        initialProvider={visitingUsage ? "all" : settingsProvider}
+        key={report ? "report" : "settings"}
+        usageEntry={report}
+        historyExit={report && !visitingUsage}
+        suspended={!report && settingsOverDraft}
+        initialProvider={report ? "all" : settingsProvider}
         onClaude={() => {
+          setUsageSection("usage");
           closeSettings();
           openView("claude-agent");
         }}
         onOpenSession={(key) => {
+          setUsageSection("usage");
           closeSettings();
           openSession(key);
         }}
-        open={settingsOpen || visitingUsage}
+        open={modalOpen}
         onClose={
-          visitingUsage
+          report
             ? () => {
+                setUsageSection("usage");
+                if (linkedView() !== "usage") return;
                 if (window.history.state?.usageBack) window.history.back();
                 else openView("workspace");
               }
             : closeSettings
         }
-        section={visitingUsage ? usageSection : settingsSection}
-        onSection={visitingUsage ? setUsageSection : setSettingsSection}
+        section={report ? usageSection : settingsSection}
+        onSection={report ? setUsageSection : setSettingsSection}
         theme={theme}
         setTheme={setTheme}
         hooks={hooks}
@@ -463,7 +470,7 @@ export function App() {
       <UpdateNotice />
 
       {view === "claude-agent" ? (
-        <ClaudePage back={() => openView("workspace")} settingsOpen={settingsOpen} />
+        <ClaudePage back={() => openView("workspace")} settingsOpen={modalOpen} />
       ) : inWorkspace ? (
         <Workbench
           onLanding={view === "home" ? land : undefined}
@@ -482,7 +489,7 @@ export function App() {
           inspector={inspector}
           inbox={inbox}
           onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
-          settingsOpen={settingsOpen}
+          settingsOpen={modalOpen}
           onSettings={openSettings}
           disconnected={!!error}
           team={view === "team"}
@@ -490,7 +497,7 @@ export function App() {
           onWorkspace={() => openView("workspace")}
         />
       ) : visitingUsage && !keepStats ? null : (
-        <Activity mode={visitingUsage ? "hidden" : "visible"}>
+        <Activity mode={report || visitingUsage ? "hidden" : "visible"}>
           {(layout.sideDrawer || showDetails) && (
             <div className="pane-tools">
               {layout.sideDrawer && (
@@ -511,7 +518,7 @@ export function App() {
             className="pane-drawer"
             side="left"
             docked={!layout.sideDrawer}
-            suspended={settingsOpen || drawer !== "sessions"}
+            suspended={modalOpen || drawer !== "sessions"}
             returnFocus={sideButton}
             onClose={closeDrawer}
           >
@@ -563,7 +570,7 @@ export function App() {
                 className="pane-drawer"
                 side
                 docked={!showDetails}
-                suspended={settingsOpen || drawer !== "details"}
+                suspended={modalOpen || drawer !== "details"}
                 returnFocus={detailsButton}
                 onClose={closeDrawer}
               >

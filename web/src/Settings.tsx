@@ -7,7 +7,7 @@
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import { SettingsDirectory } from "./SettingsDirectory.tsx";
 import type { SettingsSection } from "./settings-routes.ts";
 export type { SettingsSection } from "./settings-routes.ts";
@@ -130,6 +130,7 @@ export function SettingsDialog({
   limits,
   suspended,
   usageEntry,
+  historyExit,
   open,
   onClose,
   section,
@@ -148,6 +149,7 @@ export function SettingsDialog({
   limits: Limits;
   suspended?: boolean;
   usageEntry?: boolean;
+  historyExit?: boolean;
   section: SettingsSection;
   onOpenSession: (key: string) => void;
   onClaude: () => void;
@@ -195,6 +197,12 @@ export function SettingsDialog({
     else proceed();
   }, []);
   const close = useCallback(() => leave(onClose), [leave, onClose]);
+  // Ask once per native exit. Stay keeps the same live draft above the
+  // destination, even though the browser URL has already changed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fire on the history transition only
+  useLayoutEffect(() => {
+    if (historyExit) close();
+  }, [historyExit]);
   const focusTab = useRef<SettingsSection | null>(null);
   // Bound section history to this visit. Nested editors still own their own Back action.
   const [history, setHistory] = useState<
@@ -491,19 +499,21 @@ export function SettingsDialog({
                       <MessagingSettings onSubpage={setSub} initialTarget={landing} />
                     </>
                   )}
-                  {section === "usage" && (
-                    <UsageWorkspace
-                      changes={changes}
-                      limits={limits}
-                      view={usageView}
-                      select={setUsageView}
-                      source={source}
-                      open={(id) => {
-                        setSource(id);
-                        select((id && integrationForSource(id)) ?? "all");
-                      }}
-                      onBilling={() => choose("billing")}
-                    />
+                  {(section === "usage" || last?.id === "usage") && (
+                    <Activity mode={section === "usage" ? "visible" : "hidden"}>
+                      <UsageWorkspace
+                        changes={changes}
+                        limits={limits}
+                        view={usageView}
+                        select={setUsageView}
+                        source={source}
+                        open={(id) => {
+                          setSource(id);
+                          select((id && integrationForSource(id)) ?? "all");
+                        }}
+                        onBilling={() => choose("billing")}
+                      />
+                    </Activity>
                   )}
                   {section === "billing" && (
                     <div className="manage-stack">

@@ -233,13 +233,14 @@ function Activity({
 export function UsageWorkspace({ changes, limits, onBilling, view, select, source, open }: Props) {
   const { days, setDays } = useContext(SettingsLinks);
   const page = useRef<HTMLDivElement>(null);
-  const from = useRef<{ id: string; top: number } | null>(null);
+  const from = useRef<{ id: string; top: number; entering: boolean } | null>(null);
   useEffect(() => {
     const root = page.current,
       panel = root?.closest<HTMLElement>(".settings-panel");
     if (!root || !panel) return;
     if (source) {
-      if (from.current) {
+      if (from.current?.entering) {
+        from.current.entering = false;
         panel.scrollTop = 0;
         panel.querySelector<HTMLElement>(".manage-back")?.focus({ preventScroll: true });
       }
@@ -271,7 +272,7 @@ export function UsageWorkspace({ changes, limits, onBilling, view, select, sourc
               limits={limits}
               source={source}
               open={(id) => {
-                from.current = { id, top: page.current?.closest(".settings-panel")?.scrollTop ?? 0 };
+                from.current = { id, entering: true, top: page.current?.closest(".settings-panel")?.scrollTop ?? 0 };
                 open(id);
               }}
             />
