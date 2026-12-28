@@ -63,11 +63,11 @@ An act that has several consequences needs the power for each one.
 | Start a run in a workstream in scope that has none: a leader, a goal, and turns taken from a named run | `workstreams`, `leaders` and `turns`, all three | Any one is missing. Any refusal of naming a leader or of moving turns. No giving run or amount is named: a run is never funded by default |
 | Move unused turns from one run in scope to another | `turns` | Below, "Turns" |
 | Approve the waiting plan of a run in scope, exactly the revision named | `plans` | The run is led for the whole project, not one workstream. The coordinator has or had a part in that workstream. The plan names it. The run is paused or ended. The plan's own conflicts |
-| Set the order of the workstreams in scope | `priority` | A workstream named isn't active or isn't in scope |
+| Set the order of the workstreams in scope | `priority` | A workstream named isn't active or isn't in scope. The order's revision differs from what the caller read |
 | Add or remove one dependency between two tasks | `dependencies` | Below, "Dependencies" |
 | Escalate to the owner: more turns for a run, or a decision in words | (always) | More than ten open at once |
 
-A plan is approved only for a run led for one workstream. Such a plan can't create another workstream (`TeamPlans.conflicts` already refuses it), so `plans` alone never creates one. A task the plan marks as the owner's to confirm still waits for the owner. The coordinator approves no task revision, no completion, no permission and no access.
+A plan is approved only for a run led for one workstream. Such a plan can't create another workstream (`TeamPlans.conflicts` already refuses it), so `plans` alone never creates one. A task the plan marks as the owner's to confirm still waits for the owner. The coordinator has no discretion over a task's revisions: it approves no edit anybody made, no completion, no permission and no access. The one revision it causes is the dependency edge below, which the engine computes and approves in the same write. What a page or a report reads of who approved something names the engine acting for the coordinator there, not the owner.
 
 ### Turns
 
@@ -97,7 +97,7 @@ Outside that, the act is refused and says to escalate. The owner then decides in
 
 ### Dependencies
 
-One edge, and nothing else of a task. The caller names two tasks and whether the edge is added or removed. The engine reads both stored bodies and computes the one changed list. Refused unless both tasks are current at the revisions the caller read, in runs in scope of the same project, approved, and idle: no active claim, no open offer, no proposal or review waiting, not done, not held. An open offer would end on a revision, so a task with one is refused, not revised. The revision and its approval are written together, so the task never waits for the owner because of an edge. A cycle is refused by the existing check.
+One edge, and nothing else of a task. The caller names two tasks and whether the edge is added or removed. The engine reads both stored bodies and computes the one changed list. Refused unless both tasks are current at the revisions the caller read, in runs in scope of the same project, approved, and idle: no active claim, no open offer, no proposal or review waiting, not done, not held. An open offer would end on a revision, so a task with one is refused, not revised. The revision and its approval are written together, so the task never waits for the owner because of an edge. This is the only task revision the coordinator's authority approves, and it approves it because nothing but the edge changed. A cycle is refused by the existing check.
 
 ### Approval apart from judgment
 
@@ -113,7 +113,15 @@ A task that names nobody is never offered to it or claimed by it. Before approvi
 
 ### Priority
 
-A preference of order, never of share. The order is recorded per project with the journal position at which it was set. The wake-up pass keeps its rule: the run admitted longest ago goes first, and the queue rotates on each admission. Runs not admitted since the order was set are taken in that order. So one free slot, offered again and again, goes round the workstreams in the coordinator's order and no run is admitted twice while another waits. A first choice that is held is passed over without losing its place. It changes no limit and no task.
+A preference of order, never of share. Changing the order never gives a run a turn it hasn't earned, however often it is changed.
+
+- **A rotation.** `team_priorities` holds, per project, the order, its revision and where the current rotation began in the admission journal. A run in scope is *served* once it was admitted since then. The rotation ends, and the next begins at the journal's position then, only when no run in scope both waits and is unserved. Editing the order never begins a rotation.
+- **What the order moves.** The wake-up pass makes its list as today: one queue a run, the run admitted longest ago first, rotating on each admission. Then the runs in scope that wait and are unserved exchange places among themselves into the coordinator's order. Nothing else moves: not a run already served in this rotation, not a run outside the scope, not another project's run.
+- **So service earned is kept.** With one free slot and A, B and C waiting, the order A, B, C admits A. Changing it to A, C, B before the next admission moves only C and B: A is served and stays behind both. Each waiting run is admitted once in a rotation, whatever the edits. A new order reaches a served run at the next rotation.
+- **A held first choice** is passed over without losing its place: it stays unserved and first.
+- **One edit a reading.** An edit names the order's revision it read and is refused as stale when that changed, so two different edits made from one reading can't both be applied.
+
+It changes no limit and no task. With no order recorded the pass is exactly what it is today.
 
 ### Conflicts
 
