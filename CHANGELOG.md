@@ -982,6 +982,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Settings keeps Add integration in the header, separates shortcuts from setup and opens details in a side drawer. Management rows, API previews, refresh controls and Usage charts share the same interaction and spacing rules.
+
 - **Settings** groups Appearance, Conversations and Waiting strip under Preferences. Browse all searches the directory locally. Back returns to the previous section, and paired browser sign-out has its own page under Browser access.
 
 - **Workbench Inspector v4** uses Design System v2 for workstream navigation, task decisions, reviews and session details. Decisions precede editing, duplicate sessions keep their identifying cues, and full paths and review IDs can be expanded and copied.

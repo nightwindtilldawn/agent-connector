@@ -85,6 +85,15 @@ Use one title and only the context needed to distinguish the subject. Put page a
 - **Feedback.** Distinguish loading, empty, unavailable, restricted, stale and failed states in words. Pair status with its time and source where relevant. Use `PageRefresh` for page refresh, `EmptyState` for an empty list, `Notice` for page errors and `FieldMessage` for the relevant field. Preserve the last known state on failed refresh and mark it stale. Displaying a capability never grants it.
 - **Authority.** Preserve the existing desktop and paired-browser rules per action. For example, a paired browser may read and withdraw a Team run’s policy. Only the desktop owner can grant or replace it or change billing. Keep unavailable actions hidden where required. Never expose a protected subject or previous selection through a summary, history or search. Explain disabled actions where disclosure is allowed.
 
+### Management interactions
+
+- Put the primary action in the page header. Use the shared plus icon for adding. Keep navigation shortcuts separate from connection, trust and payment. “Hide” affects visibility only. Keep missing shortcuts manageable and preserve unsaved work.
+- Use `PageRefresh` in the header and `RefreshButton` beside a section. Name the scope in the accessible tooltip. Use the same target size, busy spin and disabled behavior. Keep a read retry separate from a provider request or a write. Actions that start a new account request, apply changes or retry a write still need explicit text.
+- Use `SettingsGroup framed` for a card or `ui-framed-groups` for a management region. Place `NavRow` or `Jump` directly inside. The entire row must take hover and press, with inset separators, text aligned to adjacent controls, rounded outside corners and visible keyboard focus. Keep the row gutter on the group so narrow panes can reduce it once.
+- Use `Dialog side="details"` for inspection. It occupies 460 CSS pixels on desktop and the full available width through 600 CSS pixels. Keep the window controls clear, close one layer on Escape and return focus to its trigger. Use suspension for persistent editors. Keep live session actions reachable with the drawer closed.
+- Show setup state, account and current confirmed capabilities in words. Keep raw values, file locations and installation data under Advanced or Diagnostics. Use a settings row for API status with requirements or setup behind a contextual action. Preview must identify its restrictions before activation.
+- Align headings and content on one grid. Give a chart one enclosing surface. Reuse its metric controls to show totals, keep costs and pending amounts visible and keep the accessible data table.
+
 ### Find, leave and return
 
 1. Reuse the [section list](../web/src/settings-routes.ts) and [Browse all](../web/src/SettingsDirectory.tsx). Preserve IDs, previous names and meaningful aliases. Index public labels locally. Do not index account, project, evidence or session data. Searching must not launch a client, query a model catalogue or request credentials.

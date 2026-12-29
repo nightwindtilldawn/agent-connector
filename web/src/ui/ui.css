@@ -262,6 +262,35 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-nav-row:hover { background: var(--color-bg-hover); }
 .ui-nav-row:active { background: var(--color-bg-pressed); }
 .ui-nav-row:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-inset); border-radius: var(--radius-md); }
+
+/* The surface owns the gutter. Navigation spans it and keeps the same text inset as a setting. */
+.ui-group--framed > .ui-group-body, .ui-framed-groups .ui-group-body {
+  padding-inline: var(--row-gutter);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-2xl);
+  background: var(--color-bg-surface);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row) {
+  position: relative;
+  width: calc(100% + 2 * var(--row-gutter));
+  margin-inline: calc(-1 * var(--row-gutter));
+  padding-inline: var(--row-gutter);
+  border: 0;
+  border-radius: 0;
+  outline-offset: var(--focus-ring-inset);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row):first-child {
+  border-start-start-radius: var(--row-corner);
+  border-start-end-radius: var(--row-corner);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row):last-child {
+  border-end-start-radius: var(--row-corner);
+  border-end-end-radius: var(--row-corner);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row):not(:first-child)::before {
+  content:""; position:absolute; inset:0 var(--row-gutter) auto;
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
 .ui-nav-text { flex: 1; min-width: 0; }
 .ui-nav-row :is(.ui-row-help, .ms-help) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; }
 .ui-chevron { flex: none; width: var(--icon-size-md); height: var(--icon-size-md); color: var(--color-fg-muted); }
@@ -397,6 +426,16 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-dialog--side {
   width: min(560px, 100vw); height: 100vh; max-height: none; margin: 0 0 0 auto;
   border-width: 0 0 0 var(--border-width); border-radius: 0;
+}
+.ui-dialog--details {
+  width: min(460px, 100vw);
+  top: var(--caption-height);
+  height: calc(100dvh - var(--caption-height));
+  overflow-wrap: anywhere;
+}
+.ui-dialog--details > .ui-dialog-box > .ui-dialog-body { container-type: inline-size; }
+@media (max-width: 600px) {
+  .ui-dialog--details { width: 100vw; border-inline: 0; }
 }
 .ui-dialog--left { margin: 0 auto 0 0; border-width: 0 var(--border-width) 0 0; }
 .ui-dialog-host { display: contents; }

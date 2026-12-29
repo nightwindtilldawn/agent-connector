@@ -3,6 +3,8 @@ import { apiProviders, type ApiProvider } from "../../src/api-routes/provider-ca
 import { Button, FieldMessage, SettingsGroup, SettingRow } from "./ui/index.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 
+export const apiLabel = (provider: (typeof apiProviders)[number]) => (provider.id === "xai-api" ? "xAI" : provider.name) + " API";
+
 export function ApiSetupLink({ agent }: { agent?: string }) {
   const open = typeof window !== "undefined" && window.agentConnector?.openApiSetup;
   const [busy, setBusy] = useState(false);
@@ -27,8 +29,8 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
       id={"api-" + p.id + (agent ? "-agent" : "")}
       label={
         <span className="billing-name">
-          <AgentLogo agent={p.agent} size={16} label={p.name} />
-          {p.name} API
+          <AgentLogo agent={p.agent} size={16} />
+          {apiLabel(p)}
         </span>
       }
       help={open ? "Separate key and budget · Live API spending off" : "Requires desktop API setup"}

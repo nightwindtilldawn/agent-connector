@@ -110,6 +110,9 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--gap-inline` | 6px | An icon and its text, a dot and its label |
 | `--gap-stack` | 12px | Blocks inside a card or group, and a page's notices |
 | `--gap-section` | 24px | Between groups on a page |
+| `--row-gutter` | 20px | Framed settings groups. Reduce to 12px in narrow panes. Links extend across the gutter. |
+| `--row-corner` | Outer radius less border width | First and last navigation rows inside a framed group |
+| `--caption-height` | 0px | Reserved height above a details drawer. The desktop shell overrides it for window controls. |
 | `--page-inline` | 28px | A settings page's side margin |
 
 ### Controls
@@ -250,7 +253,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | --- | --- |
 | `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. |
 | `SettingRow` | One setting: label and help on the left, its control on the right. `stack` puts the control below. |
-| `NavRow` | A row that opens a subpage, with a one-line summary |
+| `NavRow` | A row that opens a subpage or dialog, with a one-line summary. Set `opensDialog` for dialogs. |
 | `Card` | A provider or launched session with `mark`, `title` and `status`. [Agent settings](agent-settings.md) uses a shared profile and keeps existing control groups under Integration details. |
 | `Picker` | A compact choice with icons, optional descriptions and automatic search above four options. Supply a unique stable ID per option, an accessible label, a visible label and the selected ID. Arrow keys, Home and End navigate. Enter chooses and Escape returns focus. |
 | `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |

@@ -7,25 +7,25 @@ Component | Importing files
 Actions | AgentObservations.tsx, AgentWorkspace.tsx, ApiRoute.tsx, BillingSettings.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClaudeTaskSettings.tsx, EvidenceSearch.tsx, GroupingPreview.tsx, HeldMessageCard.tsx, IntegrationCatalog.tsx, Messages.tsx, MessagingSettings.tsx, NativeSetup.tsx, NewSession.tsx, OwnerRecords.tsx, PausedNotice.tsx, ProjectTrust.tsx, RequestCard.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, SpendingOverview.tsx, Stats.tsx, TaskForms.tsx, TeamAutonomy.tsx, TeamBackground.tsx, TeamOwnerMessage.tsx, TeamPage.tsx, TeamPlan.tsx, TeamReport.tsx, TeamSetting.tsx, TeamSetup.tsx, TeamStreams.tsx, TeamTurns.tsx, TeamWorkers.tsx, Workbench.tsx
 ArchiveIcon | Workstreams.tsx
 Avatar | GroupingCards.tsx, TeamPage.tsx, TeamRail.tsx
-Badge | ApiRoute.tsx, BillingSettings.tsx, ClaudeConversation.tsx, GroupingCards.tsx, GroupingPreview.tsx, MessagingReadiness.tsx, ProjectAssignment.tsx, ReportView.tsx, SessionOrganization.tsx, Settings.tsx, TeamAutonomy.tsx, TeamNow.tsx, TeamPage.tsx, TeamPlan.tsx, TeamRail.tsx, TeamStreams.tsx, settingsParts.tsx
+Badge | BillingSettings.tsx, ClaudeConversation.tsx, GroupingCards.tsx, GroupingPreview.tsx, IntegrationCatalog.tsx, MessagingReadiness.tsx, ProjectAssignment.tsx, ReportView.tsx, SessionOrganization.tsx, Settings.tsx, TeamAutonomy.tsx, TeamNow.tsx, TeamPage.tsx, TeamPlan.tsx, TeamRail.tsx, TeamStreams.tsx, settingsParts.tsx
 BranchIcon | CheckoutFolders.tsx, WorkstreamInspector.tsx
-Button | AgentObservations.tsx, AgentUsage.tsx, AgentWorkspace.tsx, ApiRoute.tsx, ApiSetupLink.tsx, App.tsx, BillingSettings.tsx, BoardRoles.tsx, CheckoutFolders.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClaudeTaskSettings.tsx, ConversationPane.tsx, Earlier.tsx, EvidenceSearch.tsx, GrokModelPicker.tsx, GroupingPreview.tsx, HeldMessageCard.tsx, IntegrationCatalog.tsx, KnowledgeSettings.tsx, Limits.tsx, Messages.tsx, MessagingPermissions.tsx, MessagingReadiness.tsx, MessagingSettings.tsx, NativeSetup.tsx, NewSession.tsx, OwnerRecords.tsx, PausedNotice.tsx, PolicyRow.tsx, ProjectTrust.tsx, RequestCard.tsx, ReviewInspector.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, SettingsDirectory.tsx, SettingsLinks.tsx, SpendingOverview.tsx, Stats.tsx, TaskCard.tsx, TaskForms.tsx, TeamAutonomy.tsx, TeamParts.tsx, TeamReport.tsx, TeamSetting.tsx, TeamSetup.tsx, TeamWorkers.tsx, UsageChart.tsx, UsageSummary.tsx, UsageWorkspace.tsx, Workbench.tsx, WorkspaceSwitcher.tsx, WorkstreamInspector.tsx, Workstreams.tsx, rich/Chart.tsx, rich/Diagram.tsx, rich/Fold.tsx
-Card | ApiRoute.tsx, ClientEvidence.tsx, Earlier.tsx, RegistrySettings.tsx, ScopeControls.tsx, SessionOrganization.tsx, Settings.tsx, TeamPage.tsx, TeamPlan.tsx, TeamStreams.tsx
-CardHelp | AgentUsage.tsx, AgentWorkspace.tsx, ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, IntegrationCatalog.tsx, NativeSetup.tsx, RegistrySettings.tsx, SessionOrganization.tsx, Settings.tsx, SpendingOverview.tsx, TeamAutonomy.tsx, TeamPage.tsx, TeamPlan.tsx, TeamReport.tsx, TeamWorkers.tsx, UsageSummary.tsx, UsageWorkspace.tsx
-CardSection | ApiRoute.tsx, Earlier.tsx, ScopeControls.tsx, Settings.tsx, TeamAutonomy.tsx, TeamPlan.tsx, TeamWorkers.tsx
+Button | AgentObservations.tsx, AgentUsage.tsx, AgentWorkspace.tsx, ApiRoute.tsx, ApiSetupLink.tsx, App.tsx, BillingSettings.tsx, BoardRoles.tsx, CheckoutFolders.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClaudeTaskSettings.tsx, ConversationPane.tsx, Earlier.tsx, EvidenceSearch.tsx, GrokModelPicker.tsx, GroupingPreview.tsx, HeldMessageCard.tsx, IntegrationCatalog.tsx, IntegrationDetails.tsx, KnowledgeSettings.tsx, Messages.tsx, MessagingPermissions.tsx, MessagingReadiness.tsx, MessagingSettings.tsx, NativeSetup.tsx, NewSession.tsx, OwnerRecords.tsx, PausedNotice.tsx, PolicyRow.tsx, ProjectTrust.tsx, RequestCard.tsx, ReviewInspector.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, SettingsDirectory.tsx, SettingsLinks.tsx, SpendingOverview.tsx, Stats.tsx, TaskCard.tsx, TaskForms.tsx, TeamAutonomy.tsx, TeamParts.tsx, TeamReport.tsx, TeamSetting.tsx, TeamSetup.tsx, TeamWorkers.tsx, UsageChart.tsx, UsageSummary.tsx, UsageWorkspace.tsx, Workbench.tsx, WorkspaceSwitcher.tsx, WorkstreamInspector.tsx, Workstreams.tsx, rich/Chart.tsx, rich/Diagram.tsx, rich/Fold.tsx
+Card | ClientEvidence.tsx, Earlier.tsx, RegistrySettings.tsx, ScopeControls.tsx, SessionOrganization.tsx, Settings.tsx, TeamPage.tsx, TeamPlan.tsx, TeamStreams.tsx
+CardHelp | AgentUsage.tsx, AgentWorkspace.tsx, ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, IntegrationCatalog.tsx, IntegrationDetails.tsx, NativeSetup.tsx, RegistrySettings.tsx, SessionOrganization.tsx, Settings.tsx, SpendingOverview.tsx, TeamAutonomy.tsx, TeamPage.tsx, TeamPlan.tsx, TeamReport.tsx, TeamWorkers.tsx, UsageSummary.tsx, UsageWorkspace.tsx
+CardSection | Earlier.tsx, ScopeControls.tsx, Settings.tsx, TeamAutonomy.tsx, TeamPlan.tsx, TeamWorkers.tsx
 Checkbox | BillingSettings.tsx, ClaudeTaskSettings.tsx, GroupingPreview.tsx, MessagingPermissions.tsx, ProjectTrust.tsx, RequestCard.tsx, SessionMemory.tsx, Settings.tsx, Stats.tsx, TeamAutonomy.tsx, TeamPage.tsx, TeamPlan.tsx, TeamWorkers.tsx
 CheckIcon | GrokModelPicker.tsx, WorkstreamInspector.tsx
 ChevronDownIcon | TeamNow.tsx, TeamPage.tsx, TeamRail.tsx, Workstreams.tsx
 ChevronLeftIcon | ClaudeConversation.tsx, ReviewInspector.tsx, Settings.tsx, WorkstreamInspector.tsx
-ChevronRightIcon | AgentUsage.tsx, BoardGuidelines.tsx, PolicyRow.tsx, ScopeControls.tsx, SettingsLinks.tsx, TeamNow.tsx, TeamRail.tsx, UsageSummary.tsx
+ChevronRightIcon | AgentUsage.tsx, BoardGuidelines.tsx, IntegrationDetails.tsx, PolicyRow.tsx, ScopeControls.tsx, SettingsLinks.tsx, TeamNow.tsx, TeamRail.tsx, UsageSummary.tsx
 ChoiceList | Settings.tsx, Stats.tsx
 CloseIcon | Settings.tsx
 Composer | ClaudeConversation.tsx, TeamComposer.tsx
 Confirm | ClaudeSession.tsx, Earlier.tsx, SessionOrganization.tsx, Settings.tsx, TeamOwnerMessage.tsx, TeamPage.tsx, TeamPlan.tsx, TeamStreams.tsx
 CopyField | App.tsx, ClientEvidence.tsx, GrokModelPicker.tsx, GroupingPreview.tsx, NativeSetup.tsx, Responsibilities.tsx, ReviewInspector.tsx, ScopeControls.tsx, Settings.tsx, WorkstreamInspector.tsx, Workstreams.tsx
 DeliveredIcon | TeamOwnerMessage.tsx
-Dialog | AgentWorkspace.tsx, App.tsx, BillingSettings.tsx, BoardRoles.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, IntegrationCatalog.tsx, Messages.tsx, PolicyRow.tsx, ScopeControls.tsx, Settings.tsx, SettingsDirectory.tsx, TeamBackground.tsx, TeamPage.tsx, TeamReport.tsx, TeamStreams.tsx, TeamTurns.tsx, Workbench.tsx, rich/Diagram.tsx
-Disclosure | AgentObservations.tsx, AgentUsage.tsx, AgentWorkspace.tsx, ApiRoute.tsx, App.tsx, BillingSettings.tsx, CheckoutFolders.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, Earlier.tsx, EvidenceSearch.tsx, GrokModelPicker.tsx, GroupingCards.tsx, GroupingPreview.tsx, MessagingReadiness.tsx, NativeSetup.tsx, OwnerRecords.tsx, ProjectAssignment.tsx, ProjectTrust.tsx, RequestCard.tsx, Responsibilities.tsx, ReviewInspector.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, TeamAutonomy.tsx, TeamBackground.tsx, TeamNow.tsx, TeamOwnerMessage.tsx, TeamPage.tsx, TeamPlan.tsx, TeamReport.tsx, TeamWorkers.tsx, UsageAccount.tsx, UsageChart.tsx, Workbench.tsx, WorkstreamInspector.tsx, Workstreams.tsx, settingsParts.tsx
+Dialog | AgentWorkspace.tsx, ApiRoute.tsx, App.tsx, BillingSettings.tsx, BoardRoles.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, IntegrationCatalog.tsx, IntegrationDetails.tsx, Messages.tsx, PolicyRow.tsx, ScopeControls.tsx, Settings.tsx, SettingsDirectory.tsx, TeamBackground.tsx, TeamPage.tsx, TeamReport.tsx, TeamStreams.tsx, TeamTurns.tsx, Workbench.tsx, rich/Diagram.tsx
+Disclosure | AgentObservations.tsx, AgentUsage.tsx, ApiRoute.tsx, App.tsx, BillingSettings.tsx, CheckoutFolders.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, Earlier.tsx, EvidenceSearch.tsx, GrokModelPicker.tsx, GroupingCards.tsx, GroupingPreview.tsx, IntegrationDetails.tsx, MessagingReadiness.tsx, NativeSetup.tsx, OwnerRecords.tsx, ProjectAssignment.tsx, ProjectTrust.tsx, RequestCard.tsx, Responsibilities.tsx, ReviewInspector.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, TeamAutonomy.tsx, TeamBackground.tsx, TeamNow.tsx, TeamOwnerMessage.tsx, TeamPage.tsx, TeamPlan.tsx, TeamReport.tsx, TeamWorkers.tsx, UsageAccount.tsx, UsageChart.tsx, Workbench.tsx, WorkstreamInspector.tsx, Workstreams.tsx, settingsParts.tsx
 DoneIcon | TeamBackground.tsx
 EditIcon | TeamTurns.tsx
 EmptyState | ClaudeSession.tsx, MessagingReadiness.tsx, NewSession.tsx, RegistrySettings.tsx, SettingsDirectory.tsx, TeamPage.tsx, TeamPlan.tsx, TeamSetup.tsx, TeamStreams.tsx
@@ -35,8 +35,8 @@ FieldMessage | ApiRoute.tsx, ApiSetupLink.tsx, BillingSettings.tsx, ClaudeConver
 FolderField | MessagingPermissions.tsx, MessagingSettings.tsx, NativeSetup.tsx, Settings.tsx
 FolderIcon | CheckoutFolders.tsx, WorkstreamInspector.tsx
 Footnote | BillingSettings.tsx, ClientEvidence.tsx, Earlier.tsx, RegistrySettings.tsx, Settings.tsx
-GearIcon | Workbench.tsx, WorkstreamInspector.tsx
-IconButton | AgentWorkspace.tsx, ReplyBox.tsx, ScopeControls.tsx, Settings.tsx, TeamParts.tsx, Workstreams.tsx, settingsParts.tsx
+GearIcon | IntegrationDetails.tsx, Workbench.tsx, WorkstreamInspector.tsx
+IconButton | AgentWorkspace.tsx, ReplyBox.tsx, ScopeControls.tsx, Settings.tsx, TeamParts.tsx, Workstreams.tsx
 Identity | ClaudeConversation.tsx, ClaudeSession.tsx, MessagingReadiness.tsx, settingsParts.tsx
 InfoHelp | BoardRoles.tsx, CheckoutFolders.tsx, GroupingCards.tsx, ProjectSettings.tsx, Workbench.tsx, Workstreams.tsx
 InfoIcon | AgentWorkspace.tsx, ScopeControls.tsx, TeamBackground.tsx, TeamTurns.tsx
@@ -46,7 +46,7 @@ ListRow | TeamRail.tsx
 Menu | AgentUsage.tsx, ClaudeConversation.tsx, ProjectAssignment.tsx, TeamComposer.tsx, TeamPage.tsx, Workbench.tsx
 MinusIcon | —
 MoveIcon | Workstreams.tsx
-NavRow | Responsibilities.tsx, Settings.tsx, SettingsDirectory.tsx, WorkstreamInspector.tsx, Workstreams.tsx
+NavRow | ApiRoute.tsx, Responsibilities.tsx, Settings.tsx, SettingsDirectory.tsx, WorkstreamInspector.tsx, Workstreams.tsx
 Notice | AgentObservations.tsx, AgentUsage.tsx, ApiRoute.tsx, BillingSettings.tsx, BoardRoles.tsx, CheckoutFolders.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClaudeTaskSettings.tsx, ConversationPane.tsx, Earlier.tsx, EvidenceSearch.tsx, GroupingPreview.tsx, IntegrationCatalog.tsx, KnowledgeSettings.tsx, Limits.tsx, MessagingReadiness.tsx, MessagingSettings.tsx, NativeSetup.tsx, NewSession.tsx, OwnerRecords.tsx, PausedNotice.tsx, PolicyRow.tsx, ProjectAssignment.tsx, ProjectTrust.tsx, RegistrySettings.tsx, RequestCard.tsx, ScopeControls.tsx, SessionMemory.tsx, SessionOrganization.tsx, Settings.tsx, Stats.tsx, TeamAutonomy.tsx, TeamPage.tsx, TeamPlan.tsx, TeamReport.tsx, TeamSetting.tsx, TeamSetup.tsx, TeamStreams.tsx, TeamWorkers.tsx, UsageAccount.tsx, UsageWorkspace.tsx
 NumberField | Settings.tsx, TeamAutonomy.tsx, TeamPage.tsx, TeamTurns.tsx, TeamWorkers.tsx
 OpenIcon | ProjectAssignment.tsx, TeamNow.tsx, TeamOwnerMessage.tsx, WorkstreamInspector.tsx
@@ -55,28 +55,29 @@ PauseIcon | —
 Picker | AgentUsage.tsx, AgentWorkspace.tsx, GrokModelPicker.tsx, NativeSetup.tsx, SettingsLinks.tsx
 PinIcon | —
 PlayIcon | —
-PlusIcon | ClaudeConversation.tsx, ScopeControls.tsx, TeamRail.tsx, Workstreams.tsx
+PlusIcon | ClaudeConversation.tsx, IntegrationCatalog.tsx, ScopeControls.tsx, TeamRail.tsx, Workstreams.tsx
 ProgressBar | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, Limits.tsx, TeamPage.tsx, TeamStreams.tsx, TeamTurns.tsx
 ProgressRing | TeamRail.tsx
 RadioChoices | GroupingCards.tsx, PolicyRow.tsx
-RefreshIcon | GroupingPreview.tsx, settingsParts.tsx
+RefreshButton | ClaudeTaskSettings.tsx, KnowledgeSettings.tsx, Limits.tsx, MessagingSettings.tsx, UsageWorkspace.tsx, settingsParts.tsx
+RefreshIcon | GroupingPreview.tsx
 SearchIcon | SettingsDirectory.tsx, TeamPage.tsx
-Segmented | AgentUsage.tsx, MessagingPermissions.tsx, Settings.tsx, Stats.tsx, TeamPage.tsx, UsageWorkspace.tsx
+Segmented | AgentUsage.tsx, IntegrationCatalog.tsx, MessagingPermissions.tsx, Settings.tsx, Stats.tsx, TeamPage.tsx, UsageWorkspace.tsx
 Select | ApiRoute.tsx, BillingSettings.tsx, BoardRoles.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, GroupingCards.tsx, NewSession.tsx, ScopeControls.tsx, SessionOrganization.tsx, Stats.tsx, TeamAutonomy.tsx, TeamPage.tsx, TeamParts.tsx, TeamRail.tsx, TeamSetup.tsx, TeamWorkers.tsx, Workbench.tsx, Workstreams.tsx
 SendIcon | —
 SettingRow | AgentWorkspace.tsx, ApiSetupLink.tsx, ClaudeSession.tsx, Settings.tsx
 SettingsGroup | AgentWorkspace.tsx, ApiRoute.tsx, ApiSetupLink.tsx, ClaudeConversation.tsx, KnowledgeSettings.tsx, MessagingReadiness.tsx, RegistrySettings.tsx, Settings.tsx, SettingsDirectory.tsx, SpendingOverview.tsx, UsageSummary.tsx, settingsParts.tsx
 Spinner | Limits.tsx, ScopeControls.tsx, Stats.tsx, UsageWorkspace.tsx
 StatusDot | AgentWorkspace.tsx, TeamNow.tsx
-StatusItem | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, MessagingReadiness.tsx, NewSession.tsx, RegistrySettings.tsx, Settings.tsx, TeamPage.tsx, TeamSetup.tsx
-StatusList | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, MessagingReadiness.tsx, NewSession.tsx, RegistrySettings.tsx, Settings.tsx, TeamPage.tsx, TeamSetup.tsx
+StatusItem | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, IntegrationDetails.tsx, MessagingReadiness.tsx, NewSession.tsx, RegistrySettings.tsx, Settings.tsx, TeamPage.tsx, TeamSetup.tsx
+StatusList | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, ClientEvidence.tsx, IntegrationDetails.tsx, MessagingReadiness.tsx, NewSession.tsx, RegistrySettings.tsx, Settings.tsx, TeamPage.tsx, TeamSetup.tsx
 StoppedIcon | TeamBackground.tsx
 Switch | ClaudeSession.tsx, Settings.tsx
 TeamIcon | GrokModelPicker.tsx, Workbench.tsx, WorkstreamInspector.tsx
 TextArea | ClaudeSession.tsx, TeamPage.tsx, TeamPlan.tsx, Workstreams.tsx
 TextField | ApiRoute.tsx, BillingSettings.tsx, BoardRoles.tsx, ClaudeSession.tsx, GroupingPreview.tsx, IntegrationCatalog.tsx, NativeSetup.tsx, NewSession.tsx, ProjectSettings.tsx, RequestCard.tsx, SettingsDirectory.tsx, Stats.tsx, TeamPage.tsx, TeamPlan.tsx, Workbench.tsx, Workstreams.tsx
 tooltipOpen | Settings.tsx
-useTooltip | —
+useTooltip | UsageSummary.tsx
 WarningIcon | WorkstreamInspector.tsx
 
 ## Static review queue
@@ -134,4 +135,4 @@ usage-report.css | 0 | 0 | 1 | 0 | 0
 workspace.css | 0 | 0 | 309 | 0 | 0
 **Total** | 243 | 146 | 1094 | 1 | 0
 
-Scanned 223 source files. Use `node experiments/ui-components/audit.mjs --report` for individual locations and declarations.
+Scanned 225 source files. Use `node experiments/ui-components/audit.mjs --report` for individual locations and declarations.

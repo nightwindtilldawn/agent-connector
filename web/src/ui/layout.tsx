@@ -32,6 +32,7 @@ export function SettingsGroup({
   title,
   help,
   actions,
+  framed,
   tone,
   children,
 }: {
@@ -39,11 +40,12 @@ export function SettingsGroup({
   title: string;
   help?: ReactNode;
   actions?: ReactNode;
+  framed?: boolean;
   tone?: Extract<Tone, "warning">;
   children?: ReactNode;
 }) {
   return (
-    <section className={cls("ui-group", tone && `ui-group--${tone}`)} aria-labelledby={id}>
+    <section className={cls("ui-group", framed && "ui-group--framed", tone && `ui-group--${tone}`)} aria-labelledby={id}>
       <div className="ui-group-head">
         <div>
           <h4 id={id} className="ui-group-title">
@@ -61,6 +63,7 @@ export function SettingsGroup({
 /** A row that opens a subpage, with a one-line summary of what's there. */
 export function NavRow({
   id,
+  opensDialog,
   disabled,
   icon,
   label,
@@ -69,6 +72,7 @@ export function NavRow({
   onOpen,
 }: {
   id?: string;
+  opensDialog?: boolean;
   disabled?: boolean;
   icon?: ReactNode;
   label: string;
@@ -77,7 +81,7 @@ export function NavRow({
   onOpen: () => void;
 }) {
   return (
-    <button type="button" id={id} className="ui-nav-row" disabled={disabled} onClick={onOpen}>
+    <button type="button" id={id} className="ui-nav-row" aria-haspopup={opensDialog ? "dialog" : undefined} disabled={disabled} onClick={onOpen}>
       {icon}
       <span className="ui-nav-text">
         <span className="ui-row-label">{label}</span>

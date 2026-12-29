@@ -136,7 +136,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     if(width===1280 && theme==="light"){
       for(const [mode,proof] of [["failure","Usage read failed"],["empty","No token activity"],["growth","Future provider 17"]]){
         await run('window.usageCase="'+mode+'"');
-        await click(button("Refresh",".usage-page"));
+        await click(q('.usage-page [aria-label="Refresh usage"]'));
         await wait(text+"?.includes('"+proof+"')");
         await check(id+"-"+mode);
       }

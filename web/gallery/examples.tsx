@@ -161,8 +161,9 @@ function Controls() {
         <UI.Button variant="quiet" size="sm" icon={<UI.PlusIcon />} onClick={() => setStatus("Added")}>
           Add
         </UI.Button>
-        <UI.IconButton label="Refresh" icon={<UI.RefreshIcon />} onClick={() => setStatus("Refreshed")} />
-        <UI.IconButton size="sm" label="Updating" icon={<UI.RefreshIcon />} busy spinIcon />
+        <UI.RefreshButton label="Refresh" onClick={() => setStatus("Refreshed")} />
+        <UI.RefreshButton label="Updating" busy />
+        <UI.RefreshButton label="Refresh unavailable" disabled />
         <UI.Button size="sm" variant="danger-quiet" onClick={() => setStatus("Cleared")}>
           Clear
         </UI.Button>
@@ -357,7 +358,7 @@ function Overlays() {
       <UI.Footnote>Use Tab to reach a trigger, arrows to move and Escape to return.</UI.Footnote>
       <UI.Dialog
         open={!!panel}
-        side={panel === "Side panel"}
+        side={panel === "Side panel" ? "details" : false}
         wide={panel === "Wide"}
         title="Review folder"
         onClose={close}
@@ -387,6 +388,7 @@ function Overlays() {
 }
 
 function Anatomy() {
+  const [requirements, showRequirements] = useState(false);
   const [visible, toggle] = useState(true);
   return (
     <>
@@ -406,6 +408,14 @@ function Anatomy() {
           <UI.Switch labelledBy="results" checked={visible} onChange={toggle} state />
         </UI.SettingRow>
       </UI.SettingsGroup>
+      <UI.SettingsGroup id="destinations" title="Related" framed>
+        <UI.NavRow label="Access rules" onOpen={() => toggle((v) => !v)} />
+        <UI.NavRow label="Diagnostics" onOpen={() => toggle((v) => !v)} />
+        <UI.NavRow opensDialog label="API requirements" summary="Preview" onOpen={() => showRequirements(true)} />
+      </UI.SettingsGroup>
+      <UI.Dialog open={requirements} title="API requirements" onClose={() => showRequirements(false)}>
+        Live requests are off.
+      </UI.Dialog>
       <UI.SettingsGroup id="alert" title="Attention" tone="warning">
         <UI.FieldMessage tone="warning">Verify the target before removing it.</UI.FieldMessage>
       </UI.SettingsGroup>

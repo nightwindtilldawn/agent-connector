@@ -21,14 +21,14 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       const text=await run(item+".innerText");
       console.log(id,name,text.slice(0,290));
       if(label!=="before"){
-        for(const part of ["5h","68% remaining","52% remaining","Fable","13% remaining","Resets "])if(!text.includes(part))throw Error("Missing "+part);
+        for(const part of ["5-hour limit","68% remaining","52% remaining","Fable","13% remaining","Resets in "])if(!text.includes(part))throw Error("Missing "+part);
         const overflow=await run("Array.from("+item+".querySelectorAll('.limit,.limit-head,.limit-reset')).filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).length");
         if(overflow)throw Error("Overflow: "+overflow);
       }
       await shot(label+"-"+name+"-"+id);
     };
     await capture(card,"integration");
-    await click(card+" [data-return=usage-claude]");
+    await click('[data-profile=claude] [data-return=usage-claude]');
     await capture(".usage-account .usage-reading","detail");
   }
   if(label==="before")return;
