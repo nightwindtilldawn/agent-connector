@@ -3,9 +3,11 @@
 // is, all of that would be so again. So before anything can open it, those records are made what they are now:
 //
 //   stays     Spent, taken away, paid, or on record. The present rows, all of them and no others. Where the earlier
-//             version has no place for them, they wait beside the ledger for one that has (src/deployment/kept.ts).
+//             version has no place for them, they wait beside the ledger for one that has (src/deployment/kept.ts). A bar
+//             that was there then is there again: lifting it was a permission, given since.
 //   as now    Grants, and what waits to be sent or done. Only what was there then and is still there now, in its present
-//             state. What was given since isn't added, and what was taken back since is gone.
+//             state. What was given since isn't added, and what was taken back since is gone. A standing permission allows
+//             no more than it did then (src/deployment/allowed.ts).
 //   as then   Everything else is content, and comes from the checkpoint.
 //
 // Every table of the ledger has to be in one of the lists, and named in test/deployment-records.test.ts: the rules go by how
@@ -13,6 +15,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
+import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
 
 export type Rule = "stays" | "as now" | "as then";
@@ -37,6 +40,16 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
+/** Bars: what was taken away from somebody until the owner gives it back. */
+export const BARS: ReadonlySet<string> = new Set([
+  "agent_access_revocations",
+  "agent_pair_manual",
+  "agent_projects_unregistered",
+  "knowledge_trust_exclusions",
+]);
+const SPENDING = "billing_policy";
+/** Whether a restoration leaves all of a table's present rows as they are. Of the others something can be lost, or come back. */
+const untouched = (table: string) => ruleOf(table) === "stays" && !BARS.has(table) && table !== SPENDING;
 const PAUSE = "team_pause";
 type Add = (table: string, n: number | bigint) => void;
 /**
@@ -77,12 +90,51 @@ export const NOTED: ReadonlyArray<{ into: string; with: string; rows(from: strin
         UNION ALL SELECT t.run, v.session, v.taken_at FROM ${from}.team_run_tasks t JOIN ${from}.work_reviews v ON v.task = t.task
         UNION ALL SELECT run, agent, ${Math.trunc(clock)} FROM ${from}.team_run_tasks
         UNION ALL SELECT run, reviewer, ${Math.trunc(clock)} FROM ${from}.team_run_tasks
-        UNION ALL SELECT e.run, n.value, e.at FROM ${from}.team_run_events e, json_each(e.detail) n
-          WHERE e.action IN ('set-agent', 'set-reviewer', 'adopt-task') AND n.key IN ('from', 'to', 'agent', 'reviewer')
+        UNION ALL SELECT e.run, n.value, e.at FROM ${from}.team_run_events e, json_each(json_array(json_extract(e.detail, '$.from'),
+            json_extract(e.detail, '$.to'), json_extract(e.detail, '$.agent'), json_extract(e.detail, '$.reviewer'))) n
+          WHERE e.action IN ('set-agent', 'set-reviewer', 'adopt-task')
       ) x JOIN ${from}.team_runs r ON r.id = x.run AND r.leader_scope <> ''
       WHERE x.session IS NOT NULL GROUP BY r.project, r.leader_scope, x.session`,
   },
+  {
+    // A project whose runs are older than this table has no number in it, and is read as 0. It has one from now on, so that
+    // it can go up.
+    into: "team_turn_revisions",
+    with: "team_turn_revisions",
+    rows: (from) => `SELECT DISTINCT r.project, 1 AS revision FROM ${from}.team_runs r
+      WHERE r.project NOT IN (SELECT project FROM ${from}.team_turn_revisions)`,
+  },
 ];
+/**
+ * Who approved a workstream's plan takes no part there. An earlier version doesn't know that, so on it the owner can have
+ * given such a session a part. When the approval is brought back, that ends as if the owner ended it: here with the
+ * ledger's own rules on, which take the lead from a run whose leader's role ends. Says how many sessions it concerned.
+ */
+export function endForbidden(db: DatabaseSync, clock: number): number {
+  const tasks = "SELECT t.task FROM main.team_run_tasks t JOIN main.team_runs r ON r.id = t.run WHERE r.project = :project AND r.leader_scope = :workstream";
+  const over = `ended_at = max(created_at, :at) WHERE session = :session`;
+  const ends = [
+    `UPDATE main.work_offers SET state = 'ended', reason = 'designation-ended', ${over} AND state IN ('held', 'pending') AND task IN (${tasks})`,
+    `UPDATE main.work_reviews SET state = 'ended', reason = 'designation-ended', ${over.replace("created_at", "taken_at")} AND state = 'active' AND task IN (${tasks})`,
+    `UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over.replace("created_at", "renewed_at")} AND state = 'active' AND task IN (${tasks})`,
+    `UPDATE main.team_run_tasks SET agent = nullif(agent, :session), reviewer = nullif(reviewer, :session) WHERE :session IN (agent, reviewer)
+      AND run IN (SELECT id FROM main.team_runs WHERE project = :project AND leader_scope = :workstream AND state <> 'ended')`,
+    `UPDATE main.work_designations SET state = 'ended', reason = 'removed', ${over} AND state = 'live' AND project = :project AND scope = :workstream`,
+  ].map((sql) => db.prepare(sql));
+  for (const end of ends) end.setAllowUnknownNamedParameters(true);
+  const noted = db.prepare("INSERT INTO main.audit_log (at, actor, action, subject, outcome, reason) VALUES (?, ?, 'team-approval-apart', ?, 'ended', ?)");
+  const actor = JSON.stringify({ kind: "engine", component: "deployment" });
+  let concerned = 0;
+  for (const approved of db.prepare("SELECT DISTINCT project, workstream, session FROM main.team_coordination_approvals ORDER BY 1, 2, 3").all()) {
+    const { project, workstream, session } = approved as Record<string, string>;
+    let ended = 0;
+    for (const end of ends) ended += Number(end.run({ project: project!, workstream: workstream!, session: session!, at: clock }).changes);
+    if (!ended) continue;
+    noted.run(clock, actor, session!, `It approved a plan of workstream ${workstream} in ${project}, and had been given a part there on an earlier version.`);
+    concerned++;
+  }
+  return concerned;
+}
 /**
  * What rows say of others that went. Each is put right as the ledger's own rules would have when that role ended: they are
  * off meanwhile. By the table it is about.
@@ -110,6 +162,8 @@ const RIGHTED: ReadonlyArray<readonly [table: string, sql: string]> = [
     `UPDATE main.team_priorities SET rotation_from = (SELECT coalesce(max(rowid), 0) FROM main.agent_messages)
       WHERE rotation_from > (SELECT coalesce(max(rowid), 0) FROM main.agent_messages)`,
   ],
+  // What was chosen for one audience isn't for the next one: with the collection the choice goes.
+  ["knowledge_read_items", "DELETE FROM main.knowledge_read_items WHERE enrollment NOT IN (SELECT enrollment FROM main.knowledge_read_collections)"],
 ];
 export function putRight(db: DatabaseSync, tables: ReadonlySet<string>, add: Add): void {
   for (const [table, sql] of RIGHTED) if (tables.has(table)) add(table, db.prepare(sql).run().changes);
@@ -176,6 +230,9 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const triggers = db.prepare("SELECT name, sql FROM main.sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
     for (const { name } of triggers) db.exec(`DROP TRIGGER main.${quote(name)}`);
     const [here, there] = [new Set(tablesOf(db)), new Set(tablesOf(db, "present"))];
+    const policies = (schema: string) =>
+      db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
+    const spends = there.has(SPENDING) && here.has(SPENDING) ? spending(policies("main"), policies("present")) : [];
     for (const table of here) {
       const rule = ruleOf(table);
       if (rule === "as then") continue;
@@ -191,6 +248,16 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
         const missing = `WHERE NOT EXISTS (SELECT 1 FROM main.${quote(n.into)} a WHERE ${same})`;
         add(n.into, db.prepare(`${into} SELECT ${names.map(quote).join(", ")} FROM (${n.rows("present", names, clock)}) b ${missing}`).run().changes);
       }
+    for (const { provider, revision, settings } of spends) {
+      const put = `INSERT INTO main.${SPENDING} (provider, revision, settings) VALUES (?, ?, ?)
+        ON CONFLICT (provider) DO UPDATE SET revision = excluded.revision, settings = excluded.settings`;
+      add(SPENDING, db.prepare(put).run(provider, revision, settings).changes);
+      // The page goes by the general rule's number, and work under a rule that changed is withdrawn, as when the owner edits it.
+      db.prepare(`UPDATE main.${SPENDING} SET revision = ? WHERE provider = ''`).run(revision);
+      db.prepare(
+        `UPDATE main.billing_tasks SET stopping = 1 WHERE charged IS NULL AND (provider = ?1 OR (?1 = '' AND provider NOT IN (SELECT provider FROM main.${SPENDING})))`,
+      ).run(provider);
+    }
     references(db, add);
     putRight(db, here, add);
     if (here.has(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
@@ -207,16 +274,21 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
 function settle(db: DatabaseSync, table: string, rule: Rule): number {
   const t = quote(table);
   const { rowid, both, rest, same } = shape(db, table, "present");
-  let n = Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
+  let n = BARS.has(table) ? 0 : Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
   if (rest.length) {
     const differs = rest.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ");
-    const theirs = both.map((c) => `b.${c}`).join(", ");
-    const read = db.prepare(`SELECT ${rowid ? 'a.rowid AS "@rowid", ' : ""}a.*, ${theirs} FROM main.${t} a JOIN present.${t} b ON ${same} WHERE ${differs}`);
+    const theirs = both.map((c) => `b.${c} AS "@${c.slice(1)}`).join(", ");
+    const read = db.prepare(`SELECT ${rowid ? "a.rowid AS rowid_, " : ""}a.*, ${theirs} FROM main.${t} a JOIN present.${t} b ON ${same} WHERE ${differs}`);
     read.setReadBigInts(true);
-    // Where a name comes twice, the later one counts: the present value.
-    const rows = read.all() as Array<Record<string, null | number | bigint | string | Uint8Array>>;
+    const rows = read.all() as Row[];
     db.exec(`DELETE FROM main.${t} AS a WHERE EXISTS (SELECT 1 FROM present.${t} b WHERE ${same} AND (${differs}))`);
-    for (const { "@rowid": id, ...row } of rows) {
+    for (const { rowid_: id, ...read } of rows) {
+      const [then, present]: [Row, Row] = [{}, {}];
+      for (const [name, value] of Object.entries(read)) (name.startsWith("@") ? present : then)[name.replace(/^@/, "")] = value;
+      // The present values, and what only this version has as it was. Of a permission no more than both allow.
+      const row = NARROWER[table] ? NARROWER[table](then, { ...then, ...present }) : { ...then, ...present };
+      n++;
+      if (!row) continue;
       const names = Object.keys(row);
       const into = [...(rowid && id !== undefined && !names.includes("rowid") ? ["rowid"] : []), ...names.map(quote)];
       const values = [...(into[0] === "rowid" ? [id!] : []), ...Object.values(row)];
@@ -226,7 +298,6 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
         // A state the earlier version has no word for. A grant without a state it knows isn't given.
         if (rule !== "as now" || (error as { errcode?: number }).errcode! % 256 !== 19) throw error;
       }
-      n++;
     }
   }
   if (rule === "stays") {
@@ -282,7 +353,7 @@ export function references(db: DatabaseSync, add: Add): void {
 
 /**
  * What one ledger has that another doesn't, counted by primary key. Both are only read. What stays is never lost: where
- * the other has no place for it, it is put aside.
+ * the other has no place for it, it is put aside. Named of it are the bars that come back, and rules for spending.
  */
 export function lostBetween(now: string, other: string): Lost[] {
   const db = reading(now);
@@ -296,7 +367,7 @@ export function lostBetween(now: string, other: string): Lost[] {
     for (const table of new Set([...after, ...before])) {
       if (table === PAUSE) continue; // paused on purpose, and nothing of it is lost
       const t = quote(table);
-      if (ruleOf(table) === "stays") continue;
+      if (untouched(table) || (ruleOf(table) === "stays" && !before.has(table))) continue;
       const { what, again, ongoing } = kindOf(table);
       const l = by.get(what) ?? { what, added: 0, changed: 0, removed: 0, again, ongoing };
       by.set(what, l);
@@ -382,7 +453,7 @@ export function fingerprint(file: string): Record<string, string> {
     const by = new Map<string, ReturnType<typeof createHash>>();
     for (const table of tablesOf(db)) {
       const { what, again, ongoing } = kindOf(table);
-      if (again || ongoing || ruleOf(table) === "stays") continue;
+      if (again || ongoing || untouched(table)) continue;
       if (!by.has(what)) by.set(what, createHash("sha256"));
       const hash = by.get(what)!;
       const { text, order } = rowsOf(db, table);

@@ -6,7 +6,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { KEPT, quote, tablesOf } from "./checkpoint.ts";
-import { columnsOf, endPolicies, NOTED, putRight, references, ruleOf, shape } from "./reconcile.ts";
+import { columnsOf, endForbidden, endPolicies, NOTED, putRight, references, ruleOf, shape } from "./reconcile.ts";
 
 interface Entry {
   id: number;
@@ -35,25 +35,28 @@ export function putAside(ledger: string, now: string, before: string, to: string
     if (earlier) db.prepare("ATTACH DATABASE ? AS earlier").run(before);
     db.exec("BEGIN");
     const add = db.prepare("INSERT INTO kept (name, columns) VALUES (?, ?)");
-    const has = new Set(tablesOf(db, "restored"));
-    for (const table of tablesOf(db, "present")) {
+    const [has, there] = [new Set(tablesOf(db, "restored")), new Set(tablesOf(db, "present"))];
+    for (const table of there) {
       if (ruleOf(table) !== "stays") continue;
-      const there = has.has(table) ? new Set(columnsOf(db, "restored", table)) : null;
-      const more = columnsOf(db, "present", table).filter((c) => !there?.has(c));
+      const known = has.has(table) ? new Set(columnsOf(db, "restored", table)) : null;
+      const more = columnsOf(db, "present", table).filter((c) => !known?.has(c));
       if (!more.length) continue;
-      const some = there ? ` WHERE ${more.map((c) => `${quote(c)} IS NOT NULL`).join(" OR ")}` : "";
+      const some = known ? ` WHERE ${more.map((c) => `${quote(c)} IS NOT NULL`).join(" OR ")}` : "";
       const n = Number(db.prepare(`SELECT count(*) AS n FROM present.${quote(table)}${some}`).get()!.n);
       if (!n) continue;
-      const id = Number(add.run(table, there ? JSON.stringify(more) : null).lastInsertRowid);
+      const id = Number(add.run(table, known ? JSON.stringify(more) : null).lastInsertRowid);
       // Where a table has no key of its own, its rows are told apart by the number SQLite gave them.
       const number = keyed(db, "present", table) ? "" : 'rowid AS "rowid", ';
       db.exec(`CREATE TABLE main.rows_${id} AS SELECT ${number}* FROM present.${quote(table)}${some}`);
       rows[table] = n;
     }
     for (const n of NOTED) {
-      if (!rows[n.with] || has.has(n.with)) continue;
-      const id = Number(add.run(n.into === n.with ? n.into : `${n.into} of ${n.with}`, null).lastInsertRowid);
+      if (!there.has(n.with) || has.has(n.with)) continue;
+      const own = n.into === n.with;
+      const id = Number(add.run(own ? n.into : `${n.into} of ${n.with}`, null).lastInsertRowid);
       db.exec(`CREATE TABLE main.rows_${id} AS ${n.rows("present", columnsOf(db, "present", n.into), clock)}`);
+      const more = Number(db.prepare(`SELECT count(*) AS n FROM main.rows_${id}`).get()!.n);
+      if (own && more) rows[n.into] = (rows[n.into] ?? 0) + more;
     }
     if (earlier)
       for (const e of entries(db, "earlier")) {
@@ -122,6 +125,7 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
         putRight(db, came, () => {});
         for (const { sql } of triggers) db.exec(sql);
         endPolicies(db, came, Date.now(), () => {});
+        if (came.has("team_coordination_approvals")) endForbidden(db, Date.now());
         db.exec("COMMIT");
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");

@@ -1356,6 +1356,7 @@ async function loss(scope: { after(fn: () => void): void }) {
   const truth = new Map<string, [number, number, number]>();
   const revived: string[] = [];
   let carriedOver = 0;
+  let barred = 0;
   // A record that stays can say something of a role or a claim that goes. Then it is put right, and in two forms only: a
   // session is in no run any more, and which one it was in is still told, and a project with runs beside each other has one
   // more generation. No other change of what stays is accepted.
@@ -1396,12 +1397,19 @@ async function loss(scope: { after(fn: () => void): void }) {
       continue;
     }
     if (table === "team_pause") continue;
+    // Written here again, and not taken from the code that is judged: a bar that was there then is there, as it was or is.
+    const bar = ["agent_access_revocations", "agent_pair_manual", "agent_projects_unregistered"].includes(table);
+    if (bar) for (const key of was.keys()) if (!is.has(key)) revived.push(`${table} ${key}: the bar is gone`);
     for (const [key, row] of is) {
       if (rows.get(key) === row) {
         if (was.get(key) !== row) carriedOver++;
         continue;
       }
       if (right.has(`${table} ${key}`)) continue;
+      if ((bar || table === "knowledge_trust_exclusions") && !rows.has(key) && was.get(key) === row) {
+        barred++;
+        continue;
+      }
       revived.push(`${table} ${key}`);
     }
     if (rule === "stays") for (const key of rows.keys()) if (!is.has(key)) revived.push(`${table} ${key} is missing`);
@@ -1412,11 +1420,12 @@ async function loss(scope: { after(fn: () => void): void }) {
   return {
     results: {
       ...{ tables: now.size, tablesWithRows: Object.values(filled).filter(Boolean).length, rows: [...now.values()].reduce((n, t) => n + t.size, 0), megabytes: size("now.db") },
-      ...{ did, said, carriedOver, putRight: right.size, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
+      ...{ did, said, carriedOver, putRight: right.size, barred, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
     },
     verdicts: [
       { what: "the preview names every row that would be lost, by kind and no other, as a comparison of its own counts them", held: named, measured: Object.fromEntries(truth) },
       { what: "no permission, approval or delivery comes back in a state that is over, and content is the checkpoint's", held: !revived.length, measured: revived.slice(0, 5) },
+      { what: "bars that were lifted since came up, and are there again", held: barred > 0, measured: barred },
       { what: "it was tried on a ledger like the real one", held: size("now.db") > 100 && Object.values(filled).filter(Boolean).length > 100, measured: [size("now.db"), Object.values(filled).filter(Boolean).length] },
     ],
   };

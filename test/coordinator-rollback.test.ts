@@ -140,14 +140,16 @@ test("what the coordinator spent, did and was allowed stays on record after a re
   const w = s.world;
   assert.deepEqual(s.rows("SELECT request, revision FROM team_coordination_acts ORDER BY seq"), ["before 1", "since 1", "under-the-second 2"]);
   assert.deepEqual(s.rows("SELECT revision, withdrawn_at IS NOT NULL FROM team_coordination ORDER BY revision"), ["1 1", "2 1"], "both are over");
-  assert.deepEqual([limits(), w.runs.turnsAuthorized(w.project)], [before, total], "turns that were moved stay moved");
+  // What Auth gave away since isn't back, and what Mobile got since it hasn't got: no more than then, and no more than now.
+  const after = ["8", "11"];
+  assert.deepEqual([limits(), w.runs.turnsAuthorized(w.project), total], [after, 19, 20]);
   const view = w.coordination.view(w.project);
   assert.equal(view.stands, false);
   // Nothing goes under either authority. A request that was made answers what it did, and does it no second time.
   assert.equal(refused(await move(w, a.run.id, b.run.id, 1)), "no-authority");
   const again = await w.act("move-turns", { request: "since", from: a.run.id, to: b.run.id, turns: 2, seen: { authority: 1, turns: Number.NaN } });
   assert.equal(refused(again), "request-reused", "and never as another request");
-  assert.deepEqual(limits(), before);
+  assert.deepEqual(limits(), after);
   // A form from before can't put it back. The owner's next decision has the next number, which no act names yet.
   assert.equal(
     code(() => w.grant([a.scope], { turns: {} }, { expected: form })),
@@ -185,7 +187,7 @@ test("a repeated request is answered from the record after a restoration, whiche
     const answer = await s.world.call("alpha:coord", "team_coordinate", args);
     assert.deepEqual([answer.ok, answer.repeated, answer.act], [true, true, was.act]);
   }
-  assert.deepEqual(s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope), ["8", "12"]);
+  assert.deepEqual(s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope), ["8", "11"], "nothing was moved again");
   s.stop();
 });
 
@@ -387,9 +389,9 @@ test("a decided request to the owner isn't decided again, and one that waits sti
     "stale",
     "decided once",
   );
-  assert.equal(w.runs.run(a.run.id)!.turnLimit, 14, "what the owner gave is given once");
+  assert.equal(w.runs.run(a.run.id)!.turnLimit, 10, "what the owner gave since isn't given any more, and an old request doesn't give it again");
   // The run that was started since is gone, and its turns are with nobody: never more than were authorized.
-  assert.deepEqual([w.runs.turnsAuthorized(w.project), w.runs.run(b.run.id)!.turnLimit], [20, 6]);
+  assert.deepEqual([w.runs.turnsAuthorized(w.project), w.runs.run(b.run.id)!.turnLimit], [16, 6]);
   const waits = w.coordination.view(w.project).escalations.filter((e) => e.state === "open");
   const gone = waits.find((e) => e.askedLimit === 9)!;
   assert.notEqual(
@@ -397,7 +399,7 @@ test("a decided request to the owner isn't decided again, and one that waits sti
     null,
     "there is no such run to give them to",
   );
-  assert.equal(w.runs.turnsAuthorized(w.project), 20);
+  assert.equal(w.runs.turnsAuthorized(w.project), 16);
   for (const e of waits) w.coordination.decide(w.project, { escalation: e.id, decision: "decline" });
   assert.deepEqual(s.rows("SELECT count(*) FROM team_escalations WHERE state = 'open'"), ["0"]);
   s.stop();
@@ -459,6 +461,43 @@ const message = (s: Site) =>
       )
       .run(`m${++messages}`, `m${messages}`).lastInsertRowid,
   );
+
+test("a project whose runs are older than the version of its limits: a limit read there is old after a restoration too", async () => {
+  // The ledger as an upgrade leaves it: two runs that the version before began, and no number for their project.
+  const upgraded = async (name: string) => {
+    const s = new Site(name);
+    const a = await s.world.workstream("Auth", "alpha:l1", 10);
+    await s.world.workstream("Mobile", "alpha:l2", 10);
+    s.stop();
+    olden(s.ledger);
+    const before = join(s.dir, "former.db");
+    await copyLedger(s.ledger, before);
+    s.start();
+    assert.deepEqual(s.rows("SELECT * FROM team_turn_revisions"), []);
+    const shown = { limit: 10, revision: turns(s.world) };
+    return { s, a, before, shown };
+  };
+  const refuses = (s: Site, run: string, shown: { limit: number; revision: number }) => {
+    assert.equal(s.world.runs.run(run)!.turnLimit, 10);
+    assert.equal(
+      code(() => s.world.runs.setLimit(run, 30, shown)),
+      "stale",
+    );
+    assert.equal(s.world.runs.setLimit(run, 11, { limit: 10, revision: turns(s.world) }).turnLimit, 11);
+    s.stop();
+  };
+  const direct = await upgraded("older-runs");
+  const then = await direct.s.checkpoint();
+  await direct.s.restore(then);
+  direct.s.start();
+  refuses(direct.s, direct.a.run.id, direct.shown);
+
+  const through = await upgraded("older-runs-through");
+  await through.s.restore(through.before);
+  through.s.former();
+  through.s.start();
+  refuses(through.s, through.a.run.id, through.shown);
+});
 
 test("the order of workstreams goes back with them, and every workstream still gets its turn", async () => {
   const s = new Site("order");
@@ -525,10 +564,14 @@ test("the engine is killed in the middle of an act: a restoration finds none, an
   await s.restore(then);
   s.start();
   assert.deepEqual(s.rows("SELECT request FROM team_coordination_acts"), ["done"]);
-  assert.deepEqual(s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope), ["9", "11"], "all of a move or none of it");
+  assert.deepEqual(
+    s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope),
+    ["9", "10"],
+    "of the one that was made what was given away, and of the other nothing",
+  );
   s.world.grant([a.scope, b.scope], ALL);
   assert.equal((await move(s.world, a.run.id, b.run.id, 4, "cut")).ok, true);
-  assert.deepEqual(s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope), ["5", "15"]);
+  assert.deepEqual(s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope), ["5", "14"]);
   s.stop();
 });
 
@@ -614,6 +657,90 @@ test("through a version without the seven tables and back again, all of it is re
   assert.deepEqual(s.start(), {});
   assert.equal(s.world.coordination.view(s.world.project).stands, true);
   s.stop();
+});
+
+test("who approved a plan and was given a part there on a version that doesn't know the bar has none when the approval is back", async () => {
+  // In the workstream whose plan it approved, and in the other one, where the approval bars nothing.
+  for (const barred of [true, false]) {
+    const s = new Site(`part-on-former-${barred}`);
+    const a = await s.world.workstream("Auth", "alpha:l1", 10);
+    const b = await s.world.workstream("Mobile", "alpha:l2", 10);
+    await s.world.appoint();
+    s.world.grant([a.scope, b.scope], { plans: { claimsWithoutAsking: true } });
+    await s.world.propose("alpha:l1", a.run, a.scope, [planTask("parse"), planTask("store")]);
+    const plan = s.world.waiting(a.run.id);
+    assert.equal((await s.world.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } })).ok, true);
+    await s.world.propose("alpha:l2", b.run, b.scope, [planTask("screen"), planTask("sync")]);
+    const other = s.world.waiting(b.run.id);
+    s.world.plans.approve(other.id, other.revision);
+    const [project, there] = [s.world.project, barred ? a : b];
+    const [its, others] = s.rows("SELECT task FROM team_run_tasks WHERE run = ? ORDER BY position", there.run.id) as [string, string];
+    const then = await s.checkpoint();
+    olden(then);
+    await s.restore(then);
+    s.former((old) => {
+      const put = (table: string, row: Record<string, string | number | null>) => {
+        const names = Object.keys(row);
+        old.prepare(`INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).run(...Object.values(row));
+      };
+      // The owner makes the one who approved the leader there, with that version's own rules on.
+      const [was] = old.prepare("SELECT * FROM work_designations WHERE scope = ? AND state = 'live'").all(there.scope) as Array<Record<string, string>>;
+      old.prepare("UPDATE work_designations SET state = 'ended', reason = 'replaced', ended_at = created_at + 1 WHERE id = ?").run(was!.id!);
+      put("work_designations", { ...was, id: "since", session: "alpha:coord", state: "live", reason: null, ended_at: null });
+      old.prepare("UPDATE team_runs SET leader = 'since' WHERE id = ?").run(there.run.id);
+      // And every other way to have a part: named for a task, holding it, offered it, and reviewing it. The same for
+      // somebody else. How each comes about is tested where it is made, so these are written as they end up.
+      const triggers = old.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
+      for (const { name } of triggers) old.exec(`DROP TRIGGER ${name}`);
+      for (const [n, task, session] of [
+        ["1", its, "alpha:coord"],
+        ["2", others, "beta:w2"],
+      ] as const) {
+        const row = { task, project, session, integration: session.split(":")[0]! };
+        const time = { acquired_at: 5, renewed_at: 5 };
+        old.prepare("UPDATE team_run_tasks SET agent = ?, reviewer = ? WHERE task = ?").run(session, session, task);
+        put("work_claims", {
+          ...{ id: `c${n}`, ...row, ...time, principal: "{}", trust: "corroborated" },
+          ...{ basis: "owner-approved", state: "active", progress: "in_progress" },
+        });
+        put("work_offers", { id: `o${n}`, ...row, revision: 1, maker: "owner", state: "pending", created_at: 5, pending_at: 5, expires_at: 9e12 });
+        put("work_reviews", {
+          ...{ id: `v${n}`, ...row, principal: "{}", revision: 1, proposal: `p${n}`, claim: `c${n}`, designation: "d" },
+          ...{ state: "active", taken_at: 5, lapses_at: 9e12 },
+        });
+      }
+      for (const { sql } of triggers) old.exec(sql);
+    });
+    // As the engine's start has it, and looked at before the engine does anything of its own.
+    const db = openDb(s.ledger);
+    bringBack(db, s.dir);
+    const list = (sql: string, ...params: string[]) => (db.prepare(sql).all(...params) as object[]).map((r) => Object.values(r).join(" "));
+    const states = (table: string) => list(`SELECT id, state FROM ${table} ORDER BY id`);
+    const [leader] = list(
+      "SELECT coalesce(d.session, 'nobody') FROM team_runs r LEFT JOIN work_designations d ON d.id = r.leader WHERE r.id = ?",
+      there.run.id,
+    );
+    const named = list("SELECT coalesce(agent, 'nobody'), coalesce(reviewer, 'nobody') FROM team_run_tasks WHERE run = ? ORDER BY position", there.run.id);
+    assert.deepEqual(
+      [list("SELECT state FROM work_designations WHERE id = 'since'")[0], leader, named, states("work_claims"), states("work_offers"), states("work_reviews")],
+      barred
+        ? ["ended", "nobody", ["nobody nobody", "beta:w2 beta:w2"], ["c1 revoked", "c2 active"], ["o1 ended", "o2 pending"], ["v1 ended", "v2 active"]]
+        : [
+            "live",
+            "alpha:coord",
+            ["alpha:coord alpha:coord", "beta:w2 beta:w2"],
+            ["c1 active", "c2 active"],
+            ["o1 pending", "o2 pending"],
+            ["v1 active", "v2 active"],
+          ],
+    );
+    assert.deepEqual(list("SELECT subject, outcome FROM audit_log WHERE action = 'team-approval-apart'"), barred ? ["alpha:coord ended"] : [], "on record");
+    db.close();
+    if (!barred) continue;
+    s.start();
+    assert.equal(await codeOf(() => s.world.lead(a.scope, "alpha:coord")), "apart");
+    s.stop();
+  }
 });
 
 /** What the checkpoint would be if the version before the coordinator had made it: no such table, and nothing that needs one. */
@@ -741,6 +868,12 @@ async function history(seed: number) {
     total: s.world.runs.turnsAuthorized(s.world.project),
   };
   const old = openDb(then, viaFormer ? former : MIGRATIONS);
+  const given = new Map(
+    old
+      .prepare("SELECT id, turn_limit FROM team_runs")
+      .all()
+      .map((r) => [r.id, Number(r.turn_limit)]),
+  );
   const before = (old.prepare("SELECT id FROM work_designations WHERE state = 'live'").all() as Array<{ id: string }>).map((r) => r.id);
   old.close();
 
@@ -753,7 +886,12 @@ async function history(seed: number) {
   assert.deepEqual(s.rows("SELECT revision FROM team_coordination WHERE withdrawn_at IS NULL"), [], `${at}: none in force`);
   for (const p of was.parts) assert.ok(parts().includes(p), `${at}: ${p} had a part`);
   for (const d of live()) assert.ok(before.includes(d) && was.live.includes(d), `${at}: ${d} was live then and is now`);
-  for (const [run, now] of limits()) assert.equal(now, was.limits.get(run), `${at}: the turns of ${run}`);
+  const ended = s.rows("SELECT id FROM team_runs WHERE state = 'ended'");
+  for (const [run, left] of limits()) {
+    const [now, used] = was.limits.get(run)!.split("/").map(Number) as [number, number];
+    const limit = ended.includes(String(run)) ? now : Math.max(used, Math.min(now, given.get(run)!));
+    assert.equal(left, `${limit}/${used}`, `${at}: the turns of ${run}`);
+  }
   assert.ok(s.world.runs.turnsAuthorized(s.world.project) <= was.total, `${at}: no turn more than was authorized`);
   assert.ok(turns(s.world) > was.version, `${at}: a reading from before is old`);
   assert.deepEqual(s.world.db.prepare("PRAGMA foreign_key_check").all(), [], at);

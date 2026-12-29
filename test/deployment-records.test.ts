@@ -22,6 +22,7 @@ import { tempDir } from "./temp-dir.ts";
  * What becomes of each table, by name. The rules go by how a name begins, so a new table can fall under one that nobody
  * chose for it: that is how seven tables with an authority, its spent acts and two version counters came to be treated
  * as grants. A new table is therefore named here too, once somebody has thought about it, with a test of what it does.
+ * If a row of it can come to allow more or less, it belongs in src/deployment/allowed.ts too, and if it bars, in BARS.
  */
 const PLACED: Record<Rule, string> = {
   stays: `agent_access_revocations agent_pair_manual agent_projects_unregistered audit_log billing_included_pending billing_policy
