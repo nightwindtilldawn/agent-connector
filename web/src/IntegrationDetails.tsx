@@ -36,7 +36,7 @@ export function IntegrationDetails({
               {account.readError ? (
                 <CardHelp>Account information is unavailable. Check Diagnostics.</CardHelp>
               ) : (
-                <StatusList>
+                <StatusList wrap>
                   {account.facts.map((f) => (
                     <StatusItem key={f.field} label={FACT_LABELS[f.field]} {...factLine({ ...f, source: undefined }, now)} />
                   ))}
@@ -45,7 +45,7 @@ export function IntegrationDetails({
               {!!checks.length && (
                 <>
                   <h3>Verified capabilities</h3>
-                  <StatusList>
+                  <StatusList wrap>
                     {checks.map((c) => (
                       <StatusItem key={c.dimension} label={CHECK_LABELS[c.dimension]} {...checkLine({ ...c, source: undefined }, now)} />
                     ))}

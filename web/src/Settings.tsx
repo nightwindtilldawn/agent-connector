@@ -1059,7 +1059,6 @@ function Agents({
             <>
               <StatusItem tone={hookState(codex)[0]} label="Approval hook" value={hookState(codex)[1]} />
               {codexTrust && <StatusItem tone={codexTrust[0]} label="Hook trust in Codex" value={codexTrust[1]} />}
-              <StatusItem tone="success" label="Questions and replies" value="Always on" />
             </>
           }
           notice={
@@ -1084,7 +1083,7 @@ function Agents({
                   <CopyField label="Hooks file" value={codex.settings} />
                 </Disclosure>
               )}
-              <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
+              <p>Questions and replies need no separate hook setup.</p>
             </>
           }
         />
@@ -1481,7 +1480,7 @@ function NativeReleasePicker({
           <CardHelp>Trust and billing each require separate approval. Selecting a model doesn’t open a session.</CardHelp>
           {chosen && (
             <>
-              <CopyField label="Account" value={chosen.account} />
+              <CopyField label="Reviewed setup account" value={chosen.account} />
               <Disclosure summary="Advanced">
                 <CopyField label="Workspace" value={chosen.workspace} />
                 <CopyField label="Model ID" value={chosen.model} />

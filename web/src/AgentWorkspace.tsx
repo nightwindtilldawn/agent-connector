@@ -283,12 +283,14 @@ export function AgentPage({
 }) {
   const [sessionSlot, setSessionSlot] = useState<HTMLDivElement | null>(null);
   const { registry, now } = useContext(AccountContext);
-  const accounts = registry?.accounts.filter((a) => a.agent === agent) ?? [];
+  // The registry's "grok" quota reader describes CLI, never the selected Build setup.
+  // Build shows its own reviewed account in the launch controls.
+  const accounts = agent === "grok" ? [] : (registry?.accounts.filter((a) => a.agent === agent) ?? []);
   const plan =
-    agent !== "grok" && accounts.length === 1 && !accounts[0].readError
+    accounts.length === 1 && !accounts[0].readError
       ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved" && (f.recheckAt === undefined || f.recheckAt > now))?.value
       : undefined;
-  const installations = registry?.clients?.installations.filter((i) => showsClient(agent, i.harness)) ?? [];
+  const installations = registry?.clients?.installations.filter((i) => showsClient(agent === "grok" ? "grok-unified" : agent, i.harness)) ?? [];
   const profile = profileFor(agent);
 
   const { go } = useContext(SettingsLinks);

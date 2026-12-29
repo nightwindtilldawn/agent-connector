@@ -100,6 +100,39 @@ module.exports = async ({w,run,wait,shot,sleep,label})=>{
       await click(refresh);
       await wait(q(".usage-page")+".innerText.includes('No token activity')");
       await snap("empty");
+      // Facts and capability observations are distinct. Hide expired and non-confirming checks.
+      await run(`const fetchUsage=window.fetch;
+        window.fetch=async(url,opts)=>{
+          const res=await fetchUsage(url,opts);
+          if(!String(url).endsWith("/api/registry")) return res;
+          const data=await res.json();
+          const cli=data.accounts.find(a=>a.agent==="grok");
+          cli.label="synthetic-cli-only";
+          delete cli.readError;
+          cli.facts=[{field:"plan",status:"resolved",value:"CLI-only plan"}];
+          cli.checks=[{dimension:"entitlement",state:"confirmed",at:Date.now(),recheckAt:Date.now()+60000}];
+          data.accounts.find(a=>a.agent==="claude").checks=[
+            {dimension:"availability",state:"confirmed",at:Date.now(),recheckAt:Date.now()+60000},
+            {dimension:"compatibility",state:"confirmed",at:Date.now(),recheckAt:Date.now()-1},
+            {dimension:"qualification",state:"denied"},
+            {dimension:"entitlement",state:"unknown"},
+            {dimension:"planEligibility",state:"disputed"}
+          ];
+          return Response.json(data);
+        }; void 0`);
+      await click("#settings-tab-agents");
+      await click(trigger);
+      const shown=q(".agent-details[open]")+".innerText";
+      await wait(shown+".includes('Provider offers this agent')");
+      assert.doesNotMatch(await run(shown),/Version compatibility|Installation tested|Account access|Included in plan/);
+      await snap("verified");
+      key("Escape");await wait("document.activeElement==="+q(trigger));
+      await click('.agent-nav [data-agent=grok]');
+      await click('[data-profile=grok] .details-open');
+      await wait(shown+".includes('Reviewed setup account')");
+      assert.doesNotMatch(await run(shown),/synthetic-cli-only|CLI-only plan|Account access|Verified capabilities/);
+      await snap("build-account");
+      key("Escape");await wait("!document.querySelector('dialog[open]')");
     }
     assert.deepEqual(await run("window.writes"),[]);
   }
