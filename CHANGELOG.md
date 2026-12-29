@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Personal integration list and spending controls.** Add, reorder and remove local shortcuts without changing access. Integrations and Usage show each reported limit and reset, including model-specific allowances. Spending controls separates default rules, provider overrides and API budgets. The fictional simulator is in Diagnostics.
+
 - **[Architecture C Settings](docs/architecture-c.md).** One navigation sidebar connects Integrations, Usage, Access, Knowledge, Diagnostics and Settings. Open provider controls and reports from a Workbench session. Narrow windows use a navigation menu and a provider picker.
 - **Usage workspace.** Open Usage from the sidebar, Statistics or Settings search to compare provider activity, inspect model trends, check plan resets and review charges and reservations. Billing settings open the separate Spending controls editor.
 

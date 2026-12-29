@@ -25,6 +25,8 @@ module.exports = async function checkApiRoute({ run, wait, shot, key, prefix, pa
       await run(select + ".value='" + scenario + "';" + select + ".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await wait("!" + card + ".querySelector('[aria-label=\"Example result\"]')");
     };
+    await click("Open offline example");
+    await wait(button("Run example"));
     await picture("budget");
     await run(button("Run example") + ".focus()");
     key("Enter");

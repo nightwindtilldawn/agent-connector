@@ -2,7 +2,11 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import { accountSignals, paidLabels, threshold, type PaidSource, type BillingView, type BillingChange } from "../../src/billing-types.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ApiSetupLink } from "./ApiSetupLink.tsx";
-import { ApiBilling } from "./ApiRoute.tsx";
+import { SpendingOverview } from "./SpendingOverview.tsx";
+import { readIntegrations } from "./integration-list.ts";
+import { providerTitle } from "./SettingsLinks.tsx";
+import { integrationForSource } from "./usage-sources.ts";
+import { billingSource } from "./agent-profiles.ts";
 import { api, ApiWriteError } from "./api.ts";
 import {
   assessDraft,
@@ -96,120 +100,87 @@ function RuleEditor({ view, draft, busy, saving, save, discard, update, remember
             {current ? "Review the effective rule before keeping this draft or discarding it." : "Refresh to check for this provider or discard the draft."}
           </Notice>
         )}
-        {provider !== null && (
-          <Checkbox
-            name="inherit"
-            checked={inherit}
+        <SettingRow
+          id={key + "-mode"}
+          label="Billing mode"
+          help={
+            inherit
+              ? "Follow future changes to the global rule."
+              : only
+                ? "Require included usage with no paid fallback."
+                : providerMode
+                  ? "The provider controls charges. Connector cannot enforce a spending limit."
+                  : monitored
+                    ? "Request a stop near the limit. Charges may exceed both budgets."
+                    : "Requires a guaranteed ceiling for the full turn, including retries."
+          }
+        >
+          <Select
+            name="billing-mode"
+            aria-labelledby={key + "-mode"}
+            aria-describedby={key + "-mode-help"}
+            value={inherit ? "inherit" : mode}
             disabled={disabled}
-            label={<span id={key + "-inherit"}>Use global defaults</span>}
-            aria-labelledby={key + "-inherit"}
-            aria-describedby={key + "-inherit-help"}
-            help={<span id={key + "-inherit-help"}>{p?.override ? describeRule(view.rule) : "Follow future changes to the global rule."}</span>}
-            onChange={(e) => edit({ inherit: e.target.checked })}
-          />
-        )}
-        {!inherit && (
-          <>
-            <Checkbox
-              name="subscription"
-              checked={only}
-              disabled={disabled}
-              label={<span id={key + "-mode"}>Subscription Only</span>}
-              aria-labelledby={key + "-mode"}
-              aria-describedby={key + "-mode-help"}
-              help={
-                <span id={key + "-mode-help"}>
-                  {only
-                    ? "Require proof of included usage with no paid fallback."
-                    : "Strict Budget is the default when unchecked. Provider Managed requires a separate provider override."}
-                </span>
-              }
-              onChange={(e) => edit({ mode: e.target.checked ? "subscription" : "strict" })}
-            />
-            {!only && (
-              <>
-                <SettingRow
-                  id={key + "-enforcement"}
-                  label="Enforcement"
-                  help={
-                    providerMode
-                      ? "The provider controls billing. Connector cannot meter charges, cap spending or guarantee cancellation."
-                      : monitored
-                        ? "Uses estimates to request a stop. Charges can exceed both budgets."
-                        : "Requires a provider guarantee for the full cost of each turn, including retries."
-                  }
-                >
-                  <Select
-                    aria-labelledby={key + "-enforcement"}
-                    aria-describedby={key + "-enforcement-help"}
-                    value={mode}
-                    disabled={disabled}
-                    onChange={(e) => edit({ mode: e.target.value === "provider" ? "provider" : e.target.value === "monitored" ? "monitored" : "strict" })}
-                  >
-                    <option value="strict">Strict Budget</option>
-                    <option value="monitored">Monitored Budget</option>
-                    {(p?.providerManaged || providerMode) && (
-                      <option value="provider" disabled={!p?.providerManaged}>
-                        Provider Managed
-                      </option>
-                    )}
-                  </Select>
-                </SettingRow>
-                {providerMode ? (
-                  <Notice tone="warning" live={false}>
-                    Applies across {p?.name ?? draft.name} sessions to the operations listed for this provider. The provider may charge for startup or messages,
-                    spend credits, bill overages or API usage, or trigger automatic refills. Connector cannot cap charges or recall submitted work. Agent
-                    messages and automatic fallback still require separate support and permission.
-                  </Notice>
-                ) : (
-                  <>
-                    <div className="billing-fields">
-                      <TextField
-                        label="Monthly USD"
-                        disabled={disabled}
-                        inputMode="decimal"
-                        value={monthly}
-                        onChange={(e) => edit({ monthly: e.target.value })}
-                      />
-                      <TextField label="Per task USD" disabled={disabled} inputMode="decimal" value={task} onChange={(e) => edit({ task: e.target.value })} />
-                      {monitored && (
-                        <TextField
-                          label="Stop at %"
-                          inputMode="numeric"
-                          disabled={disabled}
-                          value={percent}
-                          onChange={(e) => edit({ percent: e.target.value })}
-                        />
-                      )}
-                    </div>
-                    {!valid && <FieldMessage tone="warning">Use USD with up to two decimals. The task amount must fit the month. Stop at 1–99%.</FieldMessage>}
-                    {monitored && valid && (
-                      <div className="ui-row-help">
-                        Request a stop near ${dollars(threshold(rule.taskCents, rule.stopPercent))} per task or $
-                        {dollars(threshold(rule.monthlyCents, rule.stopPercent))} this month. A smaller remaining allowance lowers the task threshold.
-                      </div>
-                    )}
-                    <div className="billing-fields">
-                      {(Object.keys(paidLabels) as PaidSource[]).map((s) => (
-                        <Checkbox
-                          key={s}
-                          disabled={disabled}
-                          checked={sources.includes(s)}
-                          onChange={(e) => edit({ sources: e.target.checked ? [...sources, s] : sources.filter((x) => x !== s) })}
-                          label={paidLabels[s]}
-                        />
-                      ))}
-                    </div>
-                    <div className="ui-row-help">
-                      Selected sources share one monthly budget per provider. Zero or no selected source blocks paid work. Settings also apply to future
-                      compatible connections.
-                    </div>
-                  </>
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value === "inherit") edit({ inherit: true });
+              else if (value === "subscription" || value === "strict" || value === "monitored" || value === "provider") edit({ inherit: false, mode: value });
+            }}
+          >
+            {provider !== null && <option value="inherit">Use global default</option>}
+            <option value="subscription">Subscription Only</option>
+            {(["monitored", "strict", "provider"] as const).map((value) => {
+              const supported = value === "provider" ? p?.providerManaged : provider === null || !!p?.[value].length;
+              return supported || (!inherit && mode === value) ? (
+                <option value={value} key={value} disabled={!supported}>
+                  {names[value]}
+                  {!supported ? " · Unavailable" : ""}
+                </option>
+              ) : null;
+            })}
+          </Select>
+        </SettingRow>
+        {!inherit &&
+          !only &&
+          (providerMode ? (
+            <Notice tone="warning" live={false}>
+              Applies across {p?.name ?? draft.name} sessions to the operations listed for this provider. The provider may charge for startup or messages, spend
+              credits, bill overages or API usage, or trigger automatic refills. Connector cannot cap charges or recall submitted work. Agent messages and
+              automatic fallback still require separate support and permission.
+            </Notice>
+          ) : (
+            <>
+              <div className="billing-fields">
+                <TextField label="Monthly USD" disabled={disabled} inputMode="decimal" value={monthly} onChange={(e) => edit({ monthly: e.target.value })} />
+                <TextField label="Per task USD" disabled={disabled} inputMode="decimal" value={task} onChange={(e) => edit({ task: e.target.value })} />
+                {monitored && (
+                  <TextField label="Stop at %" inputMode="numeric" disabled={disabled} value={percent} onChange={(e) => edit({ percent: e.target.value })} />
                 )}
-              </>
-            )}
-          </>
-        )}
+              </div>
+              {!valid && <FieldMessage tone="warning">Use USD with up to two decimals. The task amount must fit the month. Stop at 1–99%.</FieldMessage>}
+              {monitored && valid && (
+                <div className="ui-row-help">
+                  Request a stop near ${dollars(threshold(rule.taskCents, rule.stopPercent))} per task or $
+                  {dollars(threshold(rule.monthlyCents, rule.stopPercent))} this month. A smaller remaining allowance lowers the task threshold.
+                </div>
+              )}
+              <div className="billing-fields">
+                {(Object.keys(paidLabels) as PaidSource[]).map((s) => (
+                  <Checkbox
+                    key={s}
+                    disabled={disabled || (!!p && !p[monitored ? "monitored" : "strict"].includes(s) && !sources.includes(s))}
+                    checked={sources.includes(s)}
+                    onChange={(e) => edit({ sources: e.target.checked ? [...sources, s] : sources.filter((x) => x !== s) })}
+                    label={paidLabels[s]}
+                  />
+                ))}
+              </div>
+              <div className="ui-row-help">
+                Selected sources share one monthly budget per provider. Zero or no selected source blocks paid work. Settings also apply to future compatible
+                connections.
+              </div>
+            </>
+          ))}
         {changed && consent && (
           <Notice tone="warning" live={false}>
             <Checkbox
@@ -316,6 +287,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
   const [saveError, setSaveError] = useState<{ provider: Scope; text: string }>();
   const [leaving, setLeaving] = useState<() => void>();
   const [focusScope, focusEditor] = useState<Scope>();
+  const [selected] = useState(readIntegrations);
   const fields = useRef(new Map<Scope, HTMLElement>());
   const inFlight = useRef(false);
   const busy = loading || saving !== undefined;
@@ -370,7 +342,8 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
     const section = form.closest("details");
     if (section) section.open = true;
     const field = fields.current.get(focusScope);
-    const focus = field && form.contains(field) && !field.matches(":disabled") ? field : form.querySelector<HTMLElement>("input:enabled, button:enabled");
+    const focus =
+      field && form.contains(field) && !field.matches(":disabled") ? field : form.querySelector<HTMLElement>("select:enabled, input:enabled, button:enabled");
     (focus ?? tab)?.focus();
   }, [focusScope, busy, leaving]);
 
@@ -446,6 +419,18 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
     clearError(scope);
     if (!leaving) focusEditor(scope);
   };
+  const integration = (id: string) => (id === "antigravity-cli" ? "antigravity" : (integrationForSource(billingSource(id)) ?? id));
+  const chosen = (id: string) => !selected || selected.includes(integration(id));
+  const groups = [
+    {
+      id: "billing-providers",
+      title: "Your integrations",
+      providers: view.providers
+        .filter((p) => chosen(p.id))
+        .sort((a, b) => (selected?.indexOf(integration(a.id)) ?? 0) - (selected?.indexOf(integration(b.id)) ?? 0)),
+    },
+    { id: "billing-other", title: "Other provider rules and records", providers: view.providers.filter((p) => !chosen(p.id)) },
+  ];
   const props = { view, busy, saving, save, discard, unverified };
   const editor = (draft: BillingDraft) => (
     <RuleEditor
@@ -470,77 +455,78 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
           Read only. Use the desktop app to change billing settings.
         </Notice>
       )}
-      <Notice tone="warning" live={false}>
-        Native messages, replies and queued Codex answers currently require Provider Managed for each eligible recipient. To enable a queue, expand its
-        provider, uncheck Use global defaults and Subscription Only, then select Provider Managed, acknowledge the risk and save. For Grok Build and Antigravity
-        CLI, select a reviewed release in Integrations first. Each session also requires your trust. DeepSeek Harness and Antigravity Desktop replies, Claude
-        memory tasks and hosted Grok turns through AppContainer stay blocked. You can still read sessions and collect pull replies.
-      </Notice>
+      <SpendingOverview view={view} stale={!!loadError} />
       <Group
         id="billing-default"
-        title="Global defaults"
+        title="Default billing policy"
         help="Each provider follows these settings unless it has an override. Provider Managed is available only as an override."
       >
         {editor(drafts.get(null) ?? startDraft(view))}
       </Group>
-      <Notice tone="info" live={false}>
-        Provider Managed requires explicit permission under a supported provider. Its charges are outside the budget totals. External apps control their own
-        spending. Experiment restrictions stay in force.
-      </Notice>
-      <Group
-        id="billing-providers"
-        title="Providers"
-        help={"Charges and outstanding reservations in USD for " + view.month + " (UTC). Open a provider to review support or set an override."}
-      >
-        {view.providers.map((p) => {
-          const r = p.override ?? view.rule;
-          const draft = drafts.get(p.id) ?? startDraft(view, p);
-          return (
-            <Disclosure
-              key={p.id}
-              section
-              className="billing-provider"
-              summary={
-                <span className="billing-name" id={"budget-" + p.id}>
-                  <AgentLogo agent={p.id} size={16} />
-                  {p.name}
-                </span>
-              }
-              meta={`${p.override ? "Override" : "Default"} · ${names[r.mode]}${assessDraft(view, draft).changed ? " · Unsaved" : ""}`}
-            >
-              <p className="ui-row-help">{p.notes.join(" ")}</p>
-              <p className="ui-row-help">
-                {p.strict.length ? "Guaranteed ceilings for " + p.strict.map((s) => paidLabels[s]).join(", ") + "." : "No guaranteed paid ceiling."}{" "}
-                {p.monitored.length
-                  ? "Monitoring available for " + p.monitored.map((s) => paidLabels[s]).join(", ") + "."
-                  : "No task-level budget monitoring or cancellation."}
-              </p>
-              <p className="ui-row-help">
-                {p.providerManaged ? "Provider Managed is available for the supported operations above." : "Provider Managed is unavailable."}
-              </p>
-              {p.snapshot && (
-                <p className="ui-row-help">
-                  Account snapshot from {new Date(p.snapshot.observedAt).toLocaleString()} · {accountSignals[p.snapshot.signal]}. This cannot verify how a
-                  particular turn will be billed.
-                </p>
-              )}
-              <p className="billing-usage ui-row-help">
-                {p.usage.map((w) => w.name + " " + w.usedPercent + "% used · ")}${dollars(p.charged)} budgeted charges · ${dollars(p.reserved)} reserved ·{" "}
-                {p.pending} pending
-              </p>
-              {p.blocked && <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>}
-              {editor(draft)}
-            </Disclosure>
-          );
-        })}
-        {dirty
-          .filter((d) => d.provider !== null && !view.providers.some((p) => p.id === d.provider))
-          .map((draft) => (
-            <div key={draft.provider}>{editor(draft)}</div>
-          ))}
-      </Group>
+      {groups.map(
+        ({ title, providers, id }) =>
+          providers.length > 0 && (
+            <Group key={id} id={id} title={title}>
+              {providers.map((p) => {
+                const r = p.override ?? view.rule;
+                const short = p.name.split(" · ")[0] || providerTitle(p.id);
+                const other = providers.some((item) => item.id !== p.id && item.name.split(" · ")[0] === short);
+                const draft = drafts.get(p.id) ?? startDraft(view, p);
+                return (
+                  <Disclosure
+                    key={p.id}
+                    section
+                    className="billing-provider"
+                    summary={
+                      <span className="billing-name" id={"budget-" + p.id}>
+                        <AgentLogo agent={p.id} size={16} />
+                        {other ? p.name : short}
+                      </span>
+                    }
+                    meta={`${p.override ? "Override" : "Default"} · ${names[r.mode]}${r.mode === "provider" ? " · External" : r.mode === "subscription" ? "" : " · $" + dollars(r.monthlyCents) + "/month"}${p.blocked ? " · Paused" : p.pending ? " · Pending" : ""}${assessDraft(view, draft).changed ? " · Unsaved" : ""}`}
+                  >
+                    <p className="ui-row-help">
+                      <strong>{p.name}</strong> · {p.notes.join(" ")}
+                    </p>
+                    {p.providerManaged && (
+                      <p className="ui-row-help">
+                        Native sends require a saved Provider Managed override. Trust, supported operations and release selection still apply.
+                      </p>
+                    )}
+                    <p className="ui-row-help">
+                      {p.strict.length ? "Guaranteed ceilings for " + p.strict.map((s) => paidLabels[s]).join(", ") + "." : "No guaranteed paid ceiling."}{" "}
+                      {p.monitored.length
+                        ? "Monitoring available for " + p.monitored.map((s) => paidLabels[s]).join(", ") + "."
+                        : "No task-level budget monitoring or cancellation."}
+                    </p>
+                    <p className="ui-row-help">
+                      {p.providerManaged ? "Provider Managed is available for the supported operations above." : "Provider Managed is unavailable."}
+                    </p>
+                    {p.snapshot && (
+                      <p className="ui-row-help">
+                        Account snapshot from {new Date(p.snapshot.observedAt).toLocaleString()} · {accountSignals[p.snapshot.signal]}. This cannot verify how a
+                        particular turn will be billed.
+                      </p>
+                    )}
+                    <p className="billing-usage ui-row-help">
+                      ${dollars(p.charged)} budgeted charges · ${dollars(p.reserved)} reserved · Pending settlements {p.pending}
+                    </p>
+                    {p.blocked && (
+                      <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>
+                    )}
+                    {editor(draft)}
+                  </Disclosure>
+                );
+              })}
+            </Group>
+          ),
+      )}
+      {dirty
+        .filter((d) => d.provider !== null && !view.providers.some((p) => p.id === d.provider))
+        .map((draft) => (
+          <div key={draft.provider}>{editor(draft)}</div>
+        ))}
       <ApiSetupLink />
-      <ApiBilling editable={view.editable} />
       {held && (
         <LeaveQuestion
           key={editorId(held.provider)}
@@ -553,7 +539,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
           }}
         />
       )}
-      <Footnote>Usage is a snapshot. Agent Connector never buys credits.</Footnote>
+      <Footnote>See Usage for allowances and reset times. Agent Connector never buys credits.</Footnote>
     </div>
   );
 }

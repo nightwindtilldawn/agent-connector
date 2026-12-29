@@ -7,7 +7,6 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
   const open = typeof window !== "undefined" && window.agentConnector?.openApiSetup;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  if (!open) return null;
   const providers = apiProviders.filter((p) => agent === undefined || p.agent === agent);
   if (!providers.length) return null;
   async function edit(id: ApiProvider) {
@@ -32,11 +31,15 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
           {p.name} API
         </span>
       }
-      help={agent ? "Separate key and budget · Spending off" : undefined}
+      help={open ? "Separate key and budget · Live API spending off" : "Requires desktop API setup"}
     >
-      <Button size="sm" disabled={busy} onClick={() => edit(p.id)}>
-        Key &amp; budget
-      </Button>
+      {open ? (
+        <Button size="sm" disabled={busy} onClick={() => edit(p.id)}>
+          Key &amp; budget
+        </Button>
+      ) : (
+        <span>Unavailable</span>
+      )}
     </SettingRow>
   ));
   const content = (
@@ -48,7 +51,11 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
   return agent ? (
     content
   ) : (
-    <SettingsGroup id="private-api-setup" title="API keys and spending" help="Store a key and set limits for each provider. Live API spending is off.">
+    <SettingsGroup
+      id="private-api-setup"
+      title="API budgets"
+      help="Keys and budgets use the private desktop setup window. They do not change subscription sessions."
+    >
       {content}
     </SettingsGroup>
   );

@@ -35,7 +35,7 @@ export const settingsRoutes = [
     title: "Integrations",
     summary: "Integration setup, models and approval routing",
     terms:
-      "agents providers plugins hooks installation startup trust permissions recovery sessions allowance quota tokens Muse DSH " +
+      "agents integration catalog add remove reorder API connection key plugins hooks installation startup trust permissions recovery sessions allowance quota tokens Muse DSH " +
       Object.values(AGENTS)
         .map((a) => a.name)
         .join(" "),
@@ -75,7 +75,7 @@ export const settingsRoutes = [
     group: "Management",
     title: "Diagnostics",
     summary: "Capabilities, accounts and connection health",
-    terms: "registry installation evidence troubleshooting checks qualification",
+    terms: "offline billing simulator example registry installation evidence troubleshooting checks qualification",
   },
 ] as const;
 export type SettingsSection = (typeof settingsRoutes)[number]["id"];

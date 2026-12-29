@@ -68,6 +68,16 @@
 .settings-jump small,.manage-stat small,.summary-stats,.usage-tiles span{color:var(--muted);font-size:var(--font-size-md);font-weight:var(--font-weight-regular);letter-spacing:normal}
 .settings-jump>svg:last-child{flex:none;color:var(--muted)}
 .settings-jump+.settings-jump,.ui-row+.settings-jump{border-top:var(--border-width) solid var(--line)}
+.spending-totals{display:flex;flex-wrap:wrap;gap:var(--space-4);padding-block:var(--space-3);color:var(--muted);font-size:var(--font-size-md)}
+.spending-totals>div{flex:1 1 9em;overflow-wrap:anywhere}
+.spending-totals strong{display:block;color:var(--text);font-size:var(--font-size-xl);font-variant-numeric:tabular-nums}
+.management-content .billing-editor .ui-row{min-height:var(--control-height-md);padding-block:var(--space-2)}
+.billing-editor select{max-width:100%}
+.management-content .billing-page .ui-group:first-of-type{margin-top:0}
+.management-content .billing-page .ui-group+.ui-group{margin-top:var(--space-4)}
+.billing-page .billing-provider>summary{min-height:var(--control-height-md);padding-block:var(--space-2)}
+.billing-page .ui-group-title{scroll-margin-block-start:var(--space-4)}
+@container settings (max-width:590px){.management-content .billing-editor .ui-row-text{flex-basis:auto}}
 .summary-stats{display:grid;gap:var(--space-5);padding-block:var(--space-5)}
 .summary-link .ui-button{padding-inline:0;color:var(--color-accent-fg)}
 .summary-link .agent-trend{width:45%;height:38px}
