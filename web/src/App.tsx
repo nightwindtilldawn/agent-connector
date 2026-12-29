@@ -13,6 +13,7 @@ import {
   type PendingRequest,
   type HeldMessage,
 } from "./api.ts";
+import { observeReplyHolds } from "./ReplyBox.tsx";
 import { LimitsPanel, usePlanLimits } from "./Limits.tsx";
 import { RunInspector } from "./RunPlan.tsx";
 import type { PlanView } from "../../src/run-plan.ts";
@@ -222,6 +223,7 @@ export function App() {
                   if (won && currentContacts.current.has(id)) setAnnouncement("A pair needs your approval. Message " + id + ".");
                 });
           }
+          observeReplyHolds(s);
           setSessions(s);
           setToday(t);
           setRequests(r);

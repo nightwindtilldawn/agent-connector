@@ -523,7 +523,7 @@ export function SettingsDialog({
                       <BillingPreview />
                     </>
                   )}
-                  {section === "knowledge" && <KnowledgeSettings changes={changes} />}
+                  {section === "knowledge" && <KnowledgeSettings changes={changes} guard={guard} />}
                   {section === "agents" && (
                     <Agents
                       guard={guard}
