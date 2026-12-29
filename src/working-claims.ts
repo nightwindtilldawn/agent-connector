@@ -3869,6 +3869,15 @@ export class WorkClaims {
     );
   }
 
+  /**
+   * Whether a designation reaches a task now: one for the whole project what belongs to the whole project, one for a
+   * workstream that workstream's tasks, and one the engine made for a run that run's. For a part of the engine that asks
+   * who leads, without a call of that session's (src/development/branches.ts). It lets nobody do anything by itself.
+   */
+  reaches(designation: string, task: string): boolean {
+    return this.covers(task, designation);
+  }
+
   private covers(task: string, grant?: string, integration?: string) {
     const t = this.delegation(task);
     if (!t || t.suspended || !this.coversPart(t.scope ? (this.state.task(task)?.project ?? null) : null, t, grant, integration)) return false;

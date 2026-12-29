@@ -31,6 +31,7 @@ export const WORKBENCH_TOOLS = [
   "team_report",
   "team_overview",
   "organize_sessions",
+  "development",
   "get_guidelines",
   ...PROJECT_MEMORY_TOOLS,
 ] as const;

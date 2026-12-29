@@ -1,0 +1,36 @@
+{
+  "experiment": "deployments-killed",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the history is sound after every kill",
+      "held": true,
+      "measured": true
+    },
+    {
+      "what": "each entry begins where the one before ended, and none is there twice",
+      "held": true,
+      "measured": 11
+    },
+    {
+      "what": "it ends with what is installed",
+      "held": true,
+      "measured": true
+    },
+    {
+      "what": "the kills fell before and after a start was written down",
+      "held": true,
+      "measured": 50
+    }
+  ],
+  "results": {
+    "kills": 60,
+    "startsThatGotOnRecord": 50,
+    "entries": 11
+  }
+}

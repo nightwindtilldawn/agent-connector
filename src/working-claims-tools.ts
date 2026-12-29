@@ -11,6 +11,7 @@ import {
   WORKSTREAM_NAME_LIMIT,
 } from "./api-types.ts";
 import type { AgentTool, ToolCall } from "./messaging/agent-tools.ts";
+import type { Development } from "./development/development.ts";
 import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
@@ -295,6 +296,7 @@ export function workingStateTools(
   readsSkills?: (integration: string) => boolean,
   /** The same for the coordinator's report: a session whose client isn't offered it is told of no coordinating role. */
   readsReport?: (integration: string) => boolean,
+  development?: Pick<Development, "asks">,
 ): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
@@ -333,6 +335,7 @@ export function workingStateTools(
               coordinates: !!view.project && !!readsReport?.(callerOf(call).integration) && claims.coordinates(callerOf(call)) === view.project,
             })
           : [];
+        const branches = view.project ? development?.asks(callerOf(call)) : null;
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -361,6 +364,8 @@ export function workingStateTools(
           // Where the project's sessions are organized. What it asks for, only while something is due.
           ...(organized && { sessionOrganization: "on" }),
           ...(organization && { organization }),
+          // Where the project coordinates its branches: how to take part, and whether something waits to be read.
+          ...(branches && { development: branches }),
         };
       },
     },

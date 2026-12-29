@@ -1,0 +1,166 @@
+{
+  "experiment": "integration-blame",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "every planted fault is laid at the right door",
+      "held": true,
+      "measured": [
+        "b2+b3 -> b2+b3 (9 runs)",
+        "b2+b3+b6 -> b2+b3+b6 (13 runs)",
+        "b0+b3,b2 -> b0+b3,b2 (18 runs)",
+        "b0+b2+b3,b4 -> b0+b2+b3,b4 (18 runs)",
+        "b0+b5,b3+b4+b7 -> b0+b5,b3+b4+b7 (24 runs)",
+        "b3 -> b3 (8 runs)",
+        "b2+b5 -> b2+b5 (13 runs)",
+        "b1+b4+b6 -> b1+b4+b6 (15 runs)"
+      ]
+    },
+    {
+      "what": "trying each branch alone would miss some (first baseline)",
+      "held": true,
+      "measured": "3 of 11"
+    },
+    {
+      "what": "it takes fewer runs than trying every pair (second baseline)",
+      "held": true,
+      "measured": {
+        "runs": {
+          "n": 8,
+          "median": 15,
+          "p95": 24,
+          "max": 24
+        },
+        "everyPair": 36
+      }
+    }
+  ],
+  "results": {
+    "blame": {
+      "each": [
+        {
+          "case": 0,
+          "planted": [
+            "b2+b3"
+          ],
+          "named": [
+            "b2+b3"
+          ],
+          "right": true,
+          "runs": 9,
+          "ms": 5706.5
+        },
+        {
+          "case": 1,
+          "planted": [
+            "b2+b3+b6"
+          ],
+          "named": [
+            "b2+b3+b6"
+          ],
+          "right": true,
+          "runs": 13,
+          "ms": 8415.2
+        },
+        {
+          "case": 2,
+          "planted": [
+            "b0+b3",
+            "b2"
+          ],
+          "named": [
+            "b0+b3",
+            "b2"
+          ],
+          "right": true,
+          "runs": 18,
+          "ms": 9768.6
+        },
+        {
+          "case": 3,
+          "planted": [
+            "b0+b2+b3",
+            "b4"
+          ],
+          "named": [
+            "b0+b2+b3",
+            "b4"
+          ],
+          "right": true,
+          "runs": 18,
+          "ms": 9274.7
+        },
+        {
+          "case": 4,
+          "planted": [
+            "b0+b5",
+            "b3+b4+b7"
+          ],
+          "named": [
+            "b0+b5",
+            "b3+b4+b7"
+          ],
+          "right": true,
+          "runs": 24,
+          "ms": 13377.7
+        },
+        {
+          "case": 5,
+          "planted": [
+            "b3"
+          ],
+          "named": [
+            "b3"
+          ],
+          "right": true,
+          "runs": 8,
+          "ms": 5353.1
+        },
+        {
+          "case": 6,
+          "planted": [
+            "b2+b5"
+          ],
+          "named": [
+            "b2+b5"
+          ],
+          "right": true,
+          "runs": 13,
+          "ms": 8293.7
+        },
+        {
+          "case": 7,
+          "planted": [
+            "b1+b4+b6"
+          ],
+          "named": [
+            "b1+b4+b6"
+          ],
+          "right": true,
+          "runs": 15,
+          "ms": 9938.3
+        }
+      ],
+      "faults": 11,
+      "eachAlone": {
+        "found": 3,
+        "runs": 8
+      },
+      "everyPair": {
+        "found": 7,
+        "runs": 36
+      },
+      "runs": {
+        "n": 8,
+        "median": 15,
+        "p95": 24,
+        "max": 24
+      }
+    }
+  }
+}

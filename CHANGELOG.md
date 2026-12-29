@@ -84,6 +84,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- In a narrow window the value beside a long label, such as "Passed", no longer breaks into single letters in lists that show their values in full.
 - Grok Build now saves reported turns from managed conversations and shows a verified shared weekly allowance when available. Switch to Grok CLI for its separate history and credits.
 
 - Fixed Muse Collaboration and Team tool discovery and approval when Muse announces an MCP call without requesting permission. The new launch profile requires a fresh review in Settings. Connector starts these sessions in an empty temporary workspace and keeps the selected project for routing.
@@ -107,6 +108,14 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Development coordination, off by default for each project.** Development in Team's overview and in Project details shows where branches conflict, which checks fail, how finished branches do together, and which versions of Agent
+  Connector ran. [docs/development-coordination.md](docs/development-coordination.md) and [ADR 0010](docs/adr/0010-development-coordination.md) describe it. The ledger goes to schema 52.
+  - **Conflicts before integration.** Every 20 seconds the engine asks Git whether each pair of branches can be merged on the current target, uncommitted work included. An overlap that Git merges interrupts nobody. A conflict is told once to the sessions concerned and to the leader, with the paths, the reason and who goes first. No checkout and no repository of a project is written to.
+  - **Integrations.** Finished branches are combined in a checkout of the engine's own and tried with the owner's checks. A failure is laid at the branches that cause it, alone or together. The result names exact commits and trees and stops counting as soon as one moves. Nothing is merged into the target branch.
+  - **CI monitoring without a model.** Failed GitHub Actions runs are told apart as new, on the target too, flaky, infrastructure or unknown, and go to the session that has the branch. Corrections are bounded, and then the owner is told once.
+  - **Deployment history.** Every version that runs is on record in `deployments.db`, with who put it there and on whose approval, or that nobody recorded it.
+  - **Deployments and restorations with the owner's approval of an exact plan**, through `node src/deployment/run.ts`. The plan says what would be lost, rewritten or kept aside. One that is cut short is finished or undone by `recover`, and no version starts on parts that don't belong together. What somebody else writes meanwhile is never replaced, and no version is started on it untried: everything else is put back, or the command stops and says so. An earlier ledger brings content back and no authority.
+  - Agents take part with the `development` tool, which is offered only while a project coordinates.
 - Added guided Windows setup for Antigravity CLI and Muse Code in Settings → Agents. Team sessions use the existing permission cards, trust checks and billing rules. Setup remains visible without paid access. Sign-in opens its own console. Managed Muse sessions disable file writes and shell commands, and verify read-only behavior in disposable folders.
 
 - The [offline API route](docs/api-funded-routes.md) now reserves each request in the Engine's billing ledger.

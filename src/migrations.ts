@@ -13,6 +13,7 @@ import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
+import { developmentSchema } from "./development/schema.ts";
 import { seedUnverifiedNames } from "./workstream-reservations.ts";
 
 export interface Migration {
@@ -3438,6 +3439,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       sessionAccessSchema(db);
     },
   },
+  {
+    version: 52,
+    description: "Development coordination: branches, overlaps, checks, integrations and notices",
+    up: developmentSchema,
+  },
 ];
 
 /**
@@ -3483,6 +3489,16 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["agent_project_directions", "from_project"],
   ["agent_project_directions", "to_project"],
   ["agent_project_folders", "root"],
+  ["development_branches", "project"],
+  ["development_failures", "project"],
+  ["development_integrations", "project"],
+  ["development_notices", "project"],
+  ["development_overlaps", "project"],
+  ["development_projects", "project"],
+  ["development_reruns", "project"],
+  ["development_resolutions", "project"],
+  ["development_runs", "project"],
+  ["development_targets", "project"],
   ["initiative_incarnations", "root"],
   ["knowledge_enrollments", "root"],
   ["organized_workstreams", "project"],

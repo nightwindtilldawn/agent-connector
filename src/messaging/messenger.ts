@@ -105,7 +105,7 @@ const MESSAGING_OFF = "Agent messaging is turned off in Settings.";
 const WITHDRAWN = new Error("The notice was taken back by its sender.");
 
 /** The engine's own modules that may send a notice as Agent Connector itself. */
-export const ENGINE_SENDERS = ["team-wakes"] as const;
+export const ENGINE_SENDERS = ["team-wakes", "development"] as const;
 export type EngineSenderName = (typeof ENGINE_SENDERS)[number];
 
 /** The folder a recipient is in as its source gives it at one look: null for none, undefined when that can't be told now. Read once. */

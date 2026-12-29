@@ -1,9 +1,13 @@
 // The engine's parts, put together one way: src/main.ts runs them, and the team rehearsal (test/team/) runs the same
 // ones with test agents. What differs between the two is given in the options; everything else is here. It starts no
 // server, timer or process of its own.
+import { randomUUID } from "node:crypto";
 import type { Agent } from "./agents/types.ts";
 import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
+import { bringBack } from "./deployment/kept.ts";
+import { Development, type DevelopmentDeps } from "./development/development.ts";
+import { developmentTool } from "./development/tool.ts";
 import { recoverBillingRequests } from "./billing-requests.ts";
 import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
@@ -17,6 +21,7 @@ import { listedTools, offeredTool } from "./messaging/agent-api.ts";
 import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
+import { AuditLog } from "./messaging/audit.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { nativeRoot } from "./native-start.ts";
@@ -72,13 +77,22 @@ export interface ComposeOptions {
   freeMemoryMb?: () => number;
   /** The owner's limits for team wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
   teamLimits?: TeamLimits;
+  /** Where development coordination reads checks from, and how it runs the owner's. Default: GitHub Actions, and a shell. */
+  development?: Pick<DevelopmentDeps, "sources" | "run" | "clock">;
 }
 
 export type EngineParts = ReturnType<typeof composeEngine>;
 
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
-export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits }: ComposeOptions) {
+export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits, development: outside }: ComposeOptions) {
   const db = openDb(ledger);
+  // After a restoration to a version that had no place for them: what stays comes back before anything is allowed by it.
+  try {
+    for (const [table, rows] of Object.entries(bringBack(db, dataDir))) console.log(`[deployment] ${rows} kept rows of ${table} are back.`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   // Under the directory lock, before any integration can dispatch or poll a recovered task.
   recoverBillingRequests(db);
   const engine = new Engine(db, agents);
@@ -339,6 +353,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     },
     (agent) => !!offered(agent, TEAM_SKILLS_TOOL),
     (agent) => !!offered(agent, TEAM_REPORT_TOOL),
+    { asks: (caller) => development.asks(caller) },
   ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
@@ -422,6 +437,20 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   tools.register(teamRunTool(teamAutonomy));
+  // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
+  // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
+  const development = new Development(db, {
+    dataDir,
+    access,
+    projectOf,
+    taskNeeds: (task) => workingState.task(task)?.dependencies ?? [],
+    reaches: (designation, task) => workClaims.reaches(designation, task),
+    send: messenger.engineSender("development"),
+    engine: randomUUID(),
+    onChange: () => engine.emit("change"),
+    ...outside,
+  });
+  tools.register(developmentTool(development, ({ principal }, why) => new AuditLog(db).record(principal, "development", null, "refused", why)));
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -569,6 +598,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     organizer,
     headless,
     report,
+    development,
     messaging,
     registry,
     /** The housekeeping pass: call it every GRANT_SWEEP_MS. */

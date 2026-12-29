@@ -57,15 +57,22 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 /** What an approval is bound to. The scope is canonical, so the same scope always gives the same digest. */
 export const scopeDigest = (operation: string, scope: OperationScope) => sha256(JSON.stringify(["operation-scope/1", operation, scope.uses, scope.binds]));
 
+/** What the engine itself knows of the things a scope names: why they can't be asked for or approved, or null. */
+export type Vouch = (operation: string, scope: OperationScope) => string | null;
+/** Where nobody can say it, what has to be vouched for isn't allowed. */
+const unvouched: Vouch = (operation) => (operationOf(operation)?.vouched ? "unknown-plan" : null);
+
 export class Operations {
   private readonly db: Db;
   private readonly audit: AuditLog;
   private readonly clock: () => number;
+  private readonly vouch: Vouch;
 
-  constructor(db: Db, clock: () => number = Date.now) {
+  constructor(db: Db, clock: () => number = Date.now, vouch: Vouch = unvouched) {
     this.db = db;
     this.audit = new AuditLog(db);
     this.clock = clock;
+    this.vouch = vouch;
   }
 
   // ---- the requester ----
@@ -84,7 +91,7 @@ export class Operations {
       if (Number(recent?.n) >= REQUESTS_PER_HOUR) return "too-many-requests";
       if (this.db.prepare("SELECT 1 FROM operation_requests WHERE operation = ? AND state IN ('pending', 'approved')").get(operation as string))
         return "another-request-is-open";
-      const refused = this.usesRefusal(operation as string, scope);
+      const refused = this.vouch(operation as string, scope) ?? this.usesRefusal(operation as string, scope);
       if (refused) return refused;
       const id = randomUUID();
       this.db
@@ -155,7 +162,7 @@ export class Operations {
       if (!approve) return this.move(row, "declined", now);
       // The registry may have changed since the request, with a newer engine.
       if (!op || !scope || typeof scope === "string" || scopeDigest(row.operation, scope) !== row.digest) return "scope-no-longer-allowed";
-      const refused = this.usesRefusal(row.operation, scope);
+      const refused = this.vouch(row.operation, scope) ?? this.usesRefusal(row.operation, scope);
       if (refused) return refused;
       if (approvalMs(op, scope) !== row.approval_ms || JSON.stringify(planOf(op, scope)) !== this.plan(row.id)) return "scope-no-longer-allowed";
       return this.move(row, "approved", now, now + row.approval_ms);

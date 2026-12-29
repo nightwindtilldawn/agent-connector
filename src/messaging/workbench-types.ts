@@ -51,7 +51,8 @@ export type MessageState =
 export interface WorkbenchMessage extends HeldContact {
   resendOriginKnown: boolean;
   id: string;
-  from: { agent: string; sessionId: string } | { kind: string };
+  /** `component` names which of the engine's own senders it was (ENGINE_SENDERS). */
+  from: { agent: string; sessionId: string } | { kind: string; component?: string };
   to: { agent: string; sessionId: string };
   text: string | null;
   state: MessageState;

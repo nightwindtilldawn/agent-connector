@@ -29,6 +29,7 @@ import { confirmationNeed, notApplied, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import type { AutomaticPlaces } from "../../src/api-types.ts";
+import { Development } from "./Development.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import { SessionOrganization } from "./SessionOrganization.tsx";
 import { arriveAt } from "./team-jump.ts";
@@ -2512,26 +2513,31 @@ export function Workspace({
       );
     if (loc.project !== undefined)
       return (
-        <ProjectSettings
-          key={loc.project}
-          id={loc.project}
-          name={project.name}
-          board={board}
-          input={input}
-          changes={changes}
-          guidelines={guidelines}
-          act={act}
-          openSession={chat}
-        >
-          {loc.project && shared && arranged.saves === "engine" && (
-            <>
-              {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
-              <Button wrap className="review-suggestions" onClick={() => present(SUGGEST, { project: loc.project })}>
-                Review suggestions
-              </Button>
-            </>
+        <>
+          <ProjectSettings
+            key={loc.project}
+            id={loc.project}
+            name={project.name}
+            board={board}
+            input={input}
+            changes={changes}
+            guidelines={guidelines}
+            act={act}
+            openSession={chat}
+          >
+            {loc.project && shared && arranged.saves === "engine" && (
+              <>
+                {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
+                <Button wrap className="review-suggestions" onClick={() => present(SUGGEST, { project: loc.project })}>
+                  Review suggestions
+                </Button>
+              </>
+            )}
+          </ProjectSettings>
+          {loc.project && (
+            <Development heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
           )}
-        </ProjectSettings>
+        </>
       );
     if (r && t)
       return <ReviewInspector task={t} review={r} reviewer={person(r.reviewer)} back={() => pick(t)} report={() => popup("Completion report")} date={date} />;

@@ -1,0 +1,32 @@
+{
+  "experiment": "ci-real",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the logs of real failures say what failed, nine times in ten",
+      "held": true,
+      "measured": "36 of 37 jobs"
+    }
+  ],
+  "results": {
+    "runs": 30,
+    "jobs": 47,
+    "onlyFollow": 10,
+    "named": 36,
+    "unnamed": [
+      {
+        "run": 51248016333,
+        "job": "check",
+        "step": "Lint and formatting",
+        "named": 0,
+        "machine": false,
+        "follows": false
+      }
+    ]
+  }
+}

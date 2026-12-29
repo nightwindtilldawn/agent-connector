@@ -1,0 +1,3525 @@
+{
+  "experiment": "rollback-inside",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "nothing that somebody changed in a checkpoint or among what was prepared is put in place",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "none is said to be done whose own checkpoint can't be gone back to",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "the record says of its own checkpoint whether it can be used, as a reading afterwards finds it",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it ends as approved, or with the version and the schema from before, or says why not",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "the ledger it put aside": 36,
+        "the setting it put aside": 36,
+        "the ledger it prepared": 10,
+        "the setting it prepared": 12,
+        "the ledger to go back to": 22,
+        "the setting to go back to": 22,
+        "opened for the approved version": 56,
+        "opened for the former one": 82
+      },
+      "covers": true
+    }
+  ],
+  "results": {
+    "cases": 138,
+    "whatItPutAside": {
+      "of": 72,
+      "done": 0,
+      "undone": 56,
+      "failed": 16,
+      "stopped": 0
+    },
+    "theOthers": {
+      "of": 66,
+      "done": 40,
+      "undone": 26,
+      "failed": 0,
+      "stopped": 0
+    },
+    "arrived": 0,
+    "openedForTheApprovedVersion": 56,
+    "onSomethingElse": 0,
+    "doneWithNoWayBack": 0,
+    "unsaid": 0,
+    "each": [
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "363cbbae34e9cc632b887bdffb116f41b99cb9a6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "363cbbae34e9cc632b887bdffb116f41b99cb9a6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "363cbbae34e9cc632b887bdffb116f41b99cb9a6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "363cbbae34e9cc632b887bdffb116f41b99cb9a6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c3c28d881143",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "363cbbae34e9cc632b887bdffb116f41b99cb9a6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "93c12f319ef207038de4b1c6aae7428423c18c9a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "20bef158bb1c8765b71d06ce74145f3b27072fa4",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "97129bd6bade0b07b85a92e26c4e91fedf384671",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "598182d4aed4135eb553309f26484a51fa48fe83",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "598182d4aed4135eb553309f26484a51fa48fe83",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "9d05769189f1d23ca74a6d1aa455a40933bff720",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "eaf0e7aedab6ac3b1b55725f1d2fc0de3196c09c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "bba205851088ab90b3dd358aa091bc349ad52315",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "2d7830abec8ccddc2c39ef65b8549220e18a4ff2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "2d7830abec8ccddc2c39ef65b8549220e18a4ff2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "bb042c34af174d656f295f7e18b496d3e94b6359",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a60a0fd50183deee4e4950c410ebbbe500bdea7c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a60a0fd50183deee4e4950c410ebbbe500bdea7c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "4cb5736f5c6274095ebaa7d121139c72b310e4ab",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "4cb5736f5c6274095ebaa7d121139c72b310e4ab",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: the gate is open",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "023cb2779d1f735127e6673f78c385c0f17f1f16",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: the gate is open",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "4c74b72838d212c1a2259bef62b2d695a503e529",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8038b5001d656e1724690d8eec968161b68cbc6f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "fed7de96edac165d08421bb04bdd4a46905ffe3c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: done",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "fed7de96edac165d08421bb04bdd4a46905ffe3c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: done",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "13da54f2282886c5421903f812388e385ae7118e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "verify: begun",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "9e64a7364c02c20746c5eb66a63d1477feff9f43",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "verify: begun",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "9e64a7364c02c20746c5eb66a63d1477feff9f43",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5ec411a3cff93262ff3e87b4b67fa1bc3c91c1dd",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5ec411a3cff93262ff3e87b4b67fa1bc3c91c1dd",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "what": "the ledger to go back to",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4c9c1f3ae24992e27e97f3113a050cdca0cf7070",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "what": "the setting to go back to",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8fda4f16d8736af8f26b0a2e3143a71c29247bcf",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "851f5ce8a7a9e570114665113d5977ac8867e846",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0fb364d2e927aabb0f989cfc29265d56a1ec60eb",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "what": "the ledger to go back to",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2b8a2c4c9f2fbd8cfdc871fa24fac778a9e31589",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "what": "the setting to go back to",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "52dd1a9f2a87ef662d1a763dae79c9a2849016f4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ee9a4f4e77ec7efcf40e6c6690fe8b0ccf1b66d4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ee9a4f4e77ec7efcf40e6c6690fe8b0ccf1b66d4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "555e226032f9",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "11a08dce7be63e17e2e4798400fb8d7052dfc172",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5d27d2c507e1baa16bdc103a454e92bcc1cc52ac",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "340ed1eedcb2fc5829d6c16d0e9485122ffcce0c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "f875cf932fa916163884459e8d1189d37926c529",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "164ea5823682c50dace4a494dde722e60bbeb504",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7b56e835e3fa0a59b5103421a2109e94910488db",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7b56e835e3fa0a59b5103421a2109e94910488db",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "dde813650b0fec5c3352ca3892b8b42c2d358d91",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "bcd7151332e2c6bc1eed8a029d3e3c6f8542e38a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "316452c08615c901592c20a844a299f3a4923725",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "fbd7cc6b19b6d9bc86288b426f23caa46950cee4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "eee81184f40fa60ed06f9cb040714a3a0d1a758b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "9513e12a6b088d010e7d48d5759f40a0f9ca581f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "498f358771b218ea236c1ddbd2f17cb58e1000a3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "e3db52ba8236889e02f391cc4b7aaafaa8e67086",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "e3db52ba8236889e02f391cc4b7aaafaa8e67086",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5c2c499c5c8b5dcbd76b55db46a0e97a9c5a6409",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "5c2c499c5c8b5dcbd76b55db46a0e97a9c5a6409",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "00648f9ef09677b9b90b9a6507ad01d4633bf03e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "00648f9ef09677b9b90b9a6507ad01d4633bf03e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9354448d5d51c303fcdceae3518d714cc17b231f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "172120a198e16daebe41291da91d679f56f615b4",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2ad88dfdd5f3b3b23111d77e218e1b56c73a2319",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f3336c7991505211e7326c5c56d5a2ddf01d1f50",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f3336c7991505211e7326c5c56d5a2ddf01d1f50",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d1809b6ad3a7b09231ad23216c96f047b79e74ac",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "23254f0182e73b7dcb7faadd9d18b2e6f165233e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "fc64f18a76344c9591d9b5430d07a19f9d271d00",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8e76e1793cce76636978bc875258ab71861cf897",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "8e76e1793cce76636978bc875258ab71861cf897",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e7da0b6c860e99f63d28c0d7d3f55278720e7eec",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "16891f009ddc1c91bcbc5d00374e195761b7e1b5",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c70df47342b7d8b5d68f65245f7cc5e959f7c41e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "14b6539dd75faccbe31771a13aa5c92ac2f578ec",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ee557ddaa72fbda9d125546968ecc6079c0b39e8",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ee557ddaa72fbda9d125546968ecc6079c0b39e8",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "1451ca9ac625636f93212096e68454dd8358caaa",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "1451ca9ac625636f93212096e68454dd8358caaa",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a407ec6ccd31bf2aaed4d2fe981397c31e78415d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "8871f42ed1b7ab050f9fa0e0ccc0acd92b212365",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a231ba6ea045d9692b2ac489af0cf930c4a916c7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "903663017f08014a377e9974811321ce1b33d786",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "903663017f08014a377e9974811321ce1b33d786",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "eab6d62e0619ad9eaaf6746c0e71297b2c77222a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d716bbf437ccd0547de426bf10bb62033c580af2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d716bbf437ccd0547de426bf10bb62033c580af2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "639e18e4648879b71760bd4a21a06d32637c8464",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "639e18e4648879b71760bd4a21a06d32637c8464",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "018f88db3e39b808fa9df2d69e2a5026b5372a3d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "018f88db3e39b808fa9df2d69e2a5026b5372a3d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "f2d770bfea165d3d1d1db3347efee2fd308cdadd",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9a06c80f32ae99070c70c494b674ff32a8887216",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a3983d3d43b00372d7ba940fa6279ea47846024e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "413f963c602f2f6bc683e293e88edaac70e9e02b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "6689cffe04f6521b9bcf0840ad5b9b03e0fcd23d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "cd20b5d30446d3ba72062b43a743d5b4c6a2645f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "beab832cb0378aef02bf85751b986e6b14e4b8e5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e612c2abd64064ceb1bafd537e9c66b506b79967",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e612c2abd64064ceb1bafd537e9c66b506b79967",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "cd3bed145b6c303e6629038e81064857ad717e0b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "f151aeb28412867b80cd863ee8a0fd92d92d40e1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "beb022053db6f21338afb0db3033300a83536269",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7470799e4860e4f444f031a4adb3a2418301f6fa",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "fac9733142701bf7cc3e3249156f693b3f18e678",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b520577fa42d706d1d2522437a143eb73916e73b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "db921dd47af0d01188ab5e960852253415b09940",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "3941d1377d720ea0a669bac68287da04732e5c14",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "890cdd53d18b86a135a029bbaeff146937289d66",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "ae4c0ba9020c5b08169639bd75ee9408155a4841",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "163fe90a132e144762aabbdd913731f99b63d39c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "15a0eb73eaab1db3779b6ea8bb3c850beb739f06",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e52908ea7963a1d525a3d18edee82290fb961276",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "86492c5ceb9c9918a83ea33aa60874938ff7f93f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "86492c5ceb9c9918a83ea33aa60874938ff7f93f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a0e4680f26c5f8c4016f6394ec96630a131f55a3",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "13202a65d6d9af11be7f962a38590d094a5d344c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c0e685b46cef933bf34bc65edd7e8e48ff998eec",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "d0fb8ab0ad81bc38a783bb1c6c64e50ff7459353",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c5e5c0f8db29d72e1db523bf934724fa6caf906d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c5e5c0f8db29d72e1db523bf934724fa6caf906d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "17a319590fe1eb7220f4392d0814f1bb97c677bf",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: the gate is open",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "0102ab6bbb19686730aa88b7bb91e118b5ae0a39",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "2ee6a963046457d1d443f5e2be2c6116def7f5fd",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "12ea6188ebaf958c98b38095ba5d9f9e9b4b6452",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b9c0fd8b3064861fcfba901e1462008a4d7e23ca",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: before it is recorded",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b9c0fd8b3064861fcfba901e1462008a4d7e23ca",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "e676adfd6acc665e57498888e059dc2298ccdf64",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "31f138a5b80df590e48e43d713577eb6991de2e8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a60d36541bad8f225c564a8deef4434a2edf44e9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: done",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "a60d36541bad8f225c564a8deef4434a2edf44e9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the ledger it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7a8478d3b515edad9ed8e9e64535c3f2f8cf2ac6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the setting it put aside",
+        "state": "failed",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "74a4832c2d92b93ce60e762900d53d616c7d0bb5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "24d1ffea3c9faf4409908bebaa38185858a15d71",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "verify: begun",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "24d1ffea3c9faf4409908bebaa38185858a15d71",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the ledger it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "923c22102bf2aea20f18ccc86fc0aee99aed07f1",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the setting it put aside",
+        "state": "undone",
+        "arrived": false,
+        "whole": false,
+        "said": true,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "cbce7f37506b99550e60f439aa1b482595a9a05b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": false,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the ledger it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "f559b8fd48be87f987ea6aeca8969a0d7a1c49cc",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the setting it prepared",
+        "state": "undone",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": null,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "70b4ba3c7318fa43f026c3123978a41f1b360838",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the ledger to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "02d404b1c7ced8dfd9b46bbb1ca040dd594dfd4c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "what": "the setting to go back to",
+        "state": "done",
+        "arrived": false,
+        "whole": true,
+        "said": false,
+        "back": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "4ba6fc40a93980c98c564d639c3d3f9174029986",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      }
+    ]
+  }
+}

@@ -15,6 +15,7 @@ import { onFolded, onGrew } from "./rich/grew.ts";
 import { composeTeam, standingVerdict, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { alreadyAsked, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
+import { Development } from "./Development.tsx";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { organizes } from "./team-organized.ts";
 import {
@@ -1416,6 +1417,7 @@ export function TeamPage({
         </section>
         {!overview && <Progress data={data} rows={rows} seeTask={seeTask} />}
         {!overview && <RunStatus {...shared} openMessaging={openMessaging} start={() => setSheet("start")} />}
+        {!sample && <Development project={project.id} name={project.name} changes={changes} nameOf={nameOf} openSession={openSession} />}
         {data.target?.run && (
           <TeamWorkers
             key={data.target.run}

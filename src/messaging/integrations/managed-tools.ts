@@ -13,6 +13,7 @@ export const managedTools = [
   "propose_plan",
   "team_overview",
   "organize_sessions",
+  "development",
   "get_guidelines",
 ] as const;
 

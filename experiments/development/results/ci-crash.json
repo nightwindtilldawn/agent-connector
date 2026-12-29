@@ -1,0 +1,36 @@
+{
+  "experiment": "ci-crash",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "it was killed at every call",
+      "held": true,
+      "measured": "66 points around 33 calls"
+    },
+    {
+      "what": "the ledger is sound, no run is asked for twice, and everybody is told exactly once",
+      "held": true,
+      "measured": {
+        "faults": 4,
+        "odd": []
+      }
+    }
+  ],
+  "results": {
+    "calls": 33,
+    "points": 66,
+    "lived": [],
+    "neverAsked": {
+      "n": 66,
+      "median": 0,
+      "p95": 2,
+      "max": 4
+    },
+    "odd": []
+  }
+}

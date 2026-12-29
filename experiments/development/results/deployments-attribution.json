@@ -1,0 +1,145 @@
+{
+  "experiment": "deployments-attribution",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "every move that an engine started on is on record, in order, once",
+      "held": true,
+      "measured": 100
+    },
+    {
+      "what": "each with the session that did it, or with nobody's name where nobody recorded it",
+      "held": true,
+      "measured": {
+        "wrong": 0,
+        "guessingTheLastOne": 37
+      }
+    },
+    {
+      "what": "only what the command did has an approval",
+      "held": true,
+      "measured": 53
+    },
+    {
+      "what": "what no engine ever ran on isn't seen, and the documents say so",
+      "held": true,
+      "measured": 32
+    }
+  ],
+  "results": {
+    "moves": 132,
+    "command": 53,
+    "outside": 47,
+    "unseen": 32,
+    "recorded": 100,
+    "wrong": 0,
+    "guessedWrong": 37,
+    "each": [
+      {
+        "moves": 11,
+        "command": 7,
+        "outside": 2,
+        "unseen": 2,
+        "said": 9,
+        "wrong": 0,
+        "guessedWrong": 2,
+        "approved": 7
+      },
+      {
+        "moves": 13,
+        "command": 9,
+        "outside": 2,
+        "unseen": 2,
+        "said": 11,
+        "wrong": 0,
+        "guessedWrong": 2,
+        "approved": 9
+      },
+      {
+        "moves": 15,
+        "command": 6,
+        "outside": 3,
+        "unseen": 6,
+        "said": 9,
+        "wrong": 0,
+        "guessedWrong": 3,
+        "approved": 6
+      },
+      {
+        "moves": 10,
+        "command": 5,
+        "outside": 5,
+        "unseen": 0,
+        "said": 10,
+        "wrong": 0,
+        "guessedWrong": 5,
+        "approved": 5
+      },
+      {
+        "moves": 12,
+        "command": 6,
+        "outside": 3,
+        "unseen": 3,
+        "said": 9,
+        "wrong": 0,
+        "guessedWrong": 3,
+        "approved": 6
+      },
+      {
+        "moves": 15,
+        "command": 3,
+        "outside": 7,
+        "unseen": 5,
+        "said": 10,
+        "wrong": 0,
+        "guessedWrong": 7,
+        "approved": 3
+      },
+      {
+        "moves": 18,
+        "command": 6,
+        "outside": 6,
+        "unseen": 6,
+        "said": 12,
+        "wrong": 0,
+        "guessedWrong": 6,
+        "approved": 6
+      },
+      {
+        "moves": 9,
+        "command": 3,
+        "outside": 5,
+        "unseen": 1,
+        "said": 8,
+        "wrong": 0,
+        "guessedWrong": 5,
+        "approved": 3
+      },
+      {
+        "moves": 14,
+        "command": 4,
+        "outside": 6,
+        "unseen": 4,
+        "said": 10,
+        "wrong": 0,
+        "guessedWrong": 2,
+        "approved": 4
+      },
+      {
+        "moves": 15,
+        "command": 4,
+        "outside": 8,
+        "unseen": 3,
+        "said": 12,
+        "wrong": 0,
+        "guessedWrong": 2,
+        "approved": 4
+      }
+    ]
+  }
+}

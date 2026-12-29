@@ -4,8 +4,11 @@
 // also when it has no tasks or can't read them: the operations are read on their own.
 import { useEffect, useRef, useState } from "react";
 import type { OperationRequestView, OperationState, OperationsView } from "../../src/api-types.ts";
+import type { PlanView } from "../../src/deployment/types.ts";
 import { api, ApiReadError, timeAgo } from "./api.ts";
+import { PlanDetails } from "./Deployments.tsx";
 import { refused } from "./organization.ts";
+import { Notice } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 const STATES: Record<OperationState, string> = {
@@ -126,8 +129,25 @@ function OperationList({ operations: { view, problem }, act }: { operations: Ope
   );
 }
 
+/** Operations whose request names a plan the engine worked out and keeps itself (docs/operation-authorization.md). */
+const PLANNED = new Set(["deployment", "restoration"]);
+
 function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApprove: boolean; act: Act }) {
   const pending = r.state === "pending";
+  const planned = PLANNED.has(r.operation);
+  const digest = r.binds.find((b) => b.name === "plan")?.value;
+  // The engine's own plan, by its digest. Without it on the page there is nothing to approve.
+  const [plan, setPlan] = useState<PlanView | "missing" | null>(null);
+  useEffect(() => {
+    if (!planned || !digest) return;
+    const reading = new AbortController();
+    api.deploymentPlan(digest, reading.signal).then(
+      (p) => setPlan(p.digest === digest && p.kind === r.operation ? p : "missing"),
+      () => !reading.signal.aborted && setPlan("missing"),
+    );
+    return () => reading.abort();
+  }, [planned, digest, r.operation]);
+  const seen = !planned || (plan !== null && plan !== "missing");
   return (
     <article className="board-card">
       <div className="board-card-head">
@@ -138,6 +158,11 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
         Request <code>{r.id.slice(0, 8)}</code> · asked {timeAgo(r.createdAt)}
       </div>
       <p className="board-objective">{r.summary}</p>
+      {planned && plan === null && <p role="status">Reading the plan…</p>}
+      {plan === "missing" && (
+        <Notice tone="danger">The plan of this request couldn’t be read, so it can’t be approved here. Decline it, or open this page again.</Notice>
+      )}
+      {plan !== null && plan !== "missing" && <PlanDetails plan={plan} />}
       <ul>
         {r.uses.map((u) => (
           <li key={u.name}>{u.label}</li>
@@ -166,14 +191,18 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
             </div>
           ))}
         </dl>
-        <p className="board-meta muted">The program that asked reported the revision and digests. Compare them with the plan you were given.</p>
+        <p className="board-meta muted">
+          {planned
+            ? "The engine found this plan on its own record, and refuses a request that says anything else."
+            : "The program that asked reported the revision and digests. Compare them with the plan you were given."}
+        </p>
       </details>
       <div className="board-actions">
         {pending ? (
           <>
-            {canApprove && (
+            {canApprove && seen && (
               <button type="button" className="set-button" onClick={() => act(() => api.decideOperation(r, "approve"))}>
-                Approve this run
+                {planned ? "Approve this plan" : "Approve this run"}
               </button>
             )}
             <button type="button" className="set-button" onClick={() => act(() => api.decideOperation(r, "decline"))}>
