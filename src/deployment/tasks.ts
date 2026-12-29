@@ -11,6 +11,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { NEEDS_OWNER_REASONS } from "../api-types.ts";
 
+export type Add = (table: string, n: number | bigint) => void;
 interface Named {
   task: string;
   agent: string | null;
@@ -30,7 +31,7 @@ const [WORK, REVIEW] = [
 ];
 const KEPT = "EXISTS (SELECT 1 FROM json_each(%.needs_owner) WHERE value IN ('plan', 'owner'))";
 /** The tasks that only one session may begin. */
-const reserved = (schema: "main" | "present") => `SELECT t.task FROM ${schema}.team_run_tasks t JOIN ${schema}.team_runs r ON r.id = t.run
+export const reserved = (schema: "main" | "present") => `SELECT t.task FROM ${schema}.team_run_tasks t JOIN ${schema}.team_runs r ON r.id = t.run
   WHERE r.state <> 'ended' AND t.agent IS NOT NULL UNION SELECT task FROM ${schema}.work_offers WHERE state = 'pending'`;
 
 /**
@@ -55,23 +56,44 @@ export const decidedThen = (db: DatabaseSync): Decided => ({
     .map((r) => String(r.task)),
 });
 
+/** Sets an open task aside where its project lets sessions begin without asking, and says in it why. Whether it did so. */
+export function setsAside(db: DatabaseSync, why: string): (task: string) => boolean {
+  const aside = db.prepare(
+    `UPDATE main.work_tasks SET body = json_set(body, '$.status', 'blocked', '$.blocker', ?) WHERE id = ? AND json_extract(body, '$.status') = 'open'
+      AND json_extract(body, '$.project') IN (SELECT project FROM main.work_project_settings WHERE mode = 'allow')`,
+  );
+  return (task) => !!aside.run(`${why} Open it again when it may be begun.`, task).changes;
+}
+
+/** Gives each of these tasks its next revision, once in its history, and why on record. */
+export function revise(db: DatabaseSync, tasks: ReadonlyMap<string, string>, clock: number, add: Add): void {
+  const next = db.prepare("UPDATE main.work_tasks SET revision = revision + 1, updated_at = max(updated_at, ?) WHERE id = ? RETURNING revision");
+  const history = db.prepare(
+    "INSERT INTO main.work_task_history (task, revision, at, schema, body) SELECT id, revision, updated_at, schema, body FROM main.work_tasks WHERE id = ?",
+  );
+  const note = db.prepare("INSERT INTO main.audit_log (at, actor, action, subject, outcome, reason) VALUES (?, ?, 'task-update', ?, ?, ?)");
+  for (const [task, why] of tasks) {
+    const row = next.get(clock, task);
+    if (!row) continue;
+    add("work_tasks", 1);
+    history.run(task);
+    note.run(clock, JSON.stringify({ kind: "system", component: "deployment" }), task, `revision ${row.revision}`, why);
+  }
+}
+
 /**
  * Leaves those tasks to the owner, and the ones whose part of the project isn't given now (allowed.ts). With the ledger's
  * own rules on, which end the offers and permissions that went by the revision before.
  */
-export function leaveToOwner(db: DatabaseSync, then: Decided, clock: number, add: (table: string, n: number | bigint) => void): void {
+export function leaveToOwner(db: DatabaseSync, then: Decided, clock: number, add: Add): void {
   const again = new Map<string, string>();
-  const free =
-    db.prepare(`UPDATE main.work_tasks SET body = json_set(body, '$.status', 'blocked', '$.blocker', ?) WHERE id = ? AND json_extract(body, '$.status') = 'open'
-    AND json_extract(body, '$.project') IN (SELECT project FROM main.work_project_settings WHERE mode = 'allow')`);
-  const aside = (task: string) =>
-    free.run("Who does this was decided after the checkpoint that Agent Connector went back to. Open it again when it may be begun.", task).changes;
+  const aside = setsAside(db, "Who does this was decided after the checkpoint that Agent Connector went back to.");
   for (const t of then.named) {
     if (t.agent !== t.now_agent) {
       // Released since: it is reserved again, unless that session has no place in this run any more.
       if (t.now_agent === null) putBack(db, WORK!, t.task, t.agent!);
       else if (t.agent !== null) aside(t.task);
-      again.set(t.task, "who does it had been changed since the checkpoint");
+      again.set(t.task, "A restoration: who does it had been changed since the checkpoint.");
     }
     const reviews = t.reviewer === null || t.reviewer === t.now_reviewer || (t.now_reviewer === null && putBack(db, REVIEW!, t.task, t.reviewer));
     if (!reviews || t.kept) add("team_run_tasks", keepForOwner(db, t.task));
@@ -82,23 +104,12 @@ export function leaveToOwner(db: DatabaseSync, then: Decided, clock: number, add
         OR id IN (SELECT task FROM present.work_claims WHERE state = 'active' AND id NOT IN (SELECT id FROM main.work_claims WHERE state = 'active'))) ORDER BY id`,
     )
     .all(JSON.stringify(then.reserved)) as Array<{ id: string }>;
-  for (const { id } of loose) if (aside(id)) again.set(id, "it had been reserved or taken, and nothing reserves it any more");
+  for (const { id } of loose) if (aside(id)) again.set(id, "A restoration: it had been reserved or taken, and nothing reserves it any more.");
   const moved = db
     .prepare("SELECT a.task FROM main.work_task_scopes a JOIN present.work_task_scopes b ON b.task = a.task WHERE a.version > b.version")
     .all() as Array<{ task: string }>;
-  for (const { task } of moved) again.set(task, "which part of the project it is given to had been changed since the checkpoint");
-  const revise = db.prepare("UPDATE main.work_tasks SET revision = revision + 1, updated_at = max(updated_at, ?) WHERE id = ? RETURNING revision");
-  const history = db.prepare(
-    "INSERT INTO main.work_task_history (task, revision, at, schema, body) SELECT id, revision, updated_at, schema, body FROM main.work_tasks WHERE id = ?",
-  );
-  const note = db.prepare("INSERT INTO main.audit_log (at, actor, action, subject, outcome, reason) VALUES (?, ?, 'task-update', ?, ?, ?)");
-  for (const [task, why] of again) {
-    const row = revise.get(clock, task);
-    if (!row) continue;
-    add("work_tasks", 1);
-    history.run(task);
-    note.run(clock, JSON.stringify({ kind: "system", component: "deployment" }), task, `revision ${row.revision}`, `A restoration: ${why}.`);
-  }
+  for (const { task } of moved) again.set(task, "A restoration: which part of the project it is given to had been changed since the checkpoint.");
+  revise(db, again, clock, add);
   const delegated = db.prepare(
     `INSERT INTO main.work_delegations (generation, version, task, revision, project, scope, reason, at)
       SELECT s.generation, s.version, t.id, t.revision, json_extract(t.body, '$.project'), s.scope, 'restoration', ?
