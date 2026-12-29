@@ -11,7 +11,7 @@ interface Profile {
   unavailable?: boolean;
 }
 const projectSession: Profile = {
-  sessions: "Assigned in Team",
+  sessions: "Personal · Team",
   hint: "Choose the model in New session. Assign eligible sessions on the Team page.",
 };
 const personal: Profile = {

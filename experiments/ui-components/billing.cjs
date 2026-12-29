@@ -39,14 +39,14 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
   const dialog = node(".billing-page dialog[open]");
   const action = (name) => button(".billing-page dialog[open]", name);
   const defaults = node("#billing-defaults");
-  const only = node("#billing-defaults [name=subscription]");
+  const only = node("#billing-defaults [name=billing-mode]");
   const prompt = async () => {
     await wait(`${dialog} && document.activeElement === ${action("Stay")}`, "Stay focused on the leave question");
     await check(selected("billing"), "the selected tab moved before a decision");
   };
   const stay = async () => {
     await click(action("Stay"));
-    await wait(`!${dialog} && document.activeElement === ${only}`, "focus back at the unsaved checkbox");
+    await wait(`!${dialog} && document.activeElement === ${only}`, "focus back at the unsaved mode");
   };
   // The real, synthetic engine read left a monitored draft without risk acceptance. It cannot be saved on exit.
   await run(`${only}.focus()`);
@@ -56,7 +56,7 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
   key("Escape");
   await wait(`!${dialog} && document.activeElement === ${only}`, "Escape cancelled only the nested decision");
   await click(button("#billing-defaults", "Discard"));
-  await wait(`${only}.checked && !${button("#billing-defaults", "Save defaults")}`, "effective defaults restored");
+  await wait(`${only}.value==="subscription" && !${button("#billing-defaults", "Save defaults")}`, "effective defaults restored");
 
   await run(`(${install.toString()})()`);
   const writes = () => run("billingFixture.writes");
@@ -67,21 +67,21 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
       w.setContentSize(width, 840);
       await wait(`innerWidth === ${width} && Boolean(${list}.offsetWidth) === ${width>780}`, "responsive navigation at "+width);
       await check(`${list}.querySelectorAll('[aria-current="page"]').length === 1`, "one active page after resize");
-      await run(`${only}.focus(); ${only}.click()`);
-      await wait(`${defaults}.innerText.includes("Unsaved") && !${only}.checked`, "staged change");
+      await run(`${only}.focus(); ${only}.value="strict"; ${only}.dispatchEvent(new Event("change",{bubbles:true}))`);
+      await wait(`${defaults}.innerText.includes("Unsaved") && ${only}.value==="strict"`, "staged change");
       await check(`${defaults}.querySelector(".ui-row-help").innerText.includes("Subscription Only")`, "effective policy was replaced by draft");
       await check(`${defaults}.scrollWidth <= ${defaults}.clientWidth + 1`, "billing editor overflow at " + width);
       key("Escape");
       await prompt();
       if (width === 600) await shot(`${label}-${theme}-billing-leave`);
       await stay();
-      await check(`!${only}.checked`, "Stay lost an edit");
+      await check(`${only}.value==="strict"`, "Stay lost an edit");
       await click(tab("capabilities"));
       await prompt();
       await click(action("Discard"));
       await wait(`${selected("capabilities")} && document.activeElement === ${width>780?tab("capabilities"):node(".settings-menu")}`, "Discard followed the pending page");
       await open("billing");
-      await wait(`${selected("billing")} && ${only}?.checked`, "return to saved rule");
+      await wait(`${selected("billing")} && ${only}?.value==="subscription"`, "return to saved rule");
       assert.deepEqual(await writes(), [], "leaving or refreshing wrote a billing setting");
     }
     w.setContentSize(1100, 860);
@@ -91,7 +91,7 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
     await wait(`document.activeElement === ${tab("general")} && ${selected("billing")}`, "End moves focus to Settings without leaving the editor");
     key("Home");
     await wait(`document.activeElement === ${list}.querySelector("button") && ${selected("billing")}`, "Home moves focus to Workbench");
-    await run(`${only}.focus(); ${only}.click()`);
+    await run(`${only}.focus(); ${only}.value="strict"; ${only}.dispatchEvent(new Event("change",{bubbles:true}))`);
     for (const close of [
       () => key("Escape"),
       () => click(node('.manage-header [aria-label="Close settings"]')),
@@ -123,14 +123,14 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
     // Two scopes are dirty. Discard resolves just the named scope. Stay at the next question cancels the move.
     const beta = node("#billing-provider-beta");
     await run(`${only}.focus(); ${beta}.closest("details").open = true;`);
-    await click(node("#billing-provider-beta [name=inherit]"));
+    await run(`${beta}.querySelector("select").value="subscription"; ${beta}.querySelector("select").dispatchEvent(new Event("change",{bubbles:true}));void 0`);
     await click(tab("capabilities"));
     await prompt();
     await check(`${dialog}.innerText.includes("beta") && ${dialog}.innerText.includes("2 unsaved rules")`, "missing second scope");
     await click(action("Discard"));
-    await wait(`${dialog}?.innerText.includes("Global defaults") && ${node("#billing-provider-beta [name=inherit]")}.checked`, "one scope discarded");
+    await wait(`${dialog}?.innerText.includes("Global defaults") && ${node("#billing-provider-beta select")}.value==="inherit"`, "one scope discarded");
     await stay();
-    await check(`!${only}.checked && billingFixture.writes.length === 0`, "Discard affected both scopes");
+    await check(`${only}.value==="strict" && billingFixture.writes.length === 0`, "Discard affected both scopes");
 
     // Stage two independent editors. Saving the provider must not lose or silently rebase the global draft.
     const mode = (root, value) => run(`(() => {
@@ -145,8 +145,6 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
     await click(accepted);
     const alpha = "#billing-provider-alpha";
     await run(`${node(alpha)}.closest("details").open = true`);
-    await click(node(alpha + " [name=inherit]"));
-    await click(node(alpha + " [name=subscription]"));
     await mode(alpha, "provider");
     await check(`!${node(alpha + " [name=accept]")}.checked`, "a different scope inherited consent");
     await click(node(alpha + " [name=accept]"));

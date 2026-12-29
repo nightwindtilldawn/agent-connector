@@ -8,6 +8,8 @@ import { breakdown, dayStart, periodsFor, type Stats, type StatsSnapshot } from 
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
 after(() => vite.close());
+const { ApiSetupLink } = await vite.ssrLoadModule("/src/ApiSetupLink.tsx");
+const { SpendingOverview } = await vite.ssrLoadModule("/src/SpendingOverview.tsx");
 const { UsageSummary } = await vite.ssrLoadModule("/src/UsageSummary.tsx");
 const { UsageContext } = await vite.ssrLoadModule("/src/AgentUsage.tsx");
 const { AccountSummary, costText } = await vite.ssrLoadModule("/src/UsageAccount.tsx");
@@ -50,6 +52,30 @@ test("Integration and Usage show every returned window, with per-window dates an
   }
 });
 
+test("An absent desktop bridge shows applicable API setup without a key field or invented connection", () => {
+  const render = (agent: string) => renderToStaticMarkup(createElement(ApiSetupLink, { agent }));
+  assert.match(render("codex"), /OpenAI API/);
+  assert.match(render("codex"), /Unavailable/);
+  assert.doesNotMatch(render("codex"), /<button|<input|Connected/);
+  assert.equal(render("unsupported"), "");
+});
+
+test("Budget totals never advertise shared availability or count external spending", () => {
+  const view = {
+    month: "2026-12",
+    providers: [
+      { charged: 10, reserved: 5, pending: 1 },
+      { charged: 3, reserved: 0, pending: 1 },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(SpendingOverview, { view, stale: true }));
+  assert.match(html, /Last known spending/);
+  assert.match(html, /Provider Managed charges are external/);
+  assert.match(html, /\$0\.13/);
+  assert.match(html, /\$0\.05/);
+  assert.doesNotMatch(html, /remaining|available/i);
+});
+
 test("Both overview and detail distinguish withheld receipts, confirmed zero and pending charges", () => {
   for (const detail of [true, false]) {
     assert.equal(costText([], detail), "Unreported");
@@ -73,7 +99,7 @@ for (const inspector of [false, true]) {
     assert.match(stale, /stale/i);
     assert.ok(stale.includes(new Date(checked).toLocaleString()));
     assert.match(stale, /0% used/);
-    assert.match(stale, /100% remaining/);
+    assert.doesNotMatch(stale, /100% remaining/);
   });
 
   test(`${surface} expired cached limits do not advertise remaining capacity`, () => {

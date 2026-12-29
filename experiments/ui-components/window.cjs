@@ -106,6 +106,10 @@ app
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_CATALOG) {
+      await require("./catalog.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_ALLOWANCES) {
       await require("./allowances.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);
@@ -212,7 +216,7 @@ app
             if (clipped) failures.push(theme + " " + size + " clipped compatibility advice");
           }
           await shot(`${LABEL}-${theme}-${size}-${page}`);
-          if (page === "agents" || page === "billing") await require("./api-route.cjs")({
+          if (page === "agents" || page === "capabilities") await require("./api-route.cjs")({
             run, wait, shot, page, prefix: `${LABEL}-${theme}-${size}`,
             key: keyCode => {
               w.webContents.sendInputEvent({ type: "keyDown", keyCode });
@@ -225,12 +229,9 @@ app
             await wait(`${rows}.some(el => el.textContent.includes('Antigravity CLI'))`, "separate CLI billing row");
             await run(`${rows}.find(el => el.textContent.includes('Antigravity CLI')).scrollIntoView({block:'center'}); void 0`);
             await shot(`${LABEL}-${theme}-${size}-antigravity-billing`);
-            const form = "document.querySelector('[aria-labelledby=grok-inherit]').closest('form')";
-            await wait("document.querySelector('[aria-labelledby=grok-inherit]')", "owner launcher billing discovery");
-            await run(`${form}.closest('details').open = true; ${form}.querySelector('[aria-labelledby=grok-inherit]').click(); void 0`);
-            await wait("document.querySelector('[aria-labelledby=grok-mode]')");
-            await run("document.querySelector('[aria-labelledby=grok-mode]').click(); void 0");
-            await wait("document.querySelector('select[aria-labelledby=grok-enforcement] option[value=provider]')");
+            const form = "document.querySelector('select[aria-labelledby=grok-mode]').closest('form')";
+            await wait("document.querySelector('select[aria-labelledby=grok-mode] option[value=provider]')", "owner launcher billing discovery");
+            await run(`${form}.closest('details').open = true; void 0`);
             await run(`(() => {
               const s = ${form}.querySelector('select');
               s.value = 'provider'; s.dispatchEvent(new Event('change', {bubbles:true}));
@@ -678,12 +679,12 @@ app
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
         await open("billing");
-        const only = "document.querySelector('.billing-page .billing-editor input[name=subscription]')";
-        await wait(only, "the staged Subscription Only checkbox");
+        const only = "document.querySelector('.billing-page .billing-editor select[name=billing-mode]')";
+        await wait(only, "the billing mode selector");
         if (await run(`${only}.disabled`)) failures.push(`${theme} billing: the editor is read-only; the window isn't signed in as the app`);
-        await run(`${only}.click(); void 0`);
+        await run(`${only}.value="strict"; ${only}.dispatchEvent(new Event("change",{bubbles:true})); void 0`);
         await sleep(200);
-        const draft = () => run(`({ on: ${only}?.checked, save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
+        const draft = () => run(`({ on: ${only}?.value==="subscription", save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
         const before = await draft();
         if (before.on !== false || !before.save) failures.push(`${theme} billing: the draft didn't start: ${JSON.stringify(before)}`);
         await refresh("billing");

@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { moveIntegration } from "../web/src/integration-list.ts";
 import { usageSources } from "../web/src/usage-sources.ts";
 import { usageShortcut } from "../web/src/settings-routes.ts";
 import { viewAt } from "../web/src/workspace.ts";
 import { chargeTotals } from "../web/src/agent-usage.ts";
 import { AGENTS } from "../web/src/api.ts";
+
+test("Changing personal shortcut order preserves the catalog and unknown integrations", () => {
+  const ids = ["codex", "future", "claude"];
+  assert.deepEqual(moveIntegration(ids, "claude", -1), ["codex", "claude", "future"]);
+  assert.deepEqual(moveIntegration(ids, "codex", 1), ["future", "codex", "claude"]);
+  assert.equal(moveIntegration(ids, "codex", -1), ids);
+  assert.equal(moveIntegration(ids, "gone", 1), ids);
+  assert.deepEqual(ids, ["codex", "future", "claude"]);
+});
 
 test("Usage is directly addressable. Local shortcuts distinguish reports from billing changes", () => {
   assert.equal(viewAt(new URL("http://localhost/?view=usage")), "usage");

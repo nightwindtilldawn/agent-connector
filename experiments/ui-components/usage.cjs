@@ -62,7 +62,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await wait("!"+search);
       await click(q("#settings-tab-messaging"));
       await click(q("[data-return^=billing-]"));
-      await wait(q(".settings-panel")+"?.textContent.includes('Global defaults')");
+      await wait(q("#billing-defaults"));
       if(await run(q(".settings-panel")+".textContent.includes('Open Usage')"))throw Error("Detour during a suspended session draft");
       await click(q('[aria-label="Close settings"]'));
       await wait(provider);
@@ -78,7 +78,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q("#settings-tab-usage"));
       await click(button("Billing settings",".usage-shell"));
     }
-    await wait(q(".settings-panel")+"?.textContent.includes('Global defaults')");
+    await wait(q("#billing-defaults"));
     await check(id+"-billing");
     if(label==="before"){
       await click(q("#settings-tab-agents"));
@@ -89,14 +89,14 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       continue;
     }
     if(theme==="light"&&width===1280){
-      await click(q('.settings-panel input[name=subscription]'));
-      await click(button("Open Usage",".settings-panel"));
+      await run(q('#billing-defaults select')+".value='strict';"+q('#billing-defaults select')+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
+      await click(q(".manage-back"));
       await wait("document.body.innerText.includes('Unsaved billing changes')");
       await click(button("Stay","dialog[open]"));
-      await wait(q('.settings-panel input[name=subscription]')+".checked===false");
-      await click(button("Open Usage",".settings-panel"));
+      await wait(q('#billing-defaults select')+".value==='strict'");
+      await click(q(".manage-back"));
       await click(button("Discard","dialog[open]"));
-    }else await click(button("Open Usage",".settings-panel"));
+    }else await click(q(".manage-back"));
     await wait(q(".usage-totals"));
     await check(id+"-activity");
     await click(button("Grok Build",".usage-shell"));
@@ -141,7 +141,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         await check(id+"-"+mode);
       }
     }
-    await click(q('.manage-back'));
+    await click(button("Billing settings",".usage-shell"));
     await wait("!"+usage+"?.getClientRects().length");
     await wait(q(".modal.settings[data-section=billing]"));
     await click(q('[aria-label="Close settings"]'));
@@ -157,14 +157,14 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       console.log("Statistics range and focus retained");
       await click(button("Usage",".stats-controls"));
       await click(button("Billing settings",".usage-shell"));
-      const only=q('.settings-panel input[name=subscription]');
-      await click(only);
+      const only=q('#billing-defaults select');
+      await run(only+".value='strict';"+only+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await run("history.back();void 0");
       await wait("document.body.innerText.includes('Unsaved billing changes')");
       await click(button("Stay","dialog[open]"));
-      await wait(only+"?.checked===false");
+      await wait(only+"?.value==='strict'");
       await run("history.forward();void 0");
-      await wait("location.search.includes('view=usage') && "+only+"?.checked===false");
+      await wait("location.search.includes('view=usage') && "+only+"?.value==='strict'");
       await run("history.back();void 0");
       await click(button("Discard","dialog[open]"));
       await wait("!"+q(".settings-frame")+" && "+period+"?.selectedIndex===0");

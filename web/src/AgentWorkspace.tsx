@@ -1,3 +1,8 @@
+import { IntegrationCatalog } from "./IntegrationCatalog.tsx";
+import { readIntegrations, saveIntegrations } from "./integration-list.ts";
+import { ApiSetupLink } from "./ApiSetupLink.tsx";
+import { ApiAgentCard } from "./ApiRoute.tsx";
+import { apiProviders } from "../../src/api-routes/provider-catalog.ts";
 import { showsClient } from "./settings-clients.ts";
 import { createPortal } from "react-dom";
 import { createContext, useContext, useState, useEffect, useLayoutEffect, useImperativeHandle, useId, type ReactNode, type RefObject } from "react";
@@ -31,17 +36,35 @@ export function useAgentDraft(agent: string, dirty: boolean) {
 export function AgentWorkspace({
   guard,
   refreshing,
-  panes,
+  panes: entries,
   children,
 }: {
   guard: RefObject<((next: () => void) => void) | null>;
   refreshing: boolean;
-  panes: { id: string; title: string; content: ReactNode }[];
+  panes: { id: string; title: string; preview?: boolean; content: ReactNode }[];
   children?: ReactNode;
 }) {
   const { provider: active, select, days, setDays } = useContext(SettingsLinks);
+  // Keep the pre-catalog integrations on upgrade. New launcher discoveries stay in the catalog.
+  const [saved, setSaved] = useState(readIntegrations);
+  const [problem, setProblem] = useState("");
+  const order = saved ?? entries.filter((e) => !e.preview).map((e) => e.id);
+  const long = entries.some((entry) => order.includes(entry.id) && entry.title.length > 18);
+  const panes = order.flatMap((id) => entries.filter((e) => e.id === id));
   const current = active;
-  const missing = !panes.some((p) => p.id === active);
+  const missing = !entries.some((p) => p.id === active);
+  function change(next: string[]) {
+    try {
+      saveIntegrations(next);
+    } catch {
+      setProblem("Couldn’t save this list on your device. Check local storage and try again.");
+      return false;
+    }
+    setSaved(next);
+    setProblem("");
+    if (!next.includes(active) && order.includes(active)) select(next.find((id) => entries.some((e) => e.id === id)) ?? "");
+    return true;
+  }
   const [quotaFailed, failQuota] = useState(false);
   const [reading, setReading] = useState<{ usage?: AgentUsage; edges: number[]; failed?: boolean; days?: number; loading?: boolean }>({ edges: [] });
   const [registry, setRegistry] = useState<RegistryView>(),
@@ -112,48 +135,62 @@ export function AgentWorkspace({
         >
           <div
             aria-busy={refreshing || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
-            className={"agent-workspace" + (panes.length > 6 ? " agent-many" : "")}
+            className={"agent-workspace" + (panes.length > 6 || long ? " agent-many" : "")}
           >
-            <div className="agent-select">
-              {!missing && <AgentLogo agent={current} size={23} />}
-              <Picker
-                label="Provider"
-                name="integrations"
-                value={current}
-                onChange={select}
-                options={(missing ? [{ id: current, title: "Unavailable" }, ...panes] : panes).map((p) => ({ id: p.id, label: p.title }))}
-              />
+            <div className="integration-switch">
+              {!!panes.length && (
+                <div className="agent-select">
+                  {order.includes(current) && <AgentLogo agent={current} size={23} />}
+                  <Picker
+                    label="Provider"
+                    name="integrations"
+                    value={panes.some((p) => p.id === current) ? current : ""}
+                    onChange={select}
+                    options={(!panes.some((p) => p.id === current) ? [{ id: "", title: "Choose provider" }, ...panes] : panes).map((p) => ({
+                      id: p.id,
+                      label: p.title,
+                    }))}
+                  />
+                </div>
+              )}
+              {!!panes.length && (
+                <nav aria-label="Providers" className="agent-nav" style={{ gridTemplateColumns: "repeat(" + panes.length + ",minmax(0,1fr))" }}>
+                  {panes.map(({ id, title }) => (
+                    <Button
+                      variant="quiet"
+                      key={id}
+                      data-agent={id}
+                      aria-label={title}
+                      aria-current={id === current ? "page" : undefined}
+                      onKeyDown={(e) => {
+                        const dir = ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : ["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 0;
+                        if (!dir && e.key !== "Home" && e.key !== "End") return;
+                        e.preventDefault();
+                        const at = panes.findIndex((p) => p.id === id);
+                        const next = e.key === "Home" ? 0 : e.key === "End" ? panes.length - 1 : (at + dir + panes.length) % panes.length;
+                        e.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+                      }}
+                      onClick={(e) => {
+                        select(id);
+                        e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                      }}
+                    >
+                      <AgentLogo agent={id} size={21} />
+                      {title}
+                    </Button>
+                  ))}
+                </nav>
+              )}
+              <IntegrationCatalog order={order} entries={entries} dirty={() => !!pending.size} error={problem} change={change} visit={select} />
             </div>
-            <nav aria-label="Providers" className="agent-nav" style={{ gridTemplateColumns: "repeat(" + panes.length + ",minmax(0,1fr))" }}>
-              {panes.map(({ id, title }) => (
-                <Button
-                  variant="quiet"
-                  key={id}
-                  data-agent={id}
-                  aria-label={title}
-                  aria-current={id === current ? "page" : undefined}
-                  onKeyDown={(e) => {
-                    const dir = ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : ["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 0;
-                    if (!dir && e.key !== "Home" && e.key !== "End") return;
-                    e.preventDefault();
-                    const at = panes.findIndex((p) => p.id === id);
-                    const next = e.key === "Home" ? 0 : e.key === "End" ? panes.length - 1 : (at + dir + panes.length) % panes.length;
-                    e.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
-                  }}
-                  onClick={(e) => {
-                    select(id);
-                    e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
-                  }}
-                >
-                  <AgentLogo agent={id} size={21} />
-                  {title}
-                </Button>
-              ))}
-            </nav>
             <div className="agent-panes">
-              {missing && !refreshing && <CardHelp>This integration is unavailable. Choose another provider above to see its settings.</CardHelp>}
+              {!panes.length && !current && <CardHelp>Choose an integration to see its settings.</CardHelp>}
+              {current && !missing && !order.includes(current) && (
+                <CardHelp>{entries.find((p) => p.id === current)?.title} is outside your list. Add it from the catalog to keep a shortcut.</CardHelp>
+              )}
+              {current && missing && !refreshing && <CardHelp>This integration is unavailable. Choose another provider above to see its settings.</CardHelp>}
               {children}
-              {panes.map((p) => (
+              {entries.map((p) => (
                 <div className="agent-pane" key={p.id} hidden={current !== p.id}>
                   {p.content}
                 </div>
@@ -261,7 +298,7 @@ export function AgentPage({
           <span>
             <StatusDot tone={warn ? "warning" : connected ? "success" : "neutral"} />
             {status}
-            {plan && " · " + plan}
+            {plan && <span className="agent-plan">{plan} plan</span>}
           </span>
         </div>
       </div>
@@ -305,6 +342,12 @@ export function AgentPage({
               <SessionSlot.Provider value={sessionSlot}>{details}</SessionSlot.Provider>
             </Disclosure>
           </SettingsGroup>
+          {(agent === "claude" || apiProviders.some((p) => p.agent === agent)) && (
+            <SettingsGroup id={agent + "-api"} title="API connection">
+              {agent === "claude" ? <ApiAgentCard /> : <ApiSetupLink agent={agent} />}
+              <Jump to="billing" mark="wallet" label="Spending controls" agent={agent} />
+            </SettingsGroup>
+          )}
           {footer && <footer className="agent-footer">{footer}</footer>}
         </div>
         <div className="manage-stack">

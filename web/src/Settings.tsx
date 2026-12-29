@@ -20,12 +20,12 @@ import { Mark, navigation, destination, SettingsLinks, ProviderChoice, Jump, pro
 import { UsageWorkspace, type Limits } from "./UsageWorkspace.tsx";
 import { NativeSetup } from "./NativeSetup.tsx";
 import { integrationForSource, sourceForIntegration, isBuildRelease } from "./usage-sources.ts";
-import { ApiSetupLink } from "./ApiSetupLink.tsx";
+import { firstIntegration } from "./integration-list.ts";
 import { ReleaseFields } from "./GrokModelPicker.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
-import { ApiAgentCard } from "./ApiRoute.tsx";
+import { BillingPreview } from "./ApiRoute.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
@@ -170,13 +170,18 @@ export function SettingsDialog({
   useLayoutEffect(() => {
     if (open) {
       const report = section === "usage" && initialProvider !== "all" ? initialProvider : undefined;
-      select(section === "usage" ? ((report && integrationForSource(report)) ?? "all") : (initialProvider ?? (section === "capabilities" ? "all" : "claude")));
+      select(
+        section === "usage"
+          ? ((report && integrationForSource(report)) ?? "all")
+          : (initialProvider ?? (section === "capabilities" ? "all" : section === "agents" ? firstIntegration() : "claude")),
+      );
       setSource(report);
       setUsageView("activity");
     }
   }, [open, initialProvider]);
   useLayoutEffect(() => {
-    if (open && (section === "agents" || section === "messaging")) select((id) => (id === "all" ? "claude" : id));
+    if (open && section === "agents") select((id) => (id === "all" ? firstIntegration() : id));
+    if (open && section === "messaging") select((id) => (!id || id === "all" ? "claude" : id));
   }, [open, section]);
   const [days, setDays] = useState(7);
   const [usageView, setUsageView] = useState<"activity" | "allowance" | "budget">("activity");
@@ -214,9 +219,9 @@ export function SettingsDialog({
   const [revision, revise] = useState(0);
   function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false) {
     openMenu(false);
-    const next = agent ?? (direct && (to === "usage" || to === "capabilities") ? "all" : provider);
+    const next = agent ?? (direct && to === "agents" ? firstIntegration() : direct && (to === "usage" || to === "capabilities") ? "all" : provider);
     if (to === "usage" && suspended) return;
-    const selected = next === "all" && ["agents", "messaging"].includes(to) ? "claude" : next;
+    const selected = next === "all" && to === "agents" ? firstIntegration() : (!next || next === "all") && to === "messaging" ? "claude" : next;
     if (!sub && to === section && selected === provider && !target && !back && !(to === "usage" && source)) {
       if (direct) setHistory([]);
       return;
@@ -488,8 +493,7 @@ export function SettingsDialog({
                             <Jump to="agents" label="Approval routing" agent={provider} detail={providerTitle(provider)} />
                             <AccessOverview openIntegrations={() => choose("agents")} />
                           </SettingsGroup>
-                          <SettingsGroup id="access-budget" title="API spending">
-                            <ApiSetupLink key={provider} agent={provider} />
+                          <SettingsGroup id="access-budget" title="Related">
                             <Jump to="billing" mark="wallet" label="Spending limits and billing rules" />
                             <Jump to="usage" mark="usage" label="Usage and charges" />
                           </SettingsGroup>
@@ -517,11 +521,15 @@ export function SettingsDialog({
                   )}
                   {section === "billing" && (
                     <div className="manage-stack">
-                      {!suspended && <Jump to="usage" agent="all" mark="usage" label="Open Usage" />}
                       <BillingSettings ref={guard} />
                     </div>
                   )}
-                  {section === "capabilities" && <RegistrySettings changes={changes} />}
+                  {section === "capabilities" && (
+                    <>
+                      <RegistrySettings changes={changes} />
+                      <BillingPreview />
+                    </>
+                  )}
                   {section === "knowledge" && <KnowledgeSettings changes={changes} />}
                   {section === "agents" && (
                     <Agents
@@ -1017,7 +1025,6 @@ function Agents({
                 Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
               </p>
               {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
-              {!claudeSession.view && <ApiAgentCard />}
             </>
           }
         />
@@ -1027,6 +1034,7 @@ function Agents({
       ? [
           {
             id: "claude-agent",
+            preview: true,
             title: "Claude Agent",
             content: <ClaudeSettings session={claudeSession} view={claudeSession.view} onClaude={onClaude} />,
           },
@@ -1181,11 +1189,13 @@ function Agents({
     ...releases
       .filter((r) => r !== anti && r !== museList && r !== grokRelease)
       .map((r) => ({
+        preview: true,
         id: r.provider,
         title: r.provider,
         content: <NativeReleasePicker agent={r.provider} releases={r} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />,
       })),
     ...others.map((l) => ({
+      preview: true,
       id: l.id,
       title: l.name,
       content: <AgentPage agent={l.id} title={l.name} status={l.session?.state ?? "Not connected"} details={launch(l)} />,
