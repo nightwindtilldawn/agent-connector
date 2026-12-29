@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { apiProviders } from "../../src/api-routes/provider-catalog.ts";
+import { setupProviders as apiProviders } from "../../src/api-routes/provider-catalog.ts";
 import { SettingsHeaderActions } from "./settingsParts.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { apiLabel, ApiSetupLink } from "./ApiSetupLink.tsx";

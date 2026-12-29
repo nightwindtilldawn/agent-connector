@@ -21,6 +21,18 @@ const draw = (text: string) => renderToStaticMarkup(createElement(Markdown, { te
 const line = (text: string) => renderToStaticMarkup(createElement(MarkdownLine, { text }));
 const sample = (name: string) => readFileSync(new URL(`../experiments/rich-text/${name}.md`, import.meta.url), "utf8");
 
+test("math renders the depot bound and complete fractions, preserving unsupported or streaming source as code", () => {
+  const bound = draw("$$C(S) - \\max_{i \\in S} \\text{cap}(i) \\geq 76$$");
+  assert.match(bound, /<math /);
+  assert.match(bound, /<mo>max<\/mo>/);
+  assert.match(bound, /<mtext>cap<\/mtext>/);
+  const fence = "```math\n\\frac{1}{2}";
+  assert.match(draw(fence + "\n```"), /<mfrac>/);
+  assert.doesNotMatch(draw(fence), /<math /);
+  assert.doesNotMatch(draw("```math\n\\href{https://example.com}{x}\n```"), /<math |<a /);
+  assert.doesNotMatch(draw("$$" + "{".repeat(64) + "x" + "}".repeat(64) + "$$"), /<math /);
+});
+
 test("headings, inline marks, quotes, rules and footnotes are drawn, and the page's own two heading levels stay above them", () => {
   const html = draw("# One\n\n## Two\n\n#### Four\n\n**bold** *slanted* ~~gone~~ `code`\n\n> quoted\n\n---\n\nSaid.[^a]\n\n[^a]: Why.");
   for (const part of [

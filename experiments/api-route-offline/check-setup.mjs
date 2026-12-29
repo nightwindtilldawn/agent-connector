@@ -1,0 +1,195 @@
+// Launched by setup-desktop.mjs after build:web. No real profile or provider calls.
+import { app } from "electron";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { setTimeout as wait } from "node:timers/promises";
+import assert from "node:assert/strict";
+import { setupWindow } from "../../app/api-setup.mjs";
+
+const root = mkdtempSync(join(tmpdir(), "ac-test-private-settings-"));
+const output = join(import.meta.dirname, "../../dist/api-setup-check");
+mkdirSync(output, { recursive: true });
+app.setPath("userData", join(root, "desktop"));
+app.commandLine.appendSwitch("disable-background-networking");
+app.disableHardwareAcceleration();
+app.on("window-all-closed", () => {});
+app.whenReady().then(async () => {
+  console.log("Checking isolated desktop setup.");
+  let win;
+  const node = process.env.AC_SETUP_NODE;
+  if (!node) throw Error("Run setup-desktop.mjs.");
+  const run = (script) => win.webContents.executeJavaScript(script);
+  async function until(condition) {
+    for (let i = 0; i < 650; i++) {
+      if (await run(condition)) return;
+      await wait(75);
+    }
+    throw Error("Timeout during " + condition + " / " + (await run("document.body.innerText.slice(0,160)")));
+  }
+  const snap = async (name) => {
+    await wait(250);
+    assert.ok(await run("document.documentElement.scrollWidth<=innerWidth"));
+    writeFileSync(join(output, name + ".png"), (await win.webContents.capturePage()).toPNG());
+  };
+  async function open(provider, theme = "light", workspace=false) {
+    win?.destroy();
+    win = await setupWindow({ provider, node, theme, root, workspace, check: true });
+    await until('!!document.querySelector("input[type=password]")');
+    assert.equal(await run("typeof window.agentConnector"), "undefined");
+    assert.equal(await run("document.querySelector('input').value"), "");
+    assert.equal(await run("Object.keys(window.privateApiSetup).sort().join()"), "claude,preview,read,save");
+  }
+  async function type(i, value) {
+    await run(
+      "(()=>{const el=document.querySelectorAll('input')[" +
+        i +
+        "]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el," +
+        JSON.stringify(value) +
+        ");el.dispatchEvent(new Event('input',{bubbles:true}));})()",
+    );
+  }
+  async function click(text) {
+    const target = "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===" + JSON.stringify(text) + ")";
+    await until(
+      target + "?.getAttribute('aria-disabled')==='false'||(" + target + "&&!" + target + ".disabled&&" + target + ".getAttribute('aria-disabled')!=='true')",
+    );
+    await run(target + ".click()");
+  }
+
+  let result = 1;
+  try {
+    await open("claude-agent");
+    await type(0,"sk-ant-synthetic-private-1234");
+    await type(1,"1.00");
+    await type(2,"0.25");
+    await click("Save key and limits");
+    await until("document.body.innerText.includes('Saved on this computer')");
+    await snap("claude-setup");
+    await open("claude-agent","dark",true);
+    await click("Open Claude chat");
+    await until("!!document.querySelector('textarea')");
+    assert.equal(await run("window.privateApiSetup.claude({op:'confirm',action:'confirm',nonce:'forged'})"),null);
+    await run(`(()=>{const el=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'Read notes.txt');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await until(`!!document.querySelector('button[aria-label="Send"]:not([aria-disabled="true"])')`);
+    await run(`document.querySelector('button[aria-label="Send"]').click()`);
+    await until("document.body.innerText.includes('Allow once')");
+    await snap("claude-tool");
+    await click("Allow once");
+    await until("document.body.innerText.includes('Delivery is planned for Friday.')&&document.body.innerText.includes('Provisional')");
+    await snap("claude-desktop");
+    win.setSize(410,860);
+    await snap("claude-narrow");
+    await open("claude-agent","light",true);
+    await click("Open Claude chat");
+    await until("document.body.innerText.includes('Delivery is planned for Friday.')");
+    win.webContents.setZoomFactor(1.5);
+    await snap("claude-reopen-zoom");
+    console.log("Passed private Claude SDK rehearsal, approval, usage and recovery.");
+    for (const provider of ["openai-api", "deepseek-api", "xai-api", "gemini-api"]) {
+      await open(provider);
+      await type(0, "synthetic-" + provider);
+      await type(1, "5.00");
+      await type(2, "0.25");
+      await until("document.body.innerText.includes('$4.95')");
+      if (provider === "openai-api") await snap("openai");
+      await click("Save key and limits");
+      await until("document.body.innerText.includes('Saved on this computer')");
+      assert.equal(await run("document.querySelector('input').value"), "");
+      assert.equal(await run("document.body.innerText.includes('synthetic-')"), false);
+      console.log("Stored " + provider + " disabled.");
+      if (provider === "xai-api" || provider === "deepseek-api") await open(provider, "dark");
+      win.setSize(provider === "deepseek-api" ? 390 : 590, 875);
+      await click("Open offline chat");
+      await until("!!document.querySelector('textarea')");
+      assert.equal(await run("!!document.querySelector('input[type=password]')"), false);
+      assert.equal(await run("document.querySelectorAll('select')[0].options.length"), 2);
+      await run("(()=>{const el=document.querySelector('select');el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+      await until("document.querySelectorAll('select')[1].options.length===2");
+      const message = async (text) => {
+        await run(
+          "(()=>{const el=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el," +
+            JSON.stringify(text) +
+            ");el.dispatchEvent(new Event('input',{bubbles:true}));})()",
+        );
+        await click("Send");
+      };
+      await message("Suggest a project name.");
+      await until("document.body.innerText.includes('First message received')");
+      await message("Make it shorter.");
+      await until("document.body.innerText.includes('Following up')");
+      await until("document.body.innerText.includes('current')");
+      await snap(provider + "-chat");
+      await click("Pause");
+      await until("document.body.innerText.includes('Resume')");
+      await click("Resume");
+      await until("document.body.innerText.includes('Pause')");
+      await click("New chat");
+      await until("!document.querySelector('[role=log]')");
+      console.log("Passed chat and report for " + provider);
+      if (provider === "openai-api") {
+        await open(provider, "dark");
+        win.setSize(590, 900);
+        await snap("gpt-setup");
+        await click("Open GPT chat");
+        await until("document.body.innerText.includes('Rehearsal')");
+        assert.equal(await run("!!document.querySelector('input[type=password]')"), false);
+        assert.equal(await run("window.privateApiSetup.preview({op:'confirm',action:'confirm',nonce:'forged'})"), null);
+        await message("Suggest a name.");
+        await until("document.body.innerText.includes('Offline GPT first turn')");
+        await until("document.body.innerText.includes('64 in')");
+        await message("Make it shorter.");
+        await until("document.body.innerText.includes('Offline GPT follow-up')");
+        await until("!document.querySelector('textarea').disabled");
+        await snap("gpt-supervised");
+        win.setSize(420,850);
+        await snap("gpt-narrow");
+        await open(provider);
+        await click("Open GPT chat");
+        await until("document.body.innerText.includes('Offline GPT follow-up')");
+        assert.equal(await run("document.querySelectorAll('select')[1].options.length"), 1);
+        console.log("Passed GPT desktop rehearsal with saved synthetic key, paid-command isolation, metering and history.");
+      }
+    }
+    await open("deepseek-api", "dark");
+    win.setSize(390, 820);
+    await until("document.body.innerText.includes('Saved locally')");
+    await snap("deepseek-dark");
+    await type(2, "0.30");
+    await click("Save limits");
+    await until("document.body.innerText.includes('Saved on this computer')");
+    await open("deepseek-api");
+    assert.equal(await run("document.querySelectorAll('input')[2].value"), "0.30");
+    await type(0, "synthetic-new-deepseek");
+    await type(1, "0.00");
+    await type(2, "0.00");
+    await click("Replace key and save");
+    await until("document.body.innerText.includes('Saved on this computer')");
+    await click("Remove key");
+    await until("document.body.innerText.includes('Remove this key')");
+    await click("Remove key");
+    await until("document.body.innerText.includes('Key removed')");
+    await open("deepseek-api");
+    assert.equal(await run("document.body.innerText.includes('sample budget')"), false);
+    await click("Open offline chat");
+    await until("!!document.querySelector('textarea')");
+    assert.equal(await run("document.querySelector('textarea').disabled"), true);
+    assert.equal(await run("(async()=> (await window.privateApiSetup.preview(null)).stopCents)()"), 0);
+    await open("xai-api", "dark");
+    await snap("grok-dark");
+    assert.equal(await run("document.querySelectorAll('input')[2].value"), "0.25");
+    await open("gemini-api");
+    win.setSize(380, 800);
+    await snap("gemini");
+    console.log("Passed private desktop setup, reopen, update, rotation and removal.");
+    result = 0;
+  } catch (e) {
+    console.error(e.message);
+  } finally {
+    win?.destroy();
+    // The Electron user profile remains open until exit. Remove the disposable vault now.
+    await rm(join(root, "AgentConnector-API-Setup"), { recursive: true, force: true, maxRetries: 5 });
+    app.exit(result);
+  }
+});

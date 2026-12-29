@@ -1,7 +1,8 @@
 // The ledger: which files were read how far, the sessions they belong to and
 // every metered model call. Node's built-in SQLite, so nothing to compile.
 import { DatabaseSync } from "node:sqlite";
-import { migrate, type Migration, supportedVersion } from "./migrations.ts";
+import { upgradeBillingPilot } from "./billing-pilot.ts";
+import { MIGRATIONS, migrate, type Migration, supportedVersion } from "./migrations.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -35,6 +36,13 @@ export function openDb(file: string, migrations?: Migration[]): Db {
   if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   try {
+    if (!migrations || migrations === MIGRATIONS)
+      upgradeBillingPilot(db, () =>
+        openDb(
+          ":memory:",
+          MIGRATIONS.filter((m) => m.version <= 50),
+        ),
+      );
     supportedVersion(db, migrations);
     initialize(db);
     migrate(db, migrations);

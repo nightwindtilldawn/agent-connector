@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { api, ApiWriteError } from "./api.ts";
 import { claudeAgent } from "../../src/api-routes/claude-agent.ts";
 import { providerSelection } from "./native-options.ts";
-import { Actions, Button, EmptyState, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
+import { CardSection, CardHelp, Actions, Button, EmptyState, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
 
 type Project = { id: string; name: string };
 type Preview = Awaited<ReturnType<typeof api.nativeOptions>>;
@@ -180,6 +180,19 @@ export function NewSession({
       if (mounted.current) setBusy(false);
     }
   }
+  const apiChat = window.agentConnector?.openApiChat;
+  async function openPrivate(provider: string) {
+    if (!apiChat || submitted.current || busy) return;
+    setBusy(true);
+    fail("");
+    try {
+      if (!(await apiChat(provider))) throw Error();
+    } catch {
+      fail("Couldn’t open the private conversation window.");
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
   if (created)
     return (
       <div className="orgForm">
@@ -205,6 +218,19 @@ export function NewSession({
         void submit();
       }}
     >
+      {apiChat && (
+        <CardSection>
+          <Actions>
+            <Button disabled={busy} onClick={() => openPrivate("openai-api")}>
+              GPT · API
+            </Button>
+            <Button disabled={busy} onClick={() => openPrivate("claude-agent")}>
+              Claude Agent · API
+            </Button>
+          </Actions>
+          <CardHelp>Open or resume a private API conversation. Project files and subscription sign-ins stay separate.</CardHelp>
+        </CardSection>
+      )}
       <Select label="Project" name="project" value={project} disabled={submitted.current} help={project} onChange={(e) => refresh(e.target.value)}>
         <option value="">Choose a project</option>
         {project && !current && (

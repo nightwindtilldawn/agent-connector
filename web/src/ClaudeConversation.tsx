@@ -24,14 +24,18 @@ import {
 } from "./ui/index.ts";
 import "./claude-conversation.css";
 
-type Props = { session: ClaudeSession; view: ClaudeView; conversation: ConversationView };
+type Props = {
+  session: Pick<ClaudeSession, "busy" | "stale" | "problem" | "read"> & { change(action: ClaudeAction): Promise<boolean | undefined> };
+  view: ClaudeView;
+  conversation: ConversationView;
+};
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
 const cost = (micros: number | null) => (micros === null ? "Unknown" : dollars.format(micros / 1_000_000));
 const cents = (n: number) => dollars.format(n / 100);
 const number = (n: number) => n.toLocaleString("en-US");
 
 function holdReason(view: ClaudeView) {
-  if (!view.enabled) return "The offline account is disabled.";
+  if (!view.enabled) return "This account is unavailable. Reopen the conversation.";
   if (view.ownerPaused) return "You paused spending. Only you can lift this pause.";
   if (view.discrepancy) return "Spending is paused because the aggregate report differs significantly from the estimate.";
   // The reservation for an active turn blocks a second prompt, including when
@@ -58,7 +62,11 @@ export function ConversationSpending({ view, conversation: c, session }: Props) 
         <StatusItem tone={held ? "info" : "neutral"} label="On hold" value={cents(held)} />
       </StatusList>
       <CardHelp>
-        Simulated credits and payments · {c.reportStatus ?? "Offline report"}
+        {c.supervised
+          ? c.supervised.reporting
+            ? "Workspace costs every five hours · " + c.reportStatus
+            : "Workspace costs disconnected"
+          : "Simulated credits and payments · " + (c.reportStatus ?? "Offline report")}
         {c.through != null ? " · Through " + new Date(c.through).toLocaleString() : ""}
       </CardHelp>
       <ProgressBar
@@ -165,7 +173,7 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
 
   const project = (
     <div className="ui-stack">
-      <SettingsGroup id="claude-project" title="Offline project" help={c.project}>
+      <SettingsGroup id="claude-project" title={c.supervised ? "Workspace" : "Offline project"} help={c.project}>
         <CardHelp>Read and edit only with your approval. Keep private information and credentials out of prompts.</CardHelp>
         <Disclosure summary="Project files" meta={c.files.length}>
           {c.files.length ? (
@@ -192,10 +200,10 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
           <header className="claude-bar">
             <Actions>
               <Button icon={<ChevronLeftIcon />} variant="quiet" size="sm" onClick={back}>
-                Workspace
+                {c.supervised ? "Close" : "Workspace"}
               </Button>
               <Identity agent="claude-agent" title="Claude Agent" />
-              <Badge>Offline</Badge>
+              <Badge>{c.supervised ? (c.supervised.rehearsal ? "Rehearsal" : "Sonnet 4.6 · API") : "Offline"}</Badge>
             </Actions>
             <div className="claude-panel-button">
               <Button size="sm" onClick={() => openPanel(true)}>
@@ -231,22 +239,34 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
             <div className="claude-column">
               {!turns.length && (
                 <div className="claude-welcome">
-                  <h2>Ask about your offline project</h2>
-                  <CardHelp>Type a prompt or try an example. Replies and costs are simulated. Tools ask before reading or editing a file.</CardHelp>
-                  <Actions>
-                    {examples.map((example) => (
-                      <Button
-                        key={example.id}
-                        disabled={!!draft}
-                        onClick={() => {
-                          update(example.id);
-                          input.current?.focus();
-                        }}
-                      >
-                        {example.label}
-                      </Button>
-                    ))}
-                  </Actions>
+                  {c.supervised ? (
+                    <>
+                      <h2>Message Claude Agent</h2>
+                      <CardHelp>
+                        Recent exchanges are included. Each paid prompt needs confirmation. Only the private notes.txt scratchpad is available with your
+                        permission.
+                      </CardHelp>
+                    </>
+                  ) : (
+                    <>
+                      <h2>Ask about your offline project</h2>
+                      <CardHelp>Type a prompt or try an example. Replies and costs are simulated. Tools ask before reading or editing a file.</CardHelp>
+                      <Actions>
+                        {examples.map((example) => (
+                          <Button
+                            key={example.id}
+                            disabled={!!draft}
+                            onClick={() => {
+                              update(example.id);
+                              input.current?.focus();
+                            }}
+                          >
+                            {example.label}
+                          </Button>
+                        ))}
+                      </Actions>
+                    </>
+                  )}
                 </div>
               )}
               {turns.map((turn, index) => (
@@ -272,6 +292,7 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
               {approval && status === "approval" && (
                 <div tabIndex={-1} ref={approvalBox}>
                   <Notice title="Allow this tool once?" tone="warning">
+                    {c.supervised && <CardHelp>Allowing this operation sends its result to Anthropic. An edit changes your private notes.</CardHelp>}
                     <div className="claude-tool-request">{approval.description}</div>
                     <CardHelp>Expires at {new Date(approval.expires).toLocaleTimeString()}</CardHelp>
                   </Notice>
@@ -328,26 +349,30 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
                 subject={JSON.stringify(prompt)}
                 onSend={() => void submit()}
                 tools={
-                  <Menu
-                    label="Try an example"
-                    disabled={!!draft}
-                    items={examples}
-                    up
-                    onChoose={(text) => {
-                      update(text);
-                      input.current?.focus();
-                    }}
-                    size="sm"
-                    variant="quiet"
-                  >
-                    Examples
-                  </Menu>
+                  !c.supervised && (
+                    <Menu
+                      label="Try an example"
+                      disabled={!!draft}
+                      items={examples}
+                      up
+                      onChoose={(text) => {
+                        update(text);
+                        input.current?.focus();
+                      }}
+                      size="sm"
+                      variant="quiet"
+                    >
+                      Examples
+                    </Menu>
+                  )
                 }
                 status={
                   invalid ? (
                     <FieldMessage>Use up to 8,000 characters without keys or hidden control characters.</FieldMessage>
                   ) : (
-                    <span>{draft.length.toLocaleString("en-US")} / 8,000 · Offline only · No live spending</span>
+                    <span>
+                      {draft.length.toLocaleString("en-US")} / 8,000 · {c.supervised ? "Confirmation required" : "Offline only · No live spending"}
+                    </span>
                   )
                 }
               />

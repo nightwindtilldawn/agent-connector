@@ -42,6 +42,13 @@ export interface BillingView {
     strict: PaidSource[];
     monitored: PaidSource[];
     charged: number;
+    gateway?: {
+      estimatedMicros: number;
+      providerCents: number | null;
+      adjustmentMicros: number;
+      budgetCents: number;
+      paused: boolean;
+    };
     reserved: number;
     pending: number;
     blocked: boolean;

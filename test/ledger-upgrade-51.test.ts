@@ -196,11 +196,13 @@ test("a ledger another line of development made at its own version 51 is refused
   await assert.rejects(recordRelease(db, tmpdir(), {}), /another line of development and is left as it is/);
   assert.deepEqual(counts(db, ["registry_observation"]), observed);
   assert.deepEqual(schema(db), before);
-  // A ledger below 51 is never taken for one, whatever else it holds: it upgrades.
+  // An unrelated placeholder below 51 does not prevent Team's own migration.
+  // A later migration owning that name must still refuse the collision.
   const below = openDb(":memory:", through(50));
   t.after(() => below.close());
   below.exec("CREATE TABLE billing_gateway_prompts (task TEXT PRIMARY KEY) STRICT");
-  assert.ok(migrate(below).includes(TEAM));
+  assert.ok(migrate(below, through(52)).includes(TEAM));
+  assert.throws(() => migrate(below), /already exists/);
 });
 
 test("a ledger a draft of version 51 made before the version had its last table is refused as it stands", (t) => {

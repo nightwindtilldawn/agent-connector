@@ -5,6 +5,13 @@ export const apiProviders = [
   { id: "xai-api", name: "Grok (xAI)", agent: "grok" },
   { id: "gemini-api", name: "Gemini", agent: "gemini" },
 ] as const;
+export const setupProviders = [...apiProviders, { id: "claude-agent", name: "Anthropic", agent: "claude" }] as const;
+export type SetupProvider = (typeof setupProviders)[number]["id"];
+export function validInferenceKey(id: SetupProvider, key: unknown): key is string {
+  if (id === "claude-agent") return typeof key === "string" && key.startsWith("sk-ant-") && /^sk-ant-(?!admin|oat|ort|sid)[!-~]{8,4089}$/i.test(key);
+  return validSetupKey(key);
+}
+export type OpenClaude = { action: "open-claude"; revision: string; project?: string; admin?: string };
 export type ApiProvider = (typeof apiProviders)[number]["id"];
 export type PreviewCommand = { revision: string } & (
   | { action: "prompt"; text: string }
@@ -62,12 +69,12 @@ export interface ApiLimits {
   stopPercent: number;
 }
 export interface ApiSetupView extends ApiLimits {
-  provider: ApiProvider;
+  provider: SetupProvider;
   revision: string;
   saved: boolean;
   sampleBudget: boolean;
 }
-export type ApiSetupAction = { provider: ApiProvider; revision: string } & (({ action: "save"; key?: string } & ApiLimits) | { action: "remove" });
+export type ApiSetupAction = { provider: SetupProvider; revision: string } & (({ action: "save"; key?: string } & ApiLimits) | { action: "remove" });
 export function validLimits({ monthlyCents, taskCents, stopPercent }: ApiLimits) {
   return (
     [monthlyCents, taskCents, stopPercent].every(Number.isSafeInteger) &&
