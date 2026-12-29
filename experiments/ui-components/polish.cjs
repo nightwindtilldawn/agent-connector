@@ -67,6 +67,33 @@ module.exports = async ({w,run,wait,shot,sleep,label})=>{
       w.webContents.sendInputEvent({type:"mouseMove",x:1,y:1});
       await wait("!"+q(".summary-stats .ui-tooltip:popover-open"),"trend leave");
     }
+    if(!before && zoom===2){
+      // At this width the plan can push Finish setup onto a new line. A late
+      // account read must not shift the restored row, or trap focus on failure.
+      const usage='[data-profile=claude] [data-return=usage-claude]';
+      for(const fail of [false,true]){
+        await run(q(usage)+".focus();void 0");
+        const panel=q(".settings-panel"), top=await run(panel+".scrollTop");
+        await click(usage);await wait(q(".usage-page"));
+        await run(`{
+          const previous=window.fetch;
+          window.finishAccount=null;
+          window.fetch=(url,options)=>{
+            if(url!=="/api/registry")return previous(url,options);
+            window.fetch=previous;
+            return new Promise(resolve=>window.finishAccount=()=>resolve(${fail?'new Response("",{status:503})':'previous(url,options)'}));
+          };
+        }void 0`);
+        await click(".manage-back");
+        await wait("window.finishAccount && "+q('[data-profile=claude] .summary-link .agent-trend')+" && "+q('[data-profile=claude] .summary-stats')+"?.innerText.includes('%')","return with account pending");
+        assert.equal(await run(q(".agent-workspace")+".getAttribute('aria-busy')"),"true");
+        await run("window.finishAccount();void 0");
+        await wait("document.activeElement==="+q(usage)+" && "+q(".agent-workspace")+".getAttribute('aria-busy')==='false'","usage focus after account read");
+        await run("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
+        assert.ok(Math.abs(await run(panel+".scrollTop")-top)<=1,"usage return scroll after account read");
+        console.log(id,"account read",fail?"failed":"late","restored",top);
+      }
+    }
     await hover('[data-profile=claude] [data-return^=messaging-]',"related");
     await hover('[data-profile=claude] [data-return^=billing-]',"api");
     if(!before)await require("./api-route.cjs")({run,wait,shot:name=>snap("requirements"),key,prefix:label,page:"agents"});

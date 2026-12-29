@@ -70,7 +70,9 @@ export function AgentWorkspace({
   }
   const [quotaFailed, failQuota] = useState(false);
   const [reading, setReading] = useState<{ usage?: AgentUsage; edges: number[]; failed?: boolean; days?: number; loading?: boolean }>({ edges: [] });
-  const [registry, setRegistry] = useState<RegistryView>(),
+  // A late plan can wrap the banner. Restore Back focus and scroll only once
+  // the first account read settles (null on failure, undefined while pending).
+  const [registry, setRegistry] = useState<RegistryView | null>(),
     [quotas, setQuotas] = useState<QuotaReading[]>();
   const now = useReleaseClock(registry ? [nextRecheck(registry, Date.now())] : []);
   const [pending] = useState(() => new Set<string>());
@@ -119,14 +121,14 @@ export function AgentWorkspace({
         if (!s.aborted) setRegistry(r);
       },
       () => {
-        if (!s.aborted) setRegistry(undefined);
+        if (!s.aborted) setRegistry(null);
       },
     );
     return () => c.abort();
   }, [refreshing]);
   return (
     <Pending.Provider value={pending}>
-      <AccountContext.Provider value={{ registry, now }}>
+      <AccountContext.Provider value={{ registry: registry ?? undefined, now }}>
         <UsageContext.Provider
           value={{
             ...(reading.days === days ? reading : { edges: [] }),
@@ -138,7 +140,7 @@ export function AgentWorkspace({
           }}
         >
           <div
-            aria-busy={refreshing || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
+            aria-busy={refreshing || registry === undefined || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
             className={"agent-workspace" + (panes.length > 6 || long ? " agent-many" : "")}
           >
             <div className="integration-switch">
