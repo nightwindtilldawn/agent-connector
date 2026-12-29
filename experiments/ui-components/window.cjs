@@ -566,7 +566,11 @@ app
           await open(page);
           const order = await run("[...document.querySelectorAll('.settings-head-actions button,.manage-header [aria-label=\"Close settings\"]')].map((b) => b.getAttribute('aria-label'))");
           if (order[0] !== "Close settings" || order.at(-1) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
-          const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
+          // React Activity keeps the Usage report mounted to restore its filters on Back.
+          // Only that report may retain its own Refresh, and it must have no hit box.
+          const extra = await run(`[...document.querySelectorAll('#settings-panel button')]
+            .filter(b => !b.closest('.usage-workspace') || b.getClientRects().length)
+            .map(b => b.textContent.trim()).filter(t => /^(check again|refresh)$/i.test(t))`);
           if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
         }
 

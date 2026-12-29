@@ -10,7 +10,7 @@ export function SpendingOverview({ view, stale }: { view: BillingView; stale: bo
     <SettingsGroup
       id="billing-overview"
       title={stale ? "Last known spending" : "Overview"}
-      help={view.month + " · UTC · Budgeted work only. Provider Managed charges are external."}
+      help={view.month + " · UTC · Budgeted charges only. Provider Managed charges are external."}
     >
       <Actions>
         {(
@@ -47,12 +47,13 @@ export function SpendingOverview({ view, stale }: { view: BillingView; stale: bo
             Reserved<strong>${dollars(sum("reserved"))}</strong>
           </div>
           <div>
-            Pending requests<strong>{sum("pending")}</strong>
+            Pending settlements<strong>{sum("pending")}</strong>
           </div>
         </div>
       ) : (
         <CardHelp>No budgeted providers reported.</CardHelp>
       )}
+      {sum("pending") > 0 && <CardHelp>Reservations and pending settlements can carry over from earlier months.</CardHelp>}
     </SettingsGroup>
   );
 }

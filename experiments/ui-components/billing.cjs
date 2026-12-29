@@ -11,7 +11,7 @@ function install() {
   const view = {
     revision: 7, month: "2026-12", editable: true,
     rule: { mode: "subscription", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
-    providers: [provider("alpha"), provider("beta")],
+    providers: [{ ...provider("alpha"), pending: 2, usage: [{ name: "Previous reading", usedPercent: 93 }] }, provider("beta")],
   };
   const fixture = window.billingFixture = { view, writes: [], restore: () => { window.fetch = original; delete window.billingFixture; } };
   window.fetch = async (url, options) => {
@@ -62,6 +62,9 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
   const writes = () => run("billingFixture.writes");
   try {
     await refresh("billing");
+    await wait(`${node("#billing-provider-alpha")}`, "synthetic provider rules");
+    await check(`${node(".spending-totals")}.textContent.includes("Pending settlements2") && ${node(".billing-page")}.textContent.includes("earlier months")`, "pending settlements can carry over");
+    await check(`!${node(".billing-page")}.textContent.includes("93%")`, "billing must not repeat allowance snapshots with unknown freshness");
     const list = node(".management-rail");
     for (const width of [1320, 720, 600, 390, 320]) {
       w.setContentSize(width, 840);

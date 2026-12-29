@@ -509,8 +509,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
                       </p>
                     )}
                     <p className="billing-usage ui-row-help">
-                      {p.usage.map((w) => w.name + " " + w.usedPercent + "% used · ")}${dollars(p.charged)} budgeted charges · ${dollars(p.reserved)} reserved ·{" "}
-                      {p.pending} pending
+                      ${dollars(p.charged)} budgeted charges · ${dollars(p.reserved)} reserved · Pending settlements {p.pending}
                     </p>
                     {p.blocked && (
                       <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>
@@ -540,7 +539,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
           }}
         />
       )}
-      <Footnote>Usage is a snapshot. Agent Connector never buys credits.</Footnote>
+      <Footnote>See Usage for allowances and reset times. Agent Connector never buys credits.</Footnote>
     </div>
   );
 }

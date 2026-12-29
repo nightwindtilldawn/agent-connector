@@ -31,4 +31,28 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await click(card+" [data-return=usage-claude]");
     await capture(".usage-account .usage-reading","detail");
   }
+  if(label==="before")return;
+  // Force just one short window. Leave the same card open through its reset.
+  await run('location.replace(\"/\");void 0');
+  await sleep(720);
+  await run(`{
+    const original=window.fetch;
+    window.quotaReads=0;
+    window.fetch=async(path,options)=>{
+      if(path!=="/api/quotas")return original(path,options);
+      window.quotaReads++;
+      return Response.json([{agent:"claude",source:"fixture",observedAt:Date.now(),windows:[
+        {id:"short",name:"Short",usedPercent:7,resetAt:Date.now()+4000},
+        {id:"other",name:"Other",usedPercent:19,resetAt:null}
+      ]}]);
+    };
+  } void 0`);
+  await click('[aria-label=Settings]');
+  await click('#settings-tab-agents');
+  const text=q('.agent-pane:not([hidden]) [data-profile=claude] .summary-stats')+"?.innerText";
+  await wait(text+"?.includes('93% remaining')");
+  const reads=await run("window.quotaReads");
+  await wait(text+"?.includes('7% used at last reading') && "+text+".includes('81% remaining') && !"+text+".includes('93% remaining')");
+  if(!reads||reads!==await run("window.quotaReads"))throw Error("Reset triggered a quota read");
+  console.log("Only the elapsed window went stale, with no new read");
 };
