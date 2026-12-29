@@ -85,7 +85,20 @@ import {
 } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { type ReviewHistory, reviewHistory } from "./team-review-history.ts";
-import { beginWait, endWait, openWait, WAIT_KINDS, WAIT_LIMITS, type WaitKind, waitsOf } from "./team-waits.ts";
+import {
+  beginWait,
+  type ChecksSeen,
+  type ChecksSource,
+  dueBy,
+  endWait,
+  followed,
+  openWait,
+  seenChecks,
+  WAIT_KINDS,
+  WAIT_LIMITS,
+  type WaitKind,
+  waitsOf,
+} from "./team-waits.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { type Allowed, approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -282,6 +295,11 @@ export interface ClaimDeps {
      * all. `only`: of these messages and no other of the session's.
      */
     heard?: (to: { agent: string; sessionId: string }, only?: string[]) => unknown;
+    /**
+     * What Team reads of development coordination for a wait on a CI check (`ChecksSource`, src/team-waits.ts). Without
+     * it, or until there is one, nothing is seen of any check, and a wait is due when the time its holder gave has come.
+     */
+    checks?: () => ChecksSource | undefined;
     failed?: (error: unknown) => void;
   };
   /**
@@ -333,6 +351,22 @@ interface OwnProposal {
   verdicts: Array<Review & { at: string }>;
 }
 
+/**
+ * A holder's own wait, as list_tasks gives it back. `due`: the time it gave has come, or the checks it waits on ended
+ * with nothing that is its branch's to correct. `follows`: for a wait on a CI check the engine follows, the branch and
+ * the exact commit it is on. Without it, and once the branch has moved, the wait is the time its holder gave. `checks`:
+ * what development coordination found of that commit's checks since the wait began. A failed check there is told by the
+ * development tool.
+ */
+export interface OwnWait {
+  kind: WaitKind;
+  note: string;
+  until: string;
+  due: boolean;
+  follows?: { branch: string; commit: string };
+  checks?: Omit<ChecksSeen, "at"> & { at: string };
+}
+
 /** One task in an agent's view. Dependencies outside the view are never named. */
 export interface AgentTask {
   id: string;
@@ -362,8 +396,8 @@ export interface AgentTask {
         blockedOnTaskOutsideView?: true;
         /** In a team run, while it is still reported blocked: who acted on that since, so the session can go on. */
         blockerAnsweredBy?: "run-leader" | "owner" | "task-done" | "new-revision";
-        /** In a team run: what the caller itself reported it waits on in the background, and whether that time has come. */
-        waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean };
+        /** In a team run: what the caller itself reported it waits on in the background, and whether it is due. */
+        waitingOn?: OwnWait;
         /** The caller's own completion proposal waiting for the owner, with the verdicts reviewers gave on it. Reviewer-reported text. */
         proposal?: OwnProposal;
       }
@@ -863,6 +897,10 @@ export class WorkClaims {
       folderBlocker: deps.teamWork?.folders?.blockerOf && ((folder) => deps.teamWork?.folders?.blockerOf?.(folder)),
       reaches: deps.teamWork?.folders?.reaches && ((from, folder) => deps.teamWork!.folders!.reaches!(from, folder)),
       ownCalls: deps.teamWork?.ownCalls,
+      checks: (wait) => {
+        const source = deps.teamWork?.checks?.();
+        return source ? seenChecks(db, source, wait) : null;
+      },
       causes: deps.teamWork?.causes,
     };
     this.teamHost = host;
@@ -2287,7 +2325,10 @@ export class WorkClaims {
       }
       if (progress === "blocked") this.team.blocked(task.id, at);
       // Any report is the holder back at its task: the wait it reported before is over. A new one takes its place.
-      const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting }, at) : null;
+      // A wait on a CI check says now which branch and commit it is on, where the engine can follow that (followed).
+      const checks = waiting?.kind === "ci" ? this.deps.teamWork?.checks?.() : undefined;
+      const on = checks ? followed(checks, { session: claim.session, project: claim.project, task: task.id }) : null;
+      const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting, on }, at) : null;
       if (!wait) endWait(this.db, claim.id, "reported", at);
       if (wait) this.team.waitsInBackground(task.id, at);
       return {
@@ -2295,7 +2336,7 @@ export class WorkClaims {
         claim: claim.id,
         note: seq,
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
-        ...(wait && { waitingUntil: iso(wait.until) }),
+        ...(wait && { waitingUntil: iso(wait.until), ...(wait.on && { follows: { branch: wait.on.branch, commit: wait.on.head } }) }),
         ...(proposalId && {
           proposal: proposalId,
           awaiting: !this.team.byRule(task.id)
@@ -5252,10 +5293,19 @@ export class WorkClaims {
     return !!p && !!task.project && this.reviews.deciding({ id: p.id, task: task.id }, this.settings(task.project))?.state !== "changes-requested";
   }
 
-  /** The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due. */
-  private ownWait(claim: string): { waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean } } {
+  /**
+   * The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due, by the
+   * rule that decides whether it is asked (dueBy). With what development coordination found of the checks it waits on,
+   * where that is known: its own branch's, and evidence only.
+   */
+  private ownWait(claim: string): { waitingOn?: OwnWait } {
     const wait = openWait(this.db, claim);
-    return wait ? { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due: this.clock() >= wait.until } } : {};
+    if (!wait) return {};
+    const seen = this.teamHost.checks?.(wait) ?? null;
+    const checks = seen && { ...seen, at: iso(seen.at) };
+    const follows = wait.on && { branch: wait.on.branch, commit: wait.on.head };
+    const due = dueBy(wait, this.clock(), seen) !== null;
+    return { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due, ...(follows && { follows }), ...(checks && { checks }) } };
   }
 
   /** The caller's own pending proposal on its claim, for list_tasks, with the verdicts given on it: what was said, not by whom. */

@@ -581,6 +581,30 @@ export class CiMonitor {
     return { state, commit, passed, failed, pending, excused: failed ? this.excused(project, latest) : 0, url: first.url };
   }
 
+  /**
+   * What the checks of one exact commit say now, for what waits on them (src/team-waits.ts). A read, and nothing follows
+   * from it here. Null: nothing yet. Beside the summary:
+   *
+   * - `at`: when the last of them was found as it is, by the engine's clock. That is when it was looked at, which can be
+   *   long after it happened.
+   * - `endedAt`: when the last of them ended, by its service's own word. Null while one runs, or where one doesn't say.
+   * - `read`: whether each is of a source the owner lets the engine read here now. What a source said before it was
+   *   turned off is still on record, and nobody looks whether it is still so.
+   */
+  found(project: string, commit: string): (CiSummary & { at: number; endedAt: number | null; read: boolean }) | null {
+    const summary = this.summary(project, commit);
+    if (!summary) return null;
+    const runs = [...this.latest(project, commit).values()];
+    const { mode } = this.deps.projects.of(project);
+    const asked = this.deps.projects.asksGithub(project);
+    return {
+      ...summary,
+      at: Math.max(...runs.map((r) => Number(r.at))),
+      endedAt: runs.some((r) => r.state === "pending" || r.ended_at === null) ? null : Math.max(...runs.map((r) => Number(r.ended_at))),
+      read: runs.every((r) => (r.source === LOCAL ? mode !== "off" : asked && this.deps.sources.some((s) => s.id === r.source))),
+    };
+  }
+
   /** How many of a commit's failed checks nobody has to correct. One that only gathers the others is as they are. */
   private excused(project: string, latest: ReadonlyMap<string, RunRow>): number {
     const failed = [...latest.values()].filter((r) => r.state === "failed");

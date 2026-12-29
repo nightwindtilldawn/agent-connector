@@ -43,7 +43,7 @@ import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
-import { BACKGROUND_WAIT, openWait } from "./team-waits.ts";
+import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { type LeaderRounds, lastHeldReview, leadersRound, openArbitration, progressOf, roundOf, standingHold, withoutProgress } from "./team-review-rounds.ts";
 import { runTaskOf } from "./team-runs.ts";
@@ -69,7 +69,7 @@ export interface TeamCauses {
     cause: { reason: WakeReason; subject: string; task?: string | null },
     recipient: string | null,
     run: string,
-    opts?: { attempt?: string; now?: number; notBefore?: number },
+    opts?: { attempt?: string; now?: number; notBefore?: number; sooner?: boolean },
   ): unknown;
   /**
    * What a session was last told of a record in a run, or null (`TeamWakes.told`). Without it nothing a session
@@ -289,6 +289,11 @@ export interface TeamWorkHost {
   reaches?: TeamFolders["reaches"];
   /** What a session's own tool calls said during one of its turns (`ownCalls`, src/turn-changes.ts). Without it none names a file. */
   ownCalls?: (session: string, turnAt: number, endAt: number) => string;
+  /**
+   * What development coordination found of the checks a wait is on (`seenChecks`, src/team-waits.ts). Without it, or with
+   * null, nothing was seen and a wait is due when its time has come.
+   */
+  checks?: (wait: Wait) => ChecksSeen | null;
   causes?: TeamCauses;
 }
 
@@ -906,6 +911,7 @@ export class TeamWork {
         this.host.causes.arise({ reason: o.reason, subject: o.subject, task: o.task }, o.reason === "plan-requested" ? null : o.session, o.run, {
           now: at,
           ...(o.notBefore !== null && { notBefore: o.notBefore }),
+          ...(o.sooner && { sooner: true }),
         });
   }
 
@@ -1026,6 +1032,10 @@ export class TeamWork {
   /**
    * What a waiting task's offer needs: `offer`, nothing but that its session is there; `room`, its session's; or it is
    * `blocked`: not Ready, or its part of the project isn't there for it.
+   *
+   * A session that waits on something it started in its own folder has no room for more until that is due
+   * (`waitsInFolder`, src/team-waits.ts): the engine starts no work of its that could get in the way of it. One that
+   * waits on a CI check does have room.
    */
   private place(t: TeamTask, task: TaskRecord): "offer" | "room" | "blocked" {
     try {
@@ -1034,6 +1044,7 @@ export class TeamWork {
       if (error instanceof ClaimError) return "blocked";
       throw error;
     }
+    if (waitsInFolder(this.db, t.agent as string, this.host.clock())) return "room";
     return this.room(t.agent as string, this.host.settings(t.project).limits.claimsPerSession) ? "offer" : "room";
   }
 

@@ -10,7 +10,7 @@ import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
-import { teamWaitsSchema } from "./team-waits.ts";
+import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
@@ -3487,6 +3487,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description:
       "Team: whether a run whose leader is gone may pass to a session that knows its work, beside the sessions the owner listed, and the owner's word that a workstream's run may be handed on at all",
     up: teamSuccessionSchema,
+  },
+  {
+    // It makes no table: two columns of a wait, and the trigger that holds them fixed.
+    version: 58,
+    description: "Team: the registered branch and the exact commit a holder's wait on a CI check is on",
+    up(db) {
+      teamWaitChecksSchema(db);
+    },
   },
 ];
 

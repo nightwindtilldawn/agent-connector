@@ -918,7 +918,8 @@ function olden(file: string) {
   for (const o of then) {
     if (o.type !== "table") continue;
     const known = columns(old, o.name);
-    for (const column of columns(db, o.name)) if (!known.includes(column)) db.exec(`ALTER TABLE "${o.name}" DROP COLUMN "${column}"`);
+    // The newest first: a later column's own check may name an earlier one, which then can't go before it.
+    for (const column of columns(db, o.name).reverse()) if (!known.includes(column)) db.exec(`ALTER TABLE "${o.name}" DROP COLUMN "${column}"`);
     assert.deepEqual(columns(db, o.name), known, `${o.name} has the columns that version knew`);
   }
   for (const o of then) if (o.type === "trigger") db.exec(o.sql!);
