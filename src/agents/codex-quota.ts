@@ -27,13 +27,13 @@ function period(minutes: unknown): { short: string; name: string } | null {
  */
 export function codexWindows(limits: any): { windows: QuotaWindow[]; plan?: string } {
   const byId = limits?.rateLimitsByLimitId;
-  let buckets: Array<[string, any]> =
-    byId && typeof byId === "object"
-      ? Object.entries(byId)
-      : limits?.rateLimits && typeof limits.rateLimits === "object"
-        ? [[String(limits.rateLimits.limitId ?? "codex"), limits.rateLimits]]
-        : [];
-  buckets = buckets.sort(([a], [b]) => (a === "codex" ? -1 : b === "codex" ? 1 : a.localeCompare(b)));
+  const buckets: Array<[string, any]> = byId && typeof byId === "object" ? Object.entries(byId) : [];
+  const single = limits?.rateLimits;
+  if (single && typeof single === "object") {
+    const id = String(single.limitId ?? "codex");
+    if (!buckets.some(([key]) => key === id)) buckets.push([id, single]);
+  }
+  buckets.sort(([a], [b]) => (a === "codex" ? -1 : b === "codex" ? 1 : a.localeCompare(b)));
   const windows: QuotaWindow[] = [];
   let plan: string | undefined;
   for (const [id, bucket] of buckets) {

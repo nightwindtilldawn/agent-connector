@@ -140,7 +140,7 @@ export function LimitsPanel({
             <strong>{quotaName(q.agent)}</strong>
             {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
           </div>
-          <LimitRows windows={q.windows} stale={!!q.error} />
+          <LimitRows windows={q.windows} stale={unavailable || !!q.error} />
           {!!q.balances?.length && <small className="muted">Balance</small>}
           {shownBalances(q).map((b) => (
             <div key={b.id} className="limit-head balance">
