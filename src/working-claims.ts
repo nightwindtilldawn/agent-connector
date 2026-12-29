@@ -1785,6 +1785,51 @@ export class WorkClaims {
     return { designation, replaced };
   }
 
+  /**
+   * A workstream's run handed to another session under the run's own autonomy policy (src/team-autonomy.ts): the
+   * owner's scoped grant for that workstream, by the same preview (`scopePreview`), decided in the write. It stays in
+   * the workstream: the grant is for `scope`, under the project's folder as verified in the write, and it ends exactly
+   * the designation that led the run and no other. Ending that designation ends the offers and undecided reviews that
+   * are open under it, so, as for `grantUnder`, the write refuses (`open-work`) while there are any unless the
+   * owner's policy said a handoff may end them (`terms.endOpen`). `allowed` is as for `designate`. Every history
+   * names the engine.
+   */
+  async succeed(
+    request: { project: string; scope: string; session: string; role: string },
+    terms: { replaces: string; endOpen: boolean },
+    leads: { id: string },
+    allowed: Allowed & { still: () => void; made: (designation: string) => void; last?: () => Promise<void> },
+  ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
+    const scoped: ScopeRequest = { kind: "grant", ...request };
+    const verify = () => {
+      const next = this.scopePreview(scoped);
+      if (!next.identity) throw new ClaimError("scope-unavailable", "Agent Connector can't verify the project's folder now. Nothing changed.");
+      const ends = next.summary.affected.map((a) => a.id);
+      if (ends.length !== 1 || ends[0] !== terms.replaces) throw new ClaimError("stale", "Who leads this workstream changed. Nothing changed.");
+      if (!terms.endOpen && next.summary.affected.some((a) => a.offers.length > 0 || a.reviews.length > 0))
+        throw new ClaimError(
+          "open-work",
+          "The leader this would replace has open offers or undecided reviews, and the run's policy doesn't let a handoff end them.",
+        );
+      return next.identity;
+    };
+    return this.designate(request.project, request.session, request.role, { scope: request.scope, verify }, leads, allowed);
+  }
+
+  /**
+   * The role a workstream's run is led under, by the live designation that leads it: the role, the actions that role
+   * has now (what a successor appointed from it would be given), and whether offers or undecided reviews are open
+   * under the designation, which its end would end. Null for a designation that isn't live or is for the whole
+   * project. A plain read, for the policy that may hand such a run on (src/team-autonomy.ts).
+   */
+  scopedLead(designation: string): { scope: string; role: string; label: string; actions: string[]; open: boolean } | null {
+    const d = this.row<{ id: string; scope: string; role: string }>("SELECT id, scope, role FROM work_designations WHERE id=? AND state='live'", designation);
+    const role = d?.scope ? roleTemplate(d.role) : null;
+    if (!d || !role) return null;
+    const open = this.offers.madeUnder(d.id).length > 0 || this.reviews.activeUnder(d.id).length > 0;
+    return { scope: d.scope, role: role.id, label: role.label, actions: [...role.actions], open };
+  }
+
   /** The same of one project, as its owner has it set now. */
   teamIn(project: string): boolean {
     return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE project = ? AND team <> 'off' AND mode <> 'off'", project);
@@ -2033,6 +2078,14 @@ export class WorkClaims {
         if (!known || r.at > known.at || (r.at === known.at && meetsTrust(known.trust, r.trust))) latest.set(r.session, { trust: r.trust, at: Number(r.at) });
       }
     return latest;
+  }
+
+  /**
+   * The identity trust one session was last observed at, or null when no record of it is left: for the reading of who
+   * could lead (src/team-leadership.ts). A plain read. It allows nothing: every call is still decided by its own identity.
+   */
+  observedTrust(session: string): TrustLevel | null {
+    return this.lastObserved([session]).get(session)?.trust ?? null;
   }
 
   /**
@@ -2836,10 +2889,19 @@ export class WorkClaims {
    * list to choose from: designate checks the one chosen again.
    */
   async candidates(project: unknown): Promise<DesignationCandidate[]> {
+    return (await this.leaderPlaces(project)).map(({ session, agent, title }) => ({ session, agent, title }));
+  }
+
+  /**
+   * The same list, with whether each session's folder can be read for this project as a role that is part of Team
+   * asks (`designate`'s own test, `projectNow`): one that can't couldn't use such a role from there. For the reading
+   * of who could lead (src/team-leadership.ts). A plain read: designate checks the one chosen again.
+   */
+  async leaderPlaces(project: unknown): Promise<Array<DesignationCandidate & { read: boolean }>> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const listed = this.deps.sessionsListed ? await this.deps.sessionsListed() : [];
     const seen = new Set<string>();
-    const out: DesignationCandidate[] = [];
+    const out: Array<DesignationCandidate & { read: boolean }> = [];
     for (const s of listed) {
       const principal: AgentSessionPrincipal = {
         kind: "agent-session",
@@ -2853,7 +2915,7 @@ export class WorkClaims {
       if (seen.has(session) || !SESSION_KEY.test(session)) continue;
       if (this.deps.projectOf(s.workspace) !== project || !this.deps.access.check(principal, s.agent).ok) continue;
       seen.add(session);
-      out.push({ session, agent: s.agent, title: s.title });
+      out.push({ session, agent: s.agent, title: s.title, read: this.projectNow(s.workspace) === project });
     }
     return out;
   }

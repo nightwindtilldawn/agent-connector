@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
-import { teamAutonomySchema } from "./team-autonomy-schema.ts";
+import { teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
@@ -3455,6 +3455,13 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     up(db) {
       teamCoordinationSchema(db);
     },
+  },
+  {
+    // The number is this branch's until it is integrated: 54 is another part's of the same milestone.
+    version: 55,
+    description:
+      "Team: whether a run whose leader is gone may pass to a session that knows its work, beside the sessions the owner listed, and the owner's word that a workstream's run may be handed on at all",
+    up: teamSuccessionSchema,
   },
 ];
 
