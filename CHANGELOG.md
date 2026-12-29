@@ -991,6 +991,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Settings search.** Ctrl K finds controls, integration setup, spending rules and reports by public labels. Arrow keys move between results and Enter opens the first match from the search field. Plan limits distinguishes reported allowance from the waiting strip preference.
+
 - Settings keeps Add integration in the header, separates shortcuts from setup and opens details in a side drawer. Management rows, API previews, refresh controls and Usage charts share the same interaction and spacing rules.
 
 - **Settings** groups Appearance, Conversations and Waiting strip under Preferences. Browse all searches the directory locally. Back returns to the previous section, and paired browser sign-out has its own page under Browser access.

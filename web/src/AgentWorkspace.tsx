@@ -347,6 +347,7 @@ export function AgentPage({
             )}
             {children}
             <IntegrationDetails
+              agent={agent}
               open={detailsOpen}
               show={showDetails}
               title={title}

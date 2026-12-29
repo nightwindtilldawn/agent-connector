@@ -86,6 +86,7 @@
 .usage-tiles .manage-stat{margin-top:var(--space-2)}
 .settings-frame .settings-directory{display:flex;flex-direction:column;gap:var(--space-3)}
 .settings-frame .settings-directory .ui-group{margin:0}
+.settings-frame .settings-directory .ui-row-help{white-space:normal;overflow-wrap:anywhere}
 @container settings (max-width:1010px){
 .settings-frame>.modal.settings{grid-template-columns:194px minmax(0,1fr)}
 .management-page{padding:var(--space-7) var(--space-6)}

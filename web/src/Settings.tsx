@@ -243,11 +243,11 @@ export function SettingsDialog({
         sub.back();
         setSub(null);
       }
-      setLanding(target);
+      setLanding(to === "usage" && target ? "settings-title" : target);
       select(selected);
       if (to === "usage") {
         setSource(back ? last?.source : selected === "all" ? undefined : sourceForIntegration(selected));
-        setUsageView(back && last ? last.usageView : "activity");
+        setUsageView(back && last ? last.usageView : target === "usage-allowance" ? "allowance" : target === "usage-budget" ? "budget" : "activity");
       }
       if (to === section) revise((v) => v + 1);
       onSection(to);
@@ -286,6 +286,8 @@ export function SettingsDialog({
     if (landing) setLanding(undefined);
     root.scrollTop = scroll;
     if (!target && !focus && !scroll) return;
+    // Keep keyboard focus in a safe parent while a requested row loads or if it is unavailable.
+    if (target) subHeading.current?.focus({ preventScroll: true });
     const stop = new AbortController();
     const observer = new MutationObserver(attempt);
     function cancel() {
@@ -296,7 +298,7 @@ export function SettingsDialog({
       if (!root) return;
       if (target) {
         const item = document.getElementById(target);
-        if (!item || !root.contains(item)) return;
+        if (!item || !root.contains(item) || item.closest("[hidden]")) return;
         const row = item.closest<HTMLElement>(".ui-row,summary") ?? item;
         const control = row.matches("button,summary,input")
           ? row
@@ -304,7 +306,9 @@ export function SettingsDialog({
         cancel();
         const details = row.closest("details");
         if (details) details.open = true;
-        control?.focus({ preventScroll: true });
+        const focusable = control && !control.matches(":disabled") ? control : item;
+        if (focusable === item && !item.matches("button,summary,input,[tabindex]")) item.tabIndex = -1;
+        focusable.focus({ preventScroll: true });
         row.scrollIntoView({ block: "nearest" });
         return;
       }
