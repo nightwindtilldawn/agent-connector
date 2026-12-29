@@ -108,12 +108,14 @@ test("a request is capped, idempotent by its id, and taken back only by the lead
     () =>
       w.db
         .prepare(
-          `INSERT INTO team_coordination_requests(id, project, run, workstream, request, request_hash, session, designation, kind, words, state, created_at)
-           VALUES ('raw', ?, ?, ?, 'raw', 'h', 'alpha:l1', ?, 'turns', 'More.', 'open', ?)`,
+          `INSERT INTO team_coordination_requests(id, project, run, workstream, revision, request, request_hash, session, designation, kind, words, state, created_at)
+           VALUES ('raw', ?, ?, ?, 1, 'raw', 'h', 'alpha:l1', ?, 'turns', 'More.', 'open', ?)`,
         )
         .run(w.project, a.run.id, a.scope, a.run.leader, w.time.now),
     /Nobody can be asked for this run now/,
   );
+  // The same id and words with another kind is another request too.
+  assert.equal(refusedAs(await w.ask("alpha:l1", a.run, { request: "need-turns", kind: "order", words: "Four more turns for the review." })), "request-reused");
   // Another run's leader can't take it back. Its own leader can, once, and that frees a place.
   assert.equal(refusedAs(await w.takeBack("alpha:l2", b.run, first.asked)), "unknown");
   assert.equal(refusedAs(await w.takeBack("alpha:l2", a.run, first.asked)), "not-leading");
@@ -167,30 +169,100 @@ test("only the coordinator the standing authority names answers, an answer chang
     [[asked.asked, "answered", moved.act]],
   );
 
-  // Nobody else answers: a leader, a coordinator without the power, a coordinator whose authority is out of scope.
+  // Nobody else answers, and the act an answer cites is this authority's own and about the request's work.
   const open = await w.ask("alpha:l2", b.run, { kind: "decision", words: "May we drop the tablet layout?" });
   assert.equal(refusedAs(await w.act("answer", { asked: open.asked, words: "Yes." }, "alpha:l1")), "not-coordinating");
-  w.grant([a.scope, b.scope], { turns: {} });
-  assert.equal(refusedAs(await w.act("answer", { asked: open.asked, words: "Yes." })), "outside-authority", "the new revision has no such power");
-  w.grant([a.scope], { attention: {} });
-  assert.equal(refusedAs(await w.act("answer", { asked: open.asked, words: "Yes." })), "outside-authority", "its workstream left the scope");
-  // Storage refuses the same answer written another way.
-  assert.throws(
-    () =>
-      w.db
-        .prepare("UPDATE team_coordination_requests SET state = 'answered', answer = 'Yes.', answered_by = ?, settled_at = ? WHERE id = ?")
-        .run(w.coordination.view(w.project).coordinator!.designation, w.time.now, open.asked as string),
-    /No authority allows this answer now/,
-  );
-  // A coordinator appointed anew, with the power over that workstream, takes over what is open.
+  const answering = (by: string, act: unknown = null) =>
+    w.db
+      .prepare("UPDATE team_coordination_requests SET state = 'answered', answer = 'Yes.', answered_by = ?, answer_act = ?, settled_at = ? WHERE id = ?")
+      .run(by, act as number | null, w.time.now, open.asked as string);
+  assert.throws(() => answering(b.run.leader!), /No authority allows this answer now/, "storage: the leader's own designation");
+});
+
+test("an answer cites only an act of the same authority about the request's own work, and is given also after the last act allowed", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const b = await w.workstream("Mobile", "alpha:l2", 10);
+  const c = await w.workstream("Docs", "beta:l3", 10);
+  const coordinator = await w.appoint();
+  const all = [a.scope, b.scope, c.scope];
+  w.grant(all, { attention: {}, turns: {} });
+  const move = (from: { run: { id: string } }, to: { run: { id: string } }) =>
+    w.act("move-turns", { from: from.run.id, to: to.run.id, turns: 1, seen: { turns: w.runs.turnsRevision(w.project) } });
+  // An act of an earlier revision, about the very run: it was allowed by other terms, so it is not cited now.
+  const earlier = await move(b, a);
+  w.grant(all, { attention: {}, turns: {} }, { actsMax: 2 });
+  const asked = await w.ask("alpha:l1", a.run);
+  assert.equal(refusedAs(await w.act("answer", { asked: asked.asked, words: "Moved.", did: earlier.act })), "unknown");
+  // An act of this revision between two other workstreams says nothing about this request.
+  const elsewhere = await move(b, c);
+  assert.equal(refusedAs(await w.act("answer", { asked: asked.asked, words: "Moved.", did: elsewhere.act })), "unknown");
+  const set = (act: unknown) =>
+    w.db
+      .prepare("UPDATE team_coordination_requests SET state = 'answered', answer = 'Moved.', answered_by = ?, answer_act = ?, settled_at = ? WHERE id = ?")
+      .run(coordinator, act as number, w.time.now, asked.asked as string);
+  assert.throws(() => set(earlier.act), /No authority allows this answer now/, "storage refuses the earlier revision's act");
+  assert.throws(() => set(elsewhere.act), /No authority allows this answer now/, "and the act about other work");
+  // Its last act is for this request. The cap is used, and the answer that says so is still given.
+  const mine = await move(b, a);
+  assert.equal(mine.ok, true);
+  assert.equal(refusedAs(await move(b, a)), "acts-used");
+  assert.deepEqual([w.coordination.view(w.project).stands, w.coordination.view(w.project).why], [false, "acts-used"]);
+  const answer = await w.act("answer", { asked: asked.asked, words: "One turn moved from Mobile. I have no act left.", did: mine.act });
+  assert.deepEqual([answer.ok, answer.state], [true, "answered"]);
+  // With no act left the coordinator can do nothing more for a leader, so a new request is the owner's to hear.
+  assert.equal(refusedAs(await w.ask("alpha:l1", a.run)), "no-coordinator");
+  assert.equal(w.count("SELECT count(*) AS n FROM team_coordination_acts WHERE project = ?", w.project), 3, "three moves, and no answer among the acts");
+});
+
+test("a request lapses with the authority it was made under, and a later authority or coordinator begins with none", async () => {
+  const { w, a, b } = await three();
+  const open = (run: { id: string }) => w.count("SELECT count(*) AS n FROM team_coordination_requests WHERE run = ? AND state = 'open'", run.id);
+  const state = (asked: unknown) => w.coordination.view(w.project).requests.find((r) => r.id === asked)?.state;
+  // A later revision, also one with the same coordinator, scope and power: what was asked under the earlier one is
+  // over in the statement that writes it, and nobody answers it.
+  for (let i = 0; i < 3; i++) await w.ask("alpha:l1", a.run, { kind: "decision" });
+  const old = await w.ask("alpha:l2", b.run);
+  w.grant([a.scope, b.scope], { attention: {}, turns: {} });
+  assert.deepEqual([open(a.run), open(b.run), state(old.asked)], [0, 0, "lapsed"]);
+  assert.equal(refusedAs(await w.act("answer", { asked: old.asked, words: "Yes." })), "stale");
+  assert.deepEqual(((await w.reading()) as { requests: unknown[] }).requests, []);
+  // The earlier three take no place under the new authority.
+  const again = await w.ask("alpha:l1", a.run);
+  assert.equal(again.ok, true);
+  // The owner withdraws it.
+  w.coordination.withdraw(w.project, w.coordination.view(w.project).version);
+  assert.equal(state(again.asked), "lapsed");
+  // Its time passes: nobody's statement, so the engine's pass lapses it, and so does the next request before it counts.
+  w.grant([a.scope, b.scope], { attention: {} }, { minutes: 5 });
+  const timed = await w.ask("alpha:l1", a.run);
+  w.time.now += 6 * 60_000;
+  assert.equal(state(timed.asked), "open");
+  assert.equal(refusedAs(await w.act("answer", { asked: timed.asked, words: "Yes." })), "no-authority");
+  assert.equal(w.attention.sweep(), 1);
+  assert.equal(state(timed.asked), "lapsed");
+  assert.equal(w.attention.sweep(), 0);
+  // The coordinator is removed and another appointed with the same terms: it reads nothing of the one before.
+  w.grant([a.scope, b.scope], { attention: {} });
+  const before = await w.ask("alpha:l2", b.run);
   w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+  assert.equal(state(before.asked), "lapsed");
   await w.appoint("beta:spare");
   w.grant([a.scope, b.scope], { attention: {} });
+  assert.deepEqual(((await w.reading("beta:spare")) as { requests: unknown[] }).requests, []);
+  assert.equal(refusedAs(await w.act("answer", { asked: before.asked, words: "Yes." }, "beta:spare")), "stale");
+  const fresh = await w.ask("alpha:l2", b.run);
+  assert.equal((await w.act("answer", { asked: fresh.asked, words: "Yes, drop it." }, "beta:spare")).state, "answered");
+  // The leader reads each of its requests as it ended.
+  const status = (await w.status("alpha:l2", b.run)).coordinator as { requests: Array<{ asked: string; state: string }> };
   assert.deepEqual(
-    ((await w.reading("beta:spare")) as { requests: Array<{ asked: string }> }).requests.map((r) => r.asked),
-    [open.asked],
+    status.requests.map((r) => [r.asked, r.state]).sort(),
+    [
+      [before.asked, "lapsed"],
+      [fresh.asked, "answered"],
+      [old.asked, "lapsed"],
+    ].sort(),
   );
-  assert.equal((await w.act("answer", { asked: open.asked, words: "Yes, drop it." }, "beta:spare")).state, "answered");
 });
 
 test("a request lapses with its run, a new leader of the run reads and withdraws what the one before asked, and a restart keeps all of it", async (t) => {
@@ -207,6 +279,9 @@ test("a request lapses with its run, a new leader of the run reads and withdraws
   assert.equal(refusedAs(await w.takeBack("alpha:l1", a.run, first.asked)), "not-leading", "the leader it replaced leads nothing");
   const status = (await w.status("beta:l4", led)).coordinator as { requests: Array<Record<string, unknown>> };
   assert.deepEqual(status.requests, [{ asked: first.asked, kind: "turns", state: "open" }]);
+  // The same id and words from the run's next leader is its own request, not the one before's: it gets no answer
+  // meant for another asker.
+  assert.equal(refusedAs(await w.ask("beta:l4", led, { request: "kept" })), "request-reused");
   // The engine stops and starts on the same ledger: a request made before answers the same after.
   const again = coordinationWorld(dir, { file });
   t.after(() => again.db.close());

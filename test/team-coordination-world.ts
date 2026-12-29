@@ -16,7 +16,7 @@ import { type AgentIntegration, Integrations } from "../src/messaging/integratio
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { TeamAttention } from "../src/team-attention.ts";
-import type { TeamAutonomy } from "../src/team-autonomy.ts";
+import { TeamAutonomy } from "../src/team-autonomy.ts";
 import { TEAM_RUN_TOOL, teamRunTool } from "../src/team-autonomy-tools.ts";
 import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
 import { TeamPlans } from "../src/team-plans.ts";
@@ -155,8 +155,10 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     onChange,
   });
   const attention = new TeamAttention(db, { coordination, runs, claims, clock, onChange });
-  // The leader's tool as the engine registers it, less the run's own autonomy policy, which these tests don't write.
-  const leaderTool = teamRunTool({ offered: () => false, leader: () => ({ ok: true }) } as unknown as TeamAutonomy, attention);
+  // The leader's tool as the engine registers it. No run here has an autonomy policy, and the engine's pass is never
+  // made, so the parts of it that wake and replace sessions are never reached.
+  const autonomy = new TeamAutonomy(db, { runs, claims, wakes: undefined as never, presence: async () => "here", clock, onChange });
+  const leaderTool = teamRunTool(autonomy, attention);
   const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination), leaderTool].map((t) => [t.name, t]));
   for (const tool of tools.values()) registry.register(tool);
   let n = 0;

@@ -501,6 +501,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workClaims.sweep();
     teamRuns.reconcile();
     workGuidelines.sweep();
+    // What a leader asked the coordinator under an authority whose time has passed is over (src/team-attention.ts).
+    teamAttention.sweep();
     try {
       organizer.tick();
     } catch (error) {

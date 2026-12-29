@@ -145,6 +145,7 @@ export interface CoordinationRequestRow {
   project: string;
   run: string;
   workstream: string;
+  revision: number;
   request: string;
   request_hash: string;
   session: string;
@@ -597,7 +598,8 @@ export class TeamCoordination {
     if (!who) throw new ClaimError("not-coordinating", NOT_COORDINATING);
     this.repeated(who.project, asked);
     const row = this.newest(who.project);
-    const why = row && row.designation !== who.designation ? "none" : this.stop(row, at);
+    // An answer to a leader's request is no act, so the cap on acts doesn't stop it.
+    const why = row && row.designation !== who.designation ? "none" : this.stop(row, at, asked.kind !== "answer");
     if (why !== null || !row) throw new ClaimError(why === "acts-used" ? "acts-used" : "no-authority", WHY[why ?? "none"]);
     if (asked.seen.authority !== row.revision)
       throw new ClaimError("stale", `Your authority is at revision ${row.revision}, not the one you read. Nothing changed. Read it again.`);
@@ -661,10 +663,10 @@ export class TeamCoordination {
    * again as it stands then. One that ended, was withdrawn or was replaced while the act was decided refuses it here,
    * so the whole transaction is undone. Storage checks the same time (team_coordination_acts_live).
    */
-  private final(s: Standing): number {
+  private final(s: Standing, counted = true): number {
     const at = Math.max(s.at, this.clock());
     const row = this.newest(s.row.project);
-    const why = !row || row.revision !== s.row.revision || row.designation !== s.who.designation ? "none" : this.stop(row, at);
+    const why = !row || row.revision !== s.row.revision || row.designation !== s.who.designation ? "none" : this.stop(row, at, counted);
     if (why !== null) throw new ClaimError(why === "acts-used" ? "acts-used" : "no-authority", WHY[why]);
     return at;
   }
@@ -1082,14 +1084,22 @@ export class TeamCoordination {
     if (r.state === "answered" && r.answered_by === s.who.designation && r.answer === words && (r.answer_act ?? undefined) === did)
       return { ok: true, repeated: true, asked: r.id, state: r.state };
     if (r.state !== "open") throw new ClaimError("stale", `That request is ${r.state} already. Nothing changed.`);
+    // Made under another revision: it lapsed with that one, or does at the next pass. Nobody answers it.
+    if (Number(r.revision) !== s.row.revision) throw new ClaimError("stale", "That request was made under an authority that is over. Nothing changed.");
+    // The act it cites is this revision's own and about the request's work: its run, its workstream or a task of its run.
     if (
       did !== undefined &&
       !this.db
-        .prepare("SELECT 1 FROM team_coordination_acts WHERE seq = ? AND project = ? AND designation = ?")
-        .get(did as number, s.row.project, s.who.designation)
+        .prepare(
+          `SELECT 1 FROM team_coordination_acts a WHERE a.seq = ? AND a.project = ? AND a.revision = ? AND a.designation = ?
+             AND (a.workstream IS ? OR instr(a.detail, ?) > 0 OR instr(a.detail, ?) > 0
+               OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = ? AND instr(a.detail, t.task) > 0))`,
+        )
+        .get(did as number, s.row.project, s.row.revision, s.who.designation, r.workstream, r.run, r.workstream, r.run)
     )
-      throw new ClaimError("unknown", "There's no such act of yours in this project. Nothing changed.");
-    const at = this.final(s);
+      throw new ClaimError("unknown", "That is no act of yours under this authority about that request's run or workstream. Nothing changed.");
+    // An answer is no act: it is given also when the last act the owner allowed was used.
+    const at = this.final(s, false);
     this.db
       .prepare(
         "UPDATE team_coordination_requests SET state = 'answered', answer = ?, answered_by = ?, answer_act = ?, settled_at = ? WHERE id = ? AND state = 'open'",
@@ -1223,8 +1233,8 @@ export class TeamCoordination {
       ...(s.powers.attention && {
         requests: (
           this.db
-            .prepare("SELECT * FROM team_coordination_requests WHERE project = ? AND state = 'open' ORDER BY created_at, id")
-            .all(mine.project) as unknown as CoordinationRequestRow[]
+            .prepare("SELECT * FROM team_coordination_requests WHERE project = ? AND revision = ? AND state = 'open' ORDER BY created_at, id")
+            .all(mine.project, mine.revision) as unknown as CoordinationRequestRow[]
         )
           .filter((r) => s.scope.has(r.workstream))
           .map((r) => ({ asked: r.id, run: r.run, workstream: r.workstream, kind: r.kind, words: r.words, by: r.session })),
@@ -1251,7 +1261,7 @@ export class TeamCoordination {
   }
 
   /** Why an authority allows nothing at a time, or null when it stands: the first reason, in the order storage reads them. */
-  private stop(row: AuthorityRow | undefined, at: number): CoordinationStop | null {
+  private stop(row: AuthorityRow | undefined, at: number, counted = true): CoordinationStop | null {
     if (!row) return "none";
     const live = !!this.db.prepare("SELECT 1 FROM work_designations WHERE id = ? AND state = 'live'").get(row.designation);
     if (!live) return "designation-ended";
@@ -1262,7 +1272,7 @@ export class TeamCoordination {
     if (executionMode(this.db, row.project) !== "workstreams") return "single-run";
     if (this.deps.runs.pausedAll().paused) return "paused";
     if (this.deps.identity(row.project) !== row.identity) return "folder-changed";
-    if (this.actsUnder(row.project, row.revision) >= Number(row.acts_max)) return "acts-used";
+    if (counted && this.actsUnder(row.project, row.revision) >= Number(row.acts_max)) return "acts-used";
     return null;
   }
 
