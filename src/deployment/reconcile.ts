@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
 import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
-import { type Add, decidedThen, keepForOwner, leaveToOwner, reserved, revise, setsAside } from "./tasks.ts";
+import { type Add, decidedThen, keepForOwner, leaveToOwner, opened, revise, setsAside, whose } from "./tasks.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
@@ -134,32 +134,27 @@ export function endForbidden(db: DatabaseSync, clock: number): number {
     Record<"project" | "workstream" | "session", string>
   >;
   const tasks = "SELECT t.task FROM main.team_run_tasks t JOIN main.team_runs r ON r.id = t.run WHERE r.project = :project AND r.leader_scope = :workstream";
+  if (!approvals.length) return 0;
+  const before = whose(db, "main");
   const concerned = new Set<(typeof approvals)[number]>();
-  /** The tasks that somebody had, or was to have, and has no more. */
-  const lost = new Set<string>();
-  const each = (sql: string, had = false) => {
-    const asked = db.prepare(`${sql} RETURNING ${had ? "task" : "1"}`);
+  const each = (sql: string) => {
+    const asked = db.prepare(`${sql} RETURNING 1`);
     asked.setAllowUnknownNamedParameters(true);
-    for (const a of approvals)
-      for (const { task } of asked.all({ ...a, at: clock })) {
-        concerned.add(a);
-        if (had) lost.add(String(task));
-      }
+    for (const a of approvals) if (asked.all({ ...a, at: clock }).length) concerned.add(a);
   };
   const over = (since: string) => `ended_at = max(${since}, :at) WHERE session = :session`;
   each(
     `UPDATE main.work_offers SET state = 'ended', reason = 'designation-ended', ${over("created_at")} AND state IN ('held', 'pending') AND task IN (${tasks})`,
-    true,
   );
   each(`UPDATE main.work_reviews SET state = 'ended', reason = 'designation-ended', ${over("taken_at")} AND state = 'active' AND task IN (${tasks})`);
-  each(`UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over("renewed_at")} AND state = 'active' AND task IN (${tasks})`, true);
+  each(`UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over("renewed_at")} AND state = 'active' AND task IN (${tasks})`);
   const named = db.prepare(`SELECT 1 FROM main.team_run_tasks WHERE :session IN (agent, reviewer) AND task IN (${tasks} AND r.state <> 'ended')`);
   for (const a of approvals) if (named.get(a)) concerned.add(a);
   const apart = `(SELECT a.session FROM main.team_runs r JOIN main.team_coordination_approvals a ON a.project = r.project AND a.workstream = r.leader_scope
     WHERE r.id = t.run AND r.state <> 'ended')`;
-  const off = db
-    .prepare(`SELECT task, agent IN ${apart} AS works, reviewer IN ${apart} AS reviews FROM main.team_run_tasks t
-    JOIN main.work_tasks w ON w.id = t.task AND json_extract(w.body, '$.status') NOT IN ('done', 'cancelled')`)
+  const reviewed = db
+    .prepare(`SELECT t.task FROM main.team_run_tasks t JOIN main.work_tasks w ON w.id = t.task AND json_extract(w.body, '$.status') NOT IN ('done', 'cancelled')
+      WHERE t.reviewer IN ${apart}`)
     .all();
   db.exec(`UPDATE main.team_run_tasks AS t SET agent = CASE WHEN agent IN ${apart} THEN NULL ELSE agent END,
     reviewer = CASE WHEN reviewer IN ${apart} THEN NULL ELSE reviewer END WHERE agent IN ${apart} OR reviewer IN ${apart}`);
@@ -167,19 +162,12 @@ export function endForbidden(db: DatabaseSync, clock: number): number {
     `UPDATE main.work_designations SET state = 'ended', reason = 'removed', ${over("created_at")} AND state = 'live' AND project = :project AND scope = :workstream`,
   );
   // Nobody else may do more because of it: neither begin the task without asking, nor complete it by their review.
-  for (const { task, works, reviews } of off) {
-    if (works) lost.add(String(task));
-    if (reviews) keepForOwner(db, String(task));
-  }
-  const free = db.prepare(`SELECT 1 FROM main.work_tasks WHERE id = ? AND id NOT IN (${reserved("main")})`);
+  for (const { task } of reviewed) keepForOwner(db, String(task));
   const aside = setsAside(db, "Whoever had this on an earlier version had approved a plan of its workstream, and has no part in it.");
-  const again = [...lost].sort().filter((task) => free.get(task) && aside(task));
-  revise(
-    db,
-    new Map(again.map((task) => [task, "After an earlier version: who had it approved a plan of its workstream, and nothing reserves it any more."])),
-    clock,
-    () => {},
-  );
+  const again = new Map<string, string>();
+  for (const [task, after] of whose(db, "main"))
+    if (opened(before.get(task), after) && aside(task)) again.set(task, "After an earlier version: who had it approved a plan of its workstream.");
+  revise(db, again, clock, () => {});
   const noted = db.prepare("INSERT INTO main.audit_log (at, actor, action, subject, outcome, reason) VALUES (?, ?, 'team-approval-apart', ?, 'ended', ?)");
   const actor = JSON.stringify({ kind: "system", component: "deployment" });
   for (const a of approvals)
@@ -297,7 +285,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const policies = (schema: string) =>
       db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
     const spends = inBoth(SPENDING) ? spending(policies("main"), policies("present")) : [];
-    const then = inBoth("team_run_tasks") ? decidedThen(db) : null; // every other table it needs is older
+    const then = inBoth("work_tasks", "work_project_settings") ? decidedThen(db) : null; // before those, no session began anything
     if (inBoth("session_places")) add("session_places", db.prepare(PLACES).run(clock).changes);
     for (const table of here) {
       const rule = ruleOf(table);
@@ -342,7 +330,8 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
 
 function settle(db: DatabaseSync, table: string, rule: Rule): number {
   const t = quote(table);
-  const { rowid, both, rest, same } = shape(db, table, "present");
+  const { rowid, both, only, rest, same } = shape(db, table, "present");
+  const own = new Set([...both, ...only]);
   let n = BARS.has(table) ? 0 : Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
   if (rest.length) {
     const differs = rest.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ");
@@ -358,9 +347,9 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
       const row = NARROWER[table] ? NARROWER[table](then, { ...then, ...present }) : { ...then, ...present };
       n++;
       if (!row) continue;
-      const names = Object.keys(row);
+      const names = Object.keys(row).filter((name) => own.has(quote(name))); // what an earlier version has no word for is left out
       const into = [...(rowid && id !== undefined && !names.includes("rowid") ? ["rowid"] : []), ...names.map(quote)];
-      const values = [...(into[0] === "rowid" ? [id!] : []), ...Object.values(row)];
+      const values = [...(into[0] === "rowid" ? [id!] : []), ...names.map((name) => row[name]!)];
       try {
         db.prepare(`INSERT INTO main.${t} (${into.join(", ")}) VALUES (${into.map(() => "?").join(", ")})`).run(...values);
       } catch (error) {

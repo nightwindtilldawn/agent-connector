@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { ScopeRequest } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
+import { MIGRATIONS } from "../src/migrations.ts";
+import { Projects } from "../src/messaging/projects.ts";
 import { copyLedger } from "../src/deployment/checkpoint.ts";
 import { reconcile } from "../src/deployment/reconcile.ts";
 import { ending } from "./development-repo.ts";
-import { HOUR, LEAD, OUT, REV, REV2, setup, task, TEAM_LEADER, W1, W2 } from "./team-work-setup.ts";
+import { HOUR, LEAD, OUT, P1, P2, REV, REV2, setup, task, TEAM_LEADER, W1, W2 } from "./team-work-setup.ts";
 import { tempDir } from "./temp-dir.ts";
 
 type World = ReturnType<typeof setup>;
@@ -25,20 +27,26 @@ async function goesBack<T>(test: { after(fn: () => void): void }, before: (s: Wo
   const s = setup({ db });
   const made = await before(s);
   await copyLedger(file("ledger.db"), file("then.db"));
+  await copyLedger(file("ledger.db"), file("before.db"));
   await since(s, made);
   await s.claims.teamSettled();
   await copyLedger(file("ledger.db"), file("now.db"));
   const clock = s.clock();
   db.close();
   reconcile(file("then.db"), file("now.db"), clock);
-  const back = openDb(file("then.db"));
-  t.after(() => back.close());
-  const r = setup({ db: back });
-  r.pass(HOUR);
-  r.runs.resumeAll();
-  await r.claims.teamSettled();
-  assert.deepEqual(back.prepare("PRAGMA foreign_key_check").all(), []);
-  return { r, made };
+  const run = async (name: string) => {
+    const back = openDb(file(name));
+    t.after(() => back.close());
+    const r = setup({ db: back });
+    r.pass(Math.max(0, clock - r.clock()) + HOUR);
+    r.runs.resumeAll();
+    await r.claims.teamSettled();
+    assert.deepEqual(back.prepare("PRAGMA foreign_key_check").all(), []);
+    return r;
+  };
+  /** The application on what each ledger was before the restoration. */
+  const sides = async () => [await run("before.db"), await run("now.db")] as const;
+  return { r: await run("then.db"), made, sides };
 }
 const names = (r: World, id: string) => r.rows("SELECT agent, reviewer FROM team_run_tasks WHERE task = ?", id).map((x) => Object.values(x))[0];
 const revisions = (r: World, id: string) => [r.ws.task(id)!.revision, r.rows("SELECT max(revision) AS n FROM work_task_history WHERE task = ?", id)[0].n];
@@ -49,7 +57,7 @@ const parse = [task("parse")];
 function open(r: World, id: string) {
   const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = r.ws.task(id)!;
   assert.equal(body.status, "blocked");
-  assert.match(body.blocker ?? "", /^Who does this was decided after the checkpoint/, "it says why");
+  assert.match(body.blocker ?? "", /^Who may do this has changed since the checkpoint/, "it says why");
   return r.ws.update({ ...body, status: "open", blocker: null }, revision).revision;
 }
 const begins = async (r: World, who: string, id: string) => {
@@ -196,12 +204,220 @@ for (const mode of ["ask", "allow"]) {
     });
 }
 /** Somebody has begun the task, with the owner's word where that is needed. */
-async function holds(s: World, who: string): Promise<string> {
-  const answer = await s.call(who, "claim_task", { task: "outside" });
+async function holds(s: World, who: string, id = "outside"): Promise<string> {
+  const answer = await s.call(who, "claim_task", { task: id });
   assert.equal(answer.ok, true, JSON.stringify(answer));
   if (answer.claim) return answer.claim;
   return (await s.claims.decideRequest(answer.request, true)).claim!;
 }
+
+// It isn't enough that somebody is named for it afterwards: it has to be who could begin it then, and who can now.
+type Step = (s: World, id: string, run: string) => unknown;
+const offers =
+  (who: string): Step =>
+  (s, id) =>
+    s.claims.offer(id, s.ws.task(id)!.revision, who);
+const takesBack: Step = (s, id) => s.claims.withdrawOffer(s.pendingOffer(id)!.id);
+const namesIt =
+  (who: string | null): Step =>
+  (s, id) =>
+    s.runs.setAgent(id, who);
+const begun =
+  (who: string): Step =>
+  (s, id) =>
+    holds(s, who, id);
+const lets: Step = async (s, id) => {
+  const { id: claim, session } = s.rows("SELECT id, session FROM work_claims WHERE task = ? AND state = 'active'", id)[0]! as Record<"id" | "session", string>;
+  const answer = await s.call(session, "release_task", { claim, reason: "Somebody else should." });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+};
+const teamOff: Step = (s) => s.claims.setSettings(s.P, { team: "off" });
+const second = (s: World) => new Projects(s.db).placeUncached(P2)!.project!.id;
+const secondToo: Step = (s) => s.claims.setSettings(second(s), { mode: "allow", team: "ask" });
+const moves: Step = (s, id) => {
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.ws.task(id)!;
+  s.ws.update({ ...body, project: second(s) }, revision);
+};
+for (const [what, agent, then, since, by] of [
+  ["offered to one then, and another is named since", null, [offers(W1)], [takesBack, namesIt(W2)], null],
+  ["one is named then, and it is offered to another since", W1, [], [namesIt(null), offers(W2)], null],
+  ["begun by one then, and another is named since", null, [begun(W1)], [lets, namesIt(W2)], null],
+  ["one is named then, and another has begun it since", W1, [], [namesIt(null), begun(W2)], null],
+  ["begun by one then, who let it go since", null, [begun(W1)], [lets], null],
+  ["one is named then, and Team is off since", W1, [], [teamOff], null],
+  ["one is named then, and it is in another project since, where the name doesn't count", W1, [secondToo], [moves], null],
+  ["offered to one then, who is named since", null, [offers(W1)], [takesBack, namesIt(W1)], W1],
+  ["begun by one then, who is named since", null, [begun(W1)], [lets, namesIt(W1)], W1],
+  ["one is named then, and began it and let it go since", W1, [], [begun(W1), lets], W1],
+  ["offered to one all the time", null, [offers(W1)], [], W1],
+] as const)
+  test(`a task goes to nobody else than then and now: ${what}`, async (t) => {
+    const { r, made } = await goesBack(
+      t,
+      async (s) => {
+        const { run, ids } = await s.begin([task("x", { agent })], { mode: "allow" });
+        await s.claims.teamSettled();
+        for (const step of then) await step(s, ids.x!, run);
+        return { run, id: ids.x! };
+      },
+      async (s, { run, id }) => {
+        for (const step of since) await step(s, id, run);
+      },
+    );
+    const others = [OUT, W1, W2].filter((who) => who !== by);
+    if (r.ws.task(made.id)!.project === r.P)
+      for (const who of others) assert.match(await begins(r, who, made.id), by ? /^reserved$/ : /^(not-ready|reserved)$/, who);
+    if (by) assert.equal(await begins(r, by, made.id), "active");
+    else assert.match(r.ws.task(made.id)!.blocker ?? "", /^Who may do this has changed since/);
+  });
+
+// All of them, and not only the ones above: whose a task is then, times whose it is now, in a run or not. The application
+// itself says of each of the three ledgers who may begin the task at once, and who may when its holder lets it go.
+for (const mode of ["ask", "allow"] as const)
+  test(`whoever may begin a task after a restoration could then and can now, where sessions ${mode === "ask" ? "ask first" : "begin without asking"}`, async (t) => {
+    const states = [
+      "out free",
+      "in free",
+      ...["W1", "W2"].flatMap((who) => ["out offered", "out begun", "in offered", "in begun", "in named", "in both"].map((how) => `${how} ${who}`)),
+    ];
+    const session: Record<string, string> = { W1, W2 };
+    // Two sessions that differ by nothing: whoever had it then is the first. Where they ask first, only what a run plans
+    // is begun at once.
+    const pairs = states
+      .filter((then) => !then.endsWith("W2") && (mode === "allow" || then.startsWith("in")))
+      .flatMap((then) => states.filter((now) => !(then.startsWith("in") && now.startsWith("out"))).map((now) => ({ then, now })));
+    const ids = pairs.map((_, i) => `t${i}`);
+    const MONTH = 30 * 24 * HOUR;
+    /** From one of these states into another, by what the owner and the sessions can do. */
+    const turn = async (s: World, run: string, id: string, from: string, to: string) => {
+      if (from === to) return;
+      s.pass(61_000); // for how much a session may write in a minute
+      if (s.pendingOffer(id)) await takesBack(s, id, run);
+      if (s.rows("SELECT 1 FROM work_claims WHERE task = ? AND state = 'active'", id).length) await lets(s, id, run);
+      const [was, [place, how, who]] = [from.split(" "), to.split(" ") as [string, string, string]];
+      if (was[0] === "in" && ["named", "both"].includes(was[1]!)) s.runs.setAgent(id, null);
+      if (place === "in" && was[0] === "out") s.runs.adoptTask(run, id, { revision: s.ws.task(id)!.revision, claim: null }, { agent: null, reviewer: REV });
+      if (how === "named" || how === "both") s.runs.setAgent(id, session[who]!);
+      if (how === "offered") await offers(session[who]!)(s, id, run);
+      if (how === "begun" || how === "both") {
+        s.pass(61_000);
+        await holds(s, session[who]!, id);
+      }
+    };
+    const { r, sides } = await goesBack(
+      t,
+      async (s) => {
+        s.claims.setSettings(s.P, {
+          ...{ mode, team: "ask", offers: "designated" },
+          limits: { claimsPerSession: 50, pendingRequestsPerSession: 50, lapseAfterMs: MONTH, offerExpiresAfterMs: MONTH, requestExpiresAfterMs: MONTH },
+        });
+        const { run } = await s.begin(parse, { mode });
+        s.ws.create(ids.map((id) => ({ id, title: id, objective: "O", acceptance: ["It works"], project: s.P })));
+        for (const [i, { then }] of pairs.entries()) await turn(s, run, ids[i]!, "out free", then);
+        return run;
+      },
+      async (s, run) => {
+        for (const [i, { then, now }] of pairs.entries()) await turn(s, run, ids[i]!, then, now);
+      },
+    );
+    const everybody = [OUT, W1, W2];
+    /** Who gets it at once. If a stranger does, everybody. Otherwise it is one session's, or nobody's. */
+    const may = async (w: World, id: string): Promise<string[]> => {
+      w.pass(61_000);
+      const [stranger, ...named] = everybody;
+      const gets = async (who: string) => {
+        const offer = w.pendingOffer(id);
+        const answer = await w.call(who, "claim_task", { task: id, ...(offer?.session === who && { offer: offer.id }) });
+        return answer.ok && answer.state === "active";
+      };
+      if (await gets(stranger!)) return everybody;
+      for (const who of named) if (await gets(who)) return [who];
+      return [];
+    };
+    const reading = async (w: World, id: string) => {
+      const holder = w.rows("SELECT session FROM work_claims WHERE task = ? AND state = 'active'", id)[0]?.session as string | undefined;
+      if (!holder) return { first: await may(w, id), next: null };
+      w.pass(61_000);
+      await lets(w, id, "");
+      await w.claims.teamSettled();
+      return { first: [holder], next: await may(w, id) };
+    };
+    const [before, now] = await sides();
+    const wrong: string[] = [];
+    let [could, still] = [0, 0];
+    for (const [i, pair] of pairs.entries()) {
+      const id = ids[i]!;
+      const [a, b, after] = [await reading(before, id), await reading(now, id), await reading(r, id)];
+      const more = [a, b].some(
+        (side) => after.first.some((who) => !side.first.includes(who)) || after.next?.some((who) => !(side.next ?? side.first).includes(who)),
+      );
+      const less = pair.then === pair.now && JSON.stringify(after) !== JSON.stringify(b);
+      if (pair.then === pair.now) {
+        could += +(b.first.length > 0);
+        still += +(after.first.length > 0);
+      }
+      if (more || less) wrong.push(`${pair.then} -> ${pair.now}: ${JSON.stringify([a, b, after])}`);
+    }
+    assert.deepEqual(wrong, []);
+    assert.deepEqual([could, still], mode === "ask" ? [3, 3] : [8, 8], "what didn't change is still somebody's to begin, or their work");
+  });
+
+test("a ledger from before runs, or before offers, leaves no task free either that is somebody's now", async (t) => {
+  const first = MIGRATIONS.find((m) => /CREATE TABLE work_claims\b/.test(String(m.up)))!.version;
+  // The last version without each table, and the first with it. Every version between has been tried once, too.
+  const made = ["work_offers", "work_task_scopes", "team_run_tasks"].map(
+    (name) => MIGRATIONS.find((m) => new RegExp(`CREATE TABLE ${name}\\b`).test(String(m.up)))!.version,
+  );
+  const versions = [...new Set([first, ...made.flatMap((v) => [v - 1, v]), MIGRATIONS.at(-1)!.version - 1])];
+  const at = tempDir(t, "ac-tasks-");
+  const ids = ["offered", "begun", "named", "nobody"];
+  for (const version of versions) {
+    const [then, now] = [join(at, `then-${version}.db`), join(at, `now-${version}.db`)];
+    const old = openDb(
+      then,
+      MIGRATIONS.filter((m) => m.version <= version),
+    );
+    const projects = new Projects(old);
+    projects.register(P1);
+    const project = projects.placeUncached(P1)!.project!.id;
+    old.prepare("INSERT INTO work_project_settings (project, mode, acceptance, limits, updated_at) VALUES (?, 'allow', 'owner', '{}', 1)").run(project);
+    for (const id of ids) {
+      const body = {
+        title: id,
+        objective: "O",
+        acceptance: ["It works"],
+        assignee: null,
+        dependencies: [],
+        status: "open",
+        blocker: null,
+        evidence: [],
+        project,
+      };
+      old.prepare("INSERT INTO work_tasks (id, schema, body, revision, created_at, updated_at) VALUES (?, 'task/2', ?, 1, 1, 1)").run(id, JSON.stringify(body));
+      old.prepare("INSERT INTO work_task_history (task, revision, at, schema, body) VALUES (?, 1, 1, 'task/2', ?)").run(id, JSON.stringify(body));
+    }
+    old.close();
+    await copyLedger(then, now);
+    const db = openDb(now);
+    const s = setup({ db });
+    assert.equal(s.P, project);
+    s.claims.setSettings(project, { mode: "allow", team: "ask" });
+    await s.claims.offer("offered", 1, W1);
+    await holds(s, W1, "begun");
+    const { run } = await s.begin(parse, { mode: "allow" });
+    s.runs.adoptTask(run, "named", { revision: 1, claim: null }, { agent: W1, reviewer: REV });
+    await s.claims.teamSettled();
+    const clock = s.clock();
+    db.close();
+    reconcile(then, now, clock);
+    const back = openDb(then);
+    const r = setup({ db: back });
+    const states = [];
+    for (const id of ids) states.push([await begins(r, W2, id), ...revisions(r, id)].join(" "));
+    assert.deepEqual(states, ["not-ready 2 2", "not-ready 2 2", "not-ready 2 2", "active 1 1"], `version ${version}`);
+    back.close();
+  }
+});
 
 test("who had begun a task then and still has it goes on, and nobody begins it after them without the owner", async (t) => {
   const { r, made } = await goesBack(

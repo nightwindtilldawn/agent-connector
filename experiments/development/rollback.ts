@@ -1320,10 +1320,11 @@ async function loss(scope: { after(fn: () => void): void }) {
   const filled = quiet(() => {
     const out: Record<string, number> = Object.fromEntries(tables.map((t) => [t, 0]));
     // A task's text has a form, so these are written by hand, under the names that `fill` gives the tasks of the scopes.
+    const text = (project: string) =>
+      JSON.stringify({ title: "T", objective: "O", acceptance: ["It works"], assignee: null, dependencies: [], status: "open", blocker: null, evidence: [], project });
     const task = db.prepare("INSERT INTO work_tasks (id, schema, body, revision, created_at, updated_at) VALUES (?, 'task/2', ?, ?, 1, 1)");
     for (let i = 0; i < 200; i++) {
-      const body = { title: "T", objective: "O", acceptance: ["It works"], assignee: null, dependencies: [], status: "open", blocker: null, evidence: [], project: `then-${i}-project` };
-      out.work_tasks = (out.work_tasks ?? 0) + Number(task.run(`then-${i}-task`, JSON.stringify(body), 1 + c.whole(3)).changes);
+      out.work_tasks = (out.work_tasks ?? 0) + Number(task.run(`then-${i}-task`, text(`then-${i}-project`), 1 + c.whole(3)).changes);
     }
     // Three rounds, so what refers to others finds them.
     for (let round = 0; round < 3; round++)
@@ -1352,6 +1353,7 @@ async function loss(scope: { after(fn: () => void): void }) {
         // a form that doesn't allow it
       }
     }
+    db.prepare("UPDATE work_tasks SET body = json_object('title', 'T', 'status', 'open', 'project', 'since') WHERE NOT json_valid(body)").run();
     // Chance alone leaves few of these.
     did.changed += Number(
       db
@@ -1404,7 +1406,9 @@ async function loss(scope: { after(fn: () => void): void }) {
       added("work_delegations", (d) => d.task === task && d.revision === t.revision && d.reason === "restoration" && ["generation", "version", "scope"].every((f) => d[f] === at[f])),
       added("audit_log", (a) => a.subject === task && a.outcome === `revision ${t.revision}` && JSON.parse(String(a.actor)).component === "deployment"),
     ];
-    if (t.revision !== JSON.parse(now.get("work_tasks")!.get(key)!).revision + 1 || records.some((n) => n !== 1)) revived.push(`${task}: its revision is ${records} times in its three records`);
+    // Rows are deleted here without the ledger's rules, so a scope can be left of a task that is gone. That one has no records.
+    const was = now.get("work_tasks")!.get(key);
+    if (was ? t.revision !== JSON.parse(was).revision + 1 || records.some((n) => n !== 1) : records.some((n) => n !== 0)) revived.push(`${task}: its revision is ${records} times in its three records`);
   }
   const differs = (enrollment: unknown) => {
     const [a, b] = [now, to].map((rows) =>
