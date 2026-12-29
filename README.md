@@ -28,24 +28,18 @@ in the tray icon's menu. Opening it again brings the window forward. The app use
 in its own window. Links open in your browser. `npm start` still serves the page in the browser: sign a browser in once with the
 tray's **Open in browser** or `npm run open` (the workbench answers no one else).
 
-**The waiting strip.** While the app runs, a small window in a corner of the main screen lists the sessions
-waiting for you: one row per session with its agent, title, what it waits on (Approval: Bash, 2 questions…) and
-for how long. Approvals come first, then questions, plans, and sessions only their agent says are waiting; oldest
-first within each. Up to five rows show, the rest are counted, and **View N more** opens the next one; collapse it
-to a small counter that stays collapsed until you open it. Clicking a row brings the workbench forward on that
-conversation, keeping your drafts and scroll. It never takes focus, appears only while something waits, and by
-default steps aside while the workbench is in front. It only reads: you answer in the workbench. Turn it off,
-choose when it shows, its corner and its display mode in **Settings → Notifications**. It's the same list as the
-top bar's count (`web/src/waiting.ts`; page `web/strip.html`; preferences `web/src/stripPrefs.ts`).
+**Floating notifications.** Choose **Traditional strip** or **Agent HUD** in **Settings → Notifications**.
+Both show one entry per waiting session and open the conversation in the Workbench, where you can answer.
+The strip defaults to five visible rows. **Show more** expands the list. The HUD shows remaining allowances
+around agent logos and counts waiting sessions in amber. Select an agent for details or the bell for all waiting
+sessions. Message activity never adds to the waiting count.
 
-Below what's waiting, the strip lists the sessions **working** now (title and folder, three at most) and, at its
-foot, each plan's fullest **limit** ("Week 52%", amber from 70%, red from 90%). Working sessions show the strip
-even with nothing waiting; limits never do. Either can be turned off in **Settings → Notifications**
-(`web/src/activity.ts`). A session the strip saw working that stops without waiting on you is listed under
-**Finished** until you open it, dismiss it or clear the list (`web/src/finished.ts`).
+Drag the grip or use its arrow keys to dock. Each style remembers its position. Privacy mode hides session
+names and workstreams. You can show working sessions and finished turns separately, dismiss local finished
+reminders and expand remaining allowances. See [controls, evidence and limits](docs/notification-design.md).
 
-**The global shortcut.** **Ctrl+Alt+A**, from any app, opens the first session in the strip (the same order, so
-the two always agree), or, with nothing waiting, brings the workbench forward on the conversation and draft you
+**The global shortcut.** **Ctrl+Alt+A**, from any app, opens the highest-priority waiting session
+(even while a row stays under your pointer), or, with nothing waiting, brings the workbench forward on the conversation and draft you
 left. Change it or turn it off in **Settings → Notifications**; if another app holds the key you pick, the old one
 keeps working and Settings says so (`app/shortcut.mjs`).
 

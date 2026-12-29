@@ -352,7 +352,7 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
 For every Settings migration, follow the [Settings design standard](design-system.md#settings-design-standard)
 for page layout, scope, ownership, guarded navigation and the evidence to include in review.
 
-Settings composes `./ui` for Appearance, Conversations, Waiting strip, Browser access, Agents, Usage & Billing, Capabilities, Messaging and
+Settings composes `./ui` for Appearance, Conversations, [floating notifications](notification-design.md), Browser access, Agents, Usage & Billing, Capabilities, Messaging and
 Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
 observations). A few older Messaging and Knowledge class names that markup still uses (`ms-field`, `ms-help`,
 `ms-id`, `ms-empty`, `ms-actions`, `ms-page`, `ms-input`) are written in the same selector as their `ui-*` rule

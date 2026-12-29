@@ -10,6 +10,60 @@ The [HUD demo](https://connector-inbox-tray-q47w.admirableaudio128.chatgpt.site/
 
 Settings updates the existing address-scoped store with validated additive defaults. Traditional is the fallback. Keep manual choices, drag anchors per style and the existing shortcut. Store display geometry in the desktop profile. Refit to available work area on display changes and clamp all IPC input. Use showInactive on passive updates. No new engine routes, writes, notification service, provider calls or account permissions.
 
-## Verification plan
+## Verification
 
-Use the built strip against disposable fixtures with isolated storage and a fake stream. Compare the original build at d2f0408f with both styles, including privacy, disconnects, overflow, keyboard focus and changes during activity. Measure native bounds, pointer behavior and resource use separately from renderer assertions. Inspect light and dark examples and high zoom. Validate the Settings peer controls and preserve Settings Search targets. Track independent review and environment limits with the draft.
+Test the built strip against disposable fixtures with isolated storage and a fake stream. Compare the original build at d2f0408f with both styles, including privacy, disconnects, overflow, keyboard focus and changes during activity. Measure native bounds, pointer behavior and resource use separately from renderer assertions. Inspect light and dark examples and high zoom. Validate the Settings peer controls and preserve Settings Search targets. Track independent review and environment limits with the draft.
+
+## Using the two styles
+
+The Traditional strip is the original default. The existing background choice hides it when the Workbench has focus. Any activity also shows it in front of the Workbench. Always visible adds an idle state and a disconnected status. The compact counter opens the list. Working and Finished expand in place. The local finished list has individual and group dismissal. Neither changes a request. The shortcut still follows the current priority even when visible order is temporarily frozen.
+
+Select an agent on the HUD to see its sessions, allowances and recent activity. Select the bell to list only waiting sessions. Escape closes details. Use arrow keys on the grip to dock, or drag it to a screen edge. Auto layout follows that edge. Choosing a monitor or corner replaces custom placements. A disconnected screen temporarily falls back to an available work area. Reset returns both styles to their defaults without changing the shortcut.
+
+Privacy hides session names, identifiers and project names. Session ordinals use the same map for the list and for both ends of a communication. The preview switch hides extra context such as tool and folder names. Quiet hours use local time and suppress communication activity and the optional notification sound. Equal start and end times mean all day. The desktop chime is opt-in, for new waiting sessions only, at most once per five seconds. Reset can reveal names again and asks first.
+
+Remaining percentages use the same most restrictive measured limit or balance reference as the top bar. The detail view distinguishes a balance from a limit. A dashed ring represents unavailable data. Percentages do not trigger a provider read. Activity comes from message-event/1 on the existing stream. Accepted, queued and picked up have distinct meanings. Only an observed runtime receipt is called Delivered. This engine has no separate sending event. Flights for accepted and queued messages stop short. Recent activity holds up to 64 events by message ID for 60 seconds in memory and draws up to three simultaneous routes. OS or app reduced motion hides the flight.
+
+## Rehearsal
+
+Run in a development checkout with installed dependencies. The preview bundles the actual components with in-memory storage, simulated destinations and a content policy that disallows network access. It does not register a system shortcut or change desktop settings.
+
+```powershell
+npm.cmd run build:web
+node experiments/notifications/build.mjs
+node_modules/.bin/electron.cmd experiments/notifications/check.cjs
+$env:UI_PREVIEW_NOTIFICATIONS='1'
+node experiments/ui-components/capture.mjs --agents-only --label after --out dist/evidence/settings
+Remove-Item Env:UI_PREVIEW_NOTIFICATIONS
+```
+
+Open `dist/evidence/notifications/demo.html` locally. Choose a session count, change styles, select Message for a synthetic observed event and try the bell. The [native procedure](../experiments/notification-native/README.md) covers real Windows input, scaling and recordings. To compare the earlier Settings layout, repeat the capture with `--label before --web dist/evidence/before` after preserving a build of d2f0408f there.
+
+## Acceptance record
+
+- [x] Zero, one, three, five, seven and 52 waiting sessions, overlapping requests, unknown identities, unmeasured allowances and privacy.
+- [x] Focused and pressed rows removed, one and five occupied slots replaced, keyboard expansion, shortcut target while disabled, interrupted event stream and reconnection.
+- [x] Search, Back focus, reset cancellation, storage failure and delayed cross-window updates. At 1240 px the peer choices measured 355 × 107 each. At 640 px and 200% page zoom both measured 127 × 126.
+- [x] Both themes and forced colors. The native harness exercised five Chromium device scales from 100% to 200%, live switching, drag and persisted placement. Four one-pixel-adjacent test clicks reached a fullscreen fixture during motion after disabling the invisible resize frame.
+- [x] Isolated performance comparison. Six-second samples on Windows with Electron 45.5.0, using synthetic data. CPU is the process family mean. GPU is the busiest sampled process engine peak. These are short comparisons on one machine.
+
+| Presentation | CPU idle / burst | Private MiB idle / burst | GPU idle / burst |
+| --- | --- | --- | --- |
+| Previous strip | 0.013% / 0.214% | 194.2 / 197.1 | 0% / 0.142% |
+| Traditional | 0.015% / 0.303% | 207.1 / 210.8 | 0% / 0.241% |
+| HUD | 0.016% / 1.242% | 214.6 / 220.8 | 0% / 2.009% |
+
+The native run used Windows messages on a disposable desktop. Monitor topology and cursor positions were simulated. No physical display unplug, system-wide shortcut registration, audible sound check, exclusive fullscreen game, production restart or live provider was exercised.
+
+## Gallery
+
+| Original | Traditional | HUD |
+| --- | --- | --- |
+| ![Before](screenshots/notifications/before-100-light.png) | ![After](screenshots/notifications/after-100-light.png) | ![Horizontal](screenshots/notifications/after-100-hud-light.png) |
+| | ![Dark](screenshots/notifications/traditional-dark.png) | ![Waiting](screenshots/notifications/bell-dark.png) |
+
+[Vertical HUD](screenshots/notifications/after-100-hud-vertical.png)
+
+[Settings before](screenshots/notifications/before-dark-2x.png) · [Settings after](screenshots/notifications/after-dark-2x.png) · [Session activity](screenshots/notifications/messages.png) · [Forced colors strip](screenshots/notifications/contrast-strip.png) · [Forced colors HUD](screenshots/notifications/contrast-hud.png)
+
+[Paper plane recording](screenshots/notifications/after-100-plane.webm) · [Envelope recording](screenshots/notifications/after-100-envelope.webm)

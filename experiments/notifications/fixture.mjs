@@ -42,10 +42,36 @@ window.fetch=async path=>{
  return Response.json(data[key]);
 };
 window.agentConnector={displays:async()=>[{id:"1",label:"Sample display"}]};
+// Simulate moving the preview inside the stage. Native persistence and hit
+// testing use the separate Windows harness, never a browser pointer proxy.
+const root=document.getElementById("root");
+const stage=document.querySelector(".demo-stage");
+let drag=null;
+root.addEventListener("pointerdown",e=>{
+ if(e.button!==0||!e.target.closest("[data-strip-grip]"))return;
+ drag={x:e.clientX,y:e.clientY};
+});
+root.addEventListener("pointermove",e=>{
+ if(!drag)return;
+ const box=root.getBoundingClientRect(),area=stage.getBoundingClientRect();
+ const dx=Math.max(area.left-box.left,Math.min(area.right-box.right,e.clientX-drag.x));
+ const dy=Math.max(area.top-box.top,Math.min(area.bottom-box.bottom,e.clientY-drag.y));
+ root.style.left=(parseFloat(root.style.left)||0)+dx+"px";
+ root.style.top=(parseFloat(root.style.top)||0)+dy+"px";
+ root.style.position="relative";
+ drag={x:e.clientX,y:e.clientY};
+});
+root.addEventListener("lostpointercapture",()=>{
+ if(!drag)return;
+ drag=null;
+ const b=root.getBoundingClientRect(),a=stage.getBoundingClientRect();
+ const [edge,gap]=Object.entries({top:b.top-a.top,right:a.right-b.right,bottom:a.bottom-b.bottom,left:b.left-a.left}).sort((x,y)=>x[1]-y[1])[0];
+ if(d.layout.snap&&gap<24)window.strip.dock(edge);
+});
 window.strip={
  onRoom(fn){room=fn;d.resize();return ()=>{room=null}},
- layout(l){d.layout=l;document.getElementById("root").style.opacity=l.opacity/100},
+ layout(l){if(!drag&&(l.style!==d.layout?.style||l.width!==d.layout?.width||l.height!==d.layout?.height||l.reset!==d.layout?.reset)){root.style.left=root.style.top=""}d.layout=l;document.getElementById("root").style.opacity=l.opacity/100},
  open(key){d.opens.push(key);status("Workbench preview · "+key)},
- chime(){d.chimes++},drag(){},dock(edge){room?.(540,460,edge)}
+ chime(){d.chimes++},drag(){},dock(edge){room?.(d.limit,Math.max(180,stage.clientWidth-48),edge)}
 };
 window.addEventListener("resize",d.resize);
