@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activityEvent, groupActivity, notifications, recordActivity, slots, type Activity, type Snapshot } from "../web/src/notification-model.ts";
+import {
+  sessionLabels,
+  activityEvent,
+  groupActivity,
+  notifications,
+  recordActivity,
+  slots,
+  type Activity,
+  type Snapshot,
+} from "../web/src/notification-model.ts";
 import { quietAt, changeStripPrefs, STRIP_DEFAULTS, readStripPrefs } from "../web/src/stripPrefs.ts";
 import { labels } from "../web/src/message-labels.ts";
 import { sample } from "../experiments/notification-native/fixture.mjs";
@@ -70,4 +79,16 @@ test("legacy choices survive style changes, bad geometry is ignored and quiet ti
   assert.deepEqual(readStripPrefs(JSON.stringify(next)), next);
   for (const h of [21, 22, 0, 6, 7, 8]) assert.equal(quietAt(next, new Date(2025, 0, 1, h)), h >= 22 || h < 7);
   assert.equal(quietAt({ ...next, quietStart: "06:00" }, new Date(2025, 0, 1, 6)), true);
+});
+
+test("filtered HUD and strip rows use the same anonymous names as message routes even with priority reversed", () => {
+  const data = sample(2) as unknown as Snapshot;
+  data.sessions[1].title = data.sessions[0].title;
+  for (const r of data.requests) r.kind = r.sessionId === "sample-0" ? "plan" : "permission";
+  const m = notifications(data, {}, STRIP_DEFAULTS);
+  assert.equal(m.waiting[0].key, "codex:sample-1");
+  const names = sessionLabels(m, [], true);
+  assert.equal(names.get("codex:sample-1"), "Codex · Session (2)");
+  assert.equal(names.get("codex:sample-0"), "Codex · Session (1)");
+  assert.match(sessionLabels(m, [], false).get(m.waiting[0].key)!, /\(2\)$/);
 });

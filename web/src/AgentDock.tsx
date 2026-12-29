@@ -27,36 +27,6 @@ function roster(model: Notifications, events: DockProps["events"], all: boolean)
   return [...agents];
 }
 
-// A route is between sessions, even when both use the same provider. Distinguish
-// collisions even if just one of two similarly named sessions is talking.
-function endpointNames({ model, events, prefs }: DockProps) {
-  const names = new Map<string, string>();
-  if (!events.length) return names;
-  const titles = new Map(model.sessions.map((s) => [s.key, s.title?.trim()]));
-  for (const row of [...model.waiting, ...model.working, ...model.done]) titles.set(row.key, row.title);
-  const keys = new Set([...titles.keys(), ...events.flatMap((e) => [e.from, e.to])]);
-  const groups = new Map<string, string[]>();
-  const preview = !prefs.privacy && prefs.previews;
-  for (const key of [...keys].sort()) {
-    const agent = provider(key);
-    const title = preview && titles.get(key);
-    const label = name(agent) + " · " + (title || "Session");
-    const group = groups.get(label) ?? [];
-    group.push(key);
-    groups.set(label, group);
-  }
-  for (const [label, group] of groups) {
-    // Match the short identifier in Rows where possible. Fall back to
-    // anonymous ordinals on a shared suffix or when previews are private.
-    const suffixes = preview && new Set(group.map((key) => key.slice(-7))).size === group.length;
-    for (const [i, key] of group.entries()) {
-      const suffix = suffixes ? key.slice(-7) : String(i + 1);
-      names.set(key, group.length > 1 ? label + " (" + suffix + ")" : label);
-    }
-  }
-  return names;
-}
-
 function Ring({ state }: { state?: RingState | null }) {
   const measured = state && state.kind !== "unmeasured";
   return (
@@ -199,7 +169,7 @@ export function AgentDock(props: DockProps) {
     else select(id);
   }
   const routes = groupActivity(events);
-  const names = endpointNames(props);
+  const names = props.names;
   const links = (id: string) => routes.filter((e) => provider(e.from) === id || provider(e.to) === id);
   const recent = routes.filter((e) => now - e.received < FLIGHT_MS);
   const flights = recent.filter((e) => e.state === "queued" || e.state === "accepted" || e.state === "observed").slice(0, 3);

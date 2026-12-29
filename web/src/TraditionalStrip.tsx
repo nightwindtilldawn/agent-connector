@@ -35,14 +35,34 @@ export function Counter({ model: { waiting, working, done }, prefs }: DockProps)
 }
 
 export function TraditionalStrip({ model: { waiting, working, done, readings }, prefs, stable }: DockProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [{ expanded }, setExpanded] = useState({ expanded: false });
   const [section, setSection] = useState<"working" | "finished" | "limits" | null>(null);
   const view = stripView(waiting.length, prefs.mode, prefs.manual);
-  const single = useRef(false);
-  const standalone = stable ? single.current : view.kind === "single";
+  // While the user points or tabs, preserve the occupied area (including any
+  // overflow button). New arrivals get a disclosure below the existing controls.
+  const last = useRef<{ order: string[]; single: boolean; more: boolean; expanded: boolean } | null>(null);
+  const previous = stable && last.current?.expanded === expanded ? last.current : null;
+  const standalone = previous?.single ?? (view.kind === "single" && !expanded);
+  const order = previous?.order ?? waiting.slice(0, expanded ? undefined : standalone ? 1 : MAX_STRIP_ROWS).map((r) => r.key);
+  const shown = new Set(order);
+  const omitted = waiting.filter((r) => !shown.has(r.key)).length;
+  const more = previous?.more ?? (omitted > 0 || expanded);
   useLayoutEffect(() => {
-    single.current = standalone;
+    last.current = { order, single: standalone, more, expanded };
   });
+  const reveal = (
+    <Button
+      variant="quiet"
+      className="notify-more"
+      aria-expanded={expanded}
+      onClick={() => {
+        last.current = null;
+        setExpanded({ expanded: omitted > 0 });
+      }}
+    >
+      {omitted ? "Show " + omitted + " more" : expanded ? "Show less" : "Refresh list"}
+    </Button>
+  );
   const toggle = (key: typeof section) => setSection(section === key ? null : key);
   const collapse = (
     <Button
@@ -64,7 +84,7 @@ export function TraditionalStrip({ model: { waiting, working, done, readings }, 
       {standalone ? (
         <div className="notify-head notify-alone">
           <Grip />
-          <Rows rows={waiting} limit={1} />
+          <Rows rows={waiting} order={order} />
           {collapse}
         </div>
       ) : (
@@ -75,24 +95,8 @@ export function TraditionalStrip({ model: { waiting, working, done, readings }, 
           {collapse}
         </div>
       )}
-      {!standalone && <Rows rows={waiting} limit={expanded ? undefined : MAX_STRIP_ROWS} />}
-      {standalone && waiting.length > 1 && (
-        <Button
-          variant="quiet"
-          className="notify-more"
-          onClick={() => {
-            single.current = false;
-            setExpanded(true);
-          }}
-        >
-          Show {waiting.length - 1} more
-        </Button>
-      )}
-      {!standalone && (waiting.length > MAX_STRIP_ROWS || expanded) && (
-        <Button variant="quiet" className="notify-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Show less" : "Show " + (waiting.length - MAX_STRIP_ROWS) + " more"}
-        </Button>
-      )}
+      {!standalone && <Rows rows={waiting} order={order} />}
+      {more && reveal}
       {peer && summaries && (
         <div className="notify-peers">
           {prefs.showWorking && (
@@ -148,6 +152,7 @@ export function TraditionalStrip({ model: { waiting, working, done, readings }, 
           {section === "limits" && <Allowances readings={readings} />}
         </>
       )}
+      {!more && omitted > 0 && reveal}
     </>
   );
 }

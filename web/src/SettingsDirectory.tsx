@@ -4,9 +4,16 @@ import type { SettingsSection } from "./settings-routes.ts";
 import { searchSettings, type SearchResult } from "./settings-search.ts";
 
 // Browse over the current editor. Only an explicit choice asks Settings to run its normal leave guard.
-export function SettingsDirectory({ choose, suspended }: { suspended?: boolean; choose: (page: SettingsSection, target?: string, provider?: string) => void }) {
+export function SettingsDirectory({
+  choose,
+  suspended,
+}: {
+  suspended?: boolean;
+  choose: (page: SettingsSection, target?: string, provider?: string, origin?: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const origin = useRef<string | undefined>(undefined);
   const results = useRef<HTMLDivElement>(null);
   const matches = open ? searchSettings(query, suspended) : [];
   useLayoutEffect(() => {
@@ -29,7 +36,7 @@ export function SettingsDirectory({ choose, suspended }: { suspended?: boolean; 
   }, [open]);
   function select({ id, target, provider }: SearchResult) {
     setOpen(false);
-    choose(id, target, provider);
+    choose(id, target, provider, origin.current);
   }
   return (
     <>
@@ -39,6 +46,9 @@ export function SettingsDirectory({ choose, suspended }: { suspended?: boolean; 
         icon={<SearchIcon />}
         aria-haspopup="dialog"
         onClick={() => {
+          // Ctrl+K may start inside either style. Preserve a stable row address
+          // even when the destination remounts the notification editor.
+          origin.current = document.activeElement?.closest(".notification-settings .ui-row")?.querySelector("[id^=set-]")?.id;
           setQuery("");
           setOpen(true);
         }}

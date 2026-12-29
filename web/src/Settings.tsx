@@ -209,13 +209,13 @@ export function SettingsDialog({
   const focusTab = useRef<SettingsSection | null>(null);
   // Bound section history to this visit. Nested editors still own their own Back action.
   const [history, setHistory] = useState<
-    { id: SettingsSection; provider: string; source?: string; usageView: typeof usageView; scroll: number; focus: string }[]
+    { id: SettingsSection; provider: string; source?: string; usageView: typeof usageView; scroll: number; focus: string; notificationOrigin?: string }[]
   >([]);
   const last = history.at(-1);
   const restore = useRef({ scroll: 0, focus: "" });
   const [landing, setLanding] = useState<string>();
   const [revision, revise] = useState(0);
-  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false) {
+  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false, notificationOrigin?: string) {
     openMenu(false);
     const next = agent ?? (direct && to === "agents" ? firstIntegration() : direct && (to === "usage" || to === "capabilities") ? "all" : provider);
     if (to === "usage" && suspended) return;
@@ -231,6 +231,7 @@ export function SettingsDialog({
       source,
       usageView,
       scroll: here?.scrollTop ?? 0,
+      notificationOrigin,
       focus: document.activeElement?.getAttribute("data-return") ?? "",
     };
     leave(() => {
@@ -240,7 +241,7 @@ export function SettingsDialog({
         sub.back();
         setSub(null);
       }
-      setLanding(to === "usage" && target ? "settings-title" : target);
+      setLanding(back ? last?.notificationOrigin : to === "usage" && target ? "settings-title" : target);
       select(selected);
       if (to === "usage") {
         setSource(back ? last?.source : selected === "all" ? undefined : sourceForIntegration(selected));
@@ -424,7 +425,7 @@ export function SettingsDialog({
               <Mark name="brand" />
               <strong>Agent Connector</strong>
             </div>
-            <SettingsDirectory suspended={suspended} choose={(id, target, client) => choose(id, client, false, target)} />
+            <SettingsDirectory suspended={suspended} choose={(id, target, client, origin) => choose(id, client, false, target, false, origin)} />
             <div>
               <IconButton
                 className="settings-theme"

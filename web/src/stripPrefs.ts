@@ -144,6 +144,19 @@ export function stripPrefsSaved(prefs: StripPrefs): boolean {
     return false;
   }
 }
-export const setStripPrefs = (change: Partial<StripPrefs>) => store.set(changeStripPrefs(store.get(), change));
+// A second window's storage event can still be queued when a local click
+// arrives. Rebase only the fields we actually changed, including failed writes.
+let pending: Partial<StripPrefs> = {};
+export function setStripPrefs(change: Partial<StripPrefs>) {
+  let base = store.get();
+  try {
+    base = readStripPrefs(localStorage.getItem(storageKey));
+  } catch {}
+  const patch = { ...pending, ...change };
+  if (change.mode !== undefined && !("manual" in change)) patch.manual = null;
+  const next = changeStripPrefs(base, patch);
+  store.set(next);
+  pending = stripPrefsSaved(next) ? {} : patch;
+}
 /** The preferences, kept up to date, including changes made in another window. */
 export const useStripPrefs = store.use;

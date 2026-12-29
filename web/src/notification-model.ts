@@ -1,7 +1,7 @@
 import type { MessageState } from "../../src/messaging/workbench-types.ts";
 import { labels } from "./message-labels.ts";
 import type { Session, PendingRequest, QuotaReading } from "./api.ts";
-import { projectName } from "./api.ts";
+import { AGENTS, projectName } from "./api.ts";
 import { workingRows } from "./activity.ts";
 import { finishedRows, type Finished } from "./finished.ts";
 import { waitingRows } from "./waiting.ts";
@@ -80,4 +80,25 @@ export function slots(keys: string[], fixed: string[] | null) {
   if (!fixed) return keys;
   const known = new Set(fixed);
   return [...fixed, ...keys.filter((k) => !known.has(k))];
+}
+
+// Use one namespace across filters and priorities. Private labels contain
+// neither session identifiers nor titles, including in tooltips and ARIA.
+export function sessionLabels(model: Notifications, events: Activity[], privateNames: boolean) {
+  const titles = new Map(model.sessions.map((s) => [s.key, s.title?.trim()]));
+  for (const row of [...model.waiting, ...model.working, ...model.done]) titles.set(row.key, row.title);
+  const keys = new Set([...titles.keys(), ...events.flatMap((e) => [e.from, e.to])]);
+  const groups = new Map<string, string[]>();
+  const names = new Map<string, string>();
+  for (const key of [...keys].sort()) {
+    const agent = key.split(":")[0];
+    const label = (AGENTS[agent]?.name ?? agent) + " · " + ((!privateNames && titles.get(key)) || "Session");
+    const group = groups.get(label) ?? [];
+    group.push(key);
+    groups.set(label, group);
+  }
+  for (const [label, group] of groups) {
+    for (const [i, key] of group.entries()) names.set(key, group.length > 1 ? label + " (" + (i + 1) + ")" : label);
+  }
+  return names;
 }

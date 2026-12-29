@@ -11,6 +11,7 @@ import { Button, ChevronRightIcon, CloseIcon } from "./ui/index.ts";
 
 export interface DockProps {
   edge?: "top" | "bottom" | "left" | "right";
+  names: Map<string, string>;
   model: Notifications;
   prefs: StripPrefs;
   events: Activity[];
@@ -20,7 +21,7 @@ export interface DockProps {
   height: number;
   stable: boolean;
 }
-export const Display = createContext<Pick<DockProps, "prefs" | "stable" | "now"> | null>(null);
+export const Display = createContext<Pick<DockProps, "prefs" | "stable" | "now" | "names"> | null>(null);
 const name = (agent: string) => AGENTS[agent]?.name ?? agent;
 
 export function Grip() {
@@ -65,22 +66,20 @@ function open(key: string) {
   else window.location.href = "/?session=" + encodeURIComponent(key);
 }
 
-export function Rows({ rows, limit }: { rows: Row[]; limit?: number }) {
-  const { prefs, now, stable } = useContext(Display)!;
+export function Rows({ rows, order }: { rows: Row[]; order?: string[] }) {
+  const { prefs, now, stable, names } = useContext(Display)!;
   const last = useRef<string[]>([]);
   const keys = slots(
     rows.map((r) => r.key),
     stable ? last.current : null,
   );
   useLayoutEffect(() => {
-    last.current = keys;
+    last.current = order ?? keys;
   });
   const byKey = new Map(rows.map((r) => [r.key, r]));
-  const titles = new Map<string, number>();
-  for (const r of rows) titles.set(r.title, (titles.get(r.title) ?? 0) + 1);
   return (
     <div className="notify-rows">
-      {keys.slice(0, limit).map((key, i) => {
+      {(order ?? keys).map((key) => {
         const r = byKey.get(key);
         if (!r)
           return (
@@ -91,12 +90,14 @@ export function Rows({ rows, limit }: { rows: Row[]; limit?: number }) {
             </div>
           );
         const waiting = "what" in r;
-        const title = prefs.privacy ? name(r.agent) + " · Session " + (i + 1) : r.title;
+        const full = names.get(key) ?? name(r.agent);
+        const title = prefs.privacy ? full : r.title;
+        const disambiguator = !prefs.privacy ? full.slice((name(r.agent) + " · " + title).length) : "";
+        const unknown = !AGENTS[r.agent];
         const reason = waiting ? (prefs.privacy || !prefs.previews ? r.what.split(":")[0] : r.what) : "at" in r ? "Finished" : "Working";
         const info = [reason, prefs.previews && !prefs.privacy && r.folder].filter(Boolean).join(" · ");
         const age = shortAge(waiting ? r.since : "at" in r ? r.at : 0, now);
-        const same = !prefs.privacy && Number(titles.get(r.title)) > 1;
-        const label = [name(r.agent), title, same && key, info, age, waiting && r.reason === "agent" && "Since last activity"].filter(Boolean).join(" · ");
+        const label = [full, info, age, waiting && r.reason === "agent" && "Since last activity"].filter(Boolean).join(" · ");
         return (
           <div key={key} className="notify-line">
             <Button variant="quiet" className="notify-row" subject={key} title={label} aria-label={label} onClick={() => open(key)}>
@@ -104,11 +105,12 @@ export function Rows({ rows, limit }: { rows: Row[]; limit?: number }) {
               <span className="notify-copy">
                 <span className="notify-title">{title}</span>
                 <span className="notify-sub">
+                  {unknown && !prefs.privacy ? name(r.agent) + " · " : null}
                   <span className={waiting && r.priority === 0 ? "notify-attention" : ""}>{reason}</span>
                   {prefs.previews && !prefs.privacy && r.folder ? " · " + r.folder : ""}
                 </span>
               </span>
-              {same && <span className="notify-id">{key.slice(-7)}</span>}
+              {disambiguator && <span className="notify-id">{disambiguator}</span>}
               <span className="notify-age">{age}</span>
               <ChevronRightIcon />
             </Button>

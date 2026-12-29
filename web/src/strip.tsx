@@ -5,7 +5,7 @@ import { subscribe, type Session } from "./api.ts";
 import { getFinished, noteFinished, setFinished, useFinished } from "./finished.ts";
 import { stripReads } from "./strip-reads.ts";
 import { quietAt, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
-import { FLIGHT_MS, RECENT_MS, activityEvent, notifications, recordActivity, type Activity, type Snapshot } from "./notification-model.ts";
+import { FLIGHT_MS, RECENT_MS, sessionLabels, activityEvent, notifications, recordActivity, type Activity, type Snapshot } from "./notification-model.ts";
 import { Display, type DockProps } from "./NotificationParts.tsx";
 import { Counter, TraditionalStrip } from "./TraditionalStrip.tsx";
 import { AgentDock } from "./AgentDock.tsx";
@@ -158,7 +158,8 @@ function Strip() {
   const width = Math.floor(room.width / zoom),
     height = Math.floor(room.height / zoom);
   const vertical = prefs.orientation === "auto" ? room.edge === "left" || room.edge === "right" : prefs.orientation === "vertical";
-  const props: DockProps = { model, prefs, stable, now, vertical, width, height, events: traffic, edge: room.edge };
+  const names = useMemo(() => sessionLabels(model, traffic, prefs.privacy), [model, traffic, prefs.privacy]);
+  const props: DockProps = { names, model, prefs, stable, now, vertical, width, height, events: traffic, edge: room.edge };
   useLayoutEffect(() => {
     window.stripFirst = waiting[0]?.key ?? null;
     if (!visible) {

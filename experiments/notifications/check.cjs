@@ -19,7 +19,8 @@ app.whenReady().then(async()=>{
  async function capture(file,sel=".notification-panel"){
  w.invalidate();await wait(230);
  const bounds=await rect(sel);
- const img=await w.capturePage(bounds);
+ const scale=w.getZoomFactor();
+ const img=await w.capturePage({x:Math.max(0,Math.floor(bounds.x*scale)),y:Math.max(0,Math.floor(bounds.y*scale)),width:Math.ceil(bounds.width*scale),height:Math.ceil(bounds.height*scale)});
  assert.ok(!img.isEmpty());fs.writeFileSync(path.join(out,file+".png"),img.toPNG());
  console.log(file,bounds.width,bounds.height);
  }
@@ -68,6 +69,27 @@ app.whenReady().then(async()=>{
  await checks("document.activeElement.textContent.includes('Release checklist') && !document.querySelector('.notify-row').textContent.includes('Review')");
  console.log("vacant",await js("[document.hasFocus(),rehearse.layout.stable,document.querySelector('.notify-row').textContent,rehearse.opens]"));await tap(".notify-row");await checks("!rehearse.opens.length");
  await tap(".notify-row:not([aria-disabled])");await checks("rehearse.opens.join()==='codex:sample-1'");
+ await run("document.activeElement.dispatchEvent(new FocusEvent('focusout',{bubbles:true})),document.activeElement.blur(),rehearse.show(5)",470);
+ await run("document.querySelector('.notify-row').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}))");
+ await checks("rehearse.layout.stable");
+ await run("rehearse.data.sessions[0].state='idle',rehearse.data.requests=rehearse.data.requests.filter(r=>r.sessionId!=='sample-0'),rehearse.data.sessions.push({...rehearse.data.sessions[0],key:'codex:next',sessionId:'next',title:'New arrival',state:'waiting'}),rehearse.change()",470);
+ console.log("overflow",await js("document.querySelector('.notify-more')?.textContent"));await checks("document.querySelector('.notify-more').textContent==='Show 1 more'");
+ await tap(".notify-more");
+ await checks("document.querySelector('.notify-rows').textContent.includes('New arrival')");
+ await run("rehearse.disconnect()");
+ await run("rehearse.show(1),rehearse.reconnect()",400);
+ await run("document.querySelector('.notify-row').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}))");
+ await run("rehearse.data.sessions[0].key='codex:replacement',rehearse.data.sessions[0].title='Replacement',rehearse.data.requests=[],rehearse.change()",450);
+ await checks("document.querySelector('.notify-more').textContent==='Show 1 more'");
+ await tap(".notify-more");
+ await checks("document.querySelector('.notify-rows').textContent.includes('Replacement')");
+ await run("rehearse.disconnect()");
+ await run("rehearse.show(3),rehearse.reconnect()",380);
+ await run("document.querySelector('.notify-peers button').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}))");
+ const top=await js("document.querySelector('.notify-peers').offsetTop");
+ await run("rehearse.data.sessions[3].state='waiting',rehearse.change()",470);
+ assert.equal(await js("document.querySelector('.notify-peers').offsetTop"),top);
+ await checks("document.querySelector('.notify-more').textContent==='Show 1 more'");
  await run("rehearse.disconnect()");
  await checks("!window.stripFirst && !document.querySelector('.notification-panel')");
  await run("rehearse.reconnect()",380);
@@ -85,17 +107,29 @@ app.whenReady().then(async()=>{
  for(const t of ["light","dark"]){
  await run(`rehearse.theme('${t}')`);
  for(const z of [1,2]){
- win.setContentSize(350*z,920);w.setZoomFactor(z);
+ win.setContentSize(320*z,880*z);w.setZoomFactor(z);
  await wait(300);
  await run("rehearse.resize()");
  await checks("document.body.scrollWidth<=innerWidth+1");
  await checks("(()=>{const [a,b]=Array.from(document.querySelectorAll('.notification-previews .ui-choice'),e=>e.getBoundingClientRect());return Math.abs(a.width-b.width)<=1 && Math.abs(a.height-b.height)<=1})()");
  await capture("narrow-"+t+"-"+z,".demo-stage");
- await run("document.querySelector('.demo-settings').scrollIntoView()");
+ await run("document.querySelector('.demo-settings').scrollIntoView({block:'start'})");
  await capture("preferences-"+t+"-"+z,".demo-settings");
  await run("window.scrollTo(0,0)");
  }
  }
+ w.setZoomFactor(1);win.setContentSize(1150,860);
+ await wait(320);
+ await run("rehearse.show(3)",470);
+ w.debugger.attach("1.3");
+ await w.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"forced-colors",value:"active"},{name:"prefers-reduced-motion",value:"reduce"}]});
+ await checks("matchMedia('(forced-colors: active)').matches && matchMedia('(prefers-reduced-motion: reduce)').matches");
+ await capture("contrast-strip");
+ await capture("contrast-settings",".demo-settings");
+ await run("rehearse.prefs({style:'hud'}),rehearse.send('observed','reduce')");
+ await checks("!document.querySelector('.hud-flights') || getComputedStyle(document.querySelector('.hud-flights')).display==='none'");
+ await capture("contrast-hud");
+ w.debugger.detach();
  console.log("Synthetic interaction checks passed");
  win.destroy();
 }).then(()=>app.quit()).catch(e=>{console.error(e);app.exit(1)});

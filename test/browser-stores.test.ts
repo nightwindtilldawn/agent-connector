@@ -204,3 +204,12 @@ test("whoever shows a record hears each change: made here, or in another window 
   assert.deepEqual(heard, ["own 2", "following 3", "following 0"]);
   assert.deepEqual([own.get(), following.get(), p.read("a")], [4, 0, 4]);
 });
+
+test("a collapse before the other window's storage event preserves the owner's privacy and style", async () => {
+  const p = page();
+  const settings = await open("stripPrefs");
+  const strip = await open("stripPrefs");
+  settings.setStripPrefs({ privacy: true, style: "hud" });
+  strip.setStripPrefs({ manual: "collapsed" });
+  assert.deepEqual(p.read(STRIP), { ...STRIP_DEFAULTS, privacy: true, style: "hud", manual: "collapsed" });
+});
