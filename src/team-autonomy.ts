@@ -12,7 +12,9 @@
 //     the owner said so (`succession`), to a session that knows the run's work. Either must meet every requirement of
 //     leading it (src/team-leadership.ts). A workstream's run is handed on only on the owner's word for that run
 //     (`workstreamHandoff`), which names the role given and says whether what is open under the gone leader may end,
-//     and it stays in its workstream.
+//     and it stays in its workstream;
+//   - the run's leader may, only where the owner said so (`adoption`), bring a task that is already under way in the
+//     run's part of the project into the run as it is (src/team-adoption.ts).
 //
 // A run's turn limit is the owner's alone: one ceiling for the whole run, set with the goal and changed only by the
 // owner. Its leader uses any number of turns up to it and is told how many are left (TeamAutonomy.leader). Nothing
@@ -47,6 +49,7 @@ import {
 import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
+import { adoptionsOf } from "./team-adoption.ts";
 import { bars, type TeamLeadership } from "./team-leadership.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
@@ -113,6 +116,8 @@ const written = z.strictObject({
   actsMax: z.number().int().min(1).max(AUTONOMY_LIMITS.acts.max).default(AUTONOMY_LIMITS.acts.default),
   /** Off unless the owner says a number: a policy written without it lets no leader manage review rounds. */
   reviewRounds: z.union([z.literal(0), z.number().int().min(AUTONOMY_LIMITS.reviewRounds.min).max(AUTONOMY_LIMITS.reviewRounds.max)]).default(0),
+  /** Off unless the owner says so: a policy written without it lets no leader adopt a task (src/team-adoption.ts). */
+  adoption: z.boolean().default(false),
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
 /** A policy given with the goal, for a run that doesn't exist yet: it has no earlier end to keep. */
@@ -137,6 +142,7 @@ interface PolicyRow {
   grace_ms: number;
   acts_max: number;
   review_rounds: number;
+  adopts: number;
   withdrawn_at: number | null;
 }
 
@@ -154,6 +160,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   graceMs: Number(r.grace_ms),
   actsMax: Number(r.acts_max),
   reviewRounds: Number(r.review_rounds),
+  adoption: Number(r.adopts) === 1,
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
@@ -205,6 +212,7 @@ export function autonomyFor(view: AutonomyView, visible: (session: string) => bo
     ...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []),
     ...view.acts.flatMap((a) => Object.values(a.detail)),
     ...waits,
+    ...(view.adoptions ?? []).map((a) => a.session),
   ].some(hidden);
   if (!unseen) return view;
   // A handoff that waits for a leader this reader isn't told of is not told either. One it is told of names no such session.
@@ -214,6 +222,8 @@ export function autonomyFor(view: AutonomyView, visible: (session: string) => bo
     policy: view.policy && { ...view.policy, workers: view.policy.workers.filter(visible), standby: view.policy.standby.filter(visible) },
     acts: view.acts.map((a) => ({ ...a, detail: Object.fromEntries(Object.entries(a.detail).map(([k, v]) => [k, hidden(v) ? null : v])) })),
     ...(handoff && visible(handoff.leader) && { handoff: { ...handoff, passedOver: handoff.passedOver.filter((p) => visible(p.session)) } }),
+    // What a leader adopted or left is told, and which leader it was only where this reader is told of that session.
+    ...(view.adoptions && { adoptions: view.adoptions.map((a) => (hidden(a.session) ? { ...a, session: null } : a)) }),
   };
 }
 
@@ -366,6 +376,7 @@ export class TeamAutonomy {
     const led = this.deps.runs.run(run);
     // What a handoff of a workstream's run would give and end, for the owner to allow or not: its leader's role now.
     const lead = led?.leader && led.state !== "ended" ? this.deps.claims.scopedLead(led.leader) : null;
+    const adoptions = adoptionsOf(this.db, run);
     return {
       run,
       policy: row ? policyOf(row) : null,
@@ -375,6 +386,7 @@ export class TeamAutonomy {
       acts: this.actsOf(run),
       ...(handoff && led?.leaderSession === handoff.leader && { handoff }),
       ...(lead && { scoped: { workstream: lead.scope, role: lead.role, label: lead.label, actions: lead.actions } }),
+      ...(adoptions.length > 0 && { adoptions }),
     };
   }
 
@@ -449,8 +461,8 @@ export class TeamAutonomy {
     }
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds, adopts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
@@ -466,6 +478,7 @@ export class TeamAutonomy {
         command.graceMinutes * 60_000,
         command.actsMax,
         command.reviewRounds,
+        command.adoption ? 1 : 0,
       );
   }
 
@@ -497,6 +510,8 @@ export class TeamAutonomy {
             failover: hands(policy, this.scopeOf(run.id) ?? ""),
             // After how many review rounds in a row without progress a task is held for this leader. 0: the owner decides disputes.
             reviewRounds: policy.reviewRounds,
+            // Whether this leader may adopt a task that is already under way in the run's part of the project.
+            adoption: policy.adoption,
           },
         };
       });

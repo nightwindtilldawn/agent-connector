@@ -61,7 +61,8 @@ test("a policy written before the upgrade allows the listed sessions alone, as i
       .prepare("SELECT * FROM team_autonomy ORDER BY revision")
       .all()
       .map((r) => ({ ...r })),
-    had.map((r) => ({ ...r, succession: "listed", scoped_handoff: null })),
+    // `adopts`: what a later step added (teamAdoptionSchema). Off for every policy there was.
+    had.map((r) => ({ ...r, succession: "listed", scoped_handoff: null, adopts: 0 })),
     "every policy is what it was: it passes a run to nobody the owner didn't list, and says nothing of handing a workstream's run on",
   );
 

@@ -1,9 +1,11 @@
 // The run leader's tool for what the owner allowed its run (src/team-autonomy.ts), for the review rounds it manages
 // where the owner allowed that, with the arbiter's part in them (src/team-review-rounds.ts), and for asking the
-// project's coordinator (src/team-attention.ts). It is in no list while no run has a policy that stands and no
-// coordinator may be asked, so a client without either sees exactly the tools it saw before.
+// project's coordinator (src/team-attention.ts), and for finding and adopting work that is already under way
+// (src/team-adoption.ts). It is in no list while no run has a policy that stands and no coordinator may be asked, so a
+// client without either sees exactly the tools it saw before.
 import { COORDINATION_REQUEST_KINDS } from "./api-types.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
+import { ADOPTION_ACTIONS, adoptionCommand, type TeamAdoption } from "./team-adoption.ts";
 import { attentionCommand, type TeamAttention } from "./team-attention.ts";
 import { leaderCommand, type TeamAutonomy } from "./team-autonomy.ts";
 import { COORDINATION_LIMITS } from "./team-coordination.ts";
@@ -16,9 +18,10 @@ export const TEAM_RUN_TOOL = "team_run";
 export interface TeamRunParts {
   rounds?: ReviewRounds;
   attention?: TeamAttention;
+  adoption?: TeamAdoption;
 }
 
-export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention }: TeamRunParts = {}): AgentTool {
+export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoption }: TeamRunParts = {}): AgentTool {
   const text = { type: "string", maxLength: 128 };
   return {
     name: TEAM_RUN_TOOL,
@@ -26,16 +29,28 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention }: TeamR
       "For the session that leads a team run. Name the run and your leader designation from list_tasks. Use status to read the turns used, the turns left under the owner's limit, and what the owner allowed this run until when. The limit is the most the whole run may use and never a number to reach: pace the work inside it and finish early when the work is done. Only the owner changes it, and a run at its limit wakes nobody, so say in your report when the turns left won't cover the work left. A turn limit counts deliveries and never authorizes spending. Reviewers, workers and a standby leader are named by Agent Connector under the owner's policy. " +
       "Where status says reviewRounds isn't 0, a task whose review rounds made no measurable progress that many times in a row is held for you: nobody is asked for another round of the same. rounds lists those holds and what you can do for each. resume (task, hold, how: investigated or changed-approach, reason) lets the round go on, once for a claim. arbitrate (task, hold, arbiter, reason) asks a session the owner designated as arbiter, which had no part in the task or in leading the run, to rule. escalate (task, hold, reason) hands the task to the owner. " +
       "For an arbiter: arbitrations lists what you are asked to rule on, with the criteria the owner approved. rule (arbitration, findings: [{finding, ruling: upheld or dismissed, evidence}], summary) rules on each blocking finding of the disputed verdict; a dismissal needs evidence. A ruling approves nothing and changes no criterion. " +
-      "Where status says `asking.canAsk`, ask-coordinator records what your workstream needs from the project's coordinator (kind: turns, order, dependency or decision; words; request: an id of your own): it changes nothing by itself and starts no turn, the coordinator reads it when it next has one, and status shows the answer. withdraw-request (asked) takes one of yours back.",
+      "Where status says `asking.canAsk`, ask-coordinator records what your workstream needs from the project's coordinator (kind: turns, order, dependency or decision; words; request: an id of your own): it changes nothing by itself and starts no turn, the coordinator reads it when it next has one, and status shows the answer. withdraw-request (asked) takes one of yours back." +
+      (adoption
+        ? " discover reads what is under way in the part of the project you lead and isn't your run's: open tasks with their claim, proposal and review, the sessions at work, and the branches, pull requests and checks recorded for them. It changes nothing. Read it before you plan more work, so nothing is started twice. Where status says `allowance.adoption`, adopt (task, revision and claim as discover gave them, request: an id of your own) brings one task that somebody holds into your run as it is: its holder, claim, proposal and reviews stay, your run's limits don't change, and the owner confirms its completion. A task that is disputed isn't adopted: it stays where it is and the owner is asked about it, once."
+        : ""),
     requiredTrust: "corroborated",
     listed: () => autonomy.offered() || !!attention?.offered(),
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["status", ...(rounds ? ROUNDS_ACTIONS : []), ...(attention ? ["ask-coordinator", "withdraw-request"] : [])] },
+        action: {
+          type: "string",
+          enum: [
+            "status",
+            ...(rounds ? ROUNDS_ACTIONS : []),
+            ...(attention ? ["ask-coordinator", "withdraw-request"] : []),
+            ...(adoption ? ADOPTION_ACTIONS : []),
+          ],
+        },
         run: text,
         designation: text,
         task: text,
+        ...(adoption && { revision: { type: "integer", minimum: 1 }, claim: text }),
         hold: text,
         how: { type: "string", enum: ["investigated", "changed-approach"] },
         arbiter: { type: "string", maxLength: 170 },
@@ -68,7 +83,8 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention }: TeamR
       const status = leaderCommand.safeParse(call.args);
       const step = rounds ? roundsCommand.safeParse(call.args) : undefined;
       const asks = attention ? attentionCommand.safeParse(call.args) : undefined;
-      if (!status.success && !step?.success && !asks?.success)
+      const adopts = adoption ? adoptionCommand.safeParse(call.args) : undefined;
+      if (!status.success && !step?.success && !asks?.success && !adopts?.success)
         return { ok: false, code: "invalid", refused: "Name the action and what it needs: for a run, the run and your leader designation." };
       const caller = callerOf(call);
       const current = caller.current;
@@ -79,6 +95,7 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention }: TeamR
         return attention && answer.ok === true ? { ...answer, asking: attention.of(status.data.run) } : answer;
       }
       if (rounds && step?.success) return rounds.call(caller, step.data);
+      if (adoption && adopts?.success) return adoption.call(caller, adopts.data);
       return attention!.asks(caller, asks!.data!);
     },
   };
