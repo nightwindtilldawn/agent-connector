@@ -4,6 +4,7 @@ import { CHECK_LABELS, checkLine, FACT_LABELS, factLine, installationState } fro
 import { Button, CardHelp, ChevronRightIcon, GearIcon, Dialog, Disclosure, StatusItem, StatusList } from "./ui/index.ts";
 
 export function IntegrationDetails({
+  agent,
   open,
   show,
   title,
@@ -13,6 +14,7 @@ export function IntegrationDetails({
   children,
   now,
 }: {
+  agent: string;
   open: boolean;
   show: (open: boolean) => void;
   title: string;
@@ -72,7 +74,14 @@ export function IntegrationDetails({
           </Disclosure>
         )}
       </Dialog>
-      <Button className="settings-jump ui-row-link details-open" variant="quiet" aria-haspopup="dialog" aria-expanded={open} onClick={() => show(true)}>
+      <Button
+        id={agent + "-details"}
+        className="settings-jump ui-row-link details-open"
+        variant="quiet"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => show(true)}
+      >
         <GearIcon />
         <span>Integration details</span>
         <ChevronRightIcon />
