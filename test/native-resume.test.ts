@@ -1,11 +1,16 @@
 // What a restart may take up again of a delegated start (NativeStarts.resume), and how Claude Code's adapter tells
 // whether a session ran the model it was started with. Synthetic adapters only: no client is located or started.
+// The name an installation goes by is read of synthetic files in a temporary folder.
 import "./empty-homes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Integrations } from "../src/messaging/integration.ts";
 import { LaunchRefusal, NativeStarts, PinChanged, type NativeStart, type WorkerPin } from "../src/native-start.ts";
-import { claudeSameModel, claudeStart } from "../src/agents/native-start.ts";
+import { claudeSameModel, claudeStart, installationName } from "../src/agents/native-start.ts";
+import { pinInstallation } from "../src/windows-installation.ts";
+import { tempDir } from "./temp-dir.ts";
 
 const root = "C:\\synthetic-root";
 function world() {
@@ -19,15 +24,23 @@ function world() {
     current: true,
     opened: [] as string[],
     reviews: 0,
+    /** What happens while the client is asked for its list, or for the settings a session would keep. */
+    during: {} as { models?: () => void; review?: () => void },
   };
   const adapter: NativeStart = {
     blankWorker: true,
     note: "synthetic",
     unavailable: () => (state.available ? undefined : "The client is unavailable."),
-    models: async () => ({ models: state.models.map((id) => ({ id, name: id })), current: () => state.current, installation: state.installation }),
+    models: async () => {
+      const read = { models: state.models.map((id) => ({ id, name: id })), current: () => state.current, installation: state.installation };
+      state.during.models?.();
+      return read;
+    },
     review: async () => {
       state.reviews++;
-      return { rows: [], key: state.key };
+      const key = state.key;
+      state.during.review?.();
+      return { rows: [], key };
     },
     async open(_root, name, check, model, retained) {
       check();
@@ -42,11 +55,11 @@ function world() {
     .register({ id: "plain", replies, workbench: { nativeStart: { note: "synthetic", unavailable: () => undefined, open: async () => "plain" } } });
   /** A new engine each time: it remembers nothing of what the one before it previewed or delegated. */
   const engine = () => new NativeStarts(integrations, { providerReady: () => state.billing }, (p) => (p === root ? state.identity : null));
-  return { state, adapter, engine };
+  return { state, adapter, engine, integrations };
 }
 
 test("after a restart a delegated start is the same again only where everything it was reviewed against reads the same", async () => {
-  const { state, adapter, engine } = world();
+  const { state, adapter, engine, integrations } = world();
   const first = engine();
   const token = first.preview(root).token!;
   await first.models(token, "sample");
@@ -106,6 +119,37 @@ test("after a restart a delegated start is the same again only where everything 
   await refused("the client is unavailable", false, () => set("available", false));
   await refused("an adapter that isn't registered", false, nothing, { id: "absent" });
   await refused("a grant whose time is over", false, nothing, {}, root, Date.now() - 1);
+  // Everything the owner's own delegation is held to while the client is read is asked here too, after each wait.
+  const meanwhile = (when: "models" | "review", change: () => () => void) => () => {
+    let undo = () => {};
+    state.during[when] = () => {
+      undo = change();
+    };
+    return () => {
+      state.during[when] = undefined;
+      undo();
+    };
+  };
+  await refused("the installation isn't the one that was read any more", false, () => set("current", false));
+  await refused(
+    "its adapter is another one once the list was read",
+    false,
+    meanwhile("models", () => {
+      const sample = integrations.get("sample")!;
+      sample.workbench!.nativeStart = { ...adapter };
+      return () => void (sample.workbench!.nativeStart = adapter);
+    }),
+  );
+  await refused(
+    "billing ends while the settings are read",
+    false,
+    meanwhile("review", () => set("billing", false)),
+  );
+  await refused(
+    "the project is another one once the settings were read",
+    false,
+    meanwhile("review", () => set("identity", "other")),
+  );
   assert.deepEqual(state.opened, ["Worker|steady-1|kept"], "nothing was started by any comparison");
 
   // A start taken up again is held to what it read, as one the owner delegated is.
@@ -128,6 +172,43 @@ test("after a restart a delegated start is the same again only where everything 
   await assert.rejects(second.resume(root, pin, until, false), (error: Error) => error instanceof LaunchRefusal && !(error instanceof PinChanged));
   assert.equal((await second.resume(root, pin, until, true)).modelUnverified, true);
   assert.deepEqual([second.unverified("sample"), second.unverified("plain"), second.unverified("absent")], [true, false, false]);
+});
+
+test("the name an installation goes by covers its path, its file and the folder it is in: the same name in another folder is another installation", (t) => {
+  const dir = tempDir(t, "ac-installation-");
+  const [a, b, spare] = ["a", "b", "spare"].map((name) => join(dir, name));
+  for (const folder of [a, b, spare]) mkdirSync(folder);
+  for (const folder of [a, b]) writeFileSync(join(folder, "client.exe"), "synthetic");
+  const exe = join(a, "client.exe");
+  const pin = (path: string) => pinInstallation(() => path);
+  const first = pin(exe);
+  const name = installationName(first);
+  // Read again, as an engine that starts again does, it has the same name.
+  assert.equal(installationName(pin(exe)), name);
+  // A file of the same name and the same content in another folder is another installation.
+  assert.notEqual(installationName(pin(join(b, "client.exe"))), name);
+
+  // The very same file under the very same path, in another folder that took the first one's place.
+  renameSync(exe, join(dir, "held.exe"));
+  renameSync(a, join(dir, "a-before"));
+  renameSync(spare, a);
+  renameSync(join(dir, "held.exe"), exe);
+  const moved = pin(exe);
+  assert.deepEqual([moved.exe, moved.file], [first.exe, first.file], "the same path and the same file");
+  assert.notEqual(moved.directory, first.directory);
+  // The pin that was taken before says so while the engine runs, and the name says so after a restart.
+  assert.equal(first.current(), false);
+  assert.notEqual(installationName(moved), name);
+
+  // The file written again where it is, as an upgrade in place does.
+  writeFileSync(exe, "synthetic");
+  const written = pin(exe);
+  assert.equal(written.directory, moved.directory);
+  assert.notEqual(installationName(written), installationName(moved));
+  // Each of the three parts counts by itself.
+  const parts = { exe: "C:\\x\\client.exe", file: "f", directory: "d" };
+  const names = [parts, { ...parts, exe: "C:\\y\\client.exe" }, { ...parts, file: "g" }, { ...parts, directory: "e" }].map(installationName);
+  assert.equal(new Set(names).size, 4);
 });
 
 test("an adapter that names no installation has nothing a restart could compare", async () => {

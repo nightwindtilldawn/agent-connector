@@ -60,7 +60,8 @@ one for longer, up to the policy's own end. It is still the same grant with the 
 with the policy, however short the policy's remaining time made it. A restart no longer ends a delegation that still
 stands, and extends none: nothing is done under it until each of its choices was compared again with what the owner
 reviewed, and nothing is started again on a guess ([After a restart](team-workers.md#after-a-restart)). A choice
-that reads differently needs the owner again.
+that reads differently needs the owner again. Going back to a checkpoint is something else: it ends every delegation,
+and what was started under one still counts ([After going back to a checkpoint](team-workers.md#after-going-back-to-a-checkpoint)).
 
 ## What is done under it
 

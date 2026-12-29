@@ -37,6 +37,10 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   // What a project coordinator was allowed, did, approved, asked for and had a part in, and the version of a project's turn
   // limits. The order it gave the workstreams is content, and goes back with them.
   [/^team_(coordination(_acts|_approvals|_parts)?|escalations|turn_revisions)$/, "stays"],
+  // What a leader had started under the owner's worker delegation, and every request it made: a session that was
+  // started outside is there whatever the ledger says, a start counts against the run's bounds for good, and the same
+  // request sent again is answered by its receipt and starts nothing. The delegations stay with them, and end (endPolicies).
+  [/^team_worker_(grants|requests|history)$/, "stays"],
   [/^team_priorities$/, "as then"],
   // How often somebody called in the last minute.
   [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],
@@ -73,10 +77,17 @@ const TRUST = `UPDATE main.knowledge_trust AS t SET revision = revision + 1 WHER
 /**
  * Ends what a run or a project coordinator was allowed without asking, with whatever was given for as long as that (the
  * ledger's own trigger). It stays on record, and isn't in force after a restoration until the owner allows it again.
+ *
+ * So does a delegation to create workers. An engine that only starts again takes one that still stands up again
+ * (src/team-workers.ts). After going back it was given for a ledger that isn't there any more: it ends here, by the
+ * ledger's own rule for a revoked one, which cancels what never reached a client and holds the place of every start
+ * that may have. The owner delegates again.
  */
 export function endPolicies(db: DatabaseSync, tables: ReadonlySet<string>, clock: number, add: Add): void {
   for (const table of ["team_autonomy", "team_coordination"])
     if (tables.has(table)) add(table, db.prepare(`UPDATE main.${table} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
+  if (tables.has("team_worker_grants"))
+    add("team_worker_grants", db.prepare("UPDATE main.team_worker_grants SET revoked = max(?, created) WHERE revoked IS NULL").run(clock).changes);
 }
 /**
  * What a record that stays needs of rows that go, written down with it before they are gone. `with`: the table of that

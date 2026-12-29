@@ -194,8 +194,8 @@ export const codexStart: NativeStart = {
     return reviewCodexThread(codexServer(pinInstallation(() => codexBin() || null).exe), root, model, recheck);
   },
   async models() {
-    const { exe, file, current } = pinInstallation(() => codexBin() || null);
-    return { models: await codexModels(codexServer(exe)), current, installation: installationName(exe, file) };
+    const pinned = pinInstallation(() => codexBin() || null);
+    return { models: await codexModels(codexServer(pinned.exe)), current: pinned.current, installation: installationName(pinned) };
   },
   open(root, name, recheck, model, retained) {
     const { exe: bin, current } = pinInstallation(() => codexBin() || null);
@@ -355,14 +355,15 @@ export function claudeTranscriptWritten(id: string, home: string = config.claude
 }
 
 /**
- * The name a pinned installation goes by after a restart (NativeModels.installation): its path and the identity of
- * its file, the same two things the pin holds while the engine runs. Another file at that path, a file that was
- * written again and another path each read as another installation. It is no digest and no version, and nothing is
- * qualified by it: it only says whether what the owner reviewed is still what is there.
+ * The name a pinned installation goes by after a restart (NativeModels.installation): its path, the identity of its
+ * file and the identity of the folder it is in, the three things the pin holds it to while the engine runs
+ * (pinInstallation). Another file at that path, a file that was written again, another path, a file of that name in
+ * another folder and another folder at that path each read as another installation. It is no digest and no version,
+ * and nothing is qualified by it: it only says whether what the owner reviewed is still what is there.
  */
-const installationName = (exe: string, file: string) =>
+export const installationName = ({ exe, file, directory }: Pick<ReturnType<typeof pinInstallation>, "exe" | "file" | "directory">) =>
   createHash("sha256")
-    .update(JSON.stringify([exe, file]))
+    .update(JSON.stringify([exe, file, directory]))
     .digest("hex");
 
 /**
@@ -403,11 +404,11 @@ export function claudeStart(
           ? "Set up the Agent Connector plugin in Claude Code first."
           : undefined,
     async models() {
-      const { exe, file, current } = pinInstallation(claudeBin);
+      const pinned = pinInstallation(claudeBin);
       return {
-        models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))),
-        current,
-        installation: installationName(exe, file),
+        models: await claudeModels(startJsonProcess([pinned.exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))),
+        current: pinned.current,
+        installation: installationName(pinned),
       };
     },
   },

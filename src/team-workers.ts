@@ -110,9 +110,14 @@ export class TeamWorkers {
     // that still stands in the ledger is left as it is, with nothing held for it in memory: no act is taken under it
     // until each choice was compared again with what the owner reviewed (resume). Its end, its counts and the run's
     // turns are the ledger's and are not touched. What ended stays ended: one that ran out while the engine was
-    // stopped is revoked here, and so is one from before a grant wrote down what to compare with. Nothing is ever
-    // dispatched again: a reservation never reached a client and is cancelled, and a start that was on its way may
-    // have, so it holds its place until the owner has looked.
+    // stopped is revoked here, and so is one from before a grant wrote down what to compare with: it names choices
+    // and has nothing written for them. A grant with no choice at all, for sessions the owner listed, is no such
+    // grant: it has nothing to compare, stands, and is taken up like the others at the leader's next call (recheck).
+    // Nothing is ever dispatched again: a reservation never reached a client and is cancelled, and a start that was
+    // on its way may have, so it holds its place until the owner has looked. An offer that was made before the
+    // restart is no new act: it stands and ends with its grant in the ledger, as while the engine ran
+    // (WorkClaims, "task-offered" and settleDue), and after going back to a checkpoint every grant is over
+    // (src/deployment/reconcile.ts, endPolicies).
     const now = this.now();
     const stale = db
       .prepare(`SELECT 1 FROM team_worker_grants WHERE revoked IS NULL AND (expires<=? OR (pins='[]' AND choices<>'[]'))
@@ -165,6 +170,29 @@ export class TeamWorkers {
       AND json_extract(detail,'$.provider') IS ? AND json_extract(detail,'$.model') IS ? ORDER BY seq DESC LIMIT 1`)
       .get(run, choice.id, choice.model);
     return last?.action === ACCEPT;
+  }
+
+  /**
+   * By which of the owner's two acceptances a choice whose model is confirmed only after a first turn may start, or be
+   * offered its first task, now. They are two things, and neither is read for the other. The tick on this choice of
+   * this grant was written with the grant: it stands as long as that grant does and ends with it, and covers no other
+   * grant. The acceptance for the run is no part of any grant: the owner can withdraw it, and it is the run's history
+   * that says whether it stands. Both are read from the ledger by the check that asks, each time, and nothing is kept
+   * of an earlier answer. Null: neither stands.
+   */
+  private acceptance(grant: string, run: string, choice: Choice): "grant" | "run" | null {
+    const row = this.db.prepare("SELECT pins FROM team_worker_grants WHERE id=? AND run=? AND revoked IS NULL").get(grant, run);
+    if (row && (JSON.parse(String(row.pins)) as Pin[]).find(same(choice))?.accepted) return "grant";
+    return this.accepted(run, choice) ? "run" : null;
+  }
+
+  /**
+   * What stops a worker on this choice, as far as its model goes: from being created, and from being offered its
+   * first task once it was. One fixed word, or null. Asked by each of those checks for itself.
+   */
+  private modelStop(grant: string, run: string, choice: Choice, start: Pick<WorkerStart, "modelUnverified">): string | null {
+    if (this.differs(run, choice)) return "model-differs";
+    return start.modelUnverified && !this.acceptance(grant, run, choice) ? "model-not-accepted" : null;
   }
 
   /**
@@ -228,6 +256,9 @@ export class TeamWorkers {
     const found: Array<{ pin: Pin; start?: WorkerStart; retired?: string }> = [];
     let later = false;
     // Only a choice the grant itself names is compared: what is written down to compare with approves nothing.
+    // A grant for sessions the owner listed, with no choice, has nothing to compare and no client to ask: it is taken
+    // up by the write below alone, after the same reading of the grant and its scope, and each listed session is
+    // checked at each act as it always was (possible, and the offer's own rules). No worker is created under it.
     const approved = JSON.parse(grant.choices) as Choice[];
     for (const pin of JSON.parse(grant.pins) as Pin[]) {
       if (pin.retired || !approved.some(same(pin)) || held.some(same(pin))) continue;
@@ -236,7 +267,7 @@ export class TeamWorkers {
         continue;
       }
       try {
-        const accepted = !!pin.accepted || this.accepted(grant.run, pin);
+        const accepted = this.acceptance(grant.id, grant.run, pin) !== null;
         found.push({ pin, start: await this.deps.starts.resume(project, pin as WorkerPin, grant.expires, accepted) });
       } catch (error) {
         if (error instanceof PinChanged) found.push({ pin, retired: "changed" });
@@ -273,12 +304,18 @@ export class TeamWorkers {
           later = true;
           continue;
         }
+        // Read again here, after everything that was awaited: an acceptance that was withdrawn meanwhile holds nothing.
+        if (start.modelUnverified && !this.acceptance(grant.id, row.run, pin)) {
+          later = true;
+          continue;
+        }
         leases.push({ id: pin.id, model: pin.model, start });
         active.push({ id: pin.id, model: pin.model });
       }
       if (inactive.length) this.db.prepare("UPDATE team_worker_grants SET pins=? WHERE id=?").run(JSON.stringify(pins), grant.id);
+      // `reuse`: how many sessions the owner listed. With no choice at all the grant is for those alone.
       if (!this.leases.has(grant.id) || active.length || inactive.length)
-        this.note(row.run, RESUMED, "engine", { grant: grant.id, task: row.task, active, inactive });
+        this.note(row.run, RESUMED, "engine", { grant: grant.id, task: row.task, active, inactive, reuse: (JSON.parse(row.reuse) as string[]).length });
       this.leases.set(grant.id, leases);
       if (!later) this.retry.delete(grant.id);
     });
@@ -306,7 +343,7 @@ export class TeamWorkers {
     if (this.differs(run, choice)) return no("model-differs");
     const lease = this.leases.get(grant.id)?.find(same(choice));
     if (pin?.retired || !lease) return no("inactive");
-    if (lease.start.modelUnverified && !pin?.accepted && !this.accepted(run, choice)) return no("not-accepted");
+    if (lease.start.modelUnverified && !this.acceptance(grant.id, run, choice)) return no("not-accepted");
     if (!this.deps.tools(choice.id)) return no("unavailable");
     try {
       lease.start.current();
@@ -434,6 +471,7 @@ export class TeamWorkers {
       // Whether the engine holds its choices now. After a restart it doesn't until the leader's next call has them compared again.
       active: this.leases.has(grant.id),
       retired: (JSON.parse(pins) as Pin[]).flatMap(({ id, model, retired }) => (retired ? [{ id, model, reason: retired }] : [])),
+      ticked: (JSON.parse(pins) as Pin[]).flatMap(({ id, model, accepted }) => (accepted ? [{ id, model }] : [])),
     }));
     const noted = (actions: string) =>
       this.db.prepare(`SELECT action, detail FROM team_run_events WHERE run=? AND action IN (${actions}) ORDER BY seq`).all(run) as Array<{
@@ -639,7 +677,10 @@ export class TeamWorkers {
       const workers = eligible.filter((s) => {
         const made = creations.find((c) => c.session === s && this.receipt(c.id).state === "waiting");
         if (!made && !reuse.has(s)) return false;
-        if (made && (!this.fresh(g.id, made.id, s) || this.differs(a.run, this.choiceOf(made)))) return false;
+        if (made) {
+          const lease = this.leases.get(g.id)?.find(same(this.choiceOf(made)));
+          if (!lease || !this.fresh(g.id, made.id, s) || this.modelStop(g.id, a.run, this.choiceOf(made), lease.start)) return false;
+        }
         return this.possible(s, a, project, !!made);
       });
       return {
@@ -782,15 +823,14 @@ export class TeamWorkers {
     // Approved and not held now (retired after a restart, or not compared again yet) is told apart from never approved:
     // the leader then names another of the grant's choices.
     if (!option) return deny((JSON.parse(grant.choices) as Choice[]).some(same(choice)) ? "choice-unavailable" : "model-not-permitted");
-    const ticked = !!(JSON.parse(grant.pins) as Pin[]).find(same(choice))?.accepted;
     const check = () => {
       if (this.ready(caller, a).agent !== agent) return deny();
       if (agent && !this.deps.unavailableNow(agent)) return deny("worker-available");
       if (!this.deps.tools(option.id)) return deny();
       // No further worker on a choice that ran another model than approved, and none on one whose model can't be
-      // confirmed without the owner's acceptance as it stands now.
-      if (this.differs(a.run, choice)) return deny("model-differs");
-      if (option.start.modelUnverified && !ticked && !this.accepted(a.run, choice)) return deny("model-not-accepted");
+      // confirmed without one of the owner's two acceptances, each as it stands at this check (acceptance).
+      const stop = this.modelStop(grant.id, a.run, choice, option.start);
+      if (stop) return deny(stop);
       option.start.current();
       if (!this.deps.wakes.workerCapacity(openingWorkers(this.db, id))) return deny("resource-limit");
     };
@@ -887,6 +927,14 @@ export class TeamWorkers {
     // A worker that waits on a choice the run's history says ran another model is offered nothing either.
     if (creation && this.differs(a.run, this.choiceOf(creation))) return deny("model-differs");
     if (!(await this.settled(grant.id, creation, worker)) || !(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
+    // Nor one whose model can't be confirmed, without one of the owner's acceptances as it stands now: its first task
+    // is its first turn. Asked here, and again in the step that makes the offer.
+    if (creation) {
+      const made = this.choiceOf(creation);
+      const lease = this.leases.get(grant.id)?.find(same(made));
+      const stop = lease ? this.modelStop(grant.id, a.run, made, lease.start) : "worker-not-ready";
+      if (stop) return deny(stop);
+    }
     // A worker this run created is offered its first task only while it is still the blank conversation that was
     // made for it: one somebody used meanwhile is an ordinary session, and is the owner's to offer work to.
     if (creation && !this.fresh(grant.id, creation.id, worker)) return deny("worker-not-ready");
@@ -906,7 +954,8 @@ export class TeamWorkers {
             const selected = JSON.parse(entry.payload);
             const option = this.leases.get(grant.id)?.find((l) => l.id === selected.provider && l.model === selected.model);
             if (!option) return deny();
-            if (this.differs(a.run, this.choiceOf(entry))) return deny("model-differs");
+            const stop = this.modelStop(grant.id, a.run, this.choiceOf(entry), option.start);
+            if (stop) return deny(stop);
             option.start.current();
             // Asked again here, in the step that makes the offer: whatever was looked up since the first answer, the
             // conversation is still blank now, by the ledger and by its adapter.

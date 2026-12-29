@@ -1,7 +1,12 @@
 import "./team/homes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { openDb } from "../src/db.ts";
+import { copyLedger, KEPT, LEDGER } from "../src/deployment/checkpoint.ts";
+import { bringBack } from "../src/deployment/kept.ts";
+import { restoredLedger } from "../src/deployment/plan.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { LaunchRefusal, NativeStarts } from "../src/native-start.ts";
@@ -12,11 +17,16 @@ import { workerTool } from "../src/team-worker-tools.ts";
 import { WorkClaims, type AgentCaller } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { engine, LEAD, WORKER, task } from "./team-engine.ts";
+import { tempDir } from "./temp-dir.ts";
 import { serveWorkbench, wb } from "./workbench-client.ts";
 
 const project = "C:\\synthetic";
-async function setup(named = false, more: string[] = []) {
-  const db = openDb(":memory:");
+/**
+ * One engine with its ledger. `ledger`: a file, for a test that takes a checkpoint and goes back to it. On a ledger
+ * that has its run already, as after a restoration, nothing is made again: the engine starts on what is there.
+ */
+async function setup(named = false, more: string[] = [], ledger = ":memory:") {
+  const db = openDb(ledger);
   const ws = new WorkingState(db);
   const status = {
     identity: "scope-proof",
@@ -70,23 +80,28 @@ async function setup(named = false, more: string[] = []) {
     contact: { check: () => (status.held ? "hold" : status.contact ? "allow" : "deny"), hierarchy: () => "ok" },
     related: () => "none",
   });
-  claims.setSettings(project, { mode: "ask", team: "ask", offers: "designated" });
-  db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES('one',?,'One',0,'active',0,1,1)").run(project);
   const task = "write";
-  ws.create([{ id: task, title: "synthetic", objective: "write", acceptance: ["works"], project }]);
   const apply = async (input: Record<string, unknown>) =>
     claims.applyScope(claims.previewScope({ project, scope: "one", ...input } as Parameters<WorkClaims["previewScope"]>[0]).token);
-  await apply({ kind: "delegate", task });
-  const { designation } = (await apply({ kind: "grant", session: "sample:leader", role: "leader-2" })) as unknown as { designation: string };
-  runs.setExecution(project, "workstreams", 0);
-  const epoch = runs.execution(project).targets.find((t) => t.scope === "one")!.epoch;
-  const run = runs.start(project, { leader: designation, goal: "Test", scope: "one", epoch }).id;
-  runs.recordTask(run, { task, key: task, revision: ws.task(task)!.revision, ...(named && { agent: "sample:old" }) });
-  for (const id of more) {
-    ws.create([{ id, title: "synthetic", objective: id, acceptance: ["works"], project }]);
-    await apply({ kind: "delegate", task: id });
-    runs.recordTask(run, { task: id, key: id, revision: ws.task(id)!.revision });
-  }
+  const there = db.prepare("SELECT id, leader FROM team_runs LIMIT 1").get() as { id: string; leader: string } | undefined;
+  const begin = async () => {
+    claims.setSettings(project, { mode: "ask", team: "ask", offers: "designated" });
+    db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES('one',?,'One',0,'active',0,1,1)").run(project);
+    ws.create([{ id: task, title: "synthetic", objective: "write", acceptance: ["works"], project }]);
+    await apply({ kind: "delegate", task });
+    const { designation } = (await apply({ kind: "grant", session: "sample:leader", role: "leader-2" })) as unknown as { designation: string };
+    runs.setExecution(project, "workstreams", 0);
+    const epoch = runs.execution(project).targets.find((t) => t.scope === "one")!.epoch;
+    const run = runs.start(project, { leader: designation, goal: "Test", scope: "one", epoch }).id;
+    runs.recordTask(run, { task, key: task, revision: ws.task(task)!.revision, ...(named && { agent: "sample:old" }) });
+    for (const id of more) {
+      ws.create([{ id, title: "synthetic", objective: id, acceptance: ["works"], project }]);
+      await apply({ kind: "delegate", task: id });
+      runs.recordTask(run, { task: id, key: id, revision: ws.task(id)!.revision });
+    }
+    return { run, designation };
+  };
+  const { run, designation } = there ? { run: there.id, designation: there.leader } : await begin();
   const integrations = new Integrations().register({
     id: "sample",
     replies: {
@@ -173,10 +188,12 @@ async function setup(named = false, more: string[] = []) {
     });
   const workers = make();
   let sequence = 0;
+  // An engine that starts on a ledger that was used before numbers its calls apart from the ones made then.
+  const calls = there ? "again-" : "";
   const caller = (id = "leader"): AgentCaller => ({
     principal: { kind: "agent-session", agent: "sample", sessionId: id, trust: "corroborated", workspace: project, evidence: [] },
     integration: "sample",
-    request: "transport-" + ++sequence,
+    request: "transport-" + calls + ++sequence,
     current: () => status.access,
   });
   const scope = { run, task, designation, revision: ws.task(task)!.revision };
@@ -197,7 +214,7 @@ async function setup(named = false, more: string[] = []) {
   const acting =
     (to: TeamWorkers) =>
     (input: Pick<WorkerAction, "action"> & Partial<WorkerAction>, person = caller()) =>
-      to.act(person, { ...scope, request: "request-" + sequence, ...input }) as Promise<Answer>;
+      to.act(person, { ...scope, request: "request-" + calls + sequence, ...input }) as Promise<Answer>;
   const act = acting(workers);
   const view = () => workers.owner({ action: "view", run });
   /** One reviewed choice: the owner's own preview of it, its list and, where its adapter shows settings, their review. */
@@ -838,7 +855,7 @@ test("a grant that stands is taken up after a restart only once its choices were
   // The worker that was created before the restart and still waits is the blank one it was, and is listed again.
   assert.deepEqual(list.workers, ["sample:existing", "sample:fresh"]);
   assert.equal(s.status.reads, reads + 1);
-  assert.deepEqual(s.noted("worker-grant-resumed"), [{ actor: "engine", grant, task: s.scope.task, active: [PERMITTED], inactive: [] }]);
+  assert.deepEqual(s.noted("worker-grant-resumed"), [{ actor: "engine", grant, task: s.scope.task, active: [PERMITTED], inactive: [], reuse: 1 }]);
   assert.equal((await again.owner({ action: "view", run })).grants[0].active, true);
 
   // The same request again is its receipt, and nothing is launched for it a second time.
@@ -1262,4 +1279,272 @@ test("the model a created worker ran is read from its records once, and after a 
     .run();
   await plain.act({ action: "list" });
   assert.deepEqual([(await plain.view()).models, plain.noted("worker-model")], [[], []]);
+});
+
+// ---- Going back to a checkpoint, the owner's two acceptances, listed sessions only, and offers made before a restart ----
+
+/** Puts a checkpoint back as src/deployment does, while nothing runs, and starts an engine on what that left. */
+async function goBack(dir: string, checkpoint: string) {
+  const ledger = join(dir, LEDGER);
+  const now = join(dir, "now.db");
+  await copyLedger(ledger, now);
+  const work = join(dir, "work");
+  mkdirSync(work);
+  await restoredLedger(checkpoint, now, work, dir);
+  for (const end of ["", "-wal", "-shm"]) rmSync(ledger + end, { force: true });
+  renameSync(join(work, LEDGER), ledger);
+  if (existsSync(join(work, KEPT))) renameSync(join(work, KEPT), join(dir, KEPT));
+  const db = openDb(ledger);
+  bringBack(db, dir);
+  db.close();
+  const s = await setup(false, [], ledger);
+  // Team is paused after a restoration, until the owner goes on.
+  s.runs.resumeAll();
+  return s;
+}
+
+test("going back to a checkpoint is no restart: every delegation is over, and what was started under one still counts and is still answered", async (t) => {
+  for (const given of ["before", "after"] as const) {
+    const dir = tempDir(t, "ac-worker-restoration-");
+    const ledger = join(dir, LEDGER);
+    const s = await setup(false, [], ledger);
+    const run = s.scope.run;
+    const checkpoint = join(dir, "checkpoint.db");
+    const bounds = { minutes: 60, simultaneous: 1, total: 1 };
+    // The delegation is in the checkpoint, or was given after it. The worker was started after it either way.
+    let grant = given === "before" ? await s.grant(bounds) : "";
+    await copyLedger(ledger, checkpoint);
+    if (given === "after") grant = await s.grant(bounds);
+    const first = await s.start(grant, { request: "one" });
+    assert.deepEqual([first.state, s.status.launches], ["waiting", 1], given);
+    s.db.close();
+
+    // Only stopped and started again, the engine takes the delegation up, with that start counted.
+    const restarted = await setup(false, [], ledger);
+    const taken = await restarted.act({ action: "list" });
+    assert.deepEqual(
+      [taken.grant, taken.limits, taken.choices],
+      [grant, { simultaneous: 1, total: 1, open: 1, started: 1 }, [{ ...PERMITTED, available: true }]],
+      given,
+    );
+    assert.equal(restarted.noted("worker-grant-resumed").length, 1, given);
+    restarted.db.close();
+
+    const r = await goBack(dir, checkpoint);
+    // The delegation is on record and over, whether the checkpoint knew it or not, though its hour isn't.
+    const was = r.db.prepare("SELECT revoked, expires FROM team_worker_grants WHERE id=?").get(grant) as { revoked: number | null; expires: number };
+    assert.ok(was.revoked !== null && was.expires > r.status.now, given);
+    assert.deepEqual((await r.view()).grants, [], given);
+    // So is the start. It may be a session out there, so it holds its place until the owner has looked.
+    assert.deepEqual(
+      { ...r.db.prepare("SELECT state, session FROM team_worker_requests WHERE id=?").get(first.id) },
+      { state: "quarantined", session: "sample:fresh" },
+      given,
+    );
+    assert.deepEqual(
+      r.db
+        .prepare("SELECT state FROM team_worker_history WHERE request=? ORDER BY seq")
+        .all(first.id)
+        .map((h) => h.state),
+      ["reserved", "opening", "waiting", "quarantined"],
+      given,
+    );
+    // The engine that starts on it takes nothing up: nothing is compared, no client is asked, and nothing is created.
+    const list = await r.act({ action: "list" });
+    assert.deepEqual([list.ok, list.mode], [true, "owner"], given);
+    assert.equal((await r.start(grant)).ok, false, given);
+    assert.deepEqual([r.status.reads, r.noted("worker-grant-resumed").length], [0, 1], given + ": only the restart before it took it up");
+    // The same request again is its receipt, and starts nothing.
+    const replay = await r.start(grant, { request: "one" });
+    assert.deepEqual([replay.id, replay.state, r.status.launches], [first.id, "quarantined", 0], given);
+
+    // The owner delegates again, for one start in all as before. That one was used.
+    r.status.open = async () => "second";
+    const next = await r.grant(bounds);
+    assert.notEqual(next, grant, given);
+    assert.deepEqual((await r.act({ action: "list" })).limits, { simultaneous: 1, total: 1, open: 1, started: 1 }, given);
+    assert.equal((await r.start(next)).code, "worker-limit", given);
+    // Also once the owner has looked at the held start and released it: what was started stays started.
+    await r.workers.owner({ action: "resolve", id: first.id, run });
+    assert.deepEqual((await r.act({ action: "list" })).limits, { simultaneous: 1, total: 1, open: 0, started: 1 }, given);
+    assert.equal((await r.start(next)).code, "worker-limit", given);
+    assert.equal(r.status.launches, 0, given);
+    // A delegation for two starts in all allows exactly one more.
+    await r.workers.owner({ action: "revoke", grant: next, run });
+    const wider = await r.grant({ ...bounds, total: 2 });
+    assert.equal((await r.start(wider)).state, "waiting", given);
+    assert.equal((await r.start(wider)).code, "worker-limit", given);
+    assert.equal(r.status.launches, 1, given);
+    r.db.close();
+  }
+});
+
+test("the owner's tick on one choice of one grant and the acceptance for the run are two things, and each check reads both for itself", async () => {
+  const s = await setup(false, ["second"]);
+  s.integrations.get("sample")!.workbench!.nativeStart!.modelUnverified = true;
+  const run = s.scope.run;
+  const other = { task: "second", revision: s.ws.task("second")!.revision };
+  const bounds = { simultaneous: 4, total: 8 };
+  const say = (action: "accept-models" | "withdraw-models", to = s.workers) => to.owner({ action, run, choices: [PERMITTED] });
+  const named = (name: string) => {
+    s.status.open = async () => name;
+  };
+  // Ticked for this choice of this grant, with nothing accepted for the run.
+  const ticked = await s.grant({ ...bounds, choices: [await s.choice("permitted", "sample", { unverifiedModel: true })] });
+  // That covers no other grant: the same choice for another task needs its own tick, or the run's acceptance.
+  await assert.rejects(s.grant(bounds, "second"), LaunchRefusal);
+  await say("accept-models");
+  const plain = await s.grant(bounds, "second");
+  const view = await s.view();
+  assert.deepEqual(Object.fromEntries(view.grants.map((g) => [g.id, g.ticked])), { [ticked]: [PERMITTED], [plain]: [] });
+  assert.deepEqual(view.accepted, [PERMITTED]);
+  const create = (grant: string, to = s.act) => to({ action: "create", grant, provider: "sample", model: "permitted", ...(grant === plain && other) });
+  const assign = (grant: string, worker: string, to = s.act) => to({ action: "assign", grant, worker, ...(grant === plain && other) });
+  const lists = async (to = s.act) => [await to({ action: "list" }), await to({ action: "list", ...other })];
+  named("a");
+  assert.equal((await create(ticked)).state, "waiting");
+  named("b");
+  assert.equal((await create(plain)).state, "waiting");
+
+  // The run's acceptance is withdrawn. Under the tick everything goes on. Under the run's acceptance nothing more is
+  // created, and the worker that waits is offered nothing: its first task would be its first turn.
+  await say("withdraw-models");
+  let [first, second] = await lists();
+  assert.deepEqual(first.choices, [{ ...PERMITTED, available: true }]);
+  assert.deepEqual(second.choices, [{ ...PERMITTED, available: false, reason: "not-accepted" }]);
+  assert.deepEqual([first.workers!.includes("sample:a"), second.workers!.includes("sample:b")], [true, false]);
+  assert.equal((await create(plain)).code, "model-not-accepted");
+  assert.equal((await assign(plain, "sample:b")).code, "model-not-accepted");
+  named("c");
+  assert.equal((await create(ticked)).state, "waiting");
+  assert.equal((await assign(ticked, "sample:a")).state, "assigned");
+  assert.equal(s.status.launches, 3);
+
+  // Each check reads it for itself. Accepted again, and withdrawn while the offer is on its way: the step that makes
+  // the offer refuses, though the one before it passed.
+  await say("accept-models");
+  const once = (then: () => void) => {
+    const hook = () => {
+      s.status.during.list = s.status.during.eligibility = undefined;
+      then();
+    };
+    s.status.during.list = s.status.during.eligibility = hook;
+  };
+  once(() => void say("withdraw-models"));
+  assert.equal((await assign(plain, "sample:b")).code, "model-not-accepted");
+  assert.equal(s.status.during.list, undefined, "it was withdrawn on the way");
+  assert.equal(s.db.prepare("SELECT 1 FROM work_offers WHERE session='sample:b'").get(), undefined);
+  // And withdrawn while a creation waits for the sessions to be listed: the step that would open it refuses.
+  await say("accept-models");
+  named("d");
+  once(() => void say("withdraw-models"));
+  assert.equal((await create(plain)).code, "model-not-accepted");
+  assert.equal(s.status.during.list, undefined, "it was withdrawn on the way");
+  assert.equal(s.status.launches, 3);
+  await say("accept-models");
+  assert.equal((await assign(plain, "sample:b")).state, "assigned");
+  await say("withdraw-models");
+
+  // Through a restart the comparison reads each for itself too. Under the tick the choice is taken up. Under the
+  // run's acceptance, which is withdrawn, it waits, and is taken up once the owner accepts it again.
+  let again = s.make();
+  [first, second] = await lists(s.acting(again));
+  assert.deepEqual([first.choices, second.choices], [[{ ...PERMITTED, available: true }], [{ ...PERMITTED, available: false, reason: "inactive" }]]);
+  await say("accept-models", again);
+  s.status.now += 61_000;
+  assert.deepEqual((await s.acting(again)({ action: "list", ...other })).choices, [{ ...PERMITTED, available: true }]);
+  // Withdrawn while the client is asked: what was read before that wait holds nothing after it, and the tick does.
+  again = s.make();
+  const engine = again;
+  s.status.during.models = async () => {
+    s.status.during.models = undefined;
+    await say("withdraw-models", engine);
+  };
+  assert.deepEqual((await s.acting(again)({ action: "list", ...other })).choices, [{ ...PERMITTED, available: false, reason: "inactive" }]);
+  assert.deepEqual((await s.acting(again)({ action: "list" })).choices, [{ ...PERMITTED, available: true }]);
+  assert.deepEqual((await again.owner({ action: "view", run })).grants.map((g) => g.retired).flat(), []);
+  assert.equal(s.status.launches, 3);
+});
+
+test("a grant for listed sessions only has nothing to compare: after a restart it is taken up at the leader's call with no client asked, and creates nothing", async () => {
+  const s = await setup();
+  const { run, task } = s.scope;
+  const grant = await s.grant({ choices: [] });
+  assert.deepEqual(
+    { ...s.db.prepare("SELECT choices, pins, reuse FROM team_worker_grants WHERE id=?").get(grant) },
+    {
+      choices: "[]",
+      pins: "[]",
+      reuse: '["sample:existing"]',
+    },
+  );
+  const again = s.make();
+  const act = s.acting(again);
+  // It stands, with nothing held for it, and a caller that may not act takes nothing up.
+  assert.deepEqual(
+    (await again.owner({ action: "view", run })).grants.map((g) => [g.id, g.active]),
+    [[grant, false]],
+  );
+  assert.equal((await act({ action: "list" }, s.caller("existing"))).ok, false);
+  assert.deepEqual(s.noted("worker-grant-resumed"), []);
+  // The leader's call takes it up: the grant and its scope are read as for any other, and no client is asked anything.
+  const list = await act({ action: "list" });
+  assert.deepEqual([list.grant, list.choices, list.workers, list.limits], [grant, [], ["sample:existing"], { simultaneous: 1, total: 2, open: 0, started: 0 }]);
+  assert.deepEqual(s.noted("worker-grant-resumed"), [{ actor: "engine", grant, task, active: [], inactive: [], reuse: 1 }]);
+  assert.deepEqual([s.status.reads, s.status.spare.reads], [0, 0]);
+  assert.equal((await again.owner({ action: "view", run })).grants[0].active, true);
+  // No worker is created under it, whatever is named.
+  assert.equal((await s.starting(again)(grant)).code, "model-not-permitted");
+  assert.equal((await s.starting(again)(grant, { provider: "spare", model: "steady" })).code, "model-not-permitted");
+  assert.deepEqual([s.status.launches, s.status.spare.launches], [0, 0]);
+  // A listed session is checked at each act, as it always was, and a session the owner didn't list is none of its workers.
+  s.status.ready = false;
+  assert.deepEqual((await act({ action: "list" })).workers, []);
+  assert.equal((await act({ action: "assign", grant, worker: "sample:existing" })).ok, false);
+  s.status.ready = true;
+  assert.equal((await act({ action: "assign", grant, worker: "sample:old" })).ok, false);
+  assert.equal((await act({ action: "assign", grant, worker: "sample:existing" })).state, "assigned");
+  // It ends when the owner said, also while the engine is stopped.
+  s.status.now += 11 * 60_000;
+  const later = s.make();
+  assert.deepEqual((await later.owner({ action: "view", run })).grants, []);
+  assert.notEqual(s.db.prepare("SELECT revoked FROM team_worker_grants WHERE id=?").get(grant)?.revoked, null);
+  assert.equal((await s.acting(later)({ action: "assign", grant, worker: "sample:existing" })).ok, false);
+});
+
+test("an offer made before a restart stands and ends with its grant in the ledger, whatever the engine holds for that grant", async () => {
+  for (const then of ["dormant", "retired", "revoked", "expired"] as const) {
+    const s = await setup();
+    const { run, task } = s.scope;
+    const grant = await s.grant();
+    const created = await s.start(grant);
+    const offered = await s.act({ action: "assign", grant, worker: "sample:fresh" });
+    assert.equal(offered.state, "assigned", then);
+    const offer = () => ({ ...s.db.prepare("SELECT state, reason FROM work_offers WHERE id=?").get(offered.offer!) });
+    assert.equal(offer().state, "pending", then);
+    if (then === "retired") s.status.installation = "build-2";
+    if (then === "expired") s.status.now += 11 * 60_000;
+    const again = s.make();
+    if (then === "revoked") await again.owner({ action: "revoke", grant, run });
+    // The choice the worker was created on is no longer what the owner reviewed, and is retired for the grant.
+    if (then === "retired") assert.deepEqual((await s.acting(again)({ action: "list" })).choices, [{ ...PERMITTED, available: false, reason: "inactive" }]);
+    const reads = s.status.reads;
+    const claim = await s.claims.claimTask(s.caller("fresh"), { task, offer: offered.offer });
+    if (then === "dormant" || then === "retired") {
+      // The leader's act was finished before the restart, to a session that is there. Taking it up starts nothing and
+      // asks no client: the offer's own rules decide, here that the owner is asked. Nothing is compared for it.
+      assert.ok(claim.ok && claim.state === "pending-approval", then + JSON.stringify(claim));
+      assert.deepEqual([s.status.reads, s.status.launches], [reads, 1], then);
+      if (then === "dormant") assert.equal((await again.owner({ action: "view", run })).grants[0].active, false);
+    } else {
+      // The grant is over in the ledger, by the owner or by its time while the engine was stopped: so is the offer.
+      assert.equal(claim.ok, false, then);
+      assert.equal(offer().state, "ended", then);
+      if (then === "revoked") assert.equal(offer().reason, "team-rules-ended");
+      assert.equal(s.db.prepare("SELECT 1 FROM work_claims WHERE state='active'").get(), undefined, then);
+    }
+    // Its worker holds its place either way, until the leader retires it or the owner releases it.
+    assert.equal(s.db.prepare("SELECT state FROM team_worker_requests WHERE id=?").get(created.id)?.state, "assigned", then);
+    s.db.close();
+  }
 });

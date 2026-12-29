@@ -49,12 +49,30 @@ Before anything is created under it again, each choice is compared with what was
 - the project, by the same identity the grant was given for;
 - the adapter's contract: it still offers a blank worker, and still reviews settings or still doesn't;
 - the provider's billing connection and the client's availability;
-- the installation, by the adapter's own name for it (for Codex and Claude Code: the path and the identity of the file, the same two things the pin holds while the engine runs). The shared code only asks whether the name is the one written down. It is no digest and no version, and an equal name grants nothing the owner's grant didn't;
+- the installation, by the adapter's own name for it. For Codex and Claude Code that is the path, the identity of the file and the identity of the folder it is in: the three things the pin holds it to while the engine runs. So a file of the same name in another folder, another folder at the same path, and a file written again where it was each read as another installation. The shared code only asks whether the name is the one written down. It is no digest and no version, and an equal name grants nothing the owner's grant didn't;
 - the model, among those the client offers now;
 - the settings a session would keep, by a fresh review of them, where the adapter shows any;
 - the owner's acceptance of an unconfirmed model, where the adapter needs it.
 
+These are the checks the owner's own delegation passes, each made again, in the same order, with nothing taken from before the restart:
+
+| The owner's delegation (preview, list, settings, delegate) | After a restart (`NativeStarts.resume`) |
+|---|---|
+| The project is a verified one, and still is at each step | Its identity is read now and must be the one written down, and still is after each wait |
+| The adapter is registered, offers a blank worker and a list of models | The same. One that no longer does retires the choice |
+| An adapter that can't confirm its model needs the owner's acceptance | The same, as it stands now |
+| Billing is ready and the client available, before and after each wait | The same |
+| The client's list is read once, and the installation it was read from is still current afterwards | The list is read now. The installation must be named, by the name written down, and still current afterwards |
+| The model is one of that list | The same, in the list read now |
+| The adapter is the same object after each wait | The same |
+| The settings were shown for this adapter and model, and are the ones a session will keep | They are read again now and must be the ones written down. An adapter that showed settings and shows none now, or the reverse, retires the choice |
+| The preview is two minutes old at most | There is none. The time that counts is the grant's own end |
+
+The start that results is the same kind of object as the delegated one, and is held to everything it read at each later step: at the creation, right before the client is reached, and at the offer.
+
 This happens on the leader's next `team_workers` call for that task, after the call's own checks of who is calling, and never from a timer: no client is asked anything for a caller that may not act, or with nobody asking. Two calls at once make one comparison. The grant is read again afterwards, so one that was revoked or ran out meanwhile gets nothing.
+
+A grant for sessions the owner listed, with no choice to create on, has nothing written to compare and no client to ask. It is taken up at the same call, after the same reading of the grant and its scope, and the run's history says so. No worker is created under it. Each listed session is checked at each act as it always was.
 
 | What the comparison finds | What happens |
 |---|---|
@@ -70,15 +88,32 @@ What a restart never does:
 
 A worker that was created before the restart and still waits is offered work only after its choice was compared again, and only while its adapter and the ledger still say that its conversation is the blank one that was made for it.
 
+**An offer that was made before the restart** is no new act. The leader finished it while the grant was in force, to a session that is there. It stands and ends with its grant in the ledger, exactly as while the engine ran, whatever the engine holds for the grant:
+
+- While the grant is neither revoked nor past its end, the session can take the offer under the offer's own rules: contact approval, Ask, the claim limits and billing. Taking it starts no session and asks no client, and nothing is compared for it. The leader need not call first.
+- Once the grant is revoked, or ran out, also while the engine was stopped, the offer ends with it.
+- A choice that is retired by the comparison ends no offer that was already made, as an installation that changes while the engine runs ends none.
+- The worker keeps its place until the leader retires it or the owner releases it.
+
 What is written down to compare with (`team_worker_grants.pins`) is given to no agent and no page. It approves nothing: only a choice the grant itself names is compared.
+
+### After going back to a checkpoint
+
+Putting an earlier ledger back ([development coordination](development-coordination.md)) is no restart. A delegation was given for the ledger as it was, and that ledger isn't there any more.
+
+- **Every delegation that stood is over**, whether the checkpoint knew it or it was given since, and whatever is left of its time. It stays on record. No engine that starts afterwards takes it up, and the owner delegates again.
+- **What was started stays started.** Every request a leader made and every start under a delegation stay as they are now, also those made after the checkpoint: a session that was started outside is there whatever the ledger says. So the run's count of starts doesn't begin again under a new delegation, and the same request sent again is answered by its receipt and starts nothing.
+- A start that waited holds its place until the owner has looked, as when a delegation is revoked at any other time. What never reached a client is cancelled. Offers made under a delegation end with it.
+- Going back to a version from before this one keeps the same records. What was written down to compare with has no place there and waits beside the ledger, as other records of that kind do. It comes back with its delegation, which is over.
 
 ### A model confirmed after the first turn
 
 Some adapters can't confirm the model a new session runs before its first turn, and say so (`modelUnverified`). Today that is Claude Code's. The shared code knows only that property, not the provider.
 
-- **The owner's opt-in, for one run.** `POST /api/v1/workbench/team-workers` with `{ "action": "accept-models", "run", "choices": [{ "id", "model" }] }`, from the desktop app only, accepts the named choices for that run, and `withdraw-models` takes it back. Each is a line of the run's own history. It is no grant and creates nothing: a worker still needs a delegation with that choice. A choice of such an adapter is delegated either with this acceptance or, as before, with the owner's tick on that choice of that grant. A withdrawal counts from the next creation: the grant stands, and nothing more is created on the choice until it is accepted again. **No control on the Team page gives the run's acceptance yet**, so in the app the tick is still the way.
+- **The owner's opt-in, for one run.** `POST /api/v1/workbench/team-workers` with `{ "action": "accept-models", "run", "choices": [{ "id", "model" }] }`, from the desktop app only, accepts the named choices for that run, and `withdraw-models` takes it back. Each is a line of the run's own history. It is no grant and creates nothing: a worker still needs a delegation with that choice. A choice of such an adapter is delegated either with this acceptance or, as before, with the owner's tick on that choice of that grant. **No control on the Team page gives the run's acceptance yet**, so in the app the tick is still the way.
+- **Two acceptances, never read for each other.** The tick belongs to one choice of one grant. It is written with that grant, stands as long as the grant does, ends with it and covers no other grant, also none for the same choice. The run's acceptance is no part of any grant: it is the run's history that says whether it stands, and the owner can withdraw it. Each check that would let such a worker take its first turn reads both from the ledger for itself, and keeps nothing of an earlier answer: when the grant is given, when a worker is created (before the client's sessions are listed, in the step that opens the creation, and again right before the client is reached), when a created worker is offered its first task (on the way to the offer and in the step that makes it), and when a choice is compared after a restart (before the client is asked and after it answered). So a withdrawal counts from the next of these checks: under a grant that went by the run's acceptance nothing more is created (`model-not-accepted`), a worker that still waits is offered nothing, and after a restart the choice waits. Under a tick all of that goes on. An offer that was already made stays. The owner's view shows both: `accepted` for the run, and `ticked` for each grant.
 - **The read.** Once a created worker's records name a model (what the engine already indexes of its transcript), the first model named is compared with the approved one by the adapter itself (`sameModel`: for Claude Code, the picker's alias or full id against the full id that ran). What was approved, what ran and whether they are the same are written once for each creation into the run's history. It is read on the leader's next `team_workers` call for a task with a grant and when the owner opens Worker delegation. A model the session is changed to later isn't followed.
-- **A difference.** From then on, in that run, no worker is created on that choice, a worker that waits on it is offered nothing, no grant is given for it, and the owner's acceptance of it counts for nothing and can't be given again (`model-differs`). Storage refuses the same for any statement that would open such a creation. Other choices and other runs go on. The worker that ran the other model keeps the work it holds: ending that is the owner's.
+- **A difference.** From then on, in that run, no worker is created on that choice, a worker that waits on it is offered nothing, no grant is given for it, and the owner's acceptance of it counts for nothing and can't be given again (`model-differs`). Storage refuses the same for any statement that would open such a creation. Other choices and other runs go on. The worker that ran the other model keeps the work it holds, and an offer that was already made to another worker on that choice stays: ending either is the owner's.
 - **Limits.** A comparison the adapter can't make reads as a difference: for Claude Code, an alias that names no family in the id that ran. Not qualified against a real Claude Code: the comparison and the read both need a live run with the owner's own authorization.
 
 ## Verification
@@ -86,3 +121,5 @@ Some adapters can't confirm the model a new session runs before its first turn, 
 `node --test test/team-workers.test.ts` uses a synthetic native adapter and an isolated composed engine. It covers desktop authorization, request replay, both caps, availability and contact failures, role and identity loss, expiry after dispatch, failed or ambiguous launches, retirement, Ask, review separation, restart, and a single wake debit. The replacement checks change the selected worker after the owner reads the task and bring the old worker back during both the recipient lookup and the creation inventory. The cleanup checks stop, revoke and restart during a stalled reservation and find both held and pending assignments after 115 later requests. Real provider qualification and real spending are outside these tests.
 
 For "Through the run" the same file makes a second engine on the same ledger for each restart, with two synthetic providers. It covers a grant taken up with its own end, counts and receipts; an upgrade, an unnamed installation, other settings, a model no longer offered and a lost contract, each retired and not brought back; a provider asked again a minute later while the leader creates on another choice; revoked, expired, withdrawn, stopped and earlier grants staying ended; a restart in the middle of a start; a revocation during the comparison and two calls at once; a record that names a choice the grant doesn't; the number of workers raised and lowered across two tasks and a restart; the run's acceptance, its withdrawal and the tick; and a model read once, a difference recorded and held by the engine and by storage. `test/native-resume.test.ts` checks each difference at the adapter boundary and Claude Code's comparison. `test/team-worker-upgrade.test.ts` upgrades a ledger from the version before.
+
+Added after the design review: the same file puts a checkpoint back with the real restoration (`restoredLedger`) on a temporary ledger file, for a delegation the checkpoint knew and one given since, and shows the delegation over, the later start on record and held, the same request answered by its receipt, and a new delegation for one start in all refusing a second one. With either of the two restoration rules taken out that test fails. It also covers the tick and the run's acceptance apart at the grant, the creation, the offer and the comparison, with a withdrawal during each wait; a grant for listed sessions only through a restart; and an offer made before a restart, taken up while the grant is dormant or its choice retired, and ended with a grant that was revoked or ran out. `test/native-resume.test.ts` reads the installation's name of real temporary files: the same name in another folder, the same file in another folder at the same path, and a file written again. `test/team-worker-upgrade.test.ts` goes back to a ledger of the version before and forward again.

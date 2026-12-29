@@ -71,10 +71,12 @@ export interface WorkerView {
     active: boolean;
     /** Choices that were no longer what the owner reviewed after a restart. Nothing is created on them under this grant again. */
     retired: { id: string; model: string; reason: string }[];
+    /** Choices of this grant the owner ticked an unconfirmed model for. That stands and ends with this grant, whatever is accepted for the run. */
+    ticked: { id: string; model: string }[];
   }[];
   /** What each created worker's records named as its model, for choices whose model is confirmed after a first turn. */
   models: { creation: string; id: string; model: string; ran: string; same: boolean }[];
-  /** The choices the owner's acceptance for this run covers now. */
+  /** The choices the owner's acceptance for this run covers now. It is no part of a grant, and can be withdrawn. */
   accepted: { id: string; model: string }[];
   requests: {
     id: string;
