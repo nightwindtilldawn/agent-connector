@@ -6,6 +6,7 @@
 // What it is: one task of six parts on a real engine with test agents and a clock the rehearsal moves, the same every
 // time. Three leaders that differ in one rule only: when they ask that the task goes to another session. What it is
 // not: a measurement of real agents, of real work, or of a leader's judgment. The workers' paces are made up.
+import "./homes.ts";
 
 export const SCENARIOS = ["progressing", "writes-at-the-end", "faster-available", "disagreement", "quiet-with-a-wait", "stalled"] as const;
 export type Scenario = (typeof SCENARIOS)[number];
