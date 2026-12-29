@@ -1,6 +1,6 @@
 # ADR 0010: Development coordination, CI monitoring and deployment history
 
-**Status:** proposed, 27 December 2026. In development on `claude/devops-coordination`. Nothing here is merged or deployed.
+**Status:** on `main` since [#319](https://github.com/nightwindtilldawn/agent-connector/pull/319), 29 December 2026. Off by default. Proposed on 27 December 2026.
 
 ## Context
 
