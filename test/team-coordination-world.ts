@@ -250,6 +250,7 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     folder,
     world,
     time,
+    access,
     claims,
     runs,
     plans,
