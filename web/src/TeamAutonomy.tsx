@@ -12,6 +12,7 @@ import {
   autonomyStatus,
   draftOf,
   handoffLines,
+  leaderAdoptions,
   leadershipSays,
   policyStands,
   REVIEWER_RULE,
@@ -115,6 +116,8 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
     change({ [list]: on ? [...form[list], session] : form[list].filter((s) => s !== session) });
   const write = writeOf(form, run, policy?.revision ?? 0, stands, scoped);
   const acts = view ? autonomyActs(view.acts) : [];
+  // What the run's leader brought into the run, and what it asked for that stays where it is until the owner decides.
+  const adoptions = leaderAdoptions(view?.adoptions, nameOf, clock);
   // The leader is gone and nobody leads in its place yet: said where the owner reads what is allowed.
   const waits = view?.handoff && handoffLines(view.handoff, nameOf, clock);
   // Every session the form would send is one the owner can see and take out: one the policy names that the page no
@@ -167,6 +170,30 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                   </CardHelp>
                 ))}
                 {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the project's report.</CardHelp>}
+              </CardSection>
+            )}
+            {adoptions.waiting.length > 0 && (
+              <CardSection>
+                <Notice tone="warning" live={false} title="Work the leader asked to adopt waits for you">
+                  Each task stays where it is, with its holder, until you settle what is disputed or adopt it yourself. The rest of the run goes on.
+                </Notice>
+                {adoptions.waiting.slice(0, ACTS_SHOWN).map((a) => (
+                  <CardHelp key={a.task}>
+                    {a.title} · {a.says}
+                  </CardHelp>
+                ))}
+                {adoptions.waiting.length > ACTS_SHOWN && <CardHelp>{adoptions.waiting.length - ACTS_SHOWN} more are in the project's report.</CardHelp>}
+              </CardSection>
+            )}
+            {adoptions.adopted.length > 0 && (
+              <CardSection>
+                <strong>Adopted by the leader</strong>
+                {adoptions.adopted.slice(0, ACTS_SHOWN).map((a) => (
+                  <CardHelp key={a.task}>
+                    {a.title} · {a.says}
+                  </CardHelp>
+                ))}
+                {adoptions.adopted.length > ACTS_SHOWN && <CardHelp>{adoptions.adopted.length - ACTS_SHOWN} earlier ones are among the run's tasks.</CardHelp>}
               </CardSection>
             )}
             {view.why !== "run-ended" && (
@@ -259,6 +286,12 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                     onChange={(e) => change({ rounds: e.target.value })}
                   />
                 )}
+                <Checkbox
+                  label="Let the leader adopt work that is already under way"
+                  help="A task somebody holds in this run's part of the project can join the run as it is: its holder, its claim and its reviews stay, and you confirm its completion. Anything disputed stays where it is and is listed here for you. Off, the leader can only read what is under way."
+                  checked={form.adoption}
+                  onChange={(e) => change({ adoption: e.target.checked })}
+                />
                 <NumberField
                   label="A session counts as gone after"
                   help="How long a worker, a reviewer or the leader must be gone before another is named in its place."

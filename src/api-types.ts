@@ -2392,7 +2392,49 @@ export interface AutonomyPolicy {
    * progress the task is held for the leader, who may then ask an independent arbiter.
    */
   reviewRounds: number;
+  /**
+   * Whether the run's leader may bring a task that is already under way in the run's part of the project into the
+   * run, one at a time (docs/team-adoption.md). Off unless the owner says so. The task keeps its holder, its claim
+   * and its reviews; one that is disputed stays where it is and is asked of the owner.
+   */
+  adoption: boolean;
   withdrawnAt: number | null;
+}
+
+/** Why the engine left a task where it was when a run's leader asked to adopt it. Fixed words: none is an agent's. */
+export const ADOPTION_DISPUTES = [
+  "scope",
+  "other-run",
+  "holder-outside",
+  "holder-elsewhere",
+  "own-task",
+  "changes-requested",
+  "awaits-confirmation",
+  "held",
+  "arbitration",
+  "request-open",
+  "reviewer-outside",
+  "several-reviewers",
+  "several-branches",
+  "branch-of-another",
+] as const;
+export type AdoptionDispute = (typeof ADOPTION_DISPUTES)[number];
+
+/**
+ * A task a run's leader adopted under the owner's policy, or one it asked for that the engine left where it was for
+ * the owner, from the run's own history. `session`: the leader that asked. `revision`: the policy revision it was
+ * allowed under. `waits`: for one that was left, whether it still waits for the owner (the task is open, in no run,
+ * and the run hasn't ended).
+ */
+export interface LeaderAdoption {
+  outcome: "adopted" | "left";
+  task: string;
+  title: string | null;
+  session: string | null;
+  revision: number;
+  at: number;
+  reasons: AdoptionDispute[];
+  waits: boolean;
 }
 
 export interface AutonomyAct {
@@ -2424,6 +2466,8 @@ export interface AutonomyView {
    * The role is the one its leader holds now. A reading: the policy says whether it is allowed.
    */
   scoped?: { workstream: string; role: string; label: string; actions: string[] };
+  /** What the run's leader adopted and what was left for the owner, oldest first. Absent where there is none. */
+  adoptions?: LeaderAdoption[];
 }
 
 // The project coordinator's authority (src/team-coordination.ts, docs/adr/0012-project-coordinator-and-team-conversation.md):

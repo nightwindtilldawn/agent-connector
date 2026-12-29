@@ -97,6 +97,8 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** What a run's task is called once it is in another project: its place in the run, and nothing of what it is there. */
 export const MOVED = "moved";
+/** In place of a plan's key, in "Waits for you": a task the run's leader asked to adopt and the engine left where it is. */
+export const NOT_ADOPTED = "not adopted";
 
 function taskOf(t: TeamTaskView, here: boolean, seen: (session: string | null) => string | null, doneBy: (task: string) => string | null): TeamReportTask {
   if (!here)
@@ -190,6 +192,12 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
   const forOwner = tasks
     .filter(({ t }) => t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null))
     .map(({ run, t }) => ({ run: run.run, task: t.task, key: t.key, title: t.title, reasons: [...t.needsOwner, ...(t.listed ? [t.listed.reason] : [])] }));
+  // A task a run's leader asked to adopt that stays where it is (docs/team-adoption.md): no run's task, so it has no
+  // key of a plan, and it is the owner's alone to decide. For the owner only: an agent's report says nothing of it.
+  if (!reader.agents)
+    for (const r of runs)
+      for (const a of deps.autonomy?.(r.run).adoptions ?? [])
+        if (a.waits) forOwner.push({ run: r.run, task: a.task, key: NOT_ADOPTED, title: a.title ?? a.task, reasons: [...a.reasons] });
   // For an agent, none that is shown in a workstream hidden from agents: not in a count, and so not in the text.
   // Nor one whose place can't be read: it may have been placed in such a workstream, and what isn't known to be shown
   // to agents isn't.

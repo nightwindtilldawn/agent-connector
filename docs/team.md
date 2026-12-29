@@ -1132,7 +1132,7 @@ A mark on the task, with one or more reasons. While there is any, no review comp
 
 | Reason | Set when |
 |---|---|
-| `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided |
+| `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided. Marked as well for a task the run's leader adopted under the owner's policy: its completion is the owner's ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)) |
 | `sensitive-change` | While the task was offered or held, a file in its folder was deleted, or one changed that is on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
 | `unassessed` | What was changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, work in a session's log outside its recorded turns (`no-record`), two looks at a folder that can't be compared (`folder-gap`), a log or a folder that couldn't be read for as long as a review may stay open, or a time the task spent in another project (`task-moved`) |
 | `unassignable` | As above. Naming a session or offering the task again clears it |

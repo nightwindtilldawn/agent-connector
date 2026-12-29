@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  ADOPTION_DISPUTES,
   AUTONOMY_ACTS,
   type AutonomyAct,
   type AutonomyPolicy,
   type AutonomyView,
+  type LeaderAdoption,
   type LeaderHandoff,
   type LeadershipRequirement,
   type LeadershipView,
@@ -29,6 +31,7 @@ import {
   draftOf,
   firstPolicy,
   handoffLines,
+  leaderAdoptions,
   leadershipSays,
   policyStands,
   REVIEWER_RULE,
@@ -50,6 +53,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   graceMs: 600_000,
   actsMax: 40,
   reviewRounds: 0,
+  adoption: false,
   withdrawnAt: null,
   ...more,
 });
@@ -77,8 +81,14 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
     "Reviewers appointed without asking: a reviewer from another provider where there is one.",
     "If the leader is gone, the run waits for you.",
     "Two change requests in a row wait for you.",
+    "The leader adopts no task: work under way outside the run stays outside it.",
     "A session counts as gone after 10 minutes. At most 40 steps are taken without asking.",
   ]);
+  // Adoption by the leader is said with what stays the owner's: the completion, and whatever is disputed.
+  assert.equal(
+    autonomyAllows(policy({ adoption: true }), name)[4],
+    "The leader can bring a task that is already under way into the run, as it is. You confirm its completion, and a disputed task waits for you.",
+  );
   // Review rounds the leader manages are said with the owner's number, and with what follows it.
   assert.equal(
     autonomyAllows(policy({ reviewRounds: 3 }), name)[3],
@@ -91,6 +101,7 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
       "Reviewers appointed without asking: nobody: a task without a reviewer waits for you.",
       "If the leader is gone, leading passes to: CLAUDE:B.",
       "Two change requests in a row wait for you.",
+      "The leader adopts no task: work under way outside the run stays outside it.",
       "A session counts as gone after 60 minutes. At most 1 steps are taken without asking.",
     ],
   );
@@ -106,7 +117,7 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
   const scoped = { workstream: "ws1", role: "lead-role", label: "Workstream leader", actions: ["propose", "offer"] };
   const listed = policy({ standby: ["claude:b"] });
   assert.equal(autonomyAllows(listed, name, scoped)[2], "If the leader is gone, the run waits for you: you haven't allowed handing this workstream's run on.");
-  assert.equal(autonomyAllows(listed, name, scoped).length, 5, "nothing more of the handoff: the other lines are as for any run");
+  assert.equal(autonomyAllows(listed, name, scoped).length, 6, "nothing more of the handoff: the other lines are as for any run");
   const terms = (endOpen: boolean, actions = ["offer", "propose"]) =>
     policy({ standby: ["claude:b"], workstreamHandoff: { role: "lead-role", actions, endOpen } });
   assert.deepEqual(autonomyAllows(terms(false), name, scoped).slice(2, 4), [
@@ -185,6 +196,69 @@ test("what was done is listed newest first, in Agent Connector's own words, and 
   );
   // It is drawn from the shared components alone: no element of its own that takes a press or text.
   assert.doesNotMatch(panel, /<(button|input|select|textarea)\b/);
+});
+
+test("what the leader adopted is said with who, when and under which revision, and what it left waits for the owner with why", () => {
+  const adoption = (more: Partial<LeaderAdoption>): LeaderAdoption => ({
+    outcome: "adopted",
+    task: "t-old",
+    title: "Finish the old report",
+    session: "claude:lead",
+    revision: 2,
+    at: 3 * HOUR,
+    reasons: [],
+    waits: false,
+    ...more,
+  });
+  const left = adoption({
+    outcome: "left",
+    task: "t-other",
+    title: "Somebody else's",
+    at: 4 * HOUR,
+    reasons: ["holder-outside", "changes-requested"],
+    waits: true,
+  });
+  // One that was left and waits no more (it joined a run, isn't open, or the run ended) is in neither list.
+  const over = adoption({ outcome: "left", task: "t-over", reasons: ["request-open"], waits: false });
+  assert.deepEqual(leaderAdoptions([adoption({}), left, over], name, time), {
+    adopted: [
+      {
+        task: "t-old",
+        title: "Finish the old report",
+        at: 3 * HOUR,
+        says: "CLAUDE:LEAD adopted it at t3, under what you allowed as revision 2. It kept its holder and its reviews.",
+      },
+    ],
+    waiting: [
+      {
+        task: "t-other",
+        title: "Somebody else's",
+        at: 4 * HOUR,
+        says: "CLAUDE:LEAD asked to adopt it at t4. It stays where it is: its holder isn't a session this run names; a review asked for changes.",
+      },
+    ],
+  });
+  assert.deepEqual(leaderAdoptions(undefined, name, time), { adopted: [], waiting: [] });
+  // A task that is gone is said by its id, and a leader this reader isn't told of by no name.
+  const [gone] = leaderAdoptions([adoption({ title: null, session: null })], name, time).adopted;
+  assert.deepEqual([gone?.title, gone?.says.startsWith("The run's leader adopted it")], ["t-old", true]);
+  // Every reason the engine has is worded: none is shown as its code.
+  for (const reason of ADOPTION_DISPUTES) {
+    const [line] = leaderAdoptions([adoption({ outcome: "left", reasons: [reason], waits: true })], name, time).waiting;
+    assert.equal(line?.says.endsWith(`: ${reason}.`), false, reason);
+  }
+  // A reader that isn't told of every session isn't told which leader it was.
+  const hidden = "x:desktop-only";
+  const browsers = autonomyFor(view({ adoptions: [adoption({ session: hidden }), left] }), (s) => s !== hidden);
+  assert.equal(JSON.stringify(browsers).includes("desktop-only"), false);
+  assert.deepEqual(
+    browsers.adoptions?.map((a) => a.session),
+    [null, "claude:lead"],
+  );
+  // The panel shows both, what waits as the one notice of its section.
+  assert.match(panel, /adoptions\.waiting\.length > 0 && \(/);
+  assert.match(panel, /<Notice tone="warning" live=\{false\} title="Work the leader asked to adopt waits for you">/);
+  assert.match(panel, /<strong>Adopted by the leader<\/strong>/);
 });
 
 test("a handoff that waits is said with who is gone and what each session passed over lacks, and a reader is named no session it isn't told of", () => {
@@ -292,6 +366,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     acts: "40",
     leaderRounds: false,
     rounds: "2",
+    adoption: false,
   };
   assert.deepEqual(draftOf(null, 0), nothing);
   // What stands is what the form shows, with both of its limits. Its hours are empty: the end it has is kept.
@@ -308,7 +383,13 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     acts: "40",
     leaderRounds: false,
     rounds: "2",
+    adoption: false,
   });
+  // Adoption by the leader is never ticked by default, opens as it stands, and is always sent: left out, it is off.
+  assert.equal(draftOf(policy({ adoption: true }), 0).adoption, true);
+  const adopting = writeOf({ ...draftOf(policy(), 0), adoption: true }, { id: "r1" }, 2, true);
+  assert.equal("body" in adopting && adopting.body.adoption, true);
+  assert.match(panel, /checked=\{form\.adoption\}/);
   // Review rounds the leader manages open as they stand, and are sent as the owner's number: off is always 0.
   assert.deepEqual([draftOf(policy({ reviewRounds: 4 }), 0).leaderRounds, draftOf(policy({ reviewRounds: 4 }), 0).rounds], [true, "4"]);
   const managed = writeOf({ ...draftOf(policy({ reviewRounds: 4 }), 0), reviewers: "any" }, { id: "r1" }, 2, true);
@@ -346,6 +427,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       graceMinutes: 10,
       actsMax: 40,
       reviewRounds: 0,
+      adoption: false,
     },
   });
   // Handing a workstream's run on is never ticked by default, and is sent only for the role the form named. Over a
@@ -403,6 +485,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       graceMinutes: 10,
       actsMax: 40,
       reviewRounds: 0,
+      adoption: false,
     },
   });
   // With nothing standing there is no end to keep: empty hours are asked for, never sent.
@@ -437,6 +520,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "graceMinutes",
     "actsMax",
     "reviewRounds",
+    "adoption",
   ]);
   // A run that doesn't exist yet has no leader whose role could be named: nothing of handing it on goes with a start.
   assert.equal("body" in first && firstPolicy(first.body).workstreamHandoff, null);

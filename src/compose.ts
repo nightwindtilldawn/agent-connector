@@ -33,6 +33,7 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
+import { type DevelopmentSeen, TeamAdoption } from "./team-adoption.ts";
 import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { TeamLeadership } from "./team-leadership.ts";
@@ -480,7 +481,17 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
   const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
-  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }));
+  // What a run's leader finds under way outside its run, and adopts where the run's policy says so
+  // (docs/team-adoption.md). What it reads of branches is set where development coordination is composed, below.
+  const branchesSeen: { by?: DevelopmentSeen } = {};
+  const teamAdoption = new TeamAdoption(db, {
+    autonomy: teamAutonomy,
+    runs: teamRuns,
+    claims: workClaims,
+    development: () => branchesSeen.by,
+    onChange: () => engine.emit("change"),
+  });
+  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention, adoption: teamAdoption }));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
@@ -502,6 +513,19 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     branches: (project) => development.branches.rows(project),
     found: (project, commit) => development.ci.found(project, commit),
   };
+  // A run's leader is told of branches only where the owner lets agents take part in development coordination, as its
+  // own tool tells them. No result counts after another target was chosen until somebody looked, and none of a source
+  // the owner turned off.
+  branchesSeen.by = (project) =>
+    development.projects.of(project).mode !== "coordinate"
+      ? null
+      : {
+          branches: development.branches.rows(project),
+          checks: (commit) => {
+            const found = development.branches.retargeted(project) ? null : development.ci.found(project, commit);
+            return found?.read ? { state: found.state, passed: found.passed, failed: found.failed, pending: found.pending } : null;
+          },
+        };
   // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
   // session it could write to, and the same reading asked again when a message arrives and before it is handed over.
   const teamRecipients = new TeamRecipients(db, {
