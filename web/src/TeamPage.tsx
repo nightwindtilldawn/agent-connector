@@ -2516,7 +2516,9 @@ function TaskRow({
       </p>
       {earlier && <p className="team-meta">{earlier}</p>}
       {rounds.length > 0 && (
-        <StatusList>
+        // In full: a session's name is as long as its owner made it, and a line that is cut would hide whether the
+        // reviewer was the same, and made the row wider than a narrow window.
+        <StatusList wrap>
           {rounds.map((r) => (
             <StatusItem key={r.id} tone={r.tone} label={r.label} value={r.value} note={r.note} />
           ))}
