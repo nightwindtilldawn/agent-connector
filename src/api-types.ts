@@ -1964,6 +1964,21 @@ export interface TeamTaskView {
     at: number;
     summary?: string | null;
   }>;
+  /**
+   * Its review history round by round: every verdict on any of its proposals, oldest first, with how that round's
+   * reviewer came to it. `first`: the first verdict. `same`: the session that gave the verdict before, which was
+   * there. `resumed`: that same session, taken up again for this round by the engine after its process had exited
+   * (docs/team-headless-sessions.md). `replaced`: another session than the round before, with the reason the engine
+   * recorded for not taking the earlier one up again, where it tried. Absent on an engine from before it was told.
+   */
+  reviewRounds?: Array<{
+    review: string;
+    reviewer: string;
+    verdict: string;
+    at: number;
+    continuity: "first" | "same" | "resumed" | "replaced";
+    reason?: string;
+  }>;
   /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
   sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */

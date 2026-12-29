@@ -9,7 +9,16 @@ import { LaunchRefusal, PinChanged, type NativeStarts, type WorkerPin, type Work
 import { assertParticipant, executionMode, targetEpoch } from "./team-execution.ts";
 import { approvedRunTaskOf, hiddenScope, type TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
-import { WORKER_MINUTES, type WorkerAction, type WorkerOwner, type WorkerPolicy, type WorkerView } from "./team-worker-api.ts";
+import {
+  REVIEWER_ROUND,
+  type ReviewerRound,
+  type SessionAction,
+  WORKER_MINUTES,
+  type WorkerAction,
+  type WorkerOwner,
+  type WorkerPolicy,
+  type WorkerView,
+} from "./team-worker-api.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -86,10 +95,26 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const deny = (code = "worker-unavailable"): never => {
   throw new ClaimError(code, "This worker action is unavailable. Refresh Team and check the task, permissions and worker state.");
 };
+/** What a receipt's own request says it resumes: a creation's id for a leader's request, a session for the engine's. Null for anything else. */
+const resumed = (r: Pick<Receipt, "payload">): string | null => (JSON.parse(r.payload) as { resumes?: string }).resumes ?? null;
 const result = (r: Receipt) => ({ ok: r.state !== "refused", id: r.id, state: r.state, offer: r.offer });
 const open = "('reserved','opening','waiting','assigned','quarantined')";
+/**
+ * Whose request the engine's own resume of a reviewer is written under (reviewerRound). No session's key: a session's
+ * has a colon, so no agent's request is ever read as the engine's, and the engine's as no agent's.
+ */
+const ENGINE = "engine";
+/** How often a reviewer's resume that its client refused before it was reached is asked for again in one round. */
+const ROUND_TRIES = 3;
+/**
+ * A row that made a session, told from one that took a session up again (docs/team-headless-sessions.md). Both are
+ * `create`: a resume starts a client as a creation does, so the same statements count it, cancel it at a restart and
+ * hold it when it is uncertain. It carries no session of its own.
+ */
+const MADE = "json_extract(payload,'$.resumes') IS NULL";
 const providerOf = (s: string) => s.split(":")[0];
 type Lease = { id: string; model: string; start: WorkerStart };
+type Headless = NonNullable<WorkerStart["headless"]>;
 
 export class TeamWorkers {
   private readonly db: Db;
@@ -387,6 +412,11 @@ export class TeamWorkers {
       .some((r) => executionMode(this.db, String(r.project)) === "workstreams");
   }
 
+  /** Whether any delegation stands now, by the ledger: a leader is offered its requests for headless sessions only then. */
+  delegated(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM team_worker_grants WHERE revoked IS NULL AND expires>? LIMIT 1").get(this.now());
+  }
+
   private write<T>(fn: () => T): T {
     askFirst(this.db);
     const value = writeTransaction(this.db, fn);
@@ -518,7 +548,16 @@ export class TeamWorkers {
       grants,
       models,
       accepted,
-      requests: requests.map(({ payload, ...row }) => ({ ...row, reason: JSON.parse(payload).reason as string | undefined })),
+      requests: requests.map(({ payload, ...row }) => {
+        const asked = JSON.parse(payload) as { reason?: string; headless?: true; resumes?: string; engine?: true };
+        return {
+          ...row,
+          reason: asked.reason,
+          // A headless session's start, and a resume: of which creation, or, for the engine's own, of which reviewer's session.
+          ...(asked.headless && { headless: true as const }),
+          ...(asked.resumes && { resumes: asked.resumes, by: asked.engine ? ("engine" as const) : ("leader" as const) }),
+        };
+      }),
     };
   }
 
@@ -680,7 +719,7 @@ export class TeamWorkers {
     const approved = { ...a, grant: g.id };
     const { grant } = writeTransaction(this.db, () => this.check(caller, approved));
     const creations = this.db
-      .prepare("SELECT * FROM team_worker_requests WHERE permission=? AND action='create' ORDER BY created")
+      .prepare(`SELECT * FROM team_worker_requests WHERE permission=? AND action='create' AND ${MADE} ORDER BY created`)
       .all(g.id) as unknown as Receipt[];
     const sessions = [...(JSON.parse(grant.reuse) as string[]), ...creations.flatMap((r) => (r.session && r.state === "waiting" ? [r.session] : []))];
     const eligible: string[] = [];
@@ -710,10 +749,20 @@ export class TeamWorkers {
         expires: grant.expires,
         // Each approved choice, and whether a worker can be created on it now. Where one can't, the leader names
         // another of them: the engine never puts one in another's place.
-        choices: (JSON.parse(current.choices) as Choice[]).map(({ id, model }) => ({ id, model, ...this.startable(a.run, current, { id, model }) })),
+        // `headless`: its adapter declares headless sessions, so the leader's request for one on this choice isn't refused for that.
+        choices: (JSON.parse(current.choices) as Choice[]).map(({ id, model }) => ({
+          id,
+          model,
+          ...this.startable(a.run, current, { id, model }),
+          ...(this.leases.get(g.id)?.find(same({ id, model }))?.start.headless && { headless: true }),
+        })),
         limits: this.limits(a.run, current),
         workers,
-        creations: creations.map((r) => ({ ...result(r), worker: r.session && workers.includes(r.session) ? r.session : undefined })),
+        creations: creations.map((r) => ({
+          ...result(r),
+          worker: r.session && workers.includes(r.session) ? r.session : undefined,
+          ...((JSON.parse(r.payload) as SessionAction).headless && { headless: true }),
+        })),
       };
     });
   }
@@ -723,7 +772,7 @@ export class TeamWorkers {
     return { id: made.provider, model: made.model };
   }
 
-  async act(caller: AgentCaller, a: WorkerAction) {
+  async act(caller: AgentCaller, a: SessionAction) {
     try {
       this.expire();
       await this.recover(caller, a);
@@ -768,21 +817,23 @@ export class TeamWorkers {
           );
         return { id, help };
       });
-      if (record.prior) return result(record.prior);
+      if (record.prior) return this.answer(record.prior);
       const id = record.id;
       if (record.help) return result(this.receipt(id));
       try {
-        if (a.action === "create") return await this.create(caller, a, id);
+        if (a.action === "create") return a.resumes ? await this.again(caller, a, id) : await this.create(caller, a, id);
         if (a.action === "assign") return await this.assign(caller, a, id);
         if (!a.creation) return deny();
         const worker = writeTransaction(this.db, () => {
           const { grant } = this.check(caller, a);
+          // Ending a headless session is asked for one: an ordinary worker is retired as before, by its own request.
+          if (a.headless) return this.headlessOf(grant, a.creation);
           const r = this.receipt(a.creation!);
           if (r.permission !== grant.id || r.action !== "create") return deny();
           return r;
         });
         if (a.action === "retire" && (!worker.session || !(await this.deps.idle(worker.session)))) return deny("worker-busy");
-        return this.write(() => {
+        const ended = this.write(() => {
           const { grant } = this.check(caller, a);
           const r = this.receipt(worker.id);
           if (r.permission !== grant.id || r.action !== "create") return deny();
@@ -791,12 +842,21 @@ export class TeamWorkers {
             else if (r.state === "opening" || r.state === "waiting") this.transition(r.id, "quarantined");
             else return deny();
           } else {
-            if (r.state !== "waiting" && r.state !== "assigned") return deny();
+            if (r.state !== "waiting" && r.state !== "assigned") return deny(a.headless ? "session-ended" : undefined);
             this.unoccupied(r);
             this.transition(r.id, "released");
           }
           return result(this.transition(id, a.action === "cancel" ? "cancelled" : "released"));
         });
+        // Its place is given back by now, whatever its client answers: an adapter that keeps something going for a
+        // session between deliveries is told to stop it. The conversation itself stays the owner's.
+        if (a.headless && a.action === "retire" && worker.session)
+          await this.leases
+            .get(worker.permission ?? "")
+            ?.find(same(this.choiceOf(worker)))
+            ?.start.headless?.end(worker.session)
+            .catch(() => {});
+        return ended;
       } catch (error) {
         this.write(() => {
           const r = this.receipt(id);
@@ -835,7 +895,7 @@ export class TeamWorkers {
     if (!(await this.deps.unavailable(agent))) return deny("worker-available");
   }
 
-  private async create(caller: AgentCaller, a: WorkerAction, id: string) {
+  private async create(caller: AgentCaller, a: SessionAction, id: string) {
     const { project, agent, grant } = writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
     const choice = { id: a.provider ?? "", model: a.model ?? "" };
@@ -844,10 +904,15 @@ export class TeamWorkers {
     // Approved and not held now (retired after a restart, or not compared again yet) is told apart from never approved:
     // the leader then names another of the grant's choices.
     if (!option) return deny((JSON.parse(grant.choices) as Choice[]).some(same(choice)) ? "choice-unavailable" : "model-not-permitted");
+    // A headless session is the same creation through the same reviewed start, opened with nobody at it. Only an
+    // adapter that declares such sessions has them: nothing was reserved against either bound for one that doesn't.
+    const headless = a.headless ? option.start.headless : null;
+    if (a.headless && !headless) return deny("headless-unsupported");
     const check = () => {
       if (this.ready(caller, a).agent !== agent) return deny();
       if (agent && !this.deps.unavailableNow(agent)) return deny("worker-available");
       if (!this.deps.tools(option.id)) return deny();
+      if (a.headless && !option.start.headless) return deny("headless-unsupported");
       // No further worker on a choice that ran another model than approved, and none on one whose model can't be
       // confirmed without one of the owner's two acceptances, each as it stands at this check (acceptance).
       const stop = this.modelStop(grant.id, a.run, choice, option.start);
@@ -886,7 +951,7 @@ export class TeamWorkers {
     };
     this.dispatching.add(id);
     try {
-      const key = await option.start.open("Team worker " + id.slice(0, 8), current);
+      const key = await (headless ?? option.start).open("Team worker " + id.slice(0, 8), current);
       this.readModels(a.run);
       return this.write(() => {
         if (
@@ -913,6 +978,270 @@ export class TeamWorkers {
     } finally {
       this.dispatching.delete(id);
     }
+  }
+
+  // ---- headless sessions (docs/team-headless-sessions.md) ----
+
+  /**
+   * Whether a resume was made: its client took the conversation up again, and nothing about that was ever uncertain.
+   * It holds no place of its own afterwards, so it is kept as `released`. One the owner released after it was held as
+   * uncertain is `released` too, and was not made.
+   */
+  private wasResumed(r: Receipt): boolean {
+    return (
+      r.state === "released" && resumed(r) !== null && !this.db.prepare("SELECT 1 FROM team_worker_history WHERE request=? AND state='quarantined'").get(r.id)
+    );
+  }
+
+  /** A receipt as its caller is answered: a resume that was made says so. */
+  private answer(r: Receipt) {
+    return this.wasResumed(r) ? { ...result(r), state: "resumed" } : result(r);
+  }
+
+  /** A headless session this grant started, by its creation's id: what a resume and an end are asked for. Nothing else is one. */
+  private headlessOf(grant: Grant, creation?: string): Receipt {
+    const r = this.receipt(creation ?? "");
+    if (r.permission !== grant.id || r.action !== "create" || resumed(r) !== null) return deny();
+    if (!(JSON.parse(r.payload) as SessionAction).headless) return deny("not-headless");
+    return r;
+  }
+
+  /**
+   * A leader's request to take one of its headless sessions up again: the session this grant started, by the same
+   * reviewed start, with nothing new made. A resume starts a client, so it is a start by every count: it needs the
+   * grant that started the session to stand and be held, counts one against the grant's total, and is refused where
+   * the choice's installation, billing connection or model no longer are what the owner reviewed. It needs no place
+   * among those at once: its session holds one already. Everything is read again in the write that reserves it and
+   * right before the client is reached.
+   */
+  private async again(caller: AgentCaller, a: SessionAction, id: string) {
+    const read = () => {
+      const c = this.check(caller, a);
+      this.deps.claims.checkDesignation(caller, c.project, a.designation, "offer");
+      const made = this.headlessOf(c.grant, a.resumes);
+      if (made.state === "quarantined") return deny("session-held");
+      if ((made.state !== "waiting" && made.state !== "assigned") || !made.session) return deny("session-ended");
+      const choice = this.choiceOf(made);
+      const option = this.leases.get(c.grant.id)?.find(same(choice));
+      if (!option) return deny("choice-unavailable");
+      const headless = option.start.headless;
+      if (!headless) return deny("headless-unsupported");
+      const stop = this.modelStop(c.grant.id, a.run, choice, option.start);
+      if (stop) return deny(stop);
+      if (!this.deps.tools(option.id)) return deny();
+      try {
+        option.start.current();
+      } catch (error) {
+        if (error instanceof LaunchRefusal) return deny("choice-unavailable");
+        throw error;
+      }
+      // Its adapter's own word that the conversation is still there to take up: one that is gone is never made anew here.
+      if (!headless.resumable(made.session)) return deny("session-gone");
+      if (!this.deps.unavailableNow(made.session)) return deny("session-open");
+      if (!this.deps.wakes.workerCapacity(openingWorkers(this.db, id))) return deny("resource-limit");
+      return { grant: c.grant, session: made.session, headless };
+    };
+    const { session, headless } = writeTransaction(this.db, read);
+    this.write(() => {
+      const { grant } = read();
+      if (this.receipt(id).state !== "reserved") return deny();
+      if (this.limits(a.run, grant, id).started >= grant.total) return deny("worker-limit");
+      this.transition(id, "opening");
+    });
+    const current = () =>
+      writeTransaction(this.db, () => {
+        read();
+        if (this.receipt(id).state !== "opening") return deny();
+      });
+    this.dispatching.add(id);
+    try {
+      await headless.resume(session, current);
+      // Held as uncertain where its grant ended while its client was being reached: storage did that, and it stays so.
+      return this.write(() => this.answer(this.receipt(id).state === "opening" ? this.transition(id, "released") : this.receipt(id)));
+    } catch (error) {
+      return this.write(() => result(this.transition(id, error instanceof LaunchRefusal && this.receipt(id).state === "opening" ? "refused" : "quarantined")));
+    } finally {
+      this.dispatching.delete(id);
+    }
+  }
+
+  /** What became of a reviewer between two rounds, in the run's own history. A reason it couldn't be resumed for is written once. */
+  private roundNote(at: { run: string; task: string; session: string; proposal: string }, outcome: "resumed" | "not-resumed", more: Record<string, string>) {
+    if (
+      outcome === "not-resumed" &&
+      this.db
+        .prepare(`SELECT 1 FROM team_run_events WHERE run=? AND action='${REVIEWER_ROUND}' AND json_extract(detail,'$.outcome')='not-resumed'
+        AND json_extract(detail,'$.proposal') IS ? AND json_extract(detail,'$.session') IS ? AND json_extract(detail,'$.reason') IS ? LIMIT 1`)
+        .get(at.run, at.proposal, at.session, more.reason ?? null)
+    )
+      return false;
+    this.note(at.run, REVIEWER_ROUND, "engine", { task: at.task, proposal: at.proposal, session: at.session, outcome, ...more });
+    return true;
+  }
+
+  /**
+   * The engine's part of "the same reviewer session across rounds": a proposal waits for the reviewer its task names,
+   * that session is gone, and it is one of an adapter's headless sessions that can be taken up again. Then it is,
+   * under the delegation that stands for the reviewed task, instead of anybody being named in its place. No caller:
+   * the pass that found the need asks (TeamAutonomy), and `still` is its own reading of that need, asked inside the
+   * write that decides and again right before the client is reached.
+   *
+   * It is a start like any other under that delegation: the grant must stand and be held (after a restart only once
+   * the leader's call had it compared: nothing is compared from a timer), one of its choices must be of the session's
+   * own adapter and as the owner reviewed it, and it counts against both of the grant's bounds, among those at once
+   * only while its client is being reached. It names nobody, gives no role and takes no turn: the session is the one
+   * the task named already, and what is delivered to it afterwards is decided as every delivery is.
+   *
+   * One resume for a round (a proposal and a session), whatever happens to it: its receipt is found again by the
+   * round's own id, also after a restart, and a second is never started. Only one its client refused before it was
+   * reached is asked for again, ROUND_TRIES times at most. `off`: the task never had a delegation in this run, so
+   * nothing of this applies and nothing is written. Why a reviewer wasn't resumed is written into the run's history
+   * once, and answered each time: what follows is what happened before this existed.
+   */
+  async reviewerRound(at: { run: string; task: string; session: string; proposal: string }, still: () => boolean): Promise<ReviewerRound> {
+    if (!this.db.prepare("SELECT 1 FROM team_worker_grants WHERE run=? AND task=? LIMIT 1").get(at.run, at.task)) return { outcome: "off" };
+    this.expire();
+    const round = "reviewer-round-" + hash([at.proposal, at.session]).slice(0, 40);
+    const no = (reason: string) => ({ outcome: "not-resumed" as const, reason });
+    // `mine`: the receipt this very resume was reserved under, when it is read again on the way to its client.
+    const read = (mine?: string): ReviewerRound | { grant: Grant; lease: Lease; headless: Headless; tries: number } => {
+      if (!still()) return { outcome: "changed" };
+      const before = this.db
+        .prepare("SELECT * FROM team_worker_requests WHERE caller=? AND run=? AND request LIKE ? ORDER BY created, request")
+        .all(ENGINE, at.run, round + "-%") as unknown as Receipt[];
+      for (const prior of before) {
+        if (prior.id === mine || prior.state === "refused") continue;
+        if (prior.state === "reserved" || prior.state === "opening") return { outcome: "changed" };
+        return no(this.wasResumed(prior) ? "already-resumed" : prior.state === "cancelled" ? "start-cancelled" : "start-uncertain");
+      }
+      const tries = before.filter((prior) => prior.id !== mine && prior.state === "refused").length;
+      if (tries >= ROUND_TRIES) return no("start-refused");
+      const grant = this.db
+        .prepare("SELECT * FROM team_worker_grants WHERE run=? AND task=? AND revoked IS NULL AND expires>?")
+        .get(at.run, at.task, this.now()) as unknown as Grant | undefined;
+      if (!grant) return no("grant-ended");
+      let info: ReturnType<TeamWorkers["scope"]>;
+      try {
+        info = this.scope({ run: grant.run, task: grant.task, revision: grant.revision, designation: grant.leader });
+      } catch {
+        return no("run-not-ready");
+      }
+      if (info.binding !== grant.binding) return no("grant-ended");
+      if (info.reviewer !== at.session) return { outcome: "changed" };
+      // It stands in the ledger and the engine holds nothing for it: after a restart, until the leader's next call.
+      const held = this.leases.get(grant.id);
+      if (!held) return no("grant-inactive");
+      // There now: nothing to take up again.
+      if (!this.deps.unavailableNow(at.session)) return { outcome: "changed" };
+      // Only a choice of the session's own adapter can take it up, and only as the owner reviewed that choice.
+      const fitting = held.filter((lease) => lease.id === providerOf(at.session));
+      let reason = fitting.length ? "no-capability" : "choice-unavailable";
+      for (const lease of fitting) {
+        const headless = lease.start.headless;
+        if (!headless) continue;
+        const stop = this.modelStop(grant.id, at.run, lease, lease.start);
+        if (stop) {
+          reason = stop;
+          continue;
+        }
+        try {
+          if (!this.deps.tools(lease.id)) throw new LaunchRefusal("The adapter's tools are not offered.");
+          lease.start.current();
+        } catch {
+          reason = "choice-unavailable";
+          continue;
+        }
+        // Its adapter's own word that the conversation is one of its headless ones and still there.
+        if (!headless.resumable(at.session)) {
+          reason = "gone";
+          continue;
+        }
+        return { grant, lease, headless, tries };
+      }
+      return no(reason);
+    };
+    askFirst(this.db);
+    let wrote = false;
+    const begun = writeTransaction(this.db, () => {
+      const found = read();
+      const refused = (answer: ReviewerRound) => {
+        if (answer.outcome === "not-resumed") wrote = this.roundNote(at, "not-resumed", { reason: answer.reason });
+        return answer;
+      };
+      if ("outcome" in found) return refused(found);
+      const count = this.limits(at.run, found.grant);
+      if (count.started >= found.grant.total || count.open >= found.grant.simultaneous) return refused(no("worker-limit"));
+      if (!this.deps.wakes.workerCapacity(openingWorkers(this.db))) return refused(no("resource-limit"));
+      const id = randomUUID();
+      const now = this.now();
+      const request = `${round}-${found.tries + 1}`;
+      const asked = {
+        action: "create",
+        run: at.run,
+        task: at.task,
+        revision: found.grant.revision,
+        designation: found.grant.leader,
+        grant: found.grant.id,
+        provider: found.lease.id,
+        model: found.lease.model,
+        resumes: at.session,
+        proposal: at.proposal,
+        engine: true,
+      };
+      this.db
+        .prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,permission,action,state,created,updated)
+        VALUES (?,?,?,?,?,?,?,?,?,?,'create','reserved',?,?)`)
+        .run(
+          id,
+          ENGINE,
+          request,
+          "engine:" + request,
+          JSON.stringify(asked),
+          at.run,
+          at.task,
+          found.grant.revision,
+          found.grant.leader,
+          found.grant.id,
+          now,
+          now,
+        );
+      // Through the same step as every creation, so storage's own refusal of a choice that ran another model applies.
+      this.transition(id, "opening");
+      wrote = true;
+      return { id, headless: found.headless };
+    });
+    if (wrote) this.deps.onChange();
+    if ("outcome" in begun) return begun;
+    const { id, headless } = begun;
+    const current = () =>
+      writeTransaction(this.db, () => {
+        const now = read(id);
+        if ("outcome" in now || this.receipt(id).state !== "opening") return deny();
+      });
+    this.dispatching.add(id);
+    let failed: unknown = null;
+    try {
+      await headless.resume(at.session, current);
+    } catch (error) {
+      failed = error ?? true;
+    } finally {
+      this.dispatching.delete(id);
+    }
+    return this.write(() => {
+      const state = this.receipt(id).state;
+      if (!failed && state === "opening") {
+        this.transition(id, "released");
+        this.roundNote(at, "resumed", { request: id });
+        return { outcome: "resumed" } as const;
+      }
+      // Refused before its client was reached: nothing was started. Anything else may have been, and holds its place
+      // until the owner has looked, as an uncertain creation does.
+      const definite = failed instanceof LaunchRefusal && state === "opening";
+      if (state === "opening") this.transition(id, definite ? "refused" : "quarantined");
+      const answer = no(definite ? "start-refused" : "start-uncertain");
+      this.roundNote(at, "not-resumed", { reason: answer.reason, request: id });
+      return answer;
+    });
   }
 
   /** By the ledger, whatever the client: no turn of the session is on record and it has used nothing. */

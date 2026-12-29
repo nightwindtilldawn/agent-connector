@@ -491,7 +491,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     development: () => branchesSeen.by,
     onChange: () => engine.emit("change"),
   });
-  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention, adoption: teamAdoption }));
+  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention, adoption: teamAdoption, sessions: () => teamAutonomy.headless }));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {

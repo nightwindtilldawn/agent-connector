@@ -405,12 +405,14 @@ export class WorkReviews {
    */
   independence(reviewer: Reviewer, task: string): Independence {
     // A provisioned helper and the leader who assigned it are on the author side, even before a claim or after retirement.
+    // A request no session made has no caller to put there: the engine's own, to take a named reviewer's headless
+    // session up again (TeamWorkers.reviewerRound), is written under a word that is no session's key.
     const holders = this.rows<Reviewer>(
       `SELECT session, integration FROM work_claims WHERE task = ?
       UNION SELECT session, substr(session,1,instr(session,':')-1) FROM team_worker_requests
       WHERE task=? AND action IN ('assign','create') AND session IS NOT NULL AND state<>'refused'
       UNION SELECT caller, substr(caller,1,instr(caller,':')-1) FROM team_worker_requests
-      WHERE task=? AND action IN ('assign','create') AND state NOT IN ('refused','cancelled')`,
+      WHERE task=? AND action IN ('assign','create') AND state NOT IN ('refused','cancelled') AND instr(caller,':')>0`,
       task,
       task,
       task,
