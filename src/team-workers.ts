@@ -468,6 +468,8 @@ export class TeamWorkers {
 
   async owner(input: WorkerOwner): Promise<WorkerView> {
     this.expire();
+    // First, so that a grant or an acceptance asked for now is decided by what the run's workers are known to have run.
+    this.readModels(input.run);
     if (input.action === "grant") await this.grant(input);
     if (input.action === "revoke")
       this.write(() => {
@@ -482,7 +484,7 @@ export class TeamWorkers {
     if (input.action === "accept-models" || input.action === "withdraw-models")
       this.write(() => {
         const run = this.db.prepare("SELECT state FROM team_runs WHERE id=?").get(input.run);
-        if (!run || run.state === "ended") return deny();
+        if (!run || (run.state === "ended" && input.action === "accept-models")) return deny();
         for (const choice of input.choices) {
           if (input.action === "withdraw-models") {
             if (this.accepted(input.run, choice)) this.note(input.run, WITHDRAW, "owner", { provider: choice.id, model: choice.model });
@@ -493,7 +495,6 @@ export class TeamWorkers {
           if (!this.accepted(input.run, choice)) this.note(input.run, ACCEPT, "owner", { provider: choice.id, model: choice.model });
         }
       });
-    this.readModels(input.run);
     if (input.action === "resolve")
       this.write(() => {
         const row = this.receipt(input.id);
