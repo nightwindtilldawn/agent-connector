@@ -32,7 +32,7 @@ test("distinct terms outweigh repeated hits, including when the complete span fi
   assert.ok(preview(near, ["abc", "bcd"]).excerpt.includes("abcd"));
 });
 
-const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 2), "utf8");
 
 test("compact pages count UTF-8, escaped content and the cursor down to the last byte", () => {
   const row = { revision: "r", excerpt: '屏😀"\\\n' };

@@ -3456,6 +3456,28 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       teamCoordinationSchema(db);
     },
   },
+  {
+    version: 54,
+    description: "Ordinary shared memory: evidence, corrections and disputes between exact publications",
+    makes: ["knowledge_session_links"],
+    up(db) {
+      db.exec(`
+        CREATE UNIQUE INDEX knowledge_session_publication ON knowledge_session_records(enrollment,position);
+        CREATE TABLE knowledge_session_links (
+          enrollment TEXT NOT NULL,
+          child INTEGER NOT NULL,
+          parent INTEGER NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('depends','supersedes','disputes')),
+          PRIMARY KEY(child,parent),
+          CHECK(child > parent),
+          FOREIGN KEY(enrollment,child) REFERENCES knowledge_session_records(enrollment,position) ON DELETE CASCADE,
+          FOREIGN KEY(enrollment,parent) REFERENCES knowledge_session_records(enrollment,position) ON DELETE CASCADE
+        );
+        CREATE INDEX knowledge_session_dependents ON knowledge_session_links(parent,kind);
+        CREATE UNIQUE INDEX knowledge_session_replaced ON knowledge_session_links(parent) WHERE kind='supersedes';
+      `);
+    },
+  },
 ];
 
 /**

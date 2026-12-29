@@ -227,3 +227,138 @@ for (const exit of ["withdraw", "forget"])
     assert.deepEqual(enrollment.view().withdrawn, []);
     assert.equal(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action='knowledge-erase' AND subject=?").get(id)?.n, 1);
   });
+
+test("retiring a shared source hides exactly its dependents across hops and re-sharing never revives them", windows, (t) => {
+  const { store, id, submit } = setup(t);
+  const pin = { revision: submit("Pilot decision"), digest: sha("Pilot decision") };
+  const share = randomUUID();
+  store.share(id, pin.revision, pin.digest, share);
+  const first = store.contribute(id, "one", "a", "Derived plan", "pilot", { dependsOn: [pin] });
+  const second = store.contribute(id, "two", "b", "Derived decision", "plan", { dependsOn: [first] });
+  const other = store.contribute(id, "two", "c", "Separate decision", "independent");
+  assert.equal(store.search(id).rows.length, 4);
+  store.hide(id, pin.revision, pin.digest, share);
+  assert.deepEqual(
+    store.search(id).rows.map((r) => r.revision),
+    [other.revision],
+  );
+  for (const record of [first, second]) assert.throws(() => store.get(id, record.revision, record.digest), EnrollmentError);
+  assert.throws(() => store.search(id, undefined, first.revision), EnrollmentError);
+  store.share(id, pin.revision, pin.digest, randomUUID());
+  assert.deepEqual(
+    store.search(id).rows.map((r) => r.revision),
+    [pin.revision, other.revision],
+  );
+  assert.equal(store.page(id).rows.filter((r) => r.lifecycle === "stale").length, 2);
+  const fresh = store.contribute(id, "one", "d", "Derived plan", "checked again", { dependsOn: [pin] });
+  assert.deepEqual(store.get(id, fresh.revision, fresh.digest).dependsOn, [pin]);
+});
+
+test("private correction is invisible through links, explicit deletion invalidates the diamond and erase removes its edges", windows, (t) => {
+  const { store, id, submit, db, owner, enrollment } = setup(t);
+  const pin = { revision: submit("Pilot evidence"), digest: sha("Pilot evidence") };
+  store.share(id, pin.revision, pin.digest, randomUUID());
+  const left = store.contribute(id, "a", "1", "left", "fixture", { dependsOn: [pin] });
+  const right = store.contribute(id, "b", "2", "right", "fixture", { dependsOn: [pin] });
+  const top = store.contribute(id, "c", "3", "combined", "fixture", { dependsOn: [left, right] });
+  const before = store.search(id, undefined, undefined, true);
+  const successor = randomUUID();
+  owner.change({
+    action: "correct",
+    id: successor,
+    enrollment: id,
+    item: pin.revision,
+    predecessor: pin.revision,
+    body: "still private",
+    grounds: "new evidence",
+  });
+  assert.deepEqual(store.search(id, undefined, undefined, true), before);
+  assert.deepEqual(store.get(id, top.revision, top.digest).dependsOn, [right, left]);
+  assert.throws(
+    () => store.contribute(id, "a", "4", "attempt", "fixture", { dependsOn: [{ revision: successor, digest: sha("still private") }] }),
+    EnrollmentError,
+  );
+  assert.throws(() => store.contribute(id, "a", "5", "attempt", "fixture", { supersedes: pin }), EnrollmentError);
+  owner.change({ action: "delete", id: randomUUID(), item: pin.revision, enrollment: id, predecessor: successor });
+  assert.deepEqual(store.search(id).rows, []);
+  assert.throws(() => store.contribute(id, "a", "6", "attempt", "fixture", { dependsOn: [top] }), EnrollmentError);
+  assert.equal(db.prepare("SELECT count(*) n FROM knowledge_session_links").get()?.n, 4);
+  enrollment.change({ action: "withdraw", id });
+  enrollment.change({ action: "erase", id });
+  assert.equal(db.prepare("SELECT count(*) n FROM knowledge_session_links").get()?.n, 0);
+});
+
+test("only the author may correct, disputes are advisory and a correction cannot cite its own now stale descendants", windows, (t) => {
+  const { store, id, db } = setup(t);
+  const old = store.contribute(id, "one", "1", "original", "sample");
+  const child = store.contribute(id, "two", "2", "child", "sample", { dependsOn: [old] });
+  const note = store.contribute(id, "three", "3", "conflict", "different sample", { disputes: old });
+  const get = (ref: typeof old) => store.get(id, ref.revision, ref.digest);
+  assert.deepEqual(get(old).disputes, [note]);
+  assert.deepEqual(get(note).disputes, [old]);
+  assert.deepEqual(
+    store
+      .search(id)
+      .rows.filter((r) => r.disputed)
+      .map((r) => r.revision),
+    [note.revision, old.revision],
+  );
+  assert.throws(() => store.contribute(id, "other", "4", "change", "sample", { supersedes: old }), EnrollmentError);
+  assert.throws(() => store.contribute(id, "one", "4", "change", "sample", { supersedes: old, dependsOn: [child] }), EnrollmentError);
+  assert.throws(() => store.contribute(id, "one", "4", "change", "sample", { dependsOn: [old, old] }), EnrollmentError);
+  assert.throws(() => store.contribute(id, "one", "4", "change", "sample", { dependsOn: [{ ...old, digest: child.digest }] }), EnrollmentError);
+  assert.throws(() => db.prepare("INSERT INTO knowledge_session_links VALUES (?,1,2,'depends')").run(id), /CHECK/);
+  assert.throws(() => db.prepare("INSERT INTO knowledge_session_links VALUES (?,3,2,'depends')").run(randomUUID()), /FOREIGN KEY/);
+  const replace = () => store.contribute(id, "one", "4", "change", "rerun", { supersedes: old, dependsOn: [note] });
+  const fixed = replace();
+  assert.deepEqual(replace(), fixed);
+  assert.throws(() => store.contribute(id, "one", "4", "change", "rerun", { dependsOn: [note] }), EnrollmentError);
+  assert.throws(() => get(old), EnrollmentError);
+  assert.throws(() => get(child), EnrollmentError);
+  assert.equal(get(note).disputed, undefined);
+  assert.ok(!JSON.stringify(get(note)).includes(old.revision));
+  assert.deepEqual(get(fixed).dependsOn, [note]);
+  assert.deepEqual(
+    store.page(id).rows.map((r) => r.lifecycle),
+    [undefined, undefined, "stale", "superseded"],
+  );
+  store.hide(id, fixed.revision, fixed.digest, fixed.revision);
+  assert.throws(replace, EnrollmentError);
+  assert.throws(() => get(old), EnrollmentError);
+  assert.deepEqual(
+    store.search(id).rows.map((r) => r.revision),
+    [note.revision],
+  );
+});
+
+test("compact search groups only identical contributions before paging, even after supersession", windows, (t) => {
+  const { store, id } = setup(t);
+  const source = store.contribute(id, "a", "1", "evidence", "sample");
+  const other = store.contribute(id, "a", "2", "second", "sample");
+  const body = "🟠".repeat(300) + " needle";
+  const findings = [];
+  for (let i = 0; i < 12; i++) findings.push(store.contribute(id, "a", "row" + i, body, "sample", { dependsOn: i % 2 ? [source, other] : [other, source] }));
+  const latest = findings.at(-1)!;
+  const author = store.contribute(id, "b", "3", body, "sample", { dependsOn: [source, other] });
+  const grounds = store.contribute(id, "a", "4", body, "repeat", { dependsOn: [source, other] });
+  const different = store.contribute(id, "a", "5", body, "sample", { dependsOn: [source] });
+  const scan = () => {
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = store.search(id, "needle", cursor, true);
+      assert.ok(Buffer.byteLength(JSON.stringify(page, null, 2)) <= 4096);
+      for (const row of page.rows) {
+        assert.ok(row.excerpt.includes("needle"));
+        assert.ok(!ids.includes(row.revision));
+        ids.push(row.revision);
+      }
+      cursor = page.next;
+    } while (cursor);
+    return ids;
+  };
+  assert.deepEqual(scan(), [different.revision, grounds.revision, author.revision, latest.revision]);
+  store.contribute(id, "a", "6", "corrected", "rerun", { supersedes: latest });
+  assert.deepEqual(scan(), [different.revision, grounds.revision, author.revision]);
+  assert.equal(store.page(id).rows.length, 18);
+});

@@ -1,4 +1,5 @@
 import { HANDOFF_LIMIT } from "../context-budget.ts";
+import { toolResultText } from "../tool-text.ts";
 import { foldEvidence } from "../evidence-terms.ts";
 
 const WIDTH = 240;
@@ -42,7 +43,7 @@ export function packPreview<T extends { revision: string }>(rows: T[], next: str
   if (!rows.length) return { rows: [], next: null };
   for (let count = rows.length; count > 0; count--) {
     const page = { rows: rows.slice(0, count), next: count === rows.length ? next : rows[count - 1].revision };
-    if (Buffer.byteLength(JSON.stringify(page), "utf8") <= HANDOFF_LIMIT) return page;
+    if (Buffer.byteLength(toolResultText(page), "utf8") <= HANDOFF_LIMIT) return page;
   }
   throw new RangeError("Memory preview exceeds the context budget.");
 }

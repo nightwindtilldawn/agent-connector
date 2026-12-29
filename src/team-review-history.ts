@@ -11,6 +11,7 @@
 import type { CompletionReport, Review, ReviewFinding, TaskEvidence } from "./api-types.ts";
 import { HANDOFF_LIMIT } from "./context-budget.ts";
 import type { Db } from "./db.ts";
+import { toolResultText } from "./tool-text.ts";
 import { storedCompletionReport } from "./working-reports.ts";
 import { storedReview } from "./working-reviews.ts";
 
@@ -69,7 +70,7 @@ export interface ReviewHistory {
 
 /** Project an already authorized history. Only agent prose can be excerpted. Never shorten an id or evidence link. */
 export function compactReviewHistory(history: ReviewHistory): ReviewHistory {
-  const fits = (value: ReviewHistory) => Buffer.byteLength(JSON.stringify(value, null, 2)) <= HANDOFF_LIMIT;
+  const fits = (value: ReviewHistory) => Buffer.byteLength(toolResultText(value)) <= HANDOFF_LIMIT;
   if (fits(history)) return history;
 
   const { rounds, changes, earlier } = history;
