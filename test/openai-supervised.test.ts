@@ -31,6 +31,9 @@ function temp(t: TestContext) {
 function fixture(t: TestContext, reply: (req: Request) => Promise<Response> = fixtureRequest, reporting = false, budget = limits, legacy = false) {
   t.after(() => chat.close());
   const file = join(temp(t), "gpt.sqlite");
+  // Inspect bodies on snapshots, but observe cancellation on the actual
+  // transport requests. Node can collect a clone's forwarding listener.
+  const transport: Request[] = [];
   const requests: Request[] = [];
   let enabled = true,
     revision = randomUUID();
@@ -53,6 +56,7 @@ function fixture(t: TestContext, reply: (req: Request) => Promise<Response> = fi
       },
     };
     const chat = supervisedChat(db, session, (req) => {
+      transport.push(req);
       requests.push(req.clone());
       return reply(req);
     });
@@ -71,6 +75,7 @@ function fixture(t: TestContext, reply: (req: Request) => Promise<Response> = fi
       return chat;
     },
     requests,
+    transport,
     revoke() {
       enabled = false;
     },
@@ -126,6 +131,7 @@ async function controlledGPT(t: TestContext, noHeaders = false) {
   c.confirm(c.prepare(prompt(c)).nonce);
   await posted.promise;
   await setImmediate();
+  globalThis.gc?.();
   async function tick(ms: number) {
     t.mock.timers.tick(ms);
     await setImmediate();
@@ -137,7 +143,7 @@ async function controlledGPT(t: TestContext, noHeaders = false) {
   async function held(rotate = false) {
     assert.equal(c.view().running, false);
     await c.idle();
-    assert.ok(f.requests[1].signal.aborted);
+    assert.ok(f.transport[1].signal.aborted);
     const reopened = await f.reopen(rotate);
     assert.equal(reopened.view().reservedCents, 25);
     assert.equal(reopened.view().estimatedMicros, 0);
@@ -171,7 +177,7 @@ test("GPT quiet periods do not refresh financial observations or stop a bounded 
   assert.equal(c.view().reservedCents, 0);
   assert.equal(c.view().estimatedMicros, 102);
   assert.equal(f.requests.length, 2);
-  assert.equal(f.requests[1].signal.aborted, false, String(f.requests[1].signal.reason));
+  assert.equal(f.transport[1].signal.aborted, false, String(f.transport[1].signal.reason));
 });
 for (const stall of ["headers", "keepalive", "EOF"]) {
   test("GPT inactivity at " + stall + " retains the original hold through restart", async (t) => {
