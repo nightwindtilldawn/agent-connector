@@ -68,15 +68,19 @@ export const NOTED: ReadonlyArray<{ into: string; with: string; rows(from: strin
   },
   {
     // Who had a part in a workstream approves no plan there. The ledger reads that from the claims, the reviews and the
-    // names on its tasks too, and those made since are gone.
+    // names on its tasks too, and those made since are gone. Whose name was taken off again is told by the run's history,
+    // and that is read by the run, which is gone if it was started since.
     into: "team_coordination_parts",
     with: "team_coordination_parts",
-    rows: (from, _, clock) => `SELECT r.project, r.leader_scope AS workstream, x.session, min(x.at) AS at
-      FROM ${from}.team_run_tasks t JOIN ${from}.team_runs r ON r.id = t.run AND r.leader_scope <> '' JOIN (
-        SELECT task, session, acquired_at AS at FROM ${from}.work_claims UNION ALL SELECT task, session, taken_at FROM ${from}.work_reviews
-        UNION ALL SELECT task, agent, ${Math.trunc(clock)} FROM ${from}.team_run_tasks WHERE agent IS NOT NULL
-        UNION ALL SELECT task, reviewer, ${Math.trunc(clock)} FROM ${from}.team_run_tasks WHERE reviewer IS NOT NULL) x ON x.task = t.task
-      GROUP BY r.project, r.leader_scope, x.session`,
+    rows: (from, _, clock) => `SELECT r.project, r.leader_scope AS workstream, x.session, min(x.at) AS at FROM (
+        SELECT t.run, c.session, c.acquired_at AS at FROM ${from}.team_run_tasks t JOIN ${from}.work_claims c ON c.task = t.task
+        UNION ALL SELECT t.run, v.session, v.taken_at FROM ${from}.team_run_tasks t JOIN ${from}.work_reviews v ON v.task = t.task
+        UNION ALL SELECT run, agent, ${Math.trunc(clock)} FROM ${from}.team_run_tasks
+        UNION ALL SELECT run, reviewer, ${Math.trunc(clock)} FROM ${from}.team_run_tasks
+        UNION ALL SELECT e.run, n.value, e.at FROM ${from}.team_run_events e, json_each(e.detail) n
+          WHERE e.action IN ('set-agent', 'set-reviewer', 'adopt-task') AND n.key IN ('from', 'to', 'agent', 'reviewer')
+      ) x JOIN ${from}.team_runs r ON r.id = x.run AND r.leader_scope <> ''
+      WHERE x.session IS NOT NULL GROUP BY r.project, r.leader_scope, x.session`,
   },
 ];
 /**

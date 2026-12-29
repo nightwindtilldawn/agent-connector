@@ -322,6 +322,35 @@ test("who took part in a workstream since the checkpoint can't approve its plans
   s.stop();
 });
 
+test("who was named in a run that is gone can't approve either, also when somebody else was named afterwards", async () => {
+  const s = new Site("run-gone");
+  const a = await s.world.workstream("Auth", "alpha:l1", 10);
+  const then = await s.checkpoint();
+  // Another run since: two sessions are named for its tasks, and then not any more. Only the run's history knows of them.
+  s.world.runs.stop(a.run.id);
+  const since = { scope: a.scope, run: s.world.begin(a.scope, 5) };
+  const [task, other] = await worked(s, since);
+  s.world.runs.setAgent(task, "alpha:w1");
+  s.world.runs.setAgent(task, "beta:l3");
+  s.world.runs.setAgent(task, null);
+  s.world.runs.setReviewer(other, "beta:w2");
+  s.world.runs.setReviewer(other, null);
+  await s.restore(then);
+  s.start();
+  assert.deepEqual(s.rows("SELECT id FROM team_runs"), [a.run.id]);
+  s.world.runs.stop(a.run.id);
+  const next = s.world.begin(a.scope, 5);
+  assert.equal((await s.world.propose("alpha:l1", next, a.scope, [planTask("more")])).ok, true);
+  const plan = s.world.waiting(next.id);
+  for (const session of ["alpha:w1", "beta:l3", "beta:w2"]) {
+    const id = await s.world.appoint(session);
+    s.world.grant([a.scope], { plans: { claimsWithoutAsking: true } });
+    assert.equal(refused(await s.world.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } }, session)), "apart", session);
+    s.world.claims.removeDesignation(id);
+  }
+  s.stop();
+});
+
 test("a decided request to the owner isn't decided again, and one that waits still changes nothing by itself", async () => {
   const { s, a, b } = await two("escalated");
   const ask = (limit: number, run = a.run.id) => s.world.act("escalate", { run, limit, words: "It needs more turns." });
