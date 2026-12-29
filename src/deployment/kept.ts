@@ -52,11 +52,13 @@ export function putAside(ledger: string, now: string, before: string, to: string
     }
     for (const n of NOTED) {
       if (!there.has(n.with) || has.has(n.with)) continue;
+      const noted = n.rows("present", columnsOf(db, "present", n.into), clock);
+      const more = Number(db.prepare(`SELECT count(*) AS n FROM (${noted})`).get()!.n);
+      if (!more) continue;
       const own = n.into === n.with;
       const id = Number(add.run(own ? n.into : `${n.into} of ${n.with}`, null).lastInsertRowid);
-      db.exec(`CREATE TABLE main.rows_${id} AS ${n.rows("present", columnsOf(db, "present", n.into), clock)}`);
-      const more = Number(db.prepare(`SELECT count(*) AS n FROM main.rows_${id}`).get()!.n);
-      if (own && more) rows[n.into] = (rows[n.into] ?? 0) + more;
+      db.exec(`CREATE TABLE main.rows_${id} AS ${noted}`);
+      if (own) rows[n.into] = (rows[n.into] ?? 0) + more;
     }
     if (earlier)
       for (const e of entries(db, "earlier")) {
