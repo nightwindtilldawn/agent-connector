@@ -29,6 +29,7 @@ import { tempDir } from "./temp-dir.ts";
  */
 const PLACED: Record<Rule | "as now, and no more than then", string> = {
   stays: `agent_access_revocations agent_pair_manual agent_projects_unregistered audit_log billing_included_pending billing_policy
+    billing_gateway_prompts billing_gateway_statements billing_gateway_usage
     billing_request_holds billing_tasks codex_question_receipts desktop_only_agents development_branches development_checks development_failures
     development_integrations development_notices development_reruns development_runs development_targets initiative_suppression organize_calls
     knowledge_access_epochs knowledge_context_attempts knowledge_context_offers knowledge_context_slots knowledge_read_debits

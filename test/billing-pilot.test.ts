@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { openDb, type Db } from "../src/db.ts";
+import { reconcile } from "../src/deployment/reconcile.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { upgradeBillingPilot } from "../src/billing-pilot.ts";
 
 const base = MIGRATIONS.filter((m) => m.version <= 50);
 const legacy = [...base, { ...MIGRATIONS.find((m) => m.version === 53)!, version: 51 }];
-const schema = (db: Db) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+const schema = (db: Db) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all();
 const fileFor = (t: TestContext) => {
   const dir = mkdtempSync(join(tmpdir(), "pilot-upgrade-"));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
@@ -62,6 +63,26 @@ test("exact pilot 51 upgrades once on reopen, preserving statements, unresolved 
   }
   fresh.close();
 });
+test("restoration keeps current gateway statements, holds and usage with their tasks", (t) => {
+  const now = fileFor(t);
+  const back = fileFor(t);
+  fixture(now).close();
+  const current = openDb(now);
+  const expected = records(current).slice(1);
+  current.close();
+  const earlier = openDb(back);
+  earlier.exec("INSERT INTO billing_policy SELECT 'fixture',7,settings FROM billing_policy WHERE provider=''");
+  earlier.close();
+  reconcile(back, now);
+  const restored = openDb(back);
+  try {
+    assert.deepEqual(records(restored).slice(1), expected);
+    assert.deepEqual(restored.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    restored.close();
+  }
+});
+
 test("interrupted pilot conversion rolls back even after applying both migrations", () => {
   const db = fixture(":memory:");
   const before = schema(db);
