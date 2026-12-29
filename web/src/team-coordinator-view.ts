@@ -65,6 +65,15 @@ export function requestSaid(r: CoordinationRequest, names: Names): { title: stri
   };
 }
 
+/**
+ * Beside the heading of what leaders asked: how many requests still wait for the coordinator, said as that. The
+ * list under it keeps the ones that were answered, taken back or are over, so a bare number would read as its length.
+ */
+export function requestsWaiting(requests: ReadonlyArray<Pick<CoordinationRequest, "state">>): string {
+  const open = requests.filter((r) => r.state === "open").length;
+  return open ? `${open} waiting` : "None waiting";
+}
+
 const WHY: Record<CoordinationStop, string> = {
   none: "No authority. The coordinator reads and reports, and decides nothing.",
   withdrawn: "You withdrew the authority. The coordinator decides nothing.",
