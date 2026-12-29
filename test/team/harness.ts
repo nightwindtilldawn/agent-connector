@@ -82,6 +82,8 @@ export interface HarnessOptions {
   development?: NonNullable<Parameters<typeof composeEngine>[0]["development"]>;
   /** The installation whose deployments the page shows. */
   deployments?: DeploymentsPage;
+  /** Test agents beside the two every rehearsal has, such as one with headless sessions (TestAgentSpec.headless). */
+  agents?: readonly TestAgentSpec[];
 }
 
 /** How long a test agent works on a file. */
@@ -143,6 +145,7 @@ export class Harness {
       logged: () => this.read(),
     });
     this.agents.agent(STEADY).agent(ROUTED);
+    for (const spec of options.agents ?? []) this.agents.agent(spec);
     this.owner = new Owner(this);
   }
 

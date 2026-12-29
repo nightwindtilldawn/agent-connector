@@ -20,6 +20,7 @@ import type { Agent, ConversationItem, Line, Sink, TurnMark } from "../../src/ag
 import type { AgentIntegration, CallContext, DispatchResult, Eligibility, SessionInfo } from "../../src/messaging/integration.ts";
 import { type IdentityEvidence, trustOf } from "../../src/messaging/principal.ts";
 import { READINESS } from "../../src/messaging/readiness.ts";
+import { LaunchRefusal, type NativeStart } from "../../src/native-start.ts";
 import { RelayClient } from "../../src/relay/relay.ts";
 
 /** The tools a test agent declares: what Claude Code's integration declares for the working state, and Team's own. */
@@ -65,7 +66,17 @@ export interface TestAgentSpec {
    * fallback. "unknown": nothing, so Subscription Only refuses its deliveries and replies.
    */
   billing?: "included" | "unknown";
+  /**
+   * Its client can run sessions with nobody at them: its integration declares the adapter contract a delegated start
+   * goes through (NativeStart, src/native-start.ts) with headless sessions, and a provider-managed billing connection,
+   * which that contract needs. Opening one makes a session here, and resuming one opens its client again. No process
+   * is started for either.
+   */
+  headless?: true;
 }
+
+/** The one model a headless test agent offers, and what it calls its installation. */
+export const TEST_HEADLESS = { model: "scripted-1", installation: "test-agent-1" } as const;
 
 /** What woke a turn. A script may count and name these, and never acts on their text. */
 export interface Arrival {
@@ -197,6 +208,13 @@ export class TestAgents {
   private beatAt: number | undefined;
   /** Called when a turn is queued, for a harness that runs turns as they come (the demo). */
   onQueued: (() => void) | undefined;
+  /**
+   * What a headless test agent's adapter did (TestAgentSpec.headless): the sessions it opened and the ones it took
+   * up again, by key, in order. And the script a session it opens begins with.
+   */
+  readonly headless = { opened: [] as string[], resumed: [] as string[], blank: (async (turn) => void (await turn.call("list_tasks"))) as Script };
+  /** Sessions whose client no longer has their conversation (forget). */
+  private readonly lost = new Set<string>();
 
   constructor(options: TestAgentsOptions) {
     this.options = options;
@@ -261,6 +279,50 @@ export class TestAgents {
     const s = this.session(key);
     s.open = true;
     if (s.inbox.length) this.enqueue(s);
+  }
+
+  /** The session's client no longer has its conversation: its headless adapter says it can't be taken up again. */
+  forget(key: string) {
+    this.session(key);
+    this.lost.add(key);
+  }
+
+  /**
+   * A headless test agent's side of the adapter contract. A start is a new session of the agent in the reviewed
+   * folder, with nothing in it. A resume opens the same session's client again, and only that one: a session it
+   * never had, one in another folder or one whose conversation is lost is not resumable. Each asks the caller's own
+   * check as the last thing before it acts, as a real adapter does right before its client is reached.
+   */
+  private nativeStart(spec: TestAgentSpec): NativeStart {
+    const of = (id: string, root: string) => {
+      const s = this.sessions.get(`${spec.id}:${id}`);
+      return s && resolve(s.workspace).toLowerCase() === resolve(root).toLowerCase() && !this.lost.has(s.key) ? s : undefined;
+    };
+    const begin = (root: string, name: string, check: () => void) => {
+      check();
+      const id = `b1a9b1a9-0000-4000-8000-${String(this.headless.opened.length + 1).padStart(12, "0")}`;
+      const key = this.open(spec.id, id, { workspace: root, title: name, script: this.headless.blank });
+      this.headless.opened.push(key);
+      return id;
+    };
+    return {
+      blankWorker: true,
+      note: "A test agent: it starts no process.",
+      unavailable: () => undefined,
+      models: async () => ({ models: [{ id: TEST_HEADLESS.model, name: "Scripted" }], current: () => true, installation: TEST_HEADLESS.installation }),
+      open: async (root, name, check) => begin(root, name, check),
+      headless: {
+        open: async (root, name, check) => begin(root, name, check),
+        resumable: (id, root) => !!of(id, root),
+        resume: async (id, root, check) => {
+          const s = of(id, root);
+          if (!s) throw new LaunchRefusal("The test agent has no such conversation.");
+          check();
+          this.headless.resumed.push(s.key);
+          this.reopen(s.key);
+        },
+      },
+    };
   }
 
   /**
@@ -508,8 +570,10 @@ export class TestAgents {
       teamOverview: true,
       billing: {
         note: "A test agent: it runs a script and makes no request to any provider.",
+        ...(spec.headless && { providerManaged: true as const }),
         verify: () => (spec.billing === "unknown" ? { source: "unknown" } : { source: "subscription", paidFallback: false }),
       },
+      ...(spec.headless && { workbench: { nativeStart: this.nativeStart(spec) } }),
       identity: {
         resolve: async (context) => {
           const id = named(context);
