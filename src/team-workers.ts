@@ -579,6 +579,8 @@ export class TeamWorkers {
     const leases: Lease[] = [];
     for (const choice of input.choices) {
       this.scope(input);
+      // After each wait (the sessions listed, the client asked for the choice before), so a refusal has it on record.
+      this.readModels(input.run);
       if (!this.deps.tools(choice.id) || !this.deps.adapters().some((a) => a.id === choice.id)) return deny();
       if (this.differs(input.run, choice)) return deny("model-differs");
       // An adapter that can't confirm its model is delegated with the owner's acceptance: for this choice of this

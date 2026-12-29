@@ -1341,6 +1341,17 @@ test("a model record that comes while a client is awaited counts in the step tha
   before.s.status.open = async () => "two";
   assert.equal((await before.s.start(before.grant)).code, "model-differs");
   assert.equal(before.s.status.launches, 1);
+
+  // While the owner's new delegation waits for the sessions to be listed: refused, and on record at once.
+  const granting = await fixture();
+  await granting.s.workers.owner({ action: "revoke", grant: granting.grant, run: granting.s.scope.run });
+  granting.s.status.during.list = () => {
+    granting.s.status.during.list = undefined;
+    granting.ran();
+  };
+  await assert.rejects(granting.s.grant(), { code: "model-differs" });
+  assert.equal(granting.s.status.during.list, undefined, "the record came during the wait");
+  assert.deepEqual(granting.differences(), [[granting.first.id, 0]]);
 });
 
 // ---- Going back to a checkpoint, the owner's two acceptances, listed sessions only, and offers made before a restart ----
