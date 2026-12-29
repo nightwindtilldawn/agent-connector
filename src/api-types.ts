@@ -1798,7 +1798,8 @@ export interface TeamRunTask {
  * always decides (`concern` says why, `deleted` for a deletion). `not-measured`, `measured-late`: a turn's changes
  * weren't measured, or not from its start. `no-baseline`: nothing had looked at its folder before it began, so what
  * changed before it was noticed can't be known. `shared-folder`: files changed in a folder another session worked in, not
- * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
+ * attributed to the turn, or the task's files changed by a session after a handoff took the task from it
+ * (docs/team-reassignment.md, off). `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
  * recorded while a session held the task was removed since, so what it changed can't be known. `clock-set-back`: the
  * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
  * session's log couldn't be read to its end in the time a review may stay open. `no-record`: a session's log shows
@@ -2392,7 +2393,38 @@ export interface AutonomyPolicy {
    * progress the task is held for the leader, who may then ask an independent arbiter.
    */
   reviewRounds: number;
+  /**
+   * Proactive reassignment (docs/team-reassignment.md): how many handoffs the run's leader may make under this
+   * revision, to the sessions in `workers`. Only there where it is above 0, which no released Agent Connector lets a
+   * policy say: without it, a task held by a worker that is there stays with it.
+   */
+  reassignments?: number;
   withdrawnAt: number | null;
+}
+
+/**
+ * One handoff a run's leader made under the owner's policy (src/team-handoffs.ts): the task went from one session to
+ * another of the owner's list, in one write. `reason` is the leader's own words. Where it stands is read from the task
+ * as it is now: `pending` until the successor claims it (with what its offer waits for, or stopped at), `taken`, or
+ * `over` once the task names somebody else, is no longer open, or its run's rules no longer hold.
+ */
+export interface TaskHandoff {
+  handoff: string;
+  run: string;
+  task: string;
+  request: string;
+  /** The revision of the run's policy it was allowed under. */
+  policy: number;
+  by: string | null;
+  from: string | null;
+  /** The claim it ended, or null where the former worker held none. */
+  claim: string | null;
+  to: string | null;
+  reason: string | null;
+  at: number;
+  state: "pending" | "taken" | "over";
+  waits: string | null;
+  stopped: string | null;
 }
 
 export interface AutonomyAct {
@@ -2424,6 +2456,8 @@ export interface AutonomyView {
    * The role is the one its leader holds now. A reading: the policy says whether it is allowed.
    */
   scoped?: { workstream: string; role: string; label: string; actions: string[] };
+  /** Only where the run's leader handed a task to another session: each handoff, oldest first (docs/team-reassignment.md). */
+  reassignments?: TaskHandoff[];
 }
 
 // The project coordinator's authority (src/team-coordination.ts, docs/adr/0012-project-coordinator-and-team-conversation.md):

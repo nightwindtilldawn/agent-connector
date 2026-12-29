@@ -37,6 +37,7 @@ import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { TeamLeadership } from "./team-leadership.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
+import { TeamHandoffs, type TeamHandoffsDeps } from "./team-handoffs.ts";
 import { ReviewRounds } from "./team-review-rounds.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
@@ -85,12 +86,30 @@ export interface ComposeOptions {
   teamLimits?: TeamLimits;
   /** Where development coordination reads checks from, and how it runs the owner's. Default: GitHub Actions, and a shell. */
   development?: Pick<DevelopmentDeps, "sources" | "run" | "clock">;
+  /**
+   * Behaviour that is built and stays off until it is independently reviewed (docs/team-reassignment.md). Nothing that
+   * starts an engine for an owner passes this: not src/main.ts, not the desktop app, and no setting, file or
+   * environment variable is read for it. Only the rehearsal harness does (test/team/harness.ts).
+   * `proactiveReassignment`: a run's policy may let its leader hand a task to another session (src/team-handoffs.ts).
+   * `handoffProbe`: called at each named step of a handoff, for fault injection.
+   */
+  qualified?: { proactiveReassignment?: true; handoffProbe?: TeamHandoffsDeps["probe"] };
 }
 
 export type EngineParts = ReturnType<typeof composeEngine>;
 
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
-export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits, development: outside }: ComposeOptions) {
+export function composeEngine({
+  ledger,
+  dataDir,
+  agents,
+  integrations: register,
+  reads,
+  freeMemoryMb,
+  teamLimits,
+  development: outside,
+  qualified,
+}: ComposeOptions) {
   const db = openDb(ledger);
   // After a restoration to a version that had no place for them: what stays comes back before anything is allowed by it.
   try {
@@ -467,6 +486,22 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     },
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
     reviews: (agent) => !!offered(agent, "review_task"),
+    qualified: { reassignment: qualified?.proactiveReassignment === true },
+    reassigned: (run) => teamHandoffs.of(run),
+    onChange: () => engine.emit("change"),
+  });
+  // Proactive reassignment (docs/team-reassignment.md): OFF. `qualified` is false in every engine an owner starts, and
+  // then this refuses every call, its actions are in no tool, and no policy can say its term.
+  const teamHandoffs = new TeamHandoffs(db, {
+    qualified: qualified?.proactiveReassignment === true,
+    autonomy: teamAutonomy,
+    runs: teamRuns,
+    claims: workClaims,
+    wakes: teamWakes,
+    logs: () => turnLogs.now,
+    presence,
+    openNow,
+    probe: qualified?.handoffProbe,
     onChange: () => engine.emit("change"),
   });
   // What a workstream's leader asks the project's coordinator (src/team-attention.ts). The coordination service is
@@ -480,7 +515,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
   const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
-  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }));
+  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention, handoffs: teamHandoffs }));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
@@ -667,6 +702,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamPlans,
     teamWakes,
     teamAutonomy,
+    teamHandoffs,
     teamLeadership,
     teamRecipients,
     teamCoordination,

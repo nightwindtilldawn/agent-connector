@@ -82,6 +82,11 @@ export interface HarnessOptions {
   development?: NonNullable<Parameters<typeof composeEngine>[0]["development"]>;
   /** The installation whose deployments the page shows. */
   deployments?: DeploymentsPage;
+  /**
+   * Behaviour that is built and off in every engine an owner starts (ComposeOptions.qualified): a rehearsal that tests
+   * it says so here, and no other harness carries it.
+   */
+  qualified?: NonNullable<Parameters<typeof composeEngine>[0]["qualified"]>;
 }
 
 /** How long a test agent works on a file. */
@@ -362,6 +367,7 @@ export class Harness {
       // A wake-up waits while this computer is short of memory: a rehearsal's never is.
       freeMemoryMb: () => 64_000,
       ...(this.options.development && { development: this.options.development }),
+      ...(this.options.qualified && { qualified: this.options.qualified }),
     });
     const port = this.options.port ?? (await freePort());
     const server = startServer({

@@ -46,6 +46,9 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   // was the leader's to manage was decided with the verdict, under the policy as it stood then, and is kept by the
   // verdict's id, which is never given again: for a verdict the earlier ledger doesn't have, it says nothing.
   [/^team_(review_rounds|review_holds|arbitrations)$/, "stays"],
+  // A handoff a run's leader made ended a claim and named another session: it counts against what the owner allowed
+  // that revision of the policy, which stays, and it is the receipt the same request sent again is answered by.
+  [/^team_handoffs$/, "stays"],
   [/^team_priorities$/, "as then"],
   // How often somebody called in the last minute.
   [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],

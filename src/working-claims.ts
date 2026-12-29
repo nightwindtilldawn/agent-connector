@@ -84,6 +84,7 @@ import {
   type PlanText,
 } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
+import { type HandoffReading, handedOver } from "./team-handoffs.ts";
 import { type ReviewHistory, reviewHistory } from "./team-review-history.ts";
 import {
   beginWait,
@@ -421,6 +422,13 @@ export interface AgentTask {
    * Nobody is named. The verdicts on the caller's own pending proposal are in `claim.proposal`, not here.
    */
   earlierReviews?: ReviewHistory;
+  /**
+   * In a team run, for the session a run's leader handed the task to (src/team-handoffs.ts), while it holds the task
+   * or is offered it: what the session before it left. Its measured changes, notes, proposals with their evidence,
+   * what it waited on and the blocking findings still open, and why the leader moved the task. All of it data, and
+   * nobody is named.
+   */
+  handoff?: HandoffReading;
   /**
    * For a caller whose designation lets it review, a task it could review now: the completion proposal waiting, with
    * its evidence links and report as the holder sent them (agent-reported text), the caller's own active review of
@@ -1323,6 +1331,7 @@ export class WorkClaims {
             : t.status === "open" && (planned.get(t.id) ?? session) !== session && { reservedForAnotherSession: true as const }),
           ...((claim?.session === session || offer?.session === session) &&
             this.earlierReviews(t.id, project, claim?.session === session ? claim.id : null, me)),
+          ...((claim?.session === session || offer?.session === session) && this.handedTo(t.id, session)),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
           ...(led &&
             overseen && {
@@ -3790,6 +3799,18 @@ export class WorkClaims {
     this.settleDue(this.clock());
   }
 
+  /**
+   * Inside the one write of a handoff a run's leader asked for under the owner's policy (src/team-handoffs.ts), which
+   * checked everything first: the former worker's active claim ends as the engine's act, and its pending proposal goes
+   * stale in the same statement's wake (endClaim). Naming the successor follows in that write (TeamRuns.setAgent).
+   */
+  endForHandoff(claimId: string, reason: string, at: number): void {
+    if (!this.db.isTransaction) throw new Error("endForHandoff is called inside the handoff's own transaction.");
+    const claim = this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ?", claimId);
+    if (!claim || claim.state !== "active") throw new ClaimError("stale", "The claim isn't as it was read. Call list_tasks and read the task again.");
+    this.endClaim(claim, "revoked", reason, { kind: "engine", component: "team-handoffs" }, at);
+  }
+
   runActed() {
     const at = this.clock();
     this.settleDue(at);
@@ -5337,6 +5358,13 @@ export class WorkClaims {
     const history = reviewHistory(this.db, task, project, pending, me);
     const rounds = history?.rounds.filter((r) => !r.onCurrent) ?? [];
     return history && rounds.length ? { earlierReviews: { rounds, earlier: history.earlier } } : {};
+  }
+
+  /** For the session a run's leader handed a task to, while it holds it or is offered it: what the session before it left. */
+  private handedTo(task: string, session: string): { handoff?: HandoffReading } {
+    if (this.team.reservedFor(task) !== session) return {};
+    const handoff = handedOver(this.db, task, session);
+    return handoff ? { handoff } : {};
   }
 
   /** What list_tasks shows a caller that can review now of a task another session holds: nothing unless it could review it. */
