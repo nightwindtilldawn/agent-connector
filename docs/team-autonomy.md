@@ -40,6 +40,11 @@ One policy per run. The owner writes it with the goal, or later. It has:
 
 Every field is off when it is left out. A policy with only `minutes` allows nothing.
 
+One more term is built and **not available**: `reassignments`, which would let the run's leader hand a task to
+another session while its worker is there. No engine that Agent Connector starts accepts it: a policy that says it is
+refused with `not-qualified`. It stays so until its testing has been independently reviewed and the owner then turns
+it on ([Proactive reassignment](team-reassignment.md)).
+
 A policy ends by itself at its time, when the run ends, and while the run or everything is paused. The owner can
 withdraw it at any moment. Each change is a new revision, and the earlier one is withdrawn in the same statement.
 A write names the revision the page showed and says whether that policy stood then (`standing`). Withdrawing and
