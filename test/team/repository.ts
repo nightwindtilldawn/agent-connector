@@ -1,6 +1,7 @@
 // The rehearsal's project as a Git repository, for a night in which a worker waits on its branch's checks
 // (test/team/overnight.test.ts), as test/team/background.test.ts makes its own. Git is given settings of its own:
 // nothing of the owner's is read, and nothing leaves the rehearsal's temporary folder.
+import "./homes.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
