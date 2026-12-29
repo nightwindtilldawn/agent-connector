@@ -278,9 +278,14 @@ const REPORT_PROPERTIES = {
 const WAITING_ON = {
   type: "object",
   description:
-    "Only for a task of a team run, and not with a proposal or blocked progress: what you started that finishes by itself, and about how long it takes. You are woken for the task when that time has come.",
+    "Only for a task of a team run, and not with a proposal or blocked progress: what you started that finishes by itself, and about how long it takes. You are woken for the task when that time has come. That asks you to look and says nothing of the result: if it still runs, report the wait again, and never start it a second time.",
   properties: {
-    kind: { type: "string", enum: [...WAIT_KINDS] },
+    kind: {
+      type: "string",
+      enum: [...WAIT_KINDS],
+      description:
+        "For ci: commit first, then register your one branch for the task with the development tool, then report the wait. Where the answer names `follows`, the wait is on that branch at that exact commit, and you may be woken sooner, once its checks ended: list_tasks then shows what they came to as waitingOn.checks, which is evidence and completes nothing. After another commit, register and report the wait again.",
+    },
     minutes: { type: "integer", minimum: WAIT_LIMITS.minutes.min, maximum: WAIT_LIMITS.minutes.max },
     note: { type: "string", maxLength: WAIT_LIMITS.noteChars, description: "One line: what is running." },
   },
