@@ -39,6 +39,8 @@ export const TEST_AGENT_TOOLS = [
   "propose_plan",
   // Team autonomy's (docs/team-autonomy.md): offered only while a run has a policy that stands.
   "team_run",
+  // Worker delegation's (docs/team-workers.md): offered only to the leader of a run the owner gave a delegation for.
+  "team_workers",
   "team_skills",
   "team_report",
   // Session organization's (docs/session-organization.md): offered only while a project has it on.
