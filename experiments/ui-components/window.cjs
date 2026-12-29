@@ -8,7 +8,7 @@ const { join } = require("node:path");
 
 const OUT = process.env.UI_PREVIEW_OUT;
 const LABEL = process.env.UI_PREVIEW_LABEL;
-const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
+const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "usage", "agents", "billing", "capabilities", "messaging", "knowledge"];
 const SIZES = { wide: [1100, 860], narrow: [600, 860] };
 
 app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
@@ -37,6 +37,14 @@ app
       const pending=pendingHooks;
       pendingHooks=undefined;
       for(const callback of pending)callback({cancel:false});
+    };
+    const visit = async (page) => {
+      await run(`document.querySelector('#settings-tab-${page === "billing" ? "usage" : page}').click();void 0`);
+      if (page === "billing") {
+        const jump = "document.querySelector('[data-return=usage-billing]')";
+        await wait(jump);
+        await run(jump+".click();void 0");
+      }
     };
     session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
       if (pendingHooks && ours(details.url) && new URL(details.url).pathname==="/api/hooks") {
@@ -98,6 +106,10 @@ app
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_USAGE) {
+      await require("./usage.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_PLAN) {
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -116,7 +128,19 @@ app
           await wait('document.activeElement.matches(".messages") && document.activeElement.innerText.includes("Later text 739") && Math.abs(document.activeElement.scrollHeight - document.activeElement.scrollTop - document.activeElement.clientHeight) < 2', "focus and scroll at the latest message");
         }
       }
-      console.log("Run Plan peer attribution, parallel sources, focus and return to latest passed.");
+      // Reuse the disposable session to verify Workbench's contextual Settings entry.
+      w.setSize(1280, 900);
+      await run("const destination=new URL(location.href);destination.searchParams.set('view','workspace');location.href=destination.href;void 0");
+      const settings = "document.querySelector('.sessionTitle [aria-haspopup=menu]')";
+      await wait(settings, "session settings in Workbench");
+      await shot("workspace");
+      await run(settings + ".click();void 0");
+      const usage = "[...document.querySelectorAll('[role^=menuitem]')].find(item=>item.textContent.includes('View usage'))";
+      await wait(usage, "session actions");
+      await shot("session");
+      await run(usage+".click();void 0");
+      await wait("document.querySelector('.modal.settings[data-section=usage] .usage-page h2')?.innerText.includes('Claude')", "contextual provider in Usage");
+      console.log("Run Plan peer attribution, parallel sources, focus, return to latest and Workbench settings passed.");
       return app.exit(0);
     }
     if (process.env.UI_PREVIEW_PREFERENCES) {
@@ -164,7 +188,7 @@ app
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings");
         for (const page of PAGES) {
-          await run(`document.querySelector('#settings-tab-${page}').click()`);
+          await visit(page);
           await sleep(page === "agents" ? 1500 : 700);
           if (process.env.UI_PREVIEW_COMPAT) {
             const card = "document.querySelector('[aria-label=\"Local compatibility\"]')";
@@ -466,7 +490,7 @@ app
             if (wide.length) failures.push(`${theme} ${size} messaging-tools: wider than the panel: ${wide.join(", ")}`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); void 0");
-            await run("document.querySelector('.settings-head [aria-label^=\"Back to\"]').click()");
+            await run("document.querySelector('.manage-back').click()");
             await wait("document.querySelector('#ms-open-tools')", "the Messaging overview again");
             await sleep(300);
           }
@@ -520,9 +544,9 @@ app
         await wait("document.querySelector('[aria-label=Settings]')", "the workbench after reload");
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings");
-        const button = (label) => `document.querySelector('.settings-head [aria-label="${label}"]')`;
+        const button = (label) => `document.querySelector('.settings-head-actions [aria-label="${label}"]')`;
         const open = async (page) => {
-          await run(`document.querySelector('#settings-tab-${page}').click(); void 0`);
+          await visit(page);
           await wait(button(REFRESH[page]), `the ${page} refresh button`);
           await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} page to load`);
         };
@@ -535,8 +559,8 @@ app
         const notice = (title) => run(`[...document.querySelectorAll('#settings-panel .ui-notice-title')].some((t) => t.textContent === ${JSON.stringify(title)})`);
         for (const page of Object.keys(REFRESH)) {
           await open(page);
-          const order = await run("[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))");
-          if (order.at(-1) !== "Close settings" || order.at(-2) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
+          const order = await run("[...document.querySelectorAll('.settings-head-actions button,.manage-header [aria-label=\"Close settings\"]')].map((b) => b.getAttribute('aria-label'))");
+          if (order[0] !== "Close settings" || order.at(-1) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
           const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
           if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
         }
@@ -555,7 +579,7 @@ app
 
         // Agents, when only the launched sessions can't be read: the first read, a retry and the recovery each tell
         // the truth. No "updated" while anything failed; the Grok Build card comes back once the read works.
-        const announced = () => run("document.querySelector('.settings-head .ui-visually-hidden[role=status]')?.textContent ?? ''");
+        const announced = () => run("document.querySelector('.settings-head-actions .ui-visually-hidden[role=status]')?.textContent ?? ''");
         const grok = "!!document.querySelector('#settings-panel input[name=workspace]')";
         await run(`document.querySelector('#settings-tab-general').click(); void 0`);
         failing = "/api/v1/workbench/launchers";
@@ -702,15 +726,33 @@ app
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings again");
 
-        // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
+        // The directory opens a specific editor, including when leaving another nested view.
+        const search = async (phrase) => {
+          await run("document.querySelector('.settings-browse').click();void 0");
+          await wait("document.activeElement.matches('.settings-directory input')");
+          await w.webContents.insertText(phrase);
+          await wait(`document.activeElement.value===${JSON.stringify(phrase)}`);
+          key("Enter");
+          await wait("!document.querySelector('dialog[open]')");
+        };
+        await search("session pairs");
+        await wait("document.activeElement.id==='settings-title' && document.activeElement.innerText==='Session pairs'", "open session pair editor");
+        await search("Grok budget");
+        await wait("document.getElementById('budget-grok')?.closest('details')?.open && document.activeElement.contains(document.getElementById('budget-grok'))", "from a subpage to a specific provider budget");
+        await visit("usage");
+        // Traverse the sidebar and contextual controls in document order to the page refresh.
         for (const page of Object.keys(REFRESH)) {
           await open(page);
-          await run(`document.querySelector('#settings-tab-${page}').focus(); void 0`);
-          key("Tab");
+          await run("document.querySelector('.management-rail [aria-current]').focus()");
+          for(let step=0;step<16;step++){
+            key("Tab");
+            await sleep(75);
+            if(await run("document.activeElement==="+button(REFRESH[page])))break;
+          }
           await sleep(1200);
           const focused = await run("document.activeElement?.getAttribute('aria-label')");
           if (focused !== REFRESH[page]) failures.push(`${theme} ${page}: Tab from the section list reached: ${focused}`);
-          const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
+          const tip = await run("(() => { const t = document.querySelector('.settings-head-actions .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
           if (tip !== REFRESH[page]) {
             const why = await run(`(() => {
               const b = document.activeElement;

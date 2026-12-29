@@ -35,7 +35,8 @@ import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
 import { teamProjects } from "./team-setup.ts";
-import { Actions, Button, Dialog, Disclosure, Select, TextField, InfoHelp, TeamIcon } from "./ui/index.ts";
+import { integrationForSource } from "./usage-sources.ts";
+import { Actions, Button, Dialog, Disclosure, Select, TextField, InfoHelp, TeamIcon, Menu, GearIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -92,7 +93,7 @@ type Props = {
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
   onSessions: () => void;
-  onSettings: (section?: "general" | "messaging" | "capabilities") => void;
+  onSettings: (section?: "general" | "messaging" | "capabilities" | "agents" | "usage", suspended?: boolean, provider?: string) => void;
   settingsOpen?: boolean;
   disconnected: boolean;
   /** The Team room is shown in place of the workstreams: the app's Team destination (docs/team.md, "The Team room"). */
@@ -2051,6 +2052,25 @@ export function Workspace({
             <small>
               {provider(s.key)} · {liveLabel(s.key)}
             </small>
+            {AGENTS[agent(s.key)] && (
+              <Menu
+                key={s.key}
+                variant="quiet"
+                align="end"
+                label={provider(s.key) + " settings"}
+                items={(
+                  [
+                    { id: "usage", label: "View usage" },
+                    { id: "agents", label: "Configure agent" },
+                    { id: "messaging", label: "Review access" },
+                    { id: "capabilities", label: "Check connection" },
+                  ] as const
+                ).filter((item) => item.id === "usage" || integrationForSource(agent(s.key)))}
+                onChoose={(section) => onSettings(section, false, section === "usage" ? agent(s.key) : integrationForSource(agent(s.key)))}
+              >
+                <GearIcon />
+              </Menu>
+            )}
           </div>
           <div className="workspaceConversation">{conversation(running(s.key))}</div>{" "}
         </>
@@ -2696,7 +2716,7 @@ export function Workspace({
           projects={projects}
           initial={(session ? personFor(session)?.project : project.id) ?? ""}
           settingsOpen={settingsOpen}
-          onCapabilities={() => onSettings("capabilities")}
+          onCapabilities={() => onSettings("capabilities", true)}
           open={(key, title) => {
             if (title && !aliases[key]?.name) nameStartedSession(key, title);
             changes.dispatchEvent(new Event("change"));
@@ -2882,7 +2902,7 @@ export function Workspace({
               projects={projects}
               initial={startingIn}
               settingsOpen={settingsOpen}
-              onCapabilities={() => onSettings("capabilities")}
+              onCapabilities={() => onSettings("capabilities", true)}
               open={(key, title) => {
                 if (title && !aliases[key]?.name) nameStartedSession(key, title);
                 changes.dispatchEvent(new Event("change"));

@@ -6,6 +6,7 @@ interface Profile {
   sessions: string;
   hint: string;
   source?: (model: string) => string;
+  /** Primary receipt source followed by the other operations billed with it. */
   billingIds?: readonly string[];
   unavailable?: boolean;
 }
@@ -45,4 +46,8 @@ const profiles = new Map<string, Profile>([
     },
   ],
 ]);
+export function billingSource(integration: string) {
+  for (const { billingIds } of profiles.values()) if (billingIds?.includes(integration)) return billingIds[0];
+  return integration;
+}
 export const profileFor = (agent: string) => profiles.get(agent) ?? personal;

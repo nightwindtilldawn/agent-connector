@@ -24,13 +24,14 @@ export function usePlanLimits(changes: EventTarget) {
     : quotas;
   // Retry a failed GET with a GET. Only an explicit provider refresh can POST.
   const refresh = !failure || failure.refresh;
-  return { rings, quotas, updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
+  return { rings, quotas, reread: () => request?.(), updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
 }
 
 function Bar({ w }: { w: QuotaWindow }) {
   const used = Math.min(100, Math.max(0, w.usedPercent));
+  const expired = w.resetAt != null && w.resetAt <= Date.now();
   const contribution = w.id.startsWith("product:");
-  const label = `${percentText(used)} ${contribution ? "of shared credits" : "used"}`;
+  const label = `${percentText(used)} ${contribution ? "of shared credits" : "used"}${expired ? " at last reading" : ""}`;
   const level = contribution ? "low" : limitLevel(used);
   return (
     <div className="limit">
@@ -44,10 +45,10 @@ function Bar({ w }: { w: QuotaWindow }) {
         max={100}
         tone={level === "high" ? "danger" : level === "mid" ? "warning" : "info"}
       />
-      {!contribution && <span className="limit-reset">{percentText(remainingOf(w))} remaining</span>}
+      {!contribution && !expired && <span className="limit-reset">{percentText(remainingOf(w))} remaining</span>}
       {w.resetAt != null ? (
         <div className="limit-reset" title={new Date(w.resetAt).toLocaleString()}>
-          Resets {resetsIn(w.resetAt)}
+          {expired ? "Stale · Reset " + new Date(w.resetAt).toLocaleString() : "Resets " + resetsIn(w.resetAt)}
         </div>
       ) : (
         !contribution && <span className="limit-reset">Reset time unknown</span>

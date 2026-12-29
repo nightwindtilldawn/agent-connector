@@ -10,7 +10,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     await wait(at(selector));
     await run(at(selector) + ".focus();" + at(selector) + ".click();void 0");
   };
-  const active = (id) => wait(at("#settings-tab-" + id) + ".ariaSelected==='true'", id);
+  const active = (id) => wait(baseline ? at("#settings-tab-" + id) + ".ariaSelected==='true'" : at(".settings[data-section=" + id + "]"), id);
   const browse = async (term = "") => {
     await click(".settings-browse");
     await wait("document.activeElement.matches('.settings-directory input')", "directory field focus");
@@ -54,7 +54,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     console.log(prefix, await run("[innerWidth,innerHeight]"), baseline);
     await snap(prefix + "-general");
     if (!baseline) {
-      if (width===1280 && zoom===1) assert.ok(await run("document.querySelector('.settings-panel').scrollHeight<=document.querySelector('.settings-panel').clientHeight"),"all ordinary preferences fit");
+      await wait(at("#main-notifications"), "notifications share Settings");
       await navigate("raw");
       await wait("document.activeElement.closest('[aria-labelledby=set-activity]')", "raw reveals conversation display");
       await navigate("width");
@@ -83,15 +83,14 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     } else {
       await wait(at("#set-width"));
       await wait(at("#set-activity"));
-      assert.equal(await run("document.querySelectorAll('.settings-nav [role=tab]').length"),7);
+      assert.equal(await run("document.querySelectorAll('.management-rail [aria-current=page]').length"),1);
       assert.ok(await run("document.querySelector('.settings').getBoundingClientRect().top>=(navigator.windowControlsOverlay?.getTitlebarAreaRect().height??0)"));
-      await run("document.querySelector('#settings-tab-general').focus()");
-      await key(width / zoom > 640 ? "Down" : "Right");
+      await navigate("Notifications");
     }
     if (baseline) await navigate("Display mode");
     await active("notifications");
     await snap(prefix + "-notifications");
-    await click(".settings-origin button");
+    await click(baseline ? ".settings-origin button" : ".manage-back");
     await active(baseline ? "conversations":"general");
     await navigate("security");
     const access=baseline?"browsers":"messaging";
@@ -107,7 +106,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
         return Promise.resolve(window.signOuts.length===1? Response.json({error:"Synthetic refusal"},{status:409}):Response.json({}));
       };
     })()`);
-    await click("#settings-panel button");
+    await click(baseline ? "#settings-panel button" : ".ui-row:has(#set-browsers) button");
     const confirm = baseline ? "#settings-panel .ui-confirm" : "#settings-panel dialog[open]";
     await wait(at(confirm));
     if(!baseline) {
@@ -121,7 +120,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
       assert.equal(await run("window.signOuts.length"),0);
       if(width===1280 && zoom===1) {
         for(const result of ["Synthetic refusal","Browsers signed out."]) {
-          await click("#settings-panel button");
+          await click(baseline ? "#settings-panel button" : ".ui-row:has(#set-browsers) button");
           await click("#settings-panel dialog footer button:last-child");
           await wait("document.body.innerText.includes("+JSON.stringify(result)+")",result);
         }
@@ -129,6 +128,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
       }
     }
     await active(access);
+    if(!baseline) await click("#settings-tab-messaging");
     await key("Escape");
     await wait("!document.querySelector('.modal.settings') && document.activeElement.matches('[aria-label=Settings]')", "return focus to caller");
     await click("[aria-label=Settings]");
@@ -136,7 +136,7 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
     await navigate("theme");
     await active("general");
   }
-  await navigate("pairs");
+  await navigate(baseline?"pairs":"security");
   await click("#ms-open-limits");
   await wait(at("#settings-panel input"));
   await run(
@@ -155,9 +155,9 @@ module.exports = async ({ run, wait, shot, sleep, w, label }) => {
   if (!baseline) {
     await navigate("devices");
     await wait("document.activeElement.innerText==='Sign out browsers'","return to browser access after discarding");
-    await click(".settings-panel > .ui-nav-row");
+    await click("[data-return^=agents-]");
     await active("agents");
-    await click(".settings-origin button");
+    await click(baseline ? ".settings-origin button" : ".manage-back");
     await active("messaging");
   }
   await navigate("theme");

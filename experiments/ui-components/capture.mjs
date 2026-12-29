@@ -154,7 +154,8 @@ let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
 // Model the owner's open offline helper in the first preview without launching a process.
-let helperOpen=true;
+// The refresh rehearsal edits the helper's workspace. A running helper makes this field read-only.
+let helperOpen = !args["checks-only"];
 const helperView=launcher.view.bind(launcher);
 launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
@@ -399,7 +400,8 @@ try {
       engine.emit("change");
     }
   });
-  const killed = setTimeout(() => child.kill(), 240_000);
+  // The provider matrix renders two pages at each of 72 sizes and theme combinations.
+  const killed = setTimeout(() => child.kill(), args["agents-only"] ? 480_000 : 240_000);
   code = await new Promise((r) => child.on("close", r));
   clearTimeout(killed);
   if (code !== 0) throw Error(`The preview window failed (${code}).`);

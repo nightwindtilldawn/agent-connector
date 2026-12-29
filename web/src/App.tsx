@@ -1,5 +1,5 @@
 import { contacts, contactSignals, claimAnnouncement } from "./heldContacts.ts";
-import { useRef, useCallback, useEffect, useState } from "react";
+import { Activity, useRef, useCallback, useEffect, useState } from "react";
 import {
   AGENTS,
   sessionTokenSummary,
@@ -30,6 +30,7 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { PausedNotice } from "./PausedNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
+import { ClaudePage } from "./ClaudeSession.tsx";
 import { StatsPage } from "./Stats.tsx";
 import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
 
@@ -55,6 +56,7 @@ function linkedKey() {
 /** The view the address names. Team is its own destination, beside the ones the workbench's own addresses name. */
 function linkedView() {
   const url = new URL(window.location.href);
+  if (url.searchParams.get("view") === "claude-agent" && !url.searchParams.get("session")) return "claude-agent";
   return url.searchParams.get("view") === "team" && !url.searchParams.get("session") ? "team" : viewAt(url);
 }
 
@@ -69,7 +71,7 @@ export function App() {
   const { collapsed, width } = arrangement.prefs;
   const layoutAt = useCallback((size: number) => paneLayout(size, collapsed ? WIDTH.rail : width, collapsed ? WIDTH.rail : WIDTH.min), [collapsed, width]);
   const layout = layoutAt(viewport);
-  const showDetails = view !== "messages" && layout.detailsDrawer;
+  const showDetails = view !== "messages" && view !== "usage" && layout.detailsDrawer;
   const sideButton = useRef<HTMLButtonElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const closeDrawer = () => {
@@ -113,12 +115,12 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team") => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "team" | "usage" | "claude-agent") => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
     url.searchParams.set("view", next);
-    window.history.pushState(null, "", url);
+    window.history.pushState(next === "usage" ? { usageBack: true, fromStats: linkedView() === "stats" } : null, "", url);
     setSelected(null);
     setDrawer(null);
     setView(next);
@@ -183,13 +185,18 @@ export function App() {
     setRefused((r) => [...r.filter((x) => x.message.id !== message.id), { message: { ...message, text: null }, reason }]);
   const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
+  const [usageSection, setUsageSection] = useState<SettingsSection>("usage");
+  const [settingsProvider, scopeSettings] = useState<string>();
+  const [settingsOverDraft, setSettingsOverDraft] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback(
-    (section?: SettingsSection) => {
+    (section?: SettingsSection, suspended = false, provider?: string) => {
       if (settingsOpen) return;
       if (section) setSettingsSection(section);
+      scopeSettings(provider ?? (section === "capabilities" ? "all" : undefined));
+      setSettingsOverDraft(suspended);
       setSettingsOpen(true);
     },
     [settingsOpen],
@@ -305,7 +312,16 @@ export function App() {
     document.title = title;
   }, [title]);
 
-  const inWorkspace = view === "home" || view === "workspace" || view === "team";
+  // Keep the Statistics filters while exploring Usage. React suspends its reads
+  // and focus observers for the entire detour.
+  const visitingUsage = view === "usage";
+  // A native Back can change the URL while a report's editor has a draft.
+  // Keep that editor mounted until its ordinary leave guard releases it.
+  // Forward into Usage likewise cannot replace an open local Settings editor.
+  const report = !settingsOpen && (visitingUsage || usageSection !== "usage");
+  const modalOpen = settingsOpen || report;
+  const keepStats = visitingUsage && window.history.state?.fromStats === true;
+  const inWorkspace = view === "home" || view === "workspace" || view === "team" || view === "claude-agent";
   const land = useCallback(
     (empty: boolean) => {
       const url = new URL(window.location.href);
@@ -392,7 +408,7 @@ export function App() {
   const detailsTitle = current && view !== "stats" ? "Plan and details" : "Plan limits";
   const openSession = (key: string) => select(key, false, inWorkspace);
   return (
-    <div className={inWorkspace ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
+    <div className={inWorkspace || view === "usage" ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
       <TopBar
         quotas={limits.rings}
         today={today}
@@ -415,14 +431,35 @@ export function App() {
         {announcement}
       </span>
       <SettingsDialog
+        limits={limits}
+        key={report ? "report" : "settings"}
+        usageEntry={report}
+        historyExit={report && !visitingUsage}
+        suspended={!report && settingsOverDraft}
+        initialProvider={report ? "all" : settingsProvider}
+        onClaude={() => {
+          setUsageSection("usage");
+          closeSettings();
+          openView("claude-agent");
+        }}
         onOpenSession={(key) => {
+          setUsageSection("usage");
           closeSettings();
           openSession(key);
         }}
-        open={settingsOpen}
-        onClose={closeSettings}
-        section={settingsSection}
-        onSection={setSettingsSection}
+        open={modalOpen}
+        onClose={
+          report
+            ? () => {
+                setUsageSection("usage");
+                if (linkedView() !== "usage") return;
+                if (window.history.state?.usageBack) window.history.back();
+                else openView("workspace");
+              }
+            : closeSettings
+        }
+        section={report ? usageSection : settingsSection}
+        onSection={report ? setUsageSection : setSettingsSection}
         theme={theme}
         setTheme={setTheme}
         hooks={hooks}
@@ -432,7 +469,9 @@ export function App() {
       <PausedNotice changes={changes}>{error && <div className="error">{error}</div>}</PausedNotice>
       <UpdateNotice />
 
-      {inWorkspace ? (
+      {view === "claude-agent" ? (
+        <ClaudePage back={() => openView("workspace")} settingsOpen={modalOpen} />
+      ) : inWorkspace ? (
         <Workbench
           onLanding={view === "home" ? land : undefined}
           changes={changes}
@@ -450,15 +489,15 @@ export function App() {
           inspector={inspector}
           inbox={inbox}
           onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
-          settingsOpen={settingsOpen}
+          settingsOpen={modalOpen}
           onSettings={openSettings}
           disconnected={!!error}
           team={view === "team"}
           onTeam={() => openView("team")}
           onWorkspace={() => openView("workspace")}
         />
-      ) : (
-        <>
+      ) : visitingUsage && !keepStats ? null : (
+        <Activity mode={report || visitingUsage ? "hidden" : "visible"}>
           {(layout.sideDrawer || showDetails) && (
             <div className="pane-tools">
               {layout.sideDrawer && (
@@ -479,7 +518,7 @@ export function App() {
             className="pane-drawer"
             side="left"
             docked={!layout.sideDrawer}
-            suspended={settingsOpen || drawer !== "sessions"}
+            suspended={modalOpen || drawer !== "sessions"}
             returnFocus={sideButton}
             onClose={closeDrawer}
           >
@@ -518,7 +557,11 @@ export function App() {
               {!showDetails && <RightPanelDivider available={layout.available} />}
               <main className="conversation">
                 {inbox}
-                {view === "stats" ? <StatsPage changes={changes} onOpen={(key) => select(key)} /> : conversation()}
+                {view === "stats" || keepStats ? (
+                  <StatsPage onUsage={() => openView("usage")} changes={changes} onOpen={(key) => select(key)} />
+                ) : (
+                  conversation()
+                )}
               </main>
 
               <Dialog
@@ -527,7 +570,7 @@ export function App() {
                 className="pane-drawer"
                 side
                 docked={!showDetails}
-                suspended={settingsOpen || drawer !== "details"}
+                suspended={modalOpen || drawer !== "details"}
                 returnFocus={detailsButton}
                 onClose={closeDrawer}
               >
@@ -541,7 +584,7 @@ export function App() {
               </Dialog>
             </>
           )}
-        </>
+        </Activity>
       )}
     </div>
   );

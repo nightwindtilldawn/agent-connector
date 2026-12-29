@@ -1,4 +1,4 @@
-import { useContext, createContext, useId, useState, type RefObject } from "react";
+import { useContext, createContext, useId, useState, type ReactNode, type RefObject } from "react";
 import { AccountSummary, costsFor, costText } from "./UsageAccount.tsx";
 import { UsageChart, type Metric } from "./UsageChart.tsx";
 import "./usage-report.css";
@@ -14,12 +14,13 @@ export const UsageContext = createContext<{
   setDays: (n: number) => void;
   edges: number[];
   usage?: Usage;
+  chargesBySource?: ReadonlyMap<string, Usage["charges"]>;
   quotas?: QuotaReading[];
   failed?: boolean;
   quotaFailed?: boolean;
   refreshing?: boolean;
   report?: string;
-  showReport: (agent?: string) => void;
+  showReport?: (agent?: string) => void;
 }>({ days: 7, setDays: () => {}, edges: [], showReport: () => {} });
 
 const ranges = [
@@ -45,7 +46,7 @@ export function Period() {
     </Menu>
   );
 }
-function Trend({ rows }: { rows: ModelUsage[] }) {
+export function Trend({ rows }: { rows: ModelUsage[] }) {
   const { edges } = useContext(UsageContext),
     id = useId();
   if (!rows.length) return null;
@@ -112,12 +113,12 @@ function useReport(agent: string, filter: string) {
   const { usage, failed, refreshing } = context;
   const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
-  const charges = costsFor(usage, agent);
+  const charges = context.chargesBySource ? (context.chargesBySource.get(agent) ?? []) : costsFor(usage, agent);
   const missing = usage ? "Unreported" : failed ? "Unavailable" : "Reading…";
   const status = failed
     ? usage
       ? "Refresh failed. Showing the previous reading."
-      : "Usage unavailable. Refresh agent status to retry."
+      : "Usage unavailable. Refresh to retry."
     : refreshing || !usage
       ? "Reading usage…"
       : !total
@@ -131,21 +132,23 @@ function useReport(agent: string, filter: string) {
 export function UsageCard({
   agent,
   filter,
+  sourceLabel,
   trigger,
   onOpen,
 }: {
   agent: string;
   filter: string;
-  trigger: RefObject<HTMLButtonElement | null>;
+  sourceLabel?: ReactNode;
+  trigger?: RefObject<HTMLButtonElement | null>;
   onOpen: () => void;
 }) {
   const { rows, total, missing, charges, status, usage, failed } = useReport(agent, filter);
   return (
     <>
-      <Button className="agent-usage" ref={trigger} onClick={onOpen}>
+      <Button className="agent-usage" data-usage-source={sourceLabel ? agent : undefined} ref={trigger} onClick={onOpen}>
         <span>
-          <strong>API usage{agent === "grok-acp" && " · Build"}</strong>
-          <small>{filter ? label(filter, usageModels(usage, agent, filter)) : "All models"}</small>
+          <strong>{sourceLabel ?? (agent === "grok-acp" ? "API usage · Build" : "API usage")}</strong>
+          {!sourceLabel && <small>{filter ? label(filter, usageModels(usage, agent, filter)) : "All models"}</small>}
         </span>
         <Trend rows={rows} />
         <span>
@@ -162,7 +165,7 @@ export function UsageCard({
         </span>
         <ChevronRightIcon />
       </Button>
-      {status && (
+      {!sourceLabel && status && (
         <small className="agent-missing" role={failed ? "alert" : "status"}>
           {status}
         </small>
@@ -195,7 +198,7 @@ export function UsageReport(props: ReportProps) {
   );
 }
 
-function SourceReport({ agent, filter, setFilter, weeklyAllowance }: ReportProps) {
+export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: ReportProps) {
   const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed } = useReport(agent, filter);
   const [metric, pick] = useState<Metric>("tokens");
   const [exact, toggle] = useState(false);

@@ -86,13 +86,14 @@ function readProblem(cause: unknown): string {
   return "Couldn’t load statistics. Check the engine connection and try again.";
 }
 
-export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (key: string) => void }) {
+export function StatsPage({ changes, onOpen, onUsage }: { onUsage?: () => void; changes: EventTarget; onOpen: (key: string) => void }) {
   const [query, setQuery] = useState<StatsQuery>(() => ({ range: "7d", first: dayStart(Date.now(), -13), last: dayStart(Date.now()) }));
   const [selected, setSelected] = useState<number | null>(null);
   const read = useCallback((signal: AbortSignal) => readStatistics(query.range, query, api.stats, signal), [query]);
   const usage = useUsage(changes, read);
   return (
     <StatsReport
+      onUsage={onUsage}
       query={query}
       onQuery={(next) => {
         setSelected(null);
@@ -109,6 +110,7 @@ export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (
 /** Render one request's snapshot and status together, including any failed
  * attempt to replace it. Local measure and agent filters never issue reads. */
 export function StatsReport({
+  onUsage,
   query,
   onQuery,
   usage,
@@ -118,6 +120,7 @@ export function StatsReport({
 }: {
   query: StatsQuery;
   onQuery: (next: StatsQuery) => void;
+  onUsage?: () => void;
   usage: UsageRead<StatsSnapshot> & { request?: () => void };
   onOpen: (key: string) => void;
   selected: number | null;
@@ -131,8 +134,14 @@ export function StatsReport({
   const [measure, setMeasure] = useState<Measure>("output");
   // A set of exclusions so an agent seen for the first time is shown.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const usageButton = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
   const page = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    if (returning.current) {
+      returning.current = false;
+      usageButton.current?.focus();
+    }
     const el = page.current;
     if (!el) return;
     // Reflow can move the focused control below the fold, without a focus
@@ -189,6 +198,18 @@ export function StatsReport({
         </div>
         <div className="stats-controls">
           <Actions>
+            {onUsage && (
+              <Button
+                size="sm"
+                ref={usageButton}
+                onClick={() => {
+                  returning.current = true;
+                  onUsage();
+                }}
+              >
+                Usage
+              </Button>
+            )}
             {agents.length > 1 && <AgentFilter agents={agents} colors={colors} hidden={excluded} setHidden={setHidden} />}
             <Select aria-label="Period" value={range} onChange={(e) => onQuery({ ...query, range: e.target.value as Range })}>
               {RANGES.map(([r, label]) => (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { accountSignals, paidLabels, threshold, type PaidSource, type BillingView, type BillingChange } from "../../src/billing-types.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { ApiSetupLink } from "./ApiSetupLink.tsx";
 import { ApiBilling } from "./ApiRoute.tsx";
 import { api, ApiWriteError } from "./api.ts";
 import {
@@ -364,7 +365,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
     if (focusScope === undefined || busy || leaving) return;
     focusEditor(undefined);
     const form = document.getElementById(editorId(focusScope));
-    const tab = document.getElementById("settings-tab-billing");
+    const tab = document.getElementById("settings-title");
     if (!form) return tab?.focus();
     const section = form.closest("details");
     if (section) section.open = true;
@@ -500,7 +501,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
               section
               className="billing-provider"
               summary={
-                <span className="billing-name">
+                <span className="billing-name" id={"budget-" + p.id}>
                   <AgentLogo agent={p.id} size={16} />
                   {p.name}
                 </span>
@@ -538,6 +539,7 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
             <div key={draft.provider}>{editor(draft)}</div>
           ))}
       </Group>
+      <ApiSetupLink />
       <ApiBilling editable={view.editable} />
       {held && (
         <LeaveQuestion

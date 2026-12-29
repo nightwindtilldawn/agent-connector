@@ -20,6 +20,7 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   gemini: { src: gemini },
   composer: { src: composer },
   claude: { src: claude },
+  "claude-agent": { src: claude },
   codex: { src: chatgpt, tint: "#10a37f" },
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },

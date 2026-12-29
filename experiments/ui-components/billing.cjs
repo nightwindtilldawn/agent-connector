@@ -35,7 +35,7 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
   const click = (what) => run(`${what}.click(); void 0`);
   const check = async (code, reason) => assert.ok(await run(`Boolean(${code})`), `${theme} billing: ${reason}`);
   const tab = (name) => node("#settings-tab-" + name);
-  const selected = (name) => `${tab(name)}?.getAttribute("aria-selected") === "true"`;
+  const selected = (name) => `document.querySelector(".modal.settings").dataset.section === "${name}"`;
   const dialog = node(".billing-page dialog[open]");
   const action = (name) => button(".billing-page dialog[open]", name);
   const defaults = node("#billing-defaults");
@@ -62,45 +62,39 @@ module.exports = async function checkBilling({ w, key, wait, run, open, refresh,
   const writes = () => run("billingFixture.writes");
   try {
     await refresh("billing");
-    const list = node(".settings-nav [role=tablist]");
+    const list = node(".management-rail");
     for (const width of [1320, 720, 600, 390, 320]) {
-      const row = width <= 640;
-      await run(`${tab("billing")}.focus()`);
       w.setContentSize(width, 840);
-      await wait(`innerWidth === ${width} && ${list}.ariaOrientation === "${row ? "horizontal" : "vertical"}"`, "tab orientation after resize to " + width);
-      await check(`${list}.querySelectorAll('[tabindex="0"]').length === 1 && document.activeElement === ${tab("billing")}`, "one active tab after resize");
-      key(row ? "Down" : "Right");
-      await sleep(100);
-      await check(selected("billing"), "the wrong arrow axis moved the selection");
+      await wait(`innerWidth === ${width} && Boolean(${list}.offsetWidth) === ${width>780}`, "responsive navigation at "+width);
+      await check(`${list}.querySelectorAll('[aria-current="page"]').length === 1`, "one active page after resize");
       await run(`${only}.focus(); ${only}.click()`);
       await wait(`${defaults}.innerText.includes("Unsaved") && !${only}.checked`, "staged change");
       await check(`${defaults}.querySelector(".ui-row-help").innerText.includes("Subscription Only")`, "effective policy was replaced by draft");
       await check(`${defaults}.scrollWidth <= ${defaults}.clientWidth + 1`, "billing editor overflow at " + width);
-      await run(`${tab("billing")}.focus()`);
-      key(row ? "Right" : "Down");
+      key("Escape");
       await prompt();
       if (width === 600) await shot(`${label}-${theme}-billing-leave`);
       await stay();
       await check(`!${only}.checked`, "Stay lost an edit");
-      await click(tab("messaging"));
+      await click(tab("capabilities"));
       await prompt();
       await click(action("Discard"));
-      await wait(`${selected("messaging")} && document.activeElement === ${tab("messaging")}`, "Discard followed the pending tab");
-      key(row ? "Left" : "Up");
-      await wait(`${selected("billing")} && ${only}?.checked`, "return to saved rule with arrow");
+      await wait(`${selected("capabilities")} && document.activeElement === ${width>780?tab("capabilities"):node(".settings-menu")}`, "Discard followed the pending page");
+      await open("billing");
+      await wait(`${selected("billing")} && ${only}?.checked`, "return to saved rule");
       assert.deepEqual(await writes(), [], "leaving or refreshing wrote a billing setting");
     }
-    await run(`${tab("billing")}.focus()`);
-    key("End");
-    await wait(`document.activeElement === ${tab("capabilities")} && ${selected("capabilities")}`, "End selects the final tab");
-    key("Home");
-    await wait(`document.activeElement === ${tab("general")} && ${selected("general")}`, "Home selects the first tab");
     w.setContentSize(1100, 860);
-    await open("billing");
+    await wait(`${list}.offsetWidth`);
+    await run(`${tab("usage")}.focus()`);
+    key("End");
+    await wait(`document.activeElement === ${tab("general")} && ${selected("billing")}`, "End moves focus to Settings without leaving the editor");
+    key("Home");
+    await wait(`document.activeElement === ${list}.querySelector("button") && ${selected("billing")}`, "Home moves focus to Workbench");
     await run(`${only}.focus(); ${only}.click()`);
     for (const close of [
       () => key("Escape"),
-      () => click(node('.settings-head [aria-label="Close settings"]')),
+      () => click(node('.manage-header [aria-label="Close settings"]')),
       () => run("document.querySelector('.modal-backdrop').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))"),
     ]) {
       await close();

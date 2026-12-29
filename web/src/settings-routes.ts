@@ -4,7 +4,12 @@ import { AGENTS } from "./api.ts";
 const activity = "conversation display conversations activity display compact raw logs";
 const width = "width wide layout text message";
 const browsers = "browser browsers sign out sign-out signout paired devices revoke";
-const normalize = (query: string) => query.trim().toLowerCase().replace(/\s+/g, " ");
+const normalize = (query: string) =>
+  query
+    .trim()
+    .toLowerCase()
+    .replace(/\s*&\s*/g, " ")
+    .replace(/\s+/g, " ");
 
 // This directory is local. Never index account data, project names, evidence or session text.
 // Keep the original section IDs so Workbench and Team can link directly to their own destinations.
@@ -12,9 +17,9 @@ export const settingsRoutes = [
   {
     id: "general",
     group: "Preferences",
-    title: "General",
+    title: "Settings",
     summary: "Theme, conversation display and width",
-    terms: ["appearance theme system light dark mode color scheme colors windows", activity, width].join(" "),
+    terms: ["general appearance theme system light dark mode color scheme colors windows", activity, width].join(" "),
   },
   {
     id: "notifications",
@@ -36,20 +41,27 @@ export const settingsRoutes = [
         .join(" "),
   },
   {
+    id: "usage",
+    group: "Management",
+    title: "Usage",
+    summary: "Token history and provider charges",
+    terms: "tokens daily usage allowances reports",
+  },
+  {
     id: "billing",
     group: "Management",
-    title: "Usage & Billing",
+    title: "Spending controls",
     summary: "Usage, allowances, budgets and provider rules",
-    terms: "spending quota charges costs credits subscription managed api reservations",
+    terms: "billing api key spending quota charges costs credits subscription managed api reservations",
   },
   {
     id: "messaging",
     group: "Management",
-    title: "Access & Security",
+    title: "Access",
     summary: "Browser access, messaging permissions and trust",
     terms:
       browsers +
-      " project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
+      " security agent access project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
   },
   {
     id: "knowledge",
@@ -68,8 +80,14 @@ export const settingsRoutes = [
 ] as const;
 export type SettingsSection = (typeof settingsRoutes)[number]["id"];
 
+export function usageShortcut(query: string) {
+  const phrase = normalize(query);
+  const terms = "usage report tokens models spending costs allowances resets trends pending reservations";
+  return !!phrase && phrase.split(" ").every((word) => terms.includes(word));
+}
 export function findSettings(query: string) {
   const phrase = normalize(query);
+  if (phrase === "usage billing" || phrase === "usage and billing") return settingsRoutes.filter((r) => r.id === "billing");
   const words = phrase.split(" ");
   // The strip owns "Display mode". Prefer exact phrases over words from unrelated labels.
   const matches = settingsRoutes.filter(({ title, summary, group, terms }) => {
@@ -92,6 +110,15 @@ export function settingsTarget(id: SettingsSection, query: string) {
     if (mentions(activity)) return "set-activity";
     return "set-appearance";
   }
-  if (id === "messaging" && mentions(browsers)) return "set-browsers";
+  if (id === "messaging") {
+    if (mentions(browsers)) return "set-browsers";
+    if (phrase.includes("pair")) return "ms-open-pairs";
+    if (phrase.includes("project")) return "ms-open-projects";
+    if (phrase.includes("tool")) return "ms-open-tools";
+    if (phrase.includes("first contact")) return "ms-first-contact";
+    if (phrase.includes("limit")) return "ms-open-limits";
+    if (/retention|privacy|purge|reset/.test(phrase)) return "ms-open-data";
+    if (phrase.includes("registration") || phrase.includes("agent access")) return "ms-open-access";
+  }
   return undefined;
 }
