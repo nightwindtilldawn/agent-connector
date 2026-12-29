@@ -485,15 +485,18 @@ test("with Team off the owner's board is what it was: the same fields, the two e
       ["coordinator", true],
       // The coordinator that can be given authority (ADR 0012): a Team role too, and off where Team is off.
       ["coordinator-2", true],
+      // The arbiter of a review dispute (ADR 0011, decision 4): a Team role too, and off where Team is off.
+      ["arbiter", true],
     ],
   );
-  assert.deepEqual(mixed.teamRoles, { [Q]: [TEAM_LEADER, "coordinator", "coordinator-2"] });
+  const team = [TEAM_LEADER, "coordinator", "coordinator-2", "arbiter"];
+  assert.deepEqual(mixed.teamRoles, { [Q]: team });
   await assert.rejects(s.claims.designate(P, "claude:next", TEAM_LEADER), /Team is Off in this project/);
   // What the board says is what the engine does, project by project.
   s.claims.setSettings(P, { team: "ask" });
-  assert.deepEqual(s.claims.board().teamRoles, { [P]: [TEAM_LEADER, "coordinator", "coordinator-2"], [Q]: [TEAM_LEADER, "coordinator", "coordinator-2"] });
+  assert.deepEqual(s.claims.board().teamRoles, { [P]: team, [Q]: team });
   s.claims.setSettings(Q, { team: "off" });
-  assert.deepEqual(s.claims.board().teamRoles, { [P]: [TEAM_LEADER, "coordinator", "coordinator-2"] });
+  assert.deepEqual(s.claims.board().teamRoles, { [P]: team });
 });
 
 test("with Team off the Team leader role can't be designated: the leader, its pending offer and what it is told all stay", async () => {

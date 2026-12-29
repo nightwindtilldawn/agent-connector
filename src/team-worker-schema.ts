@@ -68,9 +68,16 @@ export const WORKER_MODEL = "worker-model";
  * again. That is no standing authority: a grant is still the owner's, ends when it did before, and a choice that
  * reads differently is withheld. And storage refuses to open a creation on a choice the run's own history says ran
  * another model than the one approved, whatever statement asks for it.
+ *
+ * A grant that is there when a ledger is upgraded was given by a version in which every start of the engine ended every
+ * grant, and the upgrade is such a start. So it ends here, whatever it was for: also one for sessions the owner
+ * listed, which names no choice and would otherwise read like a grant of this version that has nothing to compare.
+ * The ledger's own rule for a revoked grant does the rest (what never reached a client is cancelled, a start that may
+ * have is held).
  */
 export function teamWorkerRecoverySchema(db: Db) {
   db.exec(`
+    UPDATE team_worker_grants SET revoked = max(created, unixepoch() * 1000) WHERE revoked IS NULL;
     ALTER TABLE team_worker_grants ADD COLUMN pins TEXT NOT NULL DEFAULT '[]' CHECK (json_type(pins) = 'array');
     CREATE TRIGGER team_worker_model_held BEFORE UPDATE OF state ON team_worker_requests
       WHEN NEW.state = 'opening' AND OLD.state IS NOT 'opening' AND NEW.action = 'create' AND EXISTS (

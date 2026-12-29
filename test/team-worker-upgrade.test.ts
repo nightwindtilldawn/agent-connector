@@ -18,29 +18,53 @@ const version = (db: Db) => Number((db.prepare("PRAGMA user_version").get() as {
 const about = (db: Db) =>
   db.prepare("SELECT type, name, sql FROM sqlite_schema WHERE tbl_name IN ('team_worker_grants', 'team_worker_requests') ORDER BY type, name").all();
 
-test("a ledger from before a grant wrote down what to compare with is upgraded: its grants have nothing written, and storage holds a choice that ran another model", () => {
+test("a ledger from before a grant wrote down what to compare with is upgraded: every grant it had is over, also one for listed sessions only, and storage holds a choice that ran another model", () => {
   const db = openDb(":memory:", before);
   assert.ok(version(db) < RECOVERY);
-  db.prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,reuse,choices,simultaneous,total,created,expires)
-    VALUES ('g','r','t',1,'d','b','[]','[{"id":"sample","model":"permitted"}]',1,2,1,2)`).run();
+  const grant = db.prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,reuse,choices,simultaneous,total,created,expires)
+    VALUES (?,'r',?,1,'d','b',?,?,1,2,1,?)`);
+  const far = Date.now() + 3_600_000;
+  grant.run("g", "t", "[]", '[{"id":"sample","model":"permitted"}]', far);
+  // One that names no choice: for a session the owner listed. Nothing in it tells it from such a grant of this version.
+  grant.run("listed", "u", '["sample:existing"]', "[]", far);
   const request =
-    db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,permission,action,state,created,updated)
-    VALUES (?,'sample:leader',?,?,?,'r','t',1,'d','g','create','reserved',1,1)`);
-  request.run("held", "one", "one", JSON.stringify({ provider: "sample", model: "permitted" }));
-  request.run("free", "two", "two", JSON.stringify({ provider: "sample", model: "second" }));
+    db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,permission,action,state,session,created,updated)
+    VALUES (?,'sample:leader',?,?,?,'r','t',1,'d','g','create',?,?,1,1)`);
+  request.run("never", "zero", "zero", JSON.stringify({ provider: "sample", model: "permitted" }), "reserved", null);
+  request.run("begun", "half", "half", JSON.stringify({ provider: "sample", model: "permitted" }), "waiting", "sample:begun");
 
   assert.ok(migrate(db).includes(RECOVERY));
-  // Nothing is made up for a grant that was given before: it has nothing to be compared with, and the engine's start
-  // revokes such a grant as every start did before (test/team-workers.test.ts, "a restart revives nothing…").
+  // The upgrade is a start of the engine, and every start of the version before ended every grant: both are over, by
+  // the ledger's own rule for a revoked one. Nothing is made up to compare with for a grant that was given before.
   assert.deepEqual(
-    { ...db.prepare("SELECT pins, choices, revoked FROM team_worker_grants WHERE id='g'").get() },
-    {
-      pins: "[]",
-      choices: '[{"id":"sample","model":"permitted"}]',
-      revoked: null,
-    },
+    db
+      .prepare("SELECT id, pins, revoked IS NOT NULL AS over FROM team_worker_grants ORDER BY id")
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { id: "g", pins: "[]", over: 1 },
+      { id: "listed", pins: "[]", over: 1 },
+    ],
+  );
+  assert.deepEqual(
+    db
+      .prepare("SELECT id, state FROM team_worker_requests ORDER BY id")
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { id: "begun", state: "quarantined" },
+      { id: "never", state: "cancelled" },
+    ],
   );
   assert.throws(() => db.prepare("UPDATE team_worker_grants SET pins='{}' WHERE id='g'").run(), /constraint/i);
+  // A grant given since stands, with or without a choice: only what was there at the upgrade ended.
+  grant.run("since", "t", '["sample:existing"]', "[]", far);
+  assert.equal(db.prepare("SELECT revoked FROM team_worker_grants WHERE id='since'").get()?.revoked, null);
+  const later =
+    db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,permission,action,state,created,updated)
+    VALUES (?,'sample:leader',?,?,?,'r','t',1,'d','since','create','reserved',1,1)`);
+  later.run("held", "one", "one", JSON.stringify({ provider: "sample", model: "permitted" }));
+  later.run("free", "two", "two", JSON.stringify({ provider: "sample", model: "second" }));
 
   // The run's own history says a worker created on one choice ran another model: no creation opens on that choice in
   // that run, and one on another choice or in another run does.
@@ -67,27 +91,35 @@ test("going back to a ledger of the version before: the starts made since are on
   const choices = '[{"id":"sample","model":"permitted"}]';
   const grant = `INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,reuse,choices,simultaneous,total,created,expires)
     VALUES (?,'r',?,1,'d','b','[]',?,1,1,1,?)`;
-  // The version before: one delegation, for one start in all, and nothing started.
+  // The version before: the run, one delegation for it, for one start in all, and nothing started.
   let db = openDb(ledger, before);
+  // The run is written past the triggers that say how a run starts, which are put back as they were.
+  const guards = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'team_runs'").all() as Array<{
+    name: string;
+    sql: string;
+  }>;
+  for (const guard of guards) db.exec(`DROP TRIGGER ${guard.name}`);
+  db.prepare("INSERT INTO team_runs (id, project, goal, state, turn_limit, turns_used, started_at) VALUES ('r', 'r', 'g', 'running', 10, 0, 1)").run();
+  for (const guard of guards) db.exec(guard.sql);
   db.prepare(grant).run("then", "t", choices, far);
   db.close();
   const checkpoint = join(dir, "checkpoint.db");
   await copyLedger(ledger, checkpoint);
 
-  // Upgraded. That delegation and one given since have what to compare with written down, a worker was started under
-  // each, and one request never reached a client.
+  // Upgraded, which ends the delegation that was there. One given since has what to compare with written down, two
+  // workers were started under it, and one request never reached a client.
   db = openDb(ledger);
   assert.ok(version(db) >= RECOVERY);
+  assert.notEqual(db.prepare("SELECT revoked FROM team_worker_grants WHERE id='then'").get()?.revoked, null);
   db.prepare(grant).run("since", "u", choices, far);
   const pins = (installation: string) => JSON.stringify([{ id: "sample", model: "permitted", identity: "i", installation, retained: null }]);
-  db.prepare("UPDATE team_worker_grants SET pins=? WHERE id=?").run(pins("build-1"), "then");
   db.prepare("UPDATE team_worker_grants SET pins=? WHERE id=?").run(pins("build-2"), "since");
   const request =
     db.prepare(`INSERT INTO team_worker_requests(id,caller,request,transport,payload,run,task,revision,leader,permission,action,state,session,created,updated)
-    VALUES (?,'sample:leader',?,?,'{"provider":"sample","model":"permitted"}','r',?,1,'d',?,'create',?,?,2,2)`);
-  request.run("a", "one", "one", "t", "then", "waiting", "sample:a");
-  request.run("b", "two", "two", "u", "since", "assigned", "sample:b");
-  request.run("c", "three", "three", "u", "since", "reserved", null);
+    VALUES (?,'sample:leader',?,?,'{"provider":"sample","model":"permitted"}','r','u',1,'d','since','create',?,?,2,2)`);
+  request.run("a", "one", "one", "waiting", "sample:a");
+  request.run("b", "two", "two", "assigned", "sample:b");
+  request.run("c", "three", "three", "reserved", null);
   db.close();
 
   const now = join(dir, "now.db");
@@ -105,8 +137,9 @@ test("going back to a ledger of the version before: the starts made since are on
   const started = ["a quarantined sample:a", "b assigned sample:b", "c cancelled "];
 
   // As the version before opens it: both delegations are there and over, the one it never knew too, and every start
-  // is on record, so nothing counts from nothing again. A worker that had been offered work keeps its place, one that
-  // waited is held for the owner, and what never reached a client is cancelled.
+  // is on record, so nothing counts from nothing again. Their run is in the checkpoint, so nothing held for it is let
+  // go: a worker that had been offered work keeps its place, one that waited is held for the owner, and what never
+  // reached a client is cancelled. (A run that began since is the other case: test/team-workers.test.ts.)
   db = openDb(join(work, LEDGER), before);
   assert.ok(version(db) < RECOVERY);
   assert.deepEqual(all(db, delegations), ["since 1", "then 1"]);
@@ -127,9 +160,9 @@ test("going back to a ledger of the version before: the starts made since are on
   // starts takes it up, and nothing that was started is forgotten.
   db = openDb(join(work, LEDGER));
   assert.ok("team_worker_grants" in bringBack(db, work));
-  assert.deepEqual(all(db, "SELECT id, revoked IS NOT NULL, json_extract(pins, '$[0].installation') FROM team_worker_grants ORDER BY id"), [
+  assert.deepEqual(all(db, "SELECT id, revoked IS NOT NULL, coalesce(json_extract(pins, '$[0].installation'), 'none') FROM team_worker_grants ORDER BY id"), [
     "since 1 build-2",
-    "then 1 build-1",
+    "then 1 none",
   ]);
   assert.deepEqual(all(db, requests), started);
   db.close();

@@ -151,11 +151,15 @@ export class TeamWorkers {
   }
 
   /** Whether the run's history says a worker created on this choice ran another model than the one approved. */
-  private differs(run: string, { id, model }: Choice): boolean {
-    return !!this.db
+  private differs(run: string, choice: Choice): boolean {
+    const { id, model } = choice;
+    const noted = this.db
       .prepare(`SELECT 1 FROM team_run_events WHERE run=? AND action='${WORKER_MODEL}' AND json_extract(detail,'$.same')=0
       AND json_extract(detail,'$.provider') IS ? AND json_extract(detail,'$.model') IS ? LIMIT 1`)
       .get(run, id, model);
+    // Also what a worker's records name by now and the history doesn't say yet: a record that came while something
+    // was awaited counts in the check that follows the wait, whichever step is the one to write it down (readModels).
+    return !!noted || this.unreadModels(run).some((read) => same(choice)(read.choice) && !this.deps.starts.sameModel(id, model, read.ran));
   }
 
   /**
@@ -200,24 +204,15 @@ export class TeamWorkers {
    * transcript: the first model named). Only for a choice whose adapter confirms the model after a first turn. What
    * was approved, what ran and whether its adapter calls them the same go into the run's history, once for a
    * creation. From a difference on, nothing is created on that choice in the run (differs, and storage).
+   *
+   * It is written in a step of its own, before the step that decides: a record that came while a client was awaited
+   * is on record whether or not the act it came in the way of is then refused. So this is called on the way into an
+   * act and again after everything an act awaits.
    */
   private readModels(run: string) {
-    const unread = () =>
-      this.db
-        .prepare(`SELECT q.id, q.session, q.payload, g.pins FROM team_worker_requests q JOIN team_worker_grants g ON g.id=q.permission
-        WHERE q.run=? AND q.action='create' AND q.session IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM team_run_events e WHERE e.run=q.run AND e.action='${WORKER_MODEL}' AND json_extract(e.detail,'$.creation')=q.id)`)
-        .all(run)
-        .flatMap((row) => {
-          const made = JSON.parse(String(row.payload)) as { provider: string; model: string };
-          const choice = { id: made.provider, model: made.model };
-          if (!(JSON.parse(String(row.pins)) as Pin[]).find(same(choice))?.late) return [];
-          const said = this.db.prepare("SELECT model FROM events WHERE session=? AND model<>'Unknown' ORDER BY at, key LIMIT 1").get(String(row.session));
-          return said ? [{ creation: String(row.id), choice, ran: String(said.model) }] : [];
-        });
-    if (!unread().length) return;
+    if (!this.unreadModels(run).length) return;
     this.write(() => {
-      for (const { creation, choice, ran } of unread())
+      for (const { creation, choice, ran } of this.unreadModels(run))
         this.note(run, WORKER_MODEL, "engine", {
           creation,
           provider: choice.id,
@@ -226,6 +221,22 @@ export class TeamWorkers {
           same: this.deps.starts.sameModel(choice.id, choice.model, ran) ? 1 : 0,
         });
     });
+  }
+
+  /** What the run's created workers' records name by now that its history doesn't say yet. A read. */
+  private unreadModels(run: string): Array<{ creation: string; choice: Choice; ran: string }> {
+    return this.db
+      .prepare(`SELECT q.id, q.session, q.payload, g.pins FROM team_worker_requests q JOIN team_worker_grants g ON g.id=q.permission
+        WHERE q.run=? AND q.action='create' AND q.session IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM team_run_events e WHERE e.run=q.run AND e.action='${WORKER_MODEL}' AND json_extract(e.detail,'$.creation')=q.id)`)
+      .all(run)
+      .flatMap((row) => {
+        const made = JSON.parse(String(row.payload)) as { provider: string; model: string };
+        const choice = { id: made.provider, model: made.model };
+        if (!(JSON.parse(String(row.pins)) as Pin[]).find(same(choice))?.late) return [];
+        const said = this.db.prepare("SELECT model FROM events WHERE session=? AND model<>'Unknown' ORDER BY at, key LIMIT 1").get(String(row.session));
+        return said ? [{ creation: String(row.id), choice, ran: String(said.model) }] : [];
+      });
   }
 
   /** Whether a grant that stands has still to be compared with what the owner reviewed, or is to be asked about again now. */
@@ -264,6 +275,13 @@ export class TeamWorkers {
       if (pin.retired || !approved.some(same(pin)) || held.some(same(pin))) continue;
       if (!pin.installation || !pin.identity || pin.retained === undefined) {
         found.push({ pin, retired: "not-kept" });
+        continue;
+      }
+      // An adapter that confirms the model at another time than it did when the owner reviewed the choice is another
+      // contract: under the old one nothing would read the model a worker ran, or the owner's acceptance was never
+      // asked. The owner reviews the choice again.
+      if (this.deps.starts.unverified(pin.id) !== !!pin.late) {
+        found.push({ pin, retired: "changed" });
         continue;
       }
       try {
@@ -577,6 +595,7 @@ export class TeamWorkers {
       ...(start.modelUnverified && input.choices[i].unverifiedModel && { accepted: true as const }),
     }));
     const id = randomUUID();
+    this.readModels(input.run);
     this.write(() => {
       const current = this.scope(input);
       if (input.binding !== this.selection(input, current) || current.agent !== input.replace || this.deps.claims.settings(project).offers !== "designated")
@@ -834,6 +853,8 @@ export class TeamWorkers {
       option.start.current();
       if (!this.deps.wakes.workerCapacity(openingWorkers(this.db, id))) return deny("resource-limit");
     };
+    // What the workers' records name by now goes into the history before each step that decides, after every wait.
+    this.readModels(a.run);
     try {
       writeTransaction(this.db, check);
     } catch (error) {
@@ -845,6 +866,7 @@ export class TeamWorkers {
     // Keep the pre-launch inventory: a same-folder or resumed conversation is never a created worker.
     const known = new Set((await this.deps.claims.candidates(project)).map((c) => c.session));
     if (agent) await this.confirmReplacement(caller, a, agent, id);
+    this.readModels(a.run);
     this.write(() => {
       check();
       if (this.receipt(id).state !== "reserved") return deny();
@@ -853,14 +875,17 @@ export class TeamWorkers {
       for (const { key } of this.db.prepare("SELECT key FROM sessions WHERE agent=?").all(option.id)) known.add(String(key));
       this.transition(id, "opening");
     });
-    const current = () =>
+    const current = () => {
+      this.readModels(a.run);
       writeTransaction(this.db, () => {
         check();
         if (this.receipt(id).state !== "opening") return deny();
       });
+    };
     this.dispatching.add(id);
     try {
       const key = await option.start.open("Team worker " + id.slice(0, 8), current);
+      this.readModels(a.run);
       return this.write(() => {
         if (
           known.has(key) ||
@@ -927,6 +952,7 @@ export class TeamWorkers {
     // A worker that waits on a choice the run's history says ran another model is offered nothing either.
     if (creation && this.differs(a.run, this.choiceOf(creation))) return deny("model-differs");
     if (!(await this.settled(grant.id, creation, worker)) || !(await this.deps.wakes.workerReady(worker, project))) return deny("worker-not-ready");
+    this.readModels(a.run);
     // Nor one whose model can't be confirmed, without one of the owner's acceptances as it stands now: its first task
     // is its first turn. Asked here, and again in the step that makes the offer.
     if (creation) {
@@ -940,7 +966,8 @@ export class TeamWorkers {
     if (creation && !this.fresh(grant.id, creation.id, worker)) return deny("worker-not-ready");
     writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
-    const answer = await this.deps.claims.assignTask(
+    this.readModels(a.run);
+    const offered = this.deps.claims.assignTask(
       caller,
       { designation: a.designation, task: a.task, revision: a.revision, to: worker },
       {
@@ -974,6 +1001,9 @@ export class TeamWorkers {
         },
       },
     );
+    // The step that makes the offer reads the records itself (differs) and writes nothing of them inside the offer's
+    // own transaction, which a refusal undoes. What it read is written down here, whatever it answered.
+    const answer = await offered.finally(() => this.readModels(a.run));
     if (!answer.ok) return deny(answer.code);
     const assigned = this.receipt(id);
     if (assigned.state !== "assigned") return deny("request-reused");

@@ -872,7 +872,7 @@ test("a grant that stands is taken up after a restart only once its choices were
 });
 
 test("after a restart a choice that is no longer what the owner reviewed is retired, and the old installation coming back doesn't bring it back", async () => {
-  for (const change of ["upgrade", "unnamed", "settings", "model", "contract"] as const) {
+  for (const change of ["upgrade", "unnamed", "settings", "model", "contract", "confirmation"] as const) {
     const s = await setup();
     const run = s.scope.run;
     const grant = await s.grant();
@@ -898,6 +898,11 @@ test("after a restart a choice that is no longer what the owner reviewed is reti
       contract: () => {
         adapter.blankWorker = undefined;
         return () => void (adapter.blankWorker = true);
+      },
+      // The same installation and settings, and the adapter now confirms the model only after a first turn.
+      confirmation: () => {
+        adapter.modelUnverified = true;
+        return () => void (adapter.modelUnverified = undefined);
       },
     };
     const undo = changes[change]();
@@ -1280,6 +1285,62 @@ test("the model a created worker ran is read from its records once, and after a 
     .run();
   await plain.act({ action: "list" });
   assert.deepEqual([(await plain.view()).models, plain.noted("worker-model")], [[], []]);
+});
+
+test("a model record that comes while a client is awaited counts in the step that follows: nothing more is created or offered on that choice, and the difference is on record", async () => {
+  const fixture = async () => {
+    const s = await setup();
+    s.integrations.get("sample")!.workbench!.nativeStart!.modelUnverified = true;
+    await s.workers.owner({ action: "accept-models", run: s.scope.run, choices: [PERMITTED] });
+    const grant = await s.grant({ simultaneous: 4, total: 5 });
+    const worker = async (name: string) => {
+      s.status.open = async () => name;
+      const made = await s.start(grant);
+      assert.equal(made.state, "waiting", name);
+      return made;
+    };
+    /** The first worker's records name another model than the one approved. */
+    const ran = () =>
+      s.db
+        .prepare(
+          "INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES ('k', 'sample:fresh', 'sample', 'other', ?, 0, 0, 0, 0, 0)",
+        )
+        .run(s.status.now + 1);
+    const first = await worker("fresh");
+    const differences = () => s.noted("worker-model").map((n) => [n.creation, n.same]);
+    return { s, grant, worker, ran, first, differences };
+  };
+
+  // While a second creation waits for the client's sessions to be listed: the record is there before anything opens.
+  const creating = await fixture();
+  creating.s.status.open = async () => "two";
+  creating.s.status.during.list = () => {
+    creating.s.status.during.list = undefined;
+    creating.ran();
+  };
+  const refused = await creating.s.start(creating.grant);
+  assert.equal(refused.code, "model-differs", JSON.stringify(refused));
+  assert.equal(creating.s.status.launches, 1, "no second client was started");
+  assert.deepEqual(creating.differences(), [[creating.first.id, 0]], "the difference is on record though the act was refused");
+
+  // While a second blank worker is asked whether it is ready, on the way to an offer.
+  const offering = await fixture();
+  await offering.worker("two");
+  offering.s.status.adapter.ready = async (id) => {
+    if (id === "two") offering.ran();
+    return true;
+  };
+  const offer = await offering.s.act({ action: "assign", grant: offering.grant, worker: "sample:two" });
+  assert.equal(offer.code, "model-differs", JSON.stringify(offer));
+  assert.equal(offering.s.db.prepare("SELECT 1 FROM work_offers WHERE session='sample:two'").get(), undefined, "no offer was made");
+  assert.deepEqual(offering.differences(), [[offering.first.id, 0]]);
+
+  // The same record before the act began is refused the same way, as it was.
+  const before = await fixture();
+  before.ran();
+  before.s.status.open = async () => "two";
+  assert.equal((await before.s.start(before.grant)).code, "model-differs");
+  assert.equal(before.s.status.launches, 1);
 });
 
 // ---- Going back to a checkpoint, the owner's two acceptances, listed sessions only, and offers made before a restart ----
