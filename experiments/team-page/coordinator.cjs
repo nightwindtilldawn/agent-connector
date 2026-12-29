@@ -2,9 +2,16 @@
 // Run with capture.mjs --only room --room coordinator. Every request goes to the private, synthetic engine: three
 // workstreams with their own leaders, runs and turn limits, and one free session the owner appoints. The owner's part
 // is pressed in the page, the authority included: this window is the desktop app's, as the engine sees it. The
-// coordinator's part is played through its own tool.
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES }) => {
+// coordinator's part is played through its own tool, and so is each leader's that asks the coordinator (`team_run`).
+// With `pictures` (capture.mjs --pictures) it takes its pictures of any build of the page, an earlier one too, and
+// checks nothing that an earlier build doesn't have: the walk ends before a leader asks.
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, at, fits, fitsDialog, seeInDialog, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES, pictures }) => {
   const wide = [1440, 900];
+  /** The app's usual window at 150% and 200%: what is left of it in CSS pixels is in the picture's name, as in short.cjs. */
+  const ZOOMED = [
+    [1440, 900, 1.5],
+    [1440, 900, 2],
+  ];
   const SIDE = ".team-side";
   const COORDINATOR = `${SIDE} [aria-label="Project coordinator"]`;
   const TURNS = `${SIDE} [aria-label="Project turns"]`;
@@ -13,18 +20,60 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   /** The one session that leads nothing: the owner appoints it. */
   const FREE = "Docs and reviews";
   const sendable = () => run(`(()=>{const b=${button("Send", ".team-compose")};return Boolean(b)&&b.getAttribute("aria-disabled")!=="true"})()`);
-  const picture = async (label, theme) => {
+  /** `see`: the part of the overview the picture is of, brought to the top of what scrolls. */
+  const picture = async (label, theme, see) => {
+    await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
     for (const at of [wide, [390, 800]]) {
       await size(at);
       await sleep(180);
       // In a narrow window the overview is opened over the conversation: that is where the coordinator is.
       const opener = `document.querySelector('.team:not([data-side=open]) [aria-label^="Show the overview"]')`;
       if (at[0] < 700 && (await run(`Boolean(${opener})`))) await click(opener);
+      if (see) await run(`${see}?.scrollIntoView({ block: "start" }); void 0`);
       const file = `coordinator-${label}-${theme}-${at[0]}x${at[1]}`;
       await fits(file);
       await shot(file);
     }
     await size(wide);
+    await sleep(180);
+  };
+  /**
+   * The open dialog as it stands, with what was entered in it: in both themes, wide and narrow, and zoomed. The theme
+   * is painted, not loaded: a load would close the dialog and lose the form. `see`: the part the picture is of.
+   */
+  const sheet = async (label, see, zoomed = true) => {
+    // The walk is longer than a quiet session is taken to be open: something is heard of each, as of sessions at work.
+    await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
+    for (const theme of THEMES) {
+      await run(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; void 0`);
+      for (const window of [[...wide, 1], [390, 800, 1], ...(zoomed ? ZOOMED : [])]) {
+        await at(window);
+        await sleep(220);
+        // The dialog was opened from the overview. In a narrow window that is a panel over the conversation, and
+        // what is opened from it is drawn only while it is shown: as the owner had it when they pressed the button.
+        const opener = `document.querySelector('.team:not([data-side=open]) [aria-label^="Show the overview"]')`;
+        // The page puts the panel away a moment after its window changes, later on a busy machine: so the dialog is
+        // looked for again once its part is in place, and the panel opened again where it went.
+        const drawn = `document.querySelector("dialog[open]")?.getBoundingClientRect().width > 0`;
+        for (let again = 0; again < 4; again++) {
+          for (let tries = 0; tries < 20 && !(await run(drawn)); tries++) {
+            if (await run(`Boolean(${opener})`)) await click(opener);
+            await sleep(120);
+          }
+          await sleep(200);
+          if (see) await seeInDialog(see);
+          await sleep(120);
+          if (await run(drawn)) break;
+        }
+        // Named by what the window leaves in CSS pixels: 960x600 is the usual window at 150%, and 720x450 at 200%.
+        const file = `coordinator-${label}-${theme}-${Math.round(window[0] / window[2])}x${Math.round(window[1] / window[2])}`;
+        await fits(file);
+        await fitsDialog(file);
+        await shot(file);
+      }
+    }
+    await run(`document.documentElement.dataset.theme = "light"; void 0`);
+    await at([...wide, 1]);
     await sleep(180);
   };
   const runs = (streams) => ask({ step: "coordinator-runs", streams });
@@ -71,10 +120,13 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   const tick = (label) => `[...document.querySelectorAll("dialog[open] label")].find((el)=>el.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("input")`;
   for (const label of ["Checkout", "Mobile app", "Help pages", "Move unused turns between runs", "Set which workstream goes first"]) await click(tick(label));
   check(await run(says("The project's total never grows. Only you raise a limit.", "dialog[open]")), "The form doesn't say that turns only move");
-  for (const theme of THEMES) {
-    if (theme !== "light") continue;
-    await shot("coordinator-authority-form-light-1440x900");
+  // Being asked by leaders is a power like the others: offered, off until the owner ticks it, and said with what it doesn't do.
+  const ASKING = "Be asked by workstream leaders";
+  if (!pictures) {
+    check((await run(`${tick(ASKING)}?.checked`)) === false, "The power to be asked by leaders isn't offered, or is ticked before the owner ticked it");
+    check(await run(says("A request changes nothing by itself and starts no turn.", "dialog[open]")), "The form doesn't say that a leader's request changes nothing");
   }
+  await sheet("authority-form", tick("Set which workstream goes first"));
   check((await ask({ step: "coordinator-view" })).authority === null, "An authority stood before the owner wrote one");
   // This window is the desktop app's, as the engine sees it. A browser page is refused (test/team-coordination.test.ts).
   await click(button("Write authority", "dialog[open]"));
@@ -226,22 +278,141 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await wait(button("Pause this project", TURNS), "the project goes on");
   same((await runs(streams)).runs.map((r) => r.state), ["running", "running", "running"], "A project resume");
 
+  // ---- a workstream's leader may ask the coordinator, where the owner wrote that power (ADR 0012, "Asking the coordinator") ----
+  /** The overview's section for what leaders asked, whether it is open or not, and what it says. */
+  const ASKED = `[...document.querySelectorAll(${JSON.stringify(`${SIDE} details`)})].find((d) => d.querySelector("summary")?.textContent.includes("Asked by leaders"))`;
+  const asked = (text) => `Boolean(${ASKED}?.textContent.includes(${JSON.stringify(text)}))`;
+  /** One request's own lines, by its title. */
+  const request = (title) => `[...(${ASKED}?.querySelectorAll("li") ?? [])].find((li) => li.textContent.includes(${JSON.stringify(title)}))`;
+  const openAsked = async () => {
+    await wait(ASKED, "Asked by leaders, in the overview");
+    if (!(await run(`${ASKED}.open`))) await click(`${ASKED}.querySelector("summary")`, "Asked by leaders");
+  };
+  /** How many requests wait, as the section's own line says it. */
+  const waitingFor = (n) => `${ASKED}?.querySelector("summary")?.textContent.replace("Asked by leaders", "").trim() === ${JSON.stringify(n ? `${n} waiting` : "None waiting")}`;
+  const asks = (by, i, kind, words, id) => ask({ step: "coordinator-asks", by, stream: streams[i], kind, words, request: id });
+  const told = async (by, i) => (await ask({ step: "coordinator-asked", by, stream: streams[i] })).requests.map((r) => r.state);
+  const CHANGE = `[...document.querySelectorAll("dialog[open] summary")].find((s) => s.textContent.includes("Change what it may decide"))`;
+  const allows = (line) => `[...document.querySelectorAll("dialog[open] .team-coordinator-allows li")].some((li) => li.textContent === ${JSON.stringify(line)})`;
+
+  // The authority the owner wrote has two powers, and being asked isn't one: the form over it offers it, off.
+  await click(button("Manage authority", COORDINATOR));
+  await wait(says("Move unused turns between runs.", "dialog[open]"), "what the authority allows");
+  if (pictures) await sheet("authority", null, false);
+  await click(CHANGE, "Change what it may decide");
+  await wait(tick("Set which workstream goes first"), "the form over the authority that stands");
+  await sheet("authority-change", tick("Set which workstream goes first"));
+  // An earlier build of the page has nothing of what follows.
+  if (pictures) return;
+  check((await run(`${tick(ASKING)}.checked`)) === false, "The form over an authority without the power shows it ticked");
+  check(!(await run(allows(`${ASKING}.`))), "An authority without the power is said to allow being asked");
+  // Without it nobody may be asked: the leader's own tool says so, nothing is recorded, and the page lists nothing.
+  const unasked = await asks("auth", 0, "turns", "Checkout needs six more turns for the tax tables.", "walk-ask-refused");
+  check(unasked.ok === false && unasked.code === "no-coordinator", `A leader could ask a coordinator that may not be asked: ${JSON.stringify(unasked)}`);
+  check(!(await run(`Boolean(${ASKED})`)), "Asked by leaders is in the overview though nothing was asked");
+  check((await ask({ step: "coordinator-view" })).requests.length === 0, "A refused request was recorded");
+  // The owner ticks it, with the pointer on its own box, and saves: the authority's next revision says it.
+  const moves = await runs(streams);
+  await click(tick(ASKING), ASKING);
+  await wait(`${tick(ASKING)}.checked`, "the power, ticked");
+  await sheet("authority-asking", tick(ASKING));
+  await click(button("Save authority", "dialog[open]"));
+  await wait(`!document.querySelector("dialog[open]")`, "the authority is saved and the dialog closes");
+  const asking = (await ask({ step: "coordinator-view" })).authority;
+  same(Object.keys(asking.powers).sort(), ["attention", "priority", "turns"], "The powers after the owner ticked being asked");
+  same(asking.scope.map((s) => s.workstream), streams, "Ticking a power changed the workstreams the authority covers");
+  same(moves, await runs(streams), "Saving the authority changed a run");
+  check(!(await run(`Boolean(${ASKED})`)), "Asked by leaders is in the overview before anybody asked");
+
+  // A request arrives. It is the leader's own words under the page's title for it, it waits for the coordinator, and
+  // it changes nothing: no run, no limit, and nothing new waits for the owner.
+  const WANTS = "Checkout needs six more turns: the tax tables for two more countries came in.";
+  const first = await asks("auth", 0, "turns", WANTS, "walk-ask-1");
+  check(first.ok === true && first.state === "open", `The leader's request wasn't recorded: ${JSON.stringify(first)}`);
+  await openAsked();
+  await wait(asked("Asks for turns · Checkout"), "the request, in the page's own words");
+  check(await run(waitingFor(1)), "The section doesn't say that one request waits");
+  check(await run(`${request("Asks for turns · Checkout")}.textContent.includes("Waiting for the coordinator")`), "An open request doesn't say that it waits for the coordinator");
+  check(await run(`${request("Asks for turns · Checkout")}.querySelector(".team-said figcaption")?.textContent === "Codex · Auth wrote"`), "The request doesn't say whose words it is");
+  check(await run(`${request("Asks for turns · Checkout")}.querySelector(".team-said blockquote")?.textContent.trim() === ${JSON.stringify(WANTS)}`), "The request doesn't carry the leader's own words");
+  same(moves, await runs(streams), "A leader's request changed a run");
+  check(await run(says("Nothing needs you.", NEEDS)), "A request to the coordinator was put under what needs the owner");
+  for (const theme of THEMES) {
+    await room("", theme);
+    await openAsked();
+    await picture("asked-open", theme, ASKED);
+  }
+  await room();
+  await openAsked();
+
+  // Answered: the coordinator moved turns by its own act and says so. Its words are shown as its own, under the
+  // leader's, and the request no longer waits. The answer moved nothing: the act did, inside the project's total.
+  const SAYS = "I moved 2 unused turns from Mobile app to Checkout. The other four would have to come from the owner.";
+  await ask({ step: "coordinator-answers", streams, asked: first.asked, from: 1, turns: 2, words: SAYS });
+  await wait(`${request("Asks for turns · Checkout")}?.textContent.includes("Answered")`, "the answered request");
+  check(await run(waitingFor(0)), "An answered request is still counted as waiting");
+  check(await run(`(() => { const said = [...${request("Asks for turns · Checkout")}.querySelectorAll(".team-said")]; return said.length === 2 && said[1].querySelector("figcaption").textContent === "Claude Code · ${FREE} wrote" && said[1].querySelector("blockquote").textContent.trim() === ${JSON.stringify(SAYS)}; })()`), "The answer isn't shown as the coordinator's own words, after the leader's");
+  const answered = await runs(streams);
+  same(answered.runs.map((r) => r.turnLimit), [19, 21, 24], "The limits after the coordinator moved turns for the request");
+  check(answered.total === moves.total, `Answering a request changed the project's total: ${moves.total} became ${answered.total}`);
+  same(await told("auth", 0), ["answered"], "What the leader's own tool says of its request");
+
+  // Taken back by the leader that asked, and a third that still waits.
+  const second = await asks("mobile", 1, "order", "Mobile app should go before Help pages: the release notes quote its screens.", "walk-ask-2");
+  await wait(asked("Asks for a place in the order · Mobile app"), "a second request");
+  check(await run(waitingFor(1)), "The section doesn't count the request that waits");
+  await ask({ step: "coordinator-takes-back", by: "mobile", stream: streams[1], asked: second.asked });
+  await wait(`${request("Asks for a place in the order · Mobile app")}?.textContent.includes("Taken back by the leader")`, "the request its leader took back");
+  check(await run(waitingFor(0)), "A request that was taken back is still counted as waiting");
+  const third = await asks("lead", 2, "decision", "Should the help pages link to the old billing page until the new one ships?", "walk-ask-3");
+  check(third.ok === true, `The third request wasn't recorded: ${JSON.stringify(third)}`);
+  await wait(asked("Asks for a decision · Help pages"), "a third request");
+  check(await run(`${request("Asks for a decision · Help pages")}.textContent.includes("Waiting for the coordinator")`), "The third request doesn't wait for the coordinator");
+  same(answered, await runs(streams), "A request, or taking one back, changed a run");
+  for (const theme of THEMES) {
+    await room("", theme);
+    await openAsked();
+    await picture("asked", theme, ASKED);
+  }
+  await room();
+  await openAsked();
+  const stood = await runs(streams);
+
   // ---- withdrawing the authority and removing the coordinator change no run, and no draft goes anywhere by itself ----
   await click(button("Manage authority", COORDINATOR));
   await wait(says("Move unused turns between runs.", "dialog[open]"), "what the authority allows");
-  for (const theme of THEMES) {
-    if (theme !== "light") continue;
-    await shot("coordinator-authority-light-1440x900");
-  }
+  check(await run(allows(`${ASKING}.`)), "The authority that stands doesn't say that the coordinator may be asked");
+  await sheet("authority", null, false);
   await click(button("Withdraw authority", "dialog[open]"));
   await click(button("Withdraw", "dialog[open] .ui-confirm"));
   await wait(says("You withdrew the authority.", "dialog[open]"), "the authority is withdrawn");
-  same(raised, await runs(streams), "Withdrawing the authority changed a run");
+  same(stood, await runs(streams), "Withdrawing the authority changed a run");
+  // What was asked under it and still waited is over with it, and says so. What was settled stays as it was.
+  await wait(`${request("Asks for a decision · Help pages")}?.textContent.includes("Over: the run ended, or the authority it was asked under did")`, "the request that lapsed with the authority");
+  check(await run(`${request("Asks for turns · Checkout")}.textContent.includes("Answered")`), "Withdrawing the authority changed a request that was answered");
+  check(await run(`${request("Asks for a place in the order · Mobile app")}.textContent.includes("Taken back by the leader")`), "Withdrawing the authority changed a request that was taken back");
+  check(await run(waitingFor(0)), "A request that lapsed is still counted as waiting");
+  same(await told("lead", 2), ["lapsed"], "What the leader's own tool says of the request that lapsed");
+  const late = await asks("lead", 2, "decision", "And after the authority was withdrawn?", "walk-ask-4");
+  check(late.ok === false && late.code === "no-coordinator", `A leader could ask under an authority the owner withdrew: ${JSON.stringify(late)}`);
+  await click(button("Close", "dialog[open]"));
+  await wait(`!document.querySelector("dialog[open]")`, "the dialog closed");
+  for (const theme of THEMES) {
+    await room("", theme);
+    await openAsked();
+    await picture("asked-lapsed", theme, ASKED);
+  }
+  await room();
+  // The page was loaded again for those pictures, and a draft is the window's: it is begun again for the coordinator.
+  await wait(says(FREE, TO), "all workstreams are still written to the coordinator");
+  await type(composer, "Hold the release notes until the tax fixture is in.", "a message to the coordinator");
+  check(await sendable(), "A coordinator without authority couldn't be written to");
+  await click(button("Manage authority", COORDINATOR));
   await click(button("Remove coordinator…", "dialog[open]"));
   await wait(says("Workstream leaders, tasks and turn limits stay in place", "dialog[open] .ui-confirm"), "what removing leaves");
   await click(button("Remove", "dialog[open] .ui-confirm"));
   await wait(says("Workstreams run independently.", COORDINATOR), "no coordinator again");
-  same(raised, await runs(streams), "Removing the coordinator changed a run");
+  same(stood, await runs(streams), "Removing the coordinator changed a run");
   // The draft was begun for the coordinator. It stays, it is held, and it isn't moved to anybody else.
   check((await run(`${composer}.value`)) === "Hold the release notes until the tax fixture is in.", "Removing the coordinator lost the draft");
   check(!(await sendable()), "A draft for a coordinator that is gone could be sent");

@@ -19,6 +19,7 @@ import {
   type Names,
   POWERS,
   requestSaid,
+  requestsWaiting,
   spare,
   type TurnRun,
 } from "./team-coordinator-view.ts";
@@ -253,7 +254,7 @@ export function ProjectTurns(shared: Shared) {
         </Disclosure>
       )}
       {view && asked.length > 0 && (
-        <Disclosure section summary="Asked by leaders" meta={String(asked.filter((r) => r.state === "open").length)}>
+        <Disclosure section summary="Asked by leaders" meta={requestsWaiting(asked)}>
           <ul className="team-coordinator-acts">
             {asked.map((r) => {
               const said = requestSaid(r, names);

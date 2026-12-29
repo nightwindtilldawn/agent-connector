@@ -23,6 +23,7 @@ import {
   type Names,
   POWERS,
   requestSaid,
+  requestsWaiting,
   spare,
 } from "../web/src/team-coordinator-view.ts";
 import { type Held, heldNow, pickOf } from "../web/src/team-pick.ts";
@@ -196,6 +197,14 @@ test("what a leader asked the coordinator is said by its kind, its workstream an
       lines.add(`${said.title}|${said.state}`);
     }
   assert.equal(lines.size, COORDINATION_REQUEST_KINDS.length * 4);
+});
+
+test("beside what leaders asked, the page says how many requests still wait, never a bare number of something", () => {
+  const of = (...states: Array<"open" | "answered" | "withdrawn" | "lapsed">) => requestsWaiting(states.map((state) => ({ state })));
+  assert.equal(of("open"), "1 waiting");
+  assert.equal(of("open", "answered", "open", "lapsed"), "2 waiting");
+  // A list of requests that are all settled isn't headed by a nought, which would read as an empty list.
+  assert.equal(of("answered", "withdrawn", "lapsed"), "None waiting");
 });
 
 test("a request for turns says what accepting it would change now, and offers nothing that can't be done", () => {

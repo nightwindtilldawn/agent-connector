@@ -242,6 +242,22 @@ app
       const scrolls = await run("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1");
       if (wide.length || scrolls) failures.push(`${name}: wider than the window: ${wide.join(", ") || "the page scrolls sideways"}`);
     };
+    /** The open dialog is drawn inside the window, and nothing in it is wider than it: `fits` looks at the room, and a dialog lies over it. */
+    const fitsDialog = async (name) => {
+      const out = await run(`(() => { const d = document.querySelector("dialog[open]"); if (!d) return ["no dialog is open"]; const box = d.getBoundingClientRect();
+        if (box.width < 1 || box.height < 1) return ["the open dialog isn't drawn"];
+        const wide = [...d.querySelectorAll("*")].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1) && !el.closest(".ui-visually-hidden"); });
+        const outside = box.left < -1 || box.right > document.documentElement.clientWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1 ? ["the dialog is outside the window"] : [];
+        return [...outside, ...wide.slice(0, 4).map((el) => String(el.className || el.tagName) + " is wider than the dialog")]; })()`);
+      if (out.length) failures.push(`${name}: ${out.join(", ")}`);
+    };
+    /**
+     * Something in the open dialog, brought to the middle of the part of it that scrolls. `scrollIntoView` would move
+     * the dialog's own box under its clipped edge as well, which no owner can do: its title would be cut in the picture.
+     */
+    const seeInDialog = (code) =>
+      run(`(() => { const el = ${code}; const body = el?.closest(".ui-dialog-body"); const d = el?.closest("dialog"); if (!body || !d) return;
+        d.scrollTop = 0; const r = el.getBoundingClientRect(), b = body.getBoundingClientRect(); body.scrollTop += r.top - b.top - (b.height - r.height) / 2; })()`);
 
     // ---- getting there ----
     let origin = "";
@@ -299,7 +315,14 @@ app
     }
     // The project coordinator: appointed, given authority, acting, asked of the owner, and removed (coordinator.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "coordinator") {
-      await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES });
+      const pictures = Boolean(process.env.TEAM_PREVIEW_PICTURES);
+      await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, at, fits, fitsDialog, seeInDialog, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES, pictures });
+      return done();
+    }
+    // What a run may do without asking, with the terms of succession and review rounds, and who can lead (autonomy.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "autonomy") {
+      const pictures = Boolean(process.env.TEAM_PREVIEW_PICTURES);
+      await require("./autonomy.cjs")({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, fits, fitsDialog, seeInDialog, pressable, click, type, button, labelled, field, says, row, sleep, THEMES, pictures });
       return done();
     }
     // The app's own kind of window on the desktop, asked of Windows and pressed with the real pointer (desktop.cjs).
