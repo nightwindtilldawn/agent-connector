@@ -112,23 +112,13 @@ export function searchSettings(query: string, suspended = false): SearchResult[]
     }
     return results;
   }
-  if (
-    provider === "claude" &&
-    (words.includes("agent") || words.includes("api") || scope?.[0] === "anthropic") &&
-    matches("agent api usage report costs spending history tokens")
-  ) {
-    if (words.some((w) => ["usage", "report", "costs", "history", "tokens"].includes(w))) {
-      add("usage", "Claude Agent usage", undefined, "claude-agent", "Anthropic API");
-      return results;
-    }
-  }
-  // An API alias names its own setup. It must not accidentally select the native client's budget.
-  const api =
-    words.includes("api") ||
-    scope?.[0] === "anthropic" ||
-    (provider === "claude" && words.includes("agent") && matches("agent budget budgets billing spending controls"));
-  if (provider === "claude" && api && /budget|billing|spending/.test(terms) && matches("agent api billing spending controls provider rules budgets")) {
-    add("billing", "Claude Agent spending controls", "budget-claude-agent", provider, "Anthropic API · Provider rule");
+  // The optional Claude Agent host owns its own measurements. It isn't a Claude Code override
+  // or an ordinary Usage source. Neither searching nor following this result starts that host.
+  const reports = "agent api billing spending controls provider rules budgets usage report costs history tokens";
+  const api = words.includes("api") || scope?.[0] === "anthropic" || (provider === "claude" && words.includes("agent") && matches(reports));
+  if (provider === "claude" && api && /budget|billing|spending|usage|report|cost|history|token/.test(terms) && matches(reports)) {
+    if (suspended && /usage|report|cost|history|token/.test(terms)) return results;
+    add("agents", "Anthropic API", "claude-agent-budget", "claude-agent", "Monitored Budget when available, otherwise setup requirements");
     return results;
   }
   if (api && matches("api connection key budget budgets requirements setup agent preview")) {

@@ -297,7 +297,13 @@ export function SettingsDialog({
     function attempt() {
       if (!root) return;
       if (target) {
-        const item = document.getElementById(target);
+        let item = document.getElementById(target);
+        // Only the isolated Claude Agent host owns a Monitored Budget. After integration
+        // discovery settles, ordinary installations offer the existing API requirements.
+        if (!item && target === "claude-agent-budget") {
+          item = document.getElementById("claude-api-preview");
+          if (root.querySelector("[data-missing-provider=claude-agent]")) select("claude");
+        }
         if (!item || !root.contains(item) || item.closest("[hidden]")) return;
         const row = item.closest<HTMLElement>(".ui-row,summary") ?? item;
         const control = row.matches("button,summary,input")
@@ -324,7 +330,7 @@ export function SettingsDialog({
         if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) origin.scrollIntoView({ block: "nearest" });
       }
     }
-    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "open", "aria-busy"] });
+    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "open", "aria-busy", "data-missing-provider"] });
     for (const event of ["pointerdown", "keydown", "wheel"]) document.addEventListener(event, cancel, { capture: true, signal: stop.signal });
     attempt();
     return cancel;
@@ -526,7 +532,7 @@ export function SettingsDialog({
                   )}
                   {section === "billing" && (
                     <div className="manage-stack">
-                      <BillingSettings ref={guard} />
+                      <BillingSettings ref={guard} initialTarget={landing} />
                     </div>
                   )}
                   {section === "capabilities" && (

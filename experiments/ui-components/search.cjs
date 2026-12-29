@@ -17,7 +17,8 @@ module.exports = async ({w,run,wait,shot,sleep,label})=>{
     await run(settings+".click();void 0");
     await wait(q('.settings-browse'));
     await run(`window.writes=[];window.original=window.fetch.bind(window);window.fetch=(url,opts)=>{
-      if((opts?.method??"GET")!=="GET" && /billing|quotas|launchers|hooks|setup|messaging/.test(String(url))) {writes.push(String(url));throw Error("unexpected write")};
+      if((opts?.method??"GET")!=="GET" && /billing|quotas|launchers|hooks|setup|messaging|claude-agent/.test(String(url))) {writes.push(String(url));throw Error("unexpected write")};
+      if(window.host && String(url).includes("/workbench/claude-agent"))return Response.json(window.host);
       return original(url,opts)
     };void 0`);
     const search=async query=>{
@@ -55,6 +56,15 @@ module.exports = async ({w,run,wait,shot,sleep,label})=>{
     };
     await enter("Anthropic API","document.activeElement.id==='claude-api-preview'");
     await snap("landing");
+    await enter("Claude Agent budget","document.activeElement.id==='claude-api-preview'");
+    await enter("Anthropic API billing","document.activeElement.id==='claude-api-preview'");
+    await enter("Claude Agent usage","document.activeElement.id==='claude-api-preview'");
+    await enter("Claude Code budget","document.activeElement.querySelector('#budget-claude')");
+    await enter("DeepSeek budget","document.activeElement.id==='budget-deepseek'&&document.activeElement.innerText.includes('No spending rule')");
+    await run(`window.host={available:true,revision:'synthetic',account:'Local rehearsal',enabled:false,ownerPaused:false,discrepancy:false,
+      exhausted:false,blocked:false,status:'idle',turns:[],resumable:false,estimatedMicros:0,reportedCents:null,budgetCents:100,reservedCents:0,stopCents:80,requests:0};void 0`);
+    await enter("Claude Agent budget","document.activeElement.id==='claude-agent-budget'&&document.activeElement.innerText==='Monitored Budget'");
+    await run("window.host=null;void 0");
     await enter("Codex integration details","document.activeElement.matches('[data-profile=codex] .details-open')");
     await enter("Grok Build budget","document.activeElement.querySelector('#budget-grok')");
     await enter("theme","document.activeElement.closest('.ui-row')?.querySelector('#set-appearance')");
