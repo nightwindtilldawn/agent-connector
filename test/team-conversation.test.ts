@@ -261,8 +261,16 @@ const draw = async (data: TeamPageData, sent: SentMessage[], more: object = {}):
   return renderToStaticMarkup(createElement(Conversation, { data, filter: null, items: feed(data, NO_FILTER, sent), seeTask() {}, ...more }));
 };
 const base = teamSample("run");
+// As the record of a sent message has it: with what it said of itself when it was written, which sending it again is held to.
 const message = (state: SentMessage["state"], text = "Please go ahead."): SentMessage =>
-  ({ id: `m-${state}`, session: base.leader!.session, text, at: base.conversation.at(-1)!.at + 1000, state }) as SentMessage;
+  ({
+    id: `m-${state}`,
+    session: base.leader!.session,
+    text,
+    at: base.conversation.at(-1)!.at + 1000,
+    state,
+    leading: { project: base.project, run: base.run!.id, designation: base.leader!.designation },
+  }) as SentMessage;
 const lineOf = (html: string) => html.match(/<li class="team-line team-line--owner team-line--newest".*$/s)?.[0] ?? "";
 const plain = (html: string) =>
   html

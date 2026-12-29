@@ -48,7 +48,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, i
   await room("");
 
   // Before anything is sent: both ways are there by name, and the project's work is nobody's assignment.
-  await both("before-send", `${says("Message leader", ".team-compose")} && ${says("Start a team run…", ".team-compose")}`);
+  await both("before-send", `${says("Send", ".team-compose")} && ${says("Start a team run…", ".team-compose")}`);
   await wait(says("Across the project: 4 agents, 2 working", ".team-main"), "the project's own count, said as the project's");
   check(await run(says("No Team run\u00a0· No Team assignments", now)), "Before a message, the strip doesn't say that there is no run and nobody has work");
 
@@ -56,7 +56,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, i
   const REQUEST = "Please write a detailed assessment of the Team page: open it, test every part and tell me what confuses people.";
   await watch();
   await type(composer, REQUEST, "the composer");
-  await click(button("Message leader", ".team-compose"), "Message leader");
+  await click(button("Send", ".team-compose"), "Send");
   await wait(says("Delivered. No reply visible here yet.", ".team-talk"), "the message, delivered");
   check((await posted()).length === 1, `One message made ${(await posted()).length} requests`);
   await ask({ step: "feedback-tests" });
@@ -75,7 +75,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, i
   // A second message while that turn goes on: its client holds it.
   await ask({ step: "feedback-hold" });
   await type(composer, "Also compare it with the page before this release.", "the composer");
-  await click(button("Message leader", ".team-compose"), "Message leader");
+  await click(button("Send", ".team-compose"), "Send");
   const queued = `${says("Queued. Not confirmed as delivered yet.", ".team-talk")} && ${says("Not tied to your message from", now)}`;
   await wait(queued, "the message, queued");
   await wait(`/Sent \\d+s ago\\./.test(document.querySelector(".team-line--newest").textContent)`, "how long it has waited");

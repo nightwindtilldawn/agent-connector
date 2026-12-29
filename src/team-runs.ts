@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
 import {
   type AgentWriteMode,
+  type GoalBy,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   TEAM_DEFAULTS,
@@ -60,7 +61,21 @@ export const TURN_LIMIT_MAX = 1000;
 export interface Allowed {
   policy: number;
   reason: string;
+  /**
+   * Set when what allowed it is the project coordinator's authority and not a run's own policy
+   * (src/team-coordination.ts): the id of the coordinator's request. `policy` is then that authority's revision, and
+   * `reason` one of the engine's fixed sentences still: the coordinator's own words stay with its act.
+   */
+  coordination?: string;
 }
+
+/** What the owner reviewed when changing a limit: the limit it was, and the project's turns revision the page showed. */
+export interface TurnsSeen {
+  limit: number;
+  revision: number;
+}
+
+const STALE_TURNS = "The turn limits of this project changed since you opened this. Nothing changed. Review them again.";
 
 /** The actor of such an act, in the working state's history and in the audit log. */
 const AUTONOMY = { kind: "engine", component: "team-autonomy" } as const;
@@ -200,6 +215,13 @@ function leaderOf(db: Db, designation: string): DesignationRow | null {
   return d && (grants(d, "offer") || leads(d)) ? d : null;
 }
 
+function turnsSeen(seen: unknown): TurnsSeen {
+  const s = seen as Partial<TurnsSeen> | null | undefined;
+  if (!s || typeof s !== "object" || !Number.isSafeInteger(s.limit) || !Number.isSafeInteger(s.revision))
+    throw new ClaimError("invalid", "Name the limit you reviewed and the turns revision you were shown: { limit: number, revision: number }.");
+  return { limit: s.limit as number, revision: s.revision as number };
+}
+
 const grants = (d: DesignationRow, action: string) => !!grantedActions(d)?.includes(action);
 /** Whether a leader's designation can lead a run. */
 const leads = (d: DesignationRow) => grants(d, LEADING_ACTION);
@@ -312,9 +334,18 @@ export interface LeadingRefusal {
  * `leading` is whatever the request held. Exactly `{ project, run }` is read, a project as the ledger names one and a
  * run's id or null: anything else is refused as invalid, never guessed at. Without Team in this engine, and with
  * Team off in the project, nobody leads it: refused.
+ *
+ * With `designation` as a third part the message is for the session as it leads under that designation
+ * (`leaderNow`). A designation is never used again, so a leader that was replaced and appointed again, in the same
+ * run, is not who a message written before was for (docs/adr/0012-project-coordinator-and-team-conversation.md, "At
+ * delivery"). The Team page always names it.
+ *
+ * This is the ledger's answer only: who leads. Whether that session is still open in the project, in a folder that is
+ * verified, on the channel the message was taken for, the ledger doesn't say. The reply route asks that beside this,
+ * on arrival and at the channel's last step (`TeamRecipients.holdNow`, src/team-recipient.ts).
  */
 export function leadingRefusal(
-  runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget">>) | undefined,
+  runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget" | "leaderNow">>) | undefined,
   leading: unknown,
   session: string,
 ): LeadingRefusal | null {
@@ -337,20 +368,35 @@ export function leadingRefusal(
       ? null
       : { status: 409, code: "not-leading", error: "The workstream, run or leader changed. Nothing was sent." };
   }
+  // With a designation the message is for the session as it led under that one: appointed again, it leads under another.
+  const pinned = !!named && Object.hasOwn(named, "designation");
+  const designation = named?.designation;
   if (
     !named ||
-    Object.keys(named).length !== 2 ||
+    Object.keys(named).length !== (pinned ? 3 : 2) ||
     !Object.hasOwn(named, "project") ||
     !Object.hasOwn(named, "run") ||
     typeof project !== "string" ||
     !project.trim() ||
     project.length > 1024 ||
-    (run !== null && (typeof run !== "string" || !run || run.length > 200))
+    (run !== null && (typeof run !== "string" || !run || run.length > 200)) ||
+    (pinned && (typeof designation !== "string" || !designation || designation.length > 200))
   )
-    return { status: 400, code: "invalid", error: "`leading` must be exactly a project and a run: { project: string, run: string or null }." };
-  const now = runs?.messagesTo(project) ?? null;
+    return {
+      status: 400,
+      code: "invalid",
+      error:
+        "`leading` must be exactly a project and a run, and may name the leader's designation: { project: string, run: string or null, designation?: string }.",
+    };
+  const now = (pinned ? runs?.leaderNow?.(project) : runs?.messagesTo(project)) ?? null;
   if (!now) return { status: 409, code: "team-off", error: "Team is off in this project, so nobody leads it. Nothing was sent." };
   if (now.session !== session) return { status: 409, code: "not-leading", error: "That session no longer leads this project's team. Nothing was sent." };
+  if (pinned && (now as { designation?: string | null }).designation !== designation)
+    return {
+      status: 409,
+      code: "not-leading",
+      error: "That session was appointed again since this was written. Nothing was sent. Confirm the recipient again.",
+    };
   if (now.run !== run)
     return {
       status: 409,
@@ -551,7 +597,12 @@ export class TeamRuns {
    * the project's Team setting and agent claims on, a live designation and the correct execution scope.
    * Everything is read and written in one transaction.
    */
-  start(project: unknown, input: { goal?: unknown; leader?: unknown; turnLimit?: unknown; scope?: unknown; epoch?: unknown }): TeamRun {
+  start(
+    project: unknown,
+    input: { goal?: unknown; leader?: unknown; turnLimit?: unknown; scope?: unknown; epoch?: unknown },
+    /** Started under the project coordinator's authority, inside its act's transaction: the history names the engine. */
+    allowed?: Allowed,
+  ): TeamRun {
     if (typeof project !== "string" || !project.trim() || project.length > 1024) throw new ClaimError("invalid", "A project is required.");
     const goal = typeof input?.goal === "string" ? input.goal.trim() : "";
     if (!goal || goal.length > TEAM_LIMITS.goalChars || goal.includes("\0"))
@@ -589,8 +640,44 @@ export class TeamRuns {
           "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?, 0, ?)",
         )
         .run(id, project, leader.id, leader.scope, goal, turnLimit as number, at);
-      this.event(id, "start", "owner", { leader: leader.id, turnLimit }, at);
+      this.event(id, "start", allowed ? "engine" : "owner", { leader: leader.id, turnLimit, ...allowed }, at);
       return this.must(id);
+    });
+  }
+
+  /**
+   * The owner pauses every run of one project that is running: one decision over the runs the page listed. It is
+   * refused as stale when those aren't the project's open runs any more, so a run started meanwhile is never paused
+   * unseen. Other projects go on. Each run keeps its own pause in its history.
+   */
+  pauseProject(project: unknown, listed: unknown): TeamRun[] {
+    return this.eachOpen(project, listed, (r, at) => {
+      if (r.state !== "running") return;
+      this.db.prepare("UPDATE team_runs SET state = 'paused', paused_at = ? WHERE id = ? AND state = 'running'").run(at, r.id);
+      this.event(r.id, "pause", "owner", { project: true }, at);
+    });
+  }
+
+  /** The owner resumes every paused run of one project, the same way. */
+  resumeProject(project: unknown, listed: unknown): TeamRun[] {
+    return this.eachOpen(project, listed, (r, at) => {
+      if (r.state !== "paused") return;
+      this.db.prepare("UPDATE team_runs SET state = 'running', paused_at = NULL WHERE id = ? AND state = 'paused'").run(r.id);
+      this.event(r.id, "resume", "owner", { project: true }, at);
+    });
+  }
+
+  private eachOpen(project: unknown, listed: unknown, change: (run: RunRow, at: number) => void): TeamRun[] {
+    if (typeof project !== "string" || !project) throw new ClaimError("invalid", "A project is required.");
+    if (!Array.isArray(listed) || listed.some((id) => typeof id !== "string") || new Set(listed).size !== listed.length)
+      throw new ClaimError("invalid", "Name the runs you were shown.");
+    const at = this.clock();
+    return this.tx(() => {
+      const open = this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended' ORDER BY id").all(project) as unknown as RunRow[];
+      if (open.length !== listed.length || open.some((r) => !listed.includes(r.id)))
+        throw new ClaimError("stale", "This project's runs changed since you opened this. Nothing changed. Review them again.");
+      for (const r of open) change(r, at);
+      return open.map((r) => this.must(r.id));
     });
   }
 
@@ -632,10 +719,17 @@ export class TeamRuns {
    * The owner sets a run's turn limit: never below what is already used, so a turn that was allowed stays counted.
    * Only the owner does: it is the one ceiling for the whole run, and no policy lets anybody else move it.
    */
-  setLimit(run: unknown, turnLimit: unknown): TeamRun {
+  setLimit(run: unknown, turnLimit: unknown, seen?: unknown): TeamRun {
     const at = this.clock();
     return this.tx(() => {
       const r = this.open(run);
+      // Where turns can move between runs, a limit is changed only against what the owner reviewed: the limit it was
+      // and the project's turns revision. An edit opened before a move is then never applied after it, where it
+      // would raise the project's total unseen. In a project with one run nothing can move, and it is as before.
+      if (seen !== undefined || executionMode(this.db, r.project) === "workstreams") {
+        const reviewed = turnsSeen(seen);
+        if (reviewed.limit !== Number(r.turn_limit) || reviewed.revision !== this.turnsRevision(r.project)) throw new ClaimError("stale", STALE_TURNS);
+      }
       const least = Math.max(1, Number(r.turns_used));
       if (!Number.isSafeInteger(turnLimit) || (turnLimit as number) < least || (turnLimit as number) > TURN_LIMIT_MAX)
         throw new ClaimError("invalid", `The turn limit must be a whole number from ${least} to ${TURN_LIMIT_MAX}: ${r.turns_used} turns are used.`);
@@ -644,6 +738,78 @@ export class TeamRuns {
         this.event(r.id, "limit", "owner", { from: Number(r.turn_limit), to: turnLimit }, at);
       }
       return this.must(r.id);
+    });
+  }
+
+  /**
+   * The version of a project's turn limits: storage advances it whenever one of the project's runs begins, ends or
+   * has its limit changed (migration 53). 0 before any run.
+   */
+  turnsRevision(project: string): number {
+    return Number(this.db.prepare("SELECT revision FROM team_turn_revisions WHERE project = ?").get(project)?.revision ?? 0);
+  }
+
+  /** What a project's runs that haven't ended are allowed together. No other ceiling is stored. */
+  turnsAuthorized(project: string): number {
+    return Number(this.db.prepare("SELECT coalesce(sum(turn_limit), 0) AS total FROM team_runs WHERE project = ? AND state <> 'ended'").get(project)?.total);
+  }
+
+  /**
+   * Moves unused turns from one run of a project to another, as one transaction: the giving run is debited first and
+   * keeps at least what it used (a reserved turn counts as used, so it never moves), then the receiving run is
+   * credited, and the project's total is read again and must be what it was. Both runs are running, in the same
+   * project, and the revision is the one the caller read. The owner's own move, or with `allowed` the coordinator's
+   * inside its act's transaction. With `begin`, the receiving run doesn't exist yet: it is started with exactly the
+   * amount, in the same transaction, so a run is never funded by default.
+   */
+  moveTurns(
+    input: { project?: unknown; from?: unknown; to?: unknown; amount?: unknown; revision?: unknown },
+    allowed?: Allowed,
+    begin?: (turnLimit: number) => TeamRun,
+  ): { from: TeamRun; to: TeamRun; revision: number } {
+    const at = this.clock();
+    const { project, amount, revision } = input ?? {};
+    if (typeof project !== "string" || !project) throw new ClaimError("invalid", "A project is required.");
+    if (!Number.isSafeInteger(amount) || (amount as number) < 1 || (amount as number) > TURN_LIMIT_MAX)
+      throw new ClaimError("invalid", `Name a whole number of turns to move, from 1 to ${TURN_LIMIT_MAX}.`);
+    const moved = amount as number;
+    return this.tx(() => {
+      if (revision !== this.turnsRevision(project)) throw new ClaimError("stale", STALE_TURNS);
+      const before = this.turnsAuthorized(project);
+      const from = this.open(input.from);
+      if (from.project !== project) throw new ClaimError("invalid", "Both runs are runs of this project.");
+      if (from.state !== "running") throw new ClaimError("run-paused", "The run that gives turns is paused. Resume it first, or choose another.");
+      const keeps = Math.max(1, Number(from.turns_used));
+      if (Number(from.turn_limit) - moved < keeps)
+        throw new ClaimError(
+          "turns-unavailable",
+          `That run has ${Math.max(0, Number(from.turn_limit) - keeps)} turns it could give: ${from.turns_used} of its ${from.turn_limit} are used, and a run keeps at least one.`,
+        );
+      const by = allowed ? "engine" : "owner";
+      this.db.prepare("UPDATE team_runs SET turn_limit = turn_limit - ? WHERE id = ?").run(moved, from.id);
+      let to: RunRow;
+      if (begin) to = this.known(begin(moved).id);
+      else {
+        to = this.open(input.to);
+        if (to.project !== project || to.id === from.id) throw new ClaimError("invalid", "Both runs are runs of this project, and not the same run.");
+        if (to.state !== "running") throw new ClaimError("run-paused", "The run that receives turns is paused. Resume it first.");
+        if (Number(to.turn_limit) + moved > TURN_LIMIT_MAX)
+          throw new ClaimError(
+            "turns-unavailable",
+            `A run's limit is at most ${TURN_LIMIT_MAX} turns. That run could take ${TURN_LIMIT_MAX - Number(to.turn_limit)} more.`,
+          );
+        this.db.prepare("UPDATE team_runs SET turn_limit = turn_limit + ? WHERE id = ?").run(moved, to.id);
+      }
+      if (this.turnsAuthorized(project) !== before) throw new Error("A move of turns changed the project's total.");
+      this.event(
+        from.id,
+        "turns-moved",
+        by,
+        { to: to.id, turns: moved, from: Number(from.turn_limit), limit: Number(from.turn_limit) - moved, ...allowed },
+        at,
+      );
+      this.event(to.id, "turns-received", by, { from: from.id, turns: moved, limit: Number(this.known(to.id).turn_limit), ...allowed }, at);
+      return { from: this.must(from.id), to: this.must(to.id), revision: this.turnsRevision(project) };
     });
   }
 
@@ -713,7 +879,7 @@ export class TeamRuns {
    * approved unseen: a revision that isn't the task's current one is refused. So is a task that is no longer in the
    * run's own project. It clears no mark that the task needs the owner. A run whose every task is then done ends.
    */
-  approveTask(task: unknown, revision: unknown): TeamRunTask {
+  approveTask(task: unknown, revision: unknown, allowed?: Allowed): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const row = typeof task === "string" ? (this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as RunTaskRow | undefined) : undefined;
@@ -731,7 +897,7 @@ export class TeamRuns {
         throw new ClaimError("stale-revision", `The task changed since you opened it (revision ${Number(current.revision)}). Read it again, then approve it.`);
       if (revision !== Number(row.revision)) {
         this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(revision, row.task);
-        this.event(row.run, "approve-task", "owner", { task: row.task, from: Number(row.revision), to: revision }, at);
+        this.event(row.run, "approve-task", allowed ? "engine" : "owner", { task: row.task, from: Number(row.revision), to: revision, ...allowed }, at);
         this.endIfComplete(row.run, at);
         this.deps.approved?.(row.task);
         this.deps.acted?.(row.run);
@@ -963,9 +1129,10 @@ export class TeamRuns {
   }
 
   /** Adds the owner's decision on a run's plan to the run's history, inside that decision's transaction (src/team-plans.ts). */
-  recordOwnerAct(run: string, action: "plan-approve" | "plan-edit" | "plan-decline", detail: Record<string, unknown>, at: number): void {
+  recordOwnerAct(run: string, action: "plan-approve" | "plan-edit" | "plan-decline", detail: Record<string, unknown>, at: number, allowed?: Allowed): void {
     if (!this.db.isTransaction) throw new Error("recordOwnerAct is called inside the decision's transaction.");
-    this.event(run, action, "owner", detail, at);
+    // A plan approved under the project coordinator's authority is the engine's act in the run's history, never the owner's.
+    this.event(run, action, allowed ? "engine" : "owner", { ...detail, ...allowed }, at);
   }
 
   /**
@@ -1066,13 +1233,24 @@ export class TeamRuns {
    * leader whose calls aren't identified well enough to oversee just now is still where the owner's words go.
    */
   messagesTo(project: string): { run: string | null; session: string | null } | null {
+    const now = this.leaderNow(project);
+    return now && { run: now.run, session: now.session };
+  }
+
+  /**
+   * The same, with the designation that session is written to under. A designation is never used again: a session
+   * that was replaced and then appointed again, in the same run or outside one, has another, so a message written to
+   * it before is not for it as it leads now.
+   */
+  leaderNow(project: string): { run: string | null; session: string | null; designation: string | null } | null {
     if (this.deps.settings(project).team === "off" || executionMode(this.db, project) === "workstreams") return null;
     const run = this.openRun(project);
-    if (run) return { run: run.id, session: run.leaderSession };
+    if (run) return { run: run.id, session: run.leaderSession, designation: run.leaderSession === null ? null : run.leader };
     const live = this.db
       .prepare("SELECT * FROM work_designations WHERE project = ? AND scope = '' AND state = 'live' ORDER BY created_at, id")
       .all(project) as unknown as DesignationRow[];
-    return { run: null, session: live.find((d) => grants(d, "offer") || leads(d))?.session ?? null };
+    const leader = live.find((d) => grants(d, "offer") || leads(d));
+    return { run: null, session: leader?.session ?? null, designation: leader?.id ?? null };
   }
 
   /** Runs, newest first: one project's, or every project's. Which began last is told by their history, never by a time: a clock can be set back. */
@@ -1106,6 +1284,18 @@ export class TeamRuns {
     return d ? TEAM_LEADING_ACTIONS.filter((action) => !grants(d, action)) : [];
   }
 
+  /**
+   * Whose words a run's goal is, from its own start record: a run the engine started was started under the project
+   * coordinator's authority, with the coordinator's words. A run without a start record is the owner's, as every run
+   * was before a coordinator could start one.
+   */
+  goalBy(run: string): GoalBy {
+    const began = this.db.prepare("SELECT actor FROM team_run_events WHERE run = ? AND action = 'start' ORDER BY seq LIMIT 1").get(run) as
+      | { actor: string }
+      | undefined;
+    return began?.actor === "engine" ? "delegated" : "owner";
+  }
+
   /** What the owner's page reads of a run beside its present state (TeamRunRecord). Readings of what is stored, for a run that exists. */
   record(run: string): TeamRunRecord {
     const r = this.known(run);
@@ -1113,6 +1303,7 @@ export class TeamRuns {
     const everyone = this.everyoneIn(r);
     return {
       leaderScope: r.leader_scope || null,
+      goalBy: this.goalBy(r.id),
       leaders: this.leaders(r),
       turns: sessions.flatMap((session) => {
         const turn = lastTurn(this.db, session);

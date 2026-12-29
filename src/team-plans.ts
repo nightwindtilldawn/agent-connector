@@ -20,6 +20,7 @@
 // own rules (PlanReviewReadings).
 import { randomUUID } from "node:crypto";
 import {
+  type GoalBy,
   PLAN_SCHEMA,
   type PlanProposal,
   type PlanTask,
@@ -36,7 +37,7 @@ import {
 import type { Db } from "./db.ts";
 import { askFirst } from "./transaction.ts";
 import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
-import { hiddenScope, mayPlan, type TeamRuns } from "./team-runs.ts";
+import { type Allowed, hiddenScope, mayPlan, type TeamRuns } from "./team-runs.ts";
 import { assertParticipant, executionMode, executionError } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
@@ -231,7 +232,8 @@ export function needsPlan(db: Db, run: string): boolean {
  * run's, and by a session that isn't to be told who worked on it.
  */
 export interface PlanText {
-  approvedBy: "owner";
+  /** Who approved the plan that created it: the owner, or the engine under the project coordinator's authority. */
+  approvedBy: "owner" | "delegated";
   title?: true;
   objective?: true;
   /** The acceptance criteria that are an agent's, by position, counted from 0. */
@@ -252,14 +254,19 @@ export interface PlanningWorkstream {
   organized?: { name?: true; purpose?: true };
 }
 
-/** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
+/** What a session leading a run reads in list_tasks: the run's goal and whose words it is, where its plan stands, and what it can name. */
 export interface LeaderRunView {
   /** The run's id. propose_plan names it, with `designation`: together they are the plan request a proposal answers. */
   id: string;
   /** The caller's own designation that leads the run. */
   designation: string;
-  /** The owner's own words. */
+  /** The words the run was started with. */
   goal: string;
+  /**
+   * Whose words they are: the owner's own, or `delegated` where the project's coordinator started the run under the
+   * authority the owner gave it. A delegated goal is another agent's words, inside what the owner allowed.
+   */
+  goalBy: GoalBy;
   state: "running" | "paused";
   /** True while the run has no plan proposed or approved, and this session can propose one: do so with propose_plan. */
   needsPlan: boolean;
@@ -421,11 +428,29 @@ export interface PlanCard {
   notKnown: string;
 }
 
+/** The engine's name in every history for what it does under the project coordinator's authority (src/team-coordination.ts). */
+export const COORDINATION = "team-coordination";
+
+/**
+ * A plan approved under the project coordinator's authority and not by the owner's own hand. `check` runs inside the
+ * approval's transaction, on the revision that is waiting and before anything is written: a throw refuses it.
+ * `done` runs in the same transaction once the plan's tasks exist and before anything follows from the decision: it
+ * records the act. A throw there undoes the approval.
+ */
+export interface PlanApprovedUnder {
+  allowed: Allowed;
+  check(waiting: { run: TeamRun; plan: string; proposal: PlanProposal; scope: string }): void;
+  done(approved: { run: TeamRun; plan: string; workstream: string; tasks: number }): void;
+}
+
 /** The owner's create path and placement, inside the approval's transaction (Workstreams.ownerWithin). */
 export interface PlanWorkstreams {
   /** Why that create would refuse this name now, or null: its own checks, read for the card. */
   createRefusal(project: string, name: string): { code: string; message: string } | null;
-  ownerWithin(at: number): {
+  ownerWithin(
+    at: number,
+    by?: { kind: "system"; component: string },
+  ): {
     create(project: string, name: string): string;
     place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
     finish(): void;
@@ -467,7 +492,7 @@ export interface TeamPlansDeps {
    * plan was written for, inside the approval's transaction (WorkClaims.delegateWithin). Without it a plan for one
    * workstream's leader isn't approved.
    */
-  delegate?: (task: string, scope: string, folder: string | null, at: number) => void;
+  delegate?: (task: string, scope: string, folder: string | null, at: number, component?: string) => void;
   /**
    * Told inside the transaction in which the owner approved or declined a plan, after everything it wrote: what
    * follows from the decision (milestone 5 offers the approved plan's tasks and raises the leader's causes). A throw
@@ -603,6 +628,7 @@ export class TeamPlans {
       id: run.id,
       designation: run.leader,
       goal: run.goal,
+      goalBy: this.deps.runs.goalBy(run.id),
       state: run.state as "running" | "paused",
       needsPlan: needsPlan(this.db, run.id),
       mayPropose: !this.approved(run.id) && !this.ownerWaiting(run.id) && hiddenScope(this.db, scope) === null,
@@ -638,8 +664,15 @@ export class TeamPlans {
     const rows = this.all<{ field: string; text: string }>("SELECT field, text FROM team_plan_texts WHERE item = ?", item);
     if (!rows.length) return null;
     const criteria = new Set(rows.filter((r) => r.field === "acceptance").map((r) => r.text));
+    // The plan that created the item, by the task it made or the workstream it made: a plan approved under a
+    // coordinator's authority is in that authority's record, and its text was never the owner's to have approved.
+    const delegated = this.one(
+      `SELECT 1 FROM team_coordination_approvals a JOIN team_plans p ON p.id = a.plan
+        WHERE p.workstream = ?1 OR EXISTS (SELECT 1 FROM json_each(p.tasks) t WHERE t.value = ?1) LIMIT 1`,
+      item,
+    );
     return {
-      approvedBy: "owner",
+      approvedBy: delegated ? "delegated" : "owner",
       ...Object.fromEntries(rows.filter((r) => r.field !== "acceptance").map((r) => [r.field, true])),
       ...(criteria.size > 0 && { acceptance: acceptance.flatMap((c, i) => (criteria.has(c) ? [i] : [])) }),
     };
@@ -720,11 +753,14 @@ export class TeamPlans {
    * whole approval and writes nothing: a revision that is no longer the one waiting, a run that ended, a leader that
    * no longer leads, a name or an id that is taken. Approving designates nobody and offers nothing.
    */
-  approve(plan: unknown, revision: unknown): TeamPlan {
+  approve(plan: unknown, revision: unknown, under?: PlanApprovedUnder): TeamPlan {
     const at = this.clock();
+    // Under a coordinator's authority nothing of it is the owner's: every history names the engine.
+    const component = under ? COORDINATION : undefined;
     return this.tx(() => {
       const row = this.waiting(plan, revision);
       const run = this.openRun(row.run);
+      under?.check({ run, plan: row.id, proposal: JSON.parse(row.proposal) as PlanProposal, scope: this.scopeOf(run.id) });
       // A leader's revision is approved only while the designation it was proposed under leads the run. Storage made
       // it stale when the leader changed; this is the same rule, read here.
       if (row.author === "session" && run.leader !== row.author_designation)
@@ -734,7 +770,7 @@ export class TeamPlans {
       if (conflicts.length) throw new ClaimError("plan-conflict", `${conflicts[0].message} Nothing was created.`);
       if (!this.deps.workstreams) throw new ClaimError("plan-conflict", "This engine can't create a plan's workstream and tasks. Nothing was created.");
       const scope = this.scopeOf(run.id);
-      const org = this.deps.workstreams.ownerWithin(at);
+      const org = this.deps.workstreams.ownerWithin(at, component && { kind: "system", component });
       let workstream: string;
       const ids = Object.fromEntries(proposal.tasks.map((t) => [t.key, planTaskId(run.id, t.key)]));
       let created: TaskRecord[];
@@ -744,12 +780,12 @@ export class TeamPlans {
           workstream = org.create(run.project, proposal.workstream.create.name);
           if (proposal.workstream.create.purpose) this.note(workstream, proposal.workstream.create.purpose, false, at);
         }
-        created = this.deps.state.createWithin(this.taskInputs(run, proposal), at);
+        created = this.deps.state.createWithin(this.taskInputs(run, proposal), at, component && { kind: "system", component });
         // A run led for one workstream: its tasks are delegated to that part of the project, as the owner's own
         // delegation does, so the leader's designation covers them. That is a revision of the task.
         if (scope) {
           if (!this.deps.delegate) throw new ClaimError("plan-conflict", "This engine can't delegate a plan's tasks to the leader's workstream.");
-          for (const t of created) this.deps.delegate(t.id, scope, row.folder, at);
+          for (const t of created) this.deps.delegate(t.id, scope, row.folder, at, component);
           created = created.map((t) => this.deps.state.task(t.id) as TaskRecord);
         }
         org.place(
@@ -781,8 +817,17 @@ export class TeamPlans {
         row.id,
       );
       this.recordAgentText(row, ids, workstream);
-      this.deps.runs.recordOwnerAct(row.run, "plan-approve", { plan: row.id, revision: Number(row.revision), workstream, tasks: created.length }, at);
+      this.deps.runs.recordOwnerAct(
+        row.run,
+        "plan-approve",
+        { plan: row.id, revision: Number(row.revision), workstream, tasks: created.length },
+        at,
+        under?.allowed,
+      );
       org.finish();
+      // The act and the bar it earns are written before anything follows from the decision: an offer to the session
+      // that approved is then refused by storage, whatever makes it.
+      under?.done({ run, plan: row.id, workstream, tasks: created.length });
       this.deps.decided?.({ run: row.run, plan: row.id, state: "approved", at });
       this.changed = true;
       return this.must(row.id);

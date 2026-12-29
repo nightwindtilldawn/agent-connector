@@ -9,8 +9,10 @@
 // the composer that is drawn next reads how it stands.
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
+import { type Addressed, type AddressOption, findOptions, optionLine } from "./team-address.ts";
 import type { TeamPageData } from "./team-contract.ts";
 import {
+  agentOfSession,
   briefly,
   followed,
   type Outgoing,
@@ -24,12 +26,13 @@ import {
   undelivered,
   sentStep,
 } from "./team-room.ts";
-import { streamName } from "./team-view.ts";
+import { sessionParts, streamName } from "./team-view.ts";
 import { sentStore } from "./team-sent.ts";
 import { room } from "./team-window.ts";
 import { arriveAt } from "./team-jump.ts";
-import { NameOf, PressButton } from "./TeamParts.tsx";
-import { Composer, Menu } from "./ui/index.ts";
+import { PressButton, SessionName } from "./TeamParts.tsx";
+import { shortIds } from "./short-ids.ts";
+import { Avatar, Badge, Composer, Dialog, EmptyState, ListIcon, ListRow, Menu, Notice, TextField } from "./ui/index.ts";
 
 const kept = (): Storage | undefined => {
   try {
@@ -89,7 +92,7 @@ export function useSent(project: string, off: boolean, arrived: () => void) {
       const { session, text } = message;
       const local = `local:${Date.now()}:${++made}`;
       setPretend((before) =>
-        sentStep(sentStep(before, { type: "send", local, session, text, stream: message.stream, at: Date.now() }), {
+        sentStep(sentStep(before, { type: "send", local, session, text, stream: message.stream, direct: message.direct, from: message.from, at: Date.now() }), {
           type: "failed",
           local,
           reason: "This page shows made-up data. Nothing is sent.",
@@ -106,10 +109,94 @@ export function useSent(project: string, off: boolean, arrived: () => void) {
   return { sent, send, dismiss };
 }
 
+/**
+ * The one way to change who a message goes to: the sessions of what is shown that can be written to now, with a search
+ * over them. Choosing one closes it, and sends nothing. A session that can't be written to isn't offered.
+ */
+function RecipientPicker({
+  open,
+  scope,
+  options,
+  current,
+  why,
+  onChoose,
+  onClose,
+}: {
+  open: boolean;
+  /** What is shown, in the page's words. */
+  scope: string;
+  options: readonly AddressOption[];
+  current: string | null;
+  /** Why the recipient has to be picked again, or null. */
+  why: string | null;
+  onChoose: (option: AddressOption) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const offered = options.filter((o) => o.unavailable === null);
+  const found = findOptions(offered, query);
+  // Before anything is searched for, the session the message goes to now is the first row: it is in view as the list opens.
+  const listed = query.trim() ? found : [...found.filter((o) => o.session === current), ...found.filter((o) => o.session !== current)];
+  const shown = listed.slice(0, PICK_SHOWN);
+  return (
+    <Dialog
+      open={open}
+      title="Choose recipient"
+      onClose={onClose}
+      footer={
+        <PressButton subject="recipient-cancel" onPress={onClose}>
+          Cancel
+        </PressButton>
+      }
+    >
+      <div className="ui-stack">
+        <p className="team-meta">{scope} · Only the session you choose receives the message.</p>
+        {why && (
+          <Notice tone="warning" live={false}>
+            {why} Your draft is saved.
+          </Notice>
+        )}
+        {offered.length > PICK_SEARCH_FROM && (
+          <TextField label="Search sessions" type="search" placeholder="Name, agent, role or id" value={query} onChange={(e) => setQuery(e.target.value)} />
+        )}
+        {found.length === 0 ? (
+          <EmptyState>{offered.length === 0 ? "No session here can be written to now." : "No session matches."}</EmptyState>
+        ) : (
+          <ul className="team-pick" aria-label="Sessions">
+            {shown.map((o) => (
+              <li key={o.session}>
+                <ListRow
+                  mark={<Avatar size="sm" agent={o.agent} />}
+                  label={<SessionName label={o.label} mark={o.mark} />}
+                  help={optionLine(o)}
+                  title={`${o.label}\n${o.session}`}
+                  selected={o.session === current}
+                  onSelect={() => onChoose(o)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        {found.length > shown.length && (
+          <p className="team-meta">
+            {shown.length} of {found.length} sessions shown. Search to find another.
+          </p>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+/** From this many sessions on, the picker has a search; and the most rows it draws at once. */
+const PICK_SEARCH_FROM = 5;
+const PICK_SHOWN = 50;
+const NOBODY_ELSE: Pick<Addressed, "options" | "option" | "why"> = { options: [], option: null, why: null };
+
 export function TeamComposer({
   data,
   to,
   toNow,
+  addressed = NOBODY_ELSE,
+  onChoose = () => {},
   sent,
   send,
   draft,
@@ -125,6 +212,13 @@ export function TeamComposer({
   to: Recipient;
   /** The same at the moment of a press, which can be later than the drawing: how current the room is, is asked then, and only ever refuses. */
   toNow: () => Recipient;
+  /**
+   * The same recipient with who else could be chosen here, and why it is the one (web/src/team-address.ts). Left out
+   * where nobody else can be chosen: the recipient is still named, and there is nothing to change it to.
+   */
+  addressed?: Pick<Addressed, "options" | "option" | "why">;
+  /** The owner picked this session for what is shown. Nothing is sent by it. */
+  onChoose?: (option: AddressOption) => void;
   sent: readonly SentMessage[];
   send: (message: Outgoing) => Promise<boolean>;
   /** What is typed and not sent. The page keeps it while the owner is somewhere else. */
@@ -144,6 +238,16 @@ export function TeamComposer({
   const busy = sent.some((m) => m.state === "sending");
   const last = sent.findLast((m) => m.stream === to.stream);
   const short = to.name.split(" · ")[0];
+  const [picking, setPicking] = useState(false);
+  const { option } = addressed;
+  const parts = to.session === null ? null : sessionParts(data, to.session);
+  // Its role and its place. Where the page picked it among several that is said beside them, in a mark that is never
+  // cut: a message never goes to a session the owner didn't see named.
+  const line = option ? optionLine(option) : to.session === null ? "No automatic recipient" : "";
+  const suggested = option !== null && option !== undefined && addressed.why === "suggested";
+  // The start of the session's own id is always in the row: two sessions can read the same, and this one can't.
+  const mark = parts === null || to.session === null ? null : (parts.mark ?? shortIds([to.session])(to.session));
+  const pick = to.held?.choose === true || (to.session === null && to.blocked === null);
   const submit = async () => {
     // What goes out is what this drawing shows, which is what the press began with (`sendOn`): who leads, in which
     // run, and the words. Nothing of it is made anew at the release. What stands then only refuses: data that isn't
@@ -156,29 +260,79 @@ export function TeamComposer({
     await send(go);
   };
   return (
-    <Composer
-      ref={field}
-      label={to.blocked ? "Message the leader" : `Message ${to.name}`}
-      placeholder={
-        to.blocked ? "Choose a leader to write to…" : to.stream ? `Message ${short} in ${streamName(data, to.stream)}…` : `Message ${short} about your team…`
-      }
-      value={draft}
-      onChange={(v) => setDraft(v || undefined)}
-      onSend={submit}
-      subject={sendOn(to, draft)}
-      disabled={to.blocked !== null}
-      busy={busy}
-      held={to.held !== null}
-      action="Message leader"
-      beside={
-        startRun && (
-          <PressButton subject="start" onPress={startRun}>
-            Start a team run…
-          </PressButton>
-        )
-      }
-      tools={
-        <>
+    <>
+      <RecipientPicker
+        open={picking}
+        // What is offered is what the line over the list names: inside a workstream, every session of that workstream.
+        scope={to.stream ? streamName(data, to.stream) : (to.from ?? "Team")}
+        options={addressed.options}
+        current={to.session}
+        why={to.held?.choose ? to.held.why : null}
+        onClose={() => setPicking(false)}
+        onChoose={(chosen) => {
+          setPicking(false);
+          onChoose(chosen);
+          arriveAt(field.current);
+        }}
+      />
+      <Composer
+        ref={field}
+        label={to.blocked ? "Message the leader" : to.session === null ? "Message" : `Message ${to.name}`}
+        placeholder={
+          to.blocked
+            ? "Choose a leader to write to…"
+            : to.session === null
+              ? "Write a draft…"
+              : to.direct
+                ? `Message ${short}…`
+                : to.stream
+                  ? `Message ${short} in ${streamName(data, to.stream)}…`
+                  : `Message ${short} about your team…`
+        }
+        value={draft}
+        onChange={(v) => setDraft(v || undefined)}
+        onSend={submit}
+        subject={sendOn(to, draft)}
+        disabled={to.blocked !== null}
+        busy={busy}
+        held={to.held !== null || to.session === null}
+        action="Send"
+        dense={shortRoom}
+        to={
+          <>
+            <span className="team-to-label">To</span>
+            <span className="team-compose-to" title={to.session === null ? undefined : `${to.name}\n${to.session}`}>
+              {parts === null || to.session === null ? (
+                <b>{to.blocked ? "Nobody" : "Choose one session"}</b>
+              ) : (
+                <span className="team-to-who">
+                  <Avatar size="sm" agent={option?.agent ?? agentOfSession(data, to.session)} />
+                  <SessionName label={parts.label} mark={mark} />
+                </span>
+              )}
+              {line && <span className="team-to-line">{line}</span>}
+              {suggested && <Badge>Suggested</Badge>}
+            </span>
+            <PressButton
+              size="sm"
+              variant={pick ? "primary" : "quiet"}
+              aria-haspopup="dialog"
+              disabled={!addressed.options.some((o) => o.unavailable === null)}
+              subject={`recipient:${to.session}:${pick}`}
+              onPress={() => setPicking(true)}
+            >
+              {to.session === null ? "Choose" : "Change"}
+            </PressButton>
+          </>
+        }
+        beside={
+          startRun && (
+            <PressButton subject="start" onPress={startRun}>
+              Start a team run…
+            </PressButton>
+          )
+        }
+        tools={
           <Menu
             label="Quick prompts"
             variant="quiet"
@@ -193,44 +347,48 @@ export function TeamComposer({
               arriveAt(field.current);
             }}
           >
-            Quick prompts
+            {/* In a room that is short and narrow the words give their place to the recipient: the list stands for them. */}
+            <span className="team-prompts-mark" aria-hidden="true">
+              <ListIcon />
+            </span>
+            <span className="team-prompts-word">Quick prompts</span>
           </Menu>
-          {!to.blocked && to.session && (
-            <span className="team-compose-to">
-              <NameOf data={data} session={to.session} before="To the leader · " />
+        }
+        status={
+          to.blocked ? (
+            <span className="team-compose-note" role="status">
+              {shortRoom ? briefly(to) : to.blocked.why}
+              {(to.blocked.fix === "choose-leader" || to.blocked.fix === "open-session") && (
+                <PressButton
+                  size="sm"
+                  variant="quiet"
+                  subject={to.blocked.fix}
+                  onPress={() => to.blocked?.fix && to.blocked.fix !== "choose-recipient" && onFix(to.blocked.fix)}
+                >
+                  {to.blocked.fix === "choose-leader" ? "Choose a leader" : "Open its conversation"}
+                </PressButton>
+              )}
             </span>
-          )}
-        </>
-      }
-      status={
-        to.blocked ? (
-          <span className="team-compose-note" role="status">
-            {shortRoom ? briefly(to) : to.blocked.why}
-            {to.blocked.fix && (
-              <PressButton size="sm" variant="quiet" subject={to.blocked.fix} onPress={() => to.blocked?.fix && onFix(to.blocked.fix)}>
-                {to.blocked.fix === "choose-leader" ? "Choose a leader" : "Open its conversation"}
-              </PressButton>
-            )}
-          </span>
-        ) : to.held ? (
-          <span className="team-compose-note" role="status">
-            {shortRoom ? briefly(to) : to.held.why}
-            {to.held.retry && (
-              <PressButton size="sm" variant="quiet" subject="refresh" onPress={() => onFix("refresh")}>
-                Try again
-              </PressButton>
-            )}
-          </span>
-        ) : (
-          <>
-            <span className={shortRoom ? "sr-only" : "team-compose-note"}>{note}</span>
-            <span className="sr-only" role="status">
-              {/* One that didn't go through says so by itself, in the feed. */}
-              {last && !undelivered(last) && Date.now() - last.at < 10 * 60_000 ? sentNote(last) : ""}
+          ) : to.held ? (
+            <span className="team-compose-note" data-tone={to.held.choose ? "warning" : undefined} role="status">
+              {shortRoom && !to.held.choose ? briefly(to) : to.held.why}
+              {to.held.retry && (
+                <PressButton size="sm" variant="quiet" subject="refresh" onPress={() => onFix("refresh")}>
+                  Try again
+                </PressButton>
+              )}
             </span>
-          </>
-        )
-      }
-    />
+          ) : (
+            <>
+              <span className={shortRoom ? "sr-only" : "team-compose-note"}>{note}</span>
+              <span className="sr-only" role="status">
+                {/* One that didn't go through says so by itself, in the feed. */}
+                {last && !undelivered(last) && Date.now() - last.at < 10 * 60_000 ? sentNote(last) : ""}
+              </span>
+            </>
+          )
+        }
+      />
+    </>
   );
 }

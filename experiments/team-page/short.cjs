@@ -13,9 +13,9 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   ];
   /** Lower than usual, and not short: the room keeps its usual parts, and the strip and the draft give way. */
   const LOWER = [
-    [1280, 612, 1],
-    [1280, 660, 1],
-    [760, 612, 1],
+    [1280, 652, 1],
+    [1280, 700, 1],
+    [760, 652, 1],
   ];
   const now = ".team-now";
   const ends = () => run(`(() => { const el = document.querySelector(".team-scroll"); return el.scrollHeight - el.scrollTop - el.clientHeight < 2; })()`);

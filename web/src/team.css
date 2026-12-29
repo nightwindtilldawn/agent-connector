@@ -41,13 +41,22 @@
 .ui-dialog :is(.team-leader, .team-read) { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; }
 
 /* ---- the left column ---- */
+/* The project, the search and, where the column is open over the conversation, the button that closes it stand still
+   at its top. What is under them scrolls. */
 .team-rail {
-  display: none; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; overflow-y: auto;
-  padding: var(--space-4) var(--space-2) var(--space-4) var(--space-3);
+  display: none; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; overflow: hidden;
+  padding-block-start: var(--space-4);
   background: var(--color-bg-sidebar); border-right: var(--border-width) solid var(--color-border-subtle);
 }
-.team-rail-head { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-1); }
+.team-rail-head { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--space-3) 0 var(--space-4); }
 .team-rail-head > .ui-button--quiet { align-self: start; margin-inline-start: calc(-1 * var(--space-1-5) - var(--border-width)); }
+.team-rail-top { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
+.team-rail-top > :first-child { flex: 1; min-width: 0; }
+.team-rail-top > .ui-icon-button { flex: none; }
+.team-rail-body {
+  flex: 1; display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; overflow-y: auto;
+  padding: 0 var(--space-2) var(--space-4) var(--space-3);
+}
 .team-rail-project { display: flex; flex-direction: column; min-width: 0; font-size: var(--font-size-lg); }
 .team-rail-project b { font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-rail-label, .team-rail-title h2, .team-rail-group h3, .team-side-head h2, .team-side section > h2, .team-run > h2 {
@@ -56,11 +65,19 @@
 .team-rail-part { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
 .team-rail-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 24px; padding: 0 var(--space-1) 0 var(--space-2); }
 .team-rail-group { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
-.team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); text-transform: none; letter-spacing: 0; font-size: var(--font-size-sm); }
+/* "Whole project" and "Not organized yet" are headings of the column as "Workstreams" is, and are written as it is. */
+.team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); }
 .team-rail-provider { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
 .team-rail-sessions { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; padding-inline-start: var(--space-3); }
-/* The fold of an agent's sessions is always in view: it says whether there is more under the row. */
-.team-rail-provider > .ui-list-row .ui-list-row-end .ui-icon-button { visibility: visible; }
+/* A fold is always in view: it says whether there is more under the row. */
+.team-rail-stream { display: flex; flex-direction: column; min-width: 0; }
+.team-rail-provider > .ui-list-row .ui-list-row-end [aria-expanded], .team-rail-stream > .ui-list-row .ui-list-row-end [aria-expanded] { visibility: visible; }
+/* A workstream is one line: at its end how it stands, how much of it waits for the owner, and the fold. The name
+   keeps the larger part of the line, and a long standing is cut first. A row without a fold keeps the fold's place. */
+.team-rail .ui-list-row-end { flex: 0 1 auto; min-width: 0; max-width: 60%; }
+.team-rail .ui-list-row-end > * { flex: none; }
+.team-rail .ui-list-row-end > .team-rail-state { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-rail-nofold { width: var(--control-height-sm); }
 .team-rail-empty { padding: var(--space-1) var(--space-2); }
 .team-rail-foot { margin-top: auto; padding-top: var(--space-2); }
 .team-hash { display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--font-size-lg); font-weight: var(--font-weight-medium); }
@@ -82,7 +99,9 @@
 .team-main-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .team-main-icons { display: inline-flex; align-items: center; gap: var(--space-2); }
 .team-leader-menu { max-width: 240px; }
-.team-leader-name { display: inline-flex; min-width: 0; }
+/* Cut inside the button, before the arrow: a name by its own rule (.team-name), plain words here. */
+.team-leader-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-leader-name > .team-name { display: flex; }
 /* A session's name on one line: the label is cut where it doesn't fit, and what tells it from another of the same
    name stays in view (SessionName in TeamParts.tsx). */
 .team-name { display: inline-flex; min-width: 0; max-width: 100%; white-space: nowrap; }
@@ -99,9 +118,28 @@
 .team-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: var(--space-5) var(--space-5) var(--space-4); }
 .team .team-scroll > * { max-width: 860px; margin-inline: auto; }
 .team-scroll--page { display: flex; flex-direction: column; gap: var(--gap-stack); }
-.team-streams { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--gap-stack); align-items: start; }
-.team .team-streams > .ui-card { margin-block: 0; }
-.team-stream-body { display: flex; flex-direction: column; gap: var(--space-2); overflow-wrap: anywhere; min-width: 0; }
+/* All workstreams: one card, a row a workstream. A row opens its workstream wherever it is pressed, and begins where
+   the card's title does. Its lines wrap, and nothing of them is cut. At its end the run's state in a word, then how
+   many tasks are done over a bar: the count keeps its place on a row without tasks, so the states stand in one line. */
+.team-scroll--page > .ui-card { width: 100%; }
+.team-streams { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-stream { display: flex; flex-direction: column; min-width: 0; }
+.team-stream > .ui-list-row { position: relative; isolation: isolate; align-items: flex-start; margin-inline: calc(-1 * var(--space-2)); }
+.team-stream > .ui-list-row > .ui-list-row-main::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+/* The row's words stand over that: a goal cut short is still read whole where the pointer rests on it. */
+.team-stream .ui-list-row-text { position: relative; z-index: 1; }
+.team-stream .ui-list-row-label > :first-child, .team-stream .ui-list-row-help { white-space: normal; overflow-wrap: anywhere; }
+.team-stream-line { display: block; }
+.team-stream .ui-list-row-end { gap: var(--space-2); min-height: var(--control-height-sm); padding-block-start: var(--space-1); }
+.team-stream-progress { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-2); width: 112px; }
+.team-stream-bar { flex: none; width: 64px; }
+/* What stops it, and its tasks on request, under the row and in line with its words. */
+.team-stream-more { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding-block-end: var(--space-1); overflow-wrap: anywhere; }
+.team .team-stream-tasks { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--font-size-sm); }
+.team-stream-tasks > li { display: flex; flex-direction: column; min-width: 0; }
+/* In a room too narrow for the left column the bar goes, and the count stays. */
+.team:not([data-rail="inline"]) .team-stream-bar { display: none; }
+.team:not([data-rail="inline"]) .team-stream-progress { width: auto; min-width: 40px; }
 /* A row of its own under the conversation while there is more below: it stands over no words and no control. */
 .team-latest { flex: none; display: flex; justify-content: center; padding-block: var(--space-1); }
 .team-latest > * { border-radius: var(--radius-pill); }
@@ -133,7 +171,23 @@
 .team-kept-goal { display: flex; align-items: flex-start; gap: var(--space-1); }
 .team-kept-goal > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .team-kept-goal-text { white-space: pre-wrap; }
-.team-compose-to { display: inline-flex; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-muted); }
+/* Who a message goes to, over the field: "To", the session's mark and name, what it is, and the way to choose another.
+   The start of the session's id and the mark of a suggestion are never cut. Where the row is too narrow for all of
+   it, its role and place take a line of their own under the name, and only then is the name cut. */
+.team-to-label { flex: none; color: var(--color-fg-muted); }
+.team-compose-to { flex: 1 1 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1-5); min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-fg-primary); }
+/* The name gives way down to its first letters and no further, so the id after it is never pushed out of its box and
+   under what follows. */
+.team-to-who { flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: min-content; max-width: 100%; }
+/* A grid, so that the least the name needs is the first letters of its label and all of its id: a label that may be
+   cut still asks a flex line for all of its width. */
+.team-to-who > .team-name { flex: 0 1 auto; display: inline-grid; grid-template-columns: minmax(8ch, auto) auto; min-width: min-content; font-weight: var(--font-weight-medium); }
+/* On one line the name gives way before the role and place lose a letter: next to nothing of what is missing is taken from them while the name can still give. */
+.team-to-line { flex: 0 0.0001 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--color-fg-secondary); }
+.team-compose-to > .ui-badge { flex: none; }
+.team-compose-note[data-tone="warning"] { color: var(--color-warning-fg); }
+/* The sessions a message can go to: one column of rows, scrolled inside the dialog. */
+.team-pick { display: flex; flex-direction: column; gap: var(--space-0-5); max-height: min(360px, 50vh); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 /* What is sent again names where it goes, in full: a long name takes the lines it needs, and is never cut. */
 .team-line--owner .ui-actions > .ui-button { flex: 0 1 auto; height: auto; min-height: var(--control-height-sm); max-width: 100%; padding-block: var(--space-1); line-height: var(--line-height-tight); text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .team-compose-note { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
@@ -211,6 +265,16 @@
 .team[data-short] .ui-composer-status:has(> .sr-only) { min-height: 0; }
 .team[data-short] .ui-composer-foot { flex-wrap: nowrap; }
 .team[data-short] .ui-composer-foot > .ui-composer-tools { flex-basis: 0; }
+/* Over the field the recipient takes what the prompts leave of its one line: its name gives way first, then its role
+   and place, and never the start of its id or the control beside it. */
+.team[data-short] .ui-composer-head .team-compose-to { flex-wrap: nowrap; overflow: hidden; }
+/* Where the room is narrow as well (the column of workstreams is a panel), the prompts are their mark alone, still
+   named for a screen reader, and the recipient's mark gives its place to the name and the id. */
+.team-prompts-mark { display: none; }
+.team[data-short]:not([data-rail="inline"]) .team-prompts-mark { display: inline-flex; }
+.team[data-short]:not([data-rail="inline"]) .team-prompts-word { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.team[data-short]:not([data-rail="inline"]) .team-to-who > .ui-avatar { display: none; }
+.team[data-short]:not([data-rail="inline"]) .team-to-who > .team-name { grid-template-columns: minmax(4ch, auto) auto; }
 .team[data-short] .ui-composer-tools > .ui-menu { flex: none; }
 .team .details-resize:focus-visible::after { background: var(--color-focus-ring); }
 
@@ -330,6 +394,38 @@
 .team-turns-edit { margin-left: auto; }
 .team-turns-count { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; color: var(--color-fg-secondary); }
 .team-turns-count strong { font-size: calc(var(--font-size-xl) * 1.6); font-weight: var(--font-weight-semibold); line-height: 1; color: var(--color-fg-primary); }
+.team-own-notes { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.team-own-notes p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-own-notes .ui-disclosure { color: var(--color-fg-secondary); font-size: var(--font-size-sm); }
+/* Opened in a short window, the list scrolls in its own box: the conversation under it keeps its room. */
+.team-own-notes .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-1); max-height: 30vh; overflow-y: auto; }
+/* The project's coordinator in the overview: who it is beside how its authority stands, and what it did. */
+.team-coordinator { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.team-coordinator > .ui-identity { min-width: 0; }
+.team-coordinator-acts, .team-coordinator-allows { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.team-coordinator-acts > li { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+/* Activity: what the owner sent from what is shown, each with the button for its receipt, and what was done without them. */
+.team-activity { display: flex; flex-direction: column; align-items: flex-start; gap: var(--gap-stack); width: 100%; min-width: 0; }
+.team-activity-list { display: flex; flex-direction: column; align-self: stretch; margin: 0; padding: 0; list-style: none; }
+.team-activity-list > li { padding-block: var(--space-2-5); border-bottom: var(--border-width) solid var(--color-border-subtle); min-width: 0; }
+.team-activity-list > li:last-child { border-bottom: 0; }
+.team-activity-sent, .team-activity-act { display: flex; align-items: flex-start; gap: var(--space-2-5); }
+.team-activity-sent > .ui-button { flex: none; align-self: center; }
+.team-activity-text { flex: 1; display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; overflow-wrap: anywhere; }
+.team-activity-text > p { margin: 0; }
+.team-activity-text > .team-said { margin-block-start: var(--space-1); }
+.team-activity-to { display: flex; align-items: baseline; gap: var(--space-1-5); min-width: 0; font-weight: var(--font-weight-medium); }
+.team-activity-to > span:first-child { flex: none; font-weight: var(--font-weight-regular); color: var(--color-fg-muted); }
+.team-activity-words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); }
+/* A receipt: how many sessions it reached first, then its facts, then the words that were sent. */
+.team-receipt-reach { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.team-receipt-to { display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; vertical-align: middle; }
+.team-receipt .team-facts > div { grid-template-columns: 96px minmax(0, 1fr); }
+.team-receipt-text {
+  max-height: 160px; margin: 0; padding: var(--space-2) var(--space-2-5); overflow-y: auto; border-radius: var(--radius-lg); background: var(--color-bg-inset);
+  font-size: var(--font-size-md); color: var(--color-fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.team-coordinator-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); align-items: start; }
 .team-costs { display: flex; flex-direction: column; gap: var(--space-1-5); margin: 0; }
 .team-costs > div { display: flex; justify-content: space-between; gap: var(--space-4); }
 .team-costs dd { flex: none; margin: 0; font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }

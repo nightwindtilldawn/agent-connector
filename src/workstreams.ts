@@ -1119,7 +1119,11 @@ export class Workstreams {
    * own conditions are what the owner was looking at. `finish` records the revision if anything changed. It tells
    * nobody: the caller announces the one change that all of it is, once its transaction has committed.
    */
-  ownerWithin(at: number): {
+  ownerWithin(
+    at: number,
+    /** Who the audit log names when the write isn't the owner's own: the engine, acting under an authority the owner wrote. */
+    by: Parameters<AuditLog["record"]>[0] = { kind: "user" },
+  ): {
     create(project: string, name: string): string;
     place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
     finish(): void;
@@ -1133,7 +1137,7 @@ export class Workstreams {
       const done = this.plan(action, fields)(next, at, unconfirmed);
       if (!done) return null;
       changed = true;
-      this.audit.record({ kind: "user" }, `workstream-${action}`, done.subject, `revision ${next}`, done.note ?? null, at);
+      this.audit.record(by, `workstream-${action}`, done.subject, `revision ${next}`, done.note ?? null, at);
       return done;
     };
     return {
@@ -1160,12 +1164,14 @@ export class Workstreams {
   organizeWithin(
     at: number,
     actor: Parameters<AuditLog["record"]>[0],
+    /** What the audit log says it was for. The project coordinator's create says so (src/team-coordination.ts). */
+    note = "Session organization",
   ): { create(project: string, name: string): string; archive(workstream: string): void; restore(workstream: string): void } {
     if (!this.db.isTransaction) throw new Error("organizeWithin is called inside the caller's write transaction.");
     const act = (action: "create" | "archive" | "restore", fields: Record<string, unknown>) => {
       const next = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision + 1;
       const done = this.plan(action, fields)(next, at, () => "");
-      this.audit.record(actor, `workstream-${action}`, done?.subject ?? null, `revision ${next}`, "Session organization", at);
+      this.audit.record(actor, `workstream-${action}`, done?.subject ?? null, `revision ${next}`, note, at);
       this.run("UPDATE workstream_revision SET revision = ?", next);
       return done;
     };
@@ -1174,6 +1180,24 @@ export class Workstreams {
       archive: (workstream) => void act("archive", { workstream }),
       restore: (workstream) => void act("restore", { workstream }),
     };
+  }
+
+  /**
+   * Where the record places a session, with what put it there: the owner's newest choice, by its place in that
+   * history, or the checkout binding it was matched through, by its generation. Null where neither does. A value to
+   * compare and nothing else (src/team-recipient.ts): which workstream a session is shown under gives it nothing.
+   */
+  placementMark(session: string): unknown[] | null {
+    const choice = this.one<{ seq: number; target: string; workstream: string | null; project: string | null }>(
+      "SELECT seq, target, workstream, project FROM workstream_session_choices WHERE session = ? ORDER BY seq DESC LIMIT 1",
+      session,
+    );
+    if (choice && choice.target !== "automatic") return ["choice", Number(choice.seq), choice.target, choice.workstream, choice.project];
+    const match = this.one<{ binding: string; generation: number; workstream: string; project: string }>(
+      "SELECT binding, generation, workstream, project FROM workstream_session_matches WHERE session = ?",
+      session,
+    );
+    return match ? ["match", match.binding, Number(match.generation), match.workstream, match.project] : null;
   }
 
   /** Goes up with every change of the organization: a cheap way to know that nothing changed. */
