@@ -265,7 +265,7 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
         <Group
           id="memory-records"
           title="Shared records"
-          help="Select a saved record in Owner submissions below to share one revision. Before sharing a correction, stop sharing the previous revision here. Readers can also see unverified agent contributions."
+          help="Share a revision from Owner submissions below. Before sharing a correction, stop sharing the previous revision here. Authorized agents can still read disputed records. Stale and superseded records are hidden from agents."
         >
           {view && !view.recordsUnavailable && !view.rows.length && <p className="ms-empty">No shared records on this page.</p>}
           {!view?.recordsUnavailable &&
@@ -275,7 +275,13 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
                 key={row.shareId}
                 summary={
                   <>
-                    <strong>{row.kind === "owner" ? "Owner excerpt" : "Agent contribution"} · Unverified</strong> · <bdi>{row.body.slice(0, 90)}</bdi>
+                    <strong>
+                      {row.kind === "owner" ? "Owner excerpt" : "Agent contribution"} · Unverified
+                      {row.lifecycle === "stale" && " · Stale"}
+                      {row.lifecycle === "superseded" && " · Superseded"}
+                      {row.disputed && " · Disputed"}
+                    </strong>{" "}
+                    · <bdi>{row.body.slice(0, 90)}</bdi>
                   </>
                 }
               >
