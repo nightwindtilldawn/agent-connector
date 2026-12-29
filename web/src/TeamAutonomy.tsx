@@ -146,7 +146,16 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
               {policy && view.stands && autonomyAllows(policy, nameOf, scoped).map((line) => <CardHelp key={line}>{line}</CardHelp>)}
               {waits && (
                 <Notice tone={view.handoff?.state === "grace" ? "info" : "warning"} title={waits.title}>
-                  {waits.lines.join(" ")}
+                  {/* Each session that was passed over on a line of its own, as the page lists reasons elsewhere, and
+                      then what the owner can do: run together, nobody could tell where one session ends. */}
+                  {waits.lines.length > 1 && (
+                    <ul className="team-reasons">
+                      {waits.lines.slice(0, -1).map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {waits.lines.at(-1)}
                 </Notice>
               )}
               {policy && policy.withdrawnAt === null && view.why !== "run-ended" && (
