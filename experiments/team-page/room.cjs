@@ -1207,7 +1207,8 @@ app
     await wait(settings, "Settings");
     await sleep(400);
     check(!(await run(`Boolean(document.querySelector("dialog[open]"))`)), "Open Messaging settings left the Start a run dialog open, over Settings");
-    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-selected") === "true"`), "Settings didn't open on Messaging");
+    // Settings' sections are a navigation since Architecture C: the one that is open is the current page.
+    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-current") === "page"`), "Settings didn't open on Messaging");
     check(await run(`Boolean(document.activeElement?.closest(".settings"))`), "Settings opened from Start a run didn't take the keyboard");
     check(
       await run(`(() => { const tab = document.querySelector("#settings-tab-messaging"); document.body.focus(); tab?.focus(); return document.activeElement === tab; })()`),
