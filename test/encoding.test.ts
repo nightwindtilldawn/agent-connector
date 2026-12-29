@@ -10,7 +10,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const BINARY = /\.(png|ico|jpe?g|gif|webp|woff2?|ttf|otf|exe|dll|node|db|zip|pb)$/i;
+const BINARY = /\.(png|ico|jpe?g|gif|webp|webm|woff2?|ttf|otf|exe|dll|node|db|zip|pb)$/i;
+
+test("WebM recordings are binary and text sidecars still get checked", () => {
+  assert.ok(BINARY.test("flight.webm"));
+  assert.ok(!BINARY.test("flight.webm.md"));
+});
 
 /** Tracked files, and new ones not ignored: what a commit would carry. */
 function textFiles(): string[] {

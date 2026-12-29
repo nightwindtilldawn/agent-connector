@@ -51,6 +51,25 @@ const VIEW = "agent-connector.view";
 const STRIP = "agent-connector.strip";
 const FINISHED = "agent-connector.finished";
 const STRIP_DEFAULTS = {
+  style: "traditional",
+  topmost: true,
+  snap: true,
+  monitor: "primary",
+  reset: 0,
+  opacity: 100,
+  size: "medium",
+  privacy: false,
+  previews: true,
+  sounds: false,
+  quiet: false,
+  quietStart: "22:00",
+  quietEnd: "07:00",
+  reducedMotion: false,
+  orientation: "auto",
+  minimized: false,
+  indicators: true,
+  agents: "active",
+  animation: "plane",
   enabled: true,
   showWhen: "background",
   position: "top-right",
@@ -100,6 +119,28 @@ test("without storage, or with storage that refuses, the page opens and a choice
     ])
       assert.doesNotThrow((await open(name))[set].bind(null, {}), name);
   }
+});
+
+test("notification privacy distinguishes saved settings from a local-only change, including delayed retry", async () => {
+  const original = page({ [STRIP]: '{"mode":"compact"}' });
+  const strip = await open("stripPrefs");
+  const before = { ...STRIP_DEFAULTS, mode: "compact" };
+  assert.equal(strip.stripPrefsSaved(before), true);
+  const storage = globalThis.localStorage;
+  const write = storage.setItem;
+  storage.setItem = () => {
+    throw new DOMException("full", "QuotaExceededError");
+  };
+  strip.setStripPrefs({ privacy: true });
+  const after = { ...before, privacy: true };
+  assert.equal(strip.stripPrefsSaved(after), false);
+  assert.deepEqual(original.read(STRIP), { mode: "compact" });
+  storage.setItem = write;
+  strip.setStripPrefs({});
+  assert.equal(strip.stripPrefsSaved(after), true);
+  assert.deepEqual(original.read(STRIP), after);
+  page({}, { broken: true });
+  assert.equal(strip.stripPrefsSaved(strip.STRIP_DEFAULTS), false);
 });
 
 test("finished: an unchanged record isn't saved again, a changed one is, and seen sessions leave it", async () => {
@@ -162,4 +203,13 @@ test("whoever shows a record hears each change: made here, or in another window 
   own.set(4);
   assert.deepEqual(heard, ["own 2", "following 3", "following 0"]);
   assert.deepEqual([own.get(), following.get(), p.read("a")], [4, 0, 4]);
+});
+
+test("a collapse before the other window's storage event preserves the owner's privacy and style", async () => {
+  const p = page();
+  const settings = await open("stripPrefs");
+  const strip = await open("stripPrefs");
+  settings.setStripPrefs({ privacy: true, style: "hud" });
+  strip.setStripPrefs({ manual: "collapsed" });
+  assert.deepEqual(p.read(STRIP), { ...STRIP_DEFAULTS, privacy: true, style: "hud", manual: "collapsed" });
 });

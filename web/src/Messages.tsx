@@ -11,18 +11,7 @@ type Participant = Entry["from"];
 type NameOf = (p: Participant) => string;
 const address = (p: Participant) => ("agent" in p ? p.agent + ":" + p.sessionId : p.kind);
 const agentName = (p: Participant) => ("agent" in p ? (AGENTS[p.agent]?.name ?? p.agent) : p.kind === "user" ? "You" : p.kind);
-const labels: Record<MessageState, string> = {
-  held: "Needs approval",
-  accepted: "Accepted",
-  retrievable: "Waiting for pickup",
-  retrieved: "Picked up",
-  queued: "Queued",
-  observed: "Delivered",
-  failed: "Failed",
-  uncertain: "Uncertain",
-  denied: "Denied",
-  expired: "Expired",
-};
+import { labels } from "./message-labels.ts";
 const evidence: Record<MessageState, string> = {
   held: "Waiting for first-contact approval.",
   accepted: "Accepted for handoff. No receipt yet.",

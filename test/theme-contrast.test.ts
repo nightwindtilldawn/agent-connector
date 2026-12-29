@@ -47,14 +47,27 @@ const TEXT = 4.5;
 const NON_TEXT = 3;
 
 test("reply placeholders, activity labels, counts and strip metadata use a role that meets AA on their actual surfaces", () => {
-  for (const selector of [".composer textarea::placeholder", ".strip-age", ".strip-work-folder", ".t-live {", ".bar-count {"]) {
+  for (const selector of [".composer textarea::placeholder", ".t-live {", ".bar-count {"]) {
     const rule = css.slice(css.indexOf(selector), css.indexOf("}", css.indexOf(selector)));
     assert.match(rule, /color: var\(--color-fg-muted\)/, selector);
   }
+  const notifications = readFileSync(new URL("../web/src/notifications.css", import.meta.url), "utf8");
+  const rules = [...notifications.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  for (const selector of [".notify-sub", ".notify-age", ".notify-id", ".notify-allowances"]) {
+    const rule = rules.findLast(
+      ([, names, body]) =>
+        names
+          .trim()
+          .split(/\s*,\s*/)
+          .includes(selector) && /(?:^|;)\s*color:/.test(body),
+    );
+    assert.match(rule?.[2] ?? "", /(?:^|;)\s*color:\s*var\(--color-fg-secondary\)/, selector);
+  }
   for (const [i, palette] of [light, dark, system].entries()) {
-    for (const name of ["composer-bg", "strip-bg", "strip-hover", "strip-press"]) {
-      const fill = [...css.matchAll(new RegExp(`--${name}:\\s*(#[a-f0-9]{6})`, "gi"))][i]?.[1];
-      assert.ok(fill && ratio(palette["fg-muted"], fill) >= TEXT, `${name} in palette ${i}`);
+    const fill = [...css.matchAll(/--composer-bg:\s*(#[a-f0-9]{6})/gi)][i]?.[1];
+    assert.ok(fill && ratio(palette["fg-muted"], fill) >= TEXT, `composer-bg in palette ${i}`);
+    for (const name of ["bg-raised", "bg-surface", "bg-hover", "bg-pressed"]) {
+      assert.ok(ratio(palette["fg-secondary"], palette[name]) >= TEXT, `notification metadata on ${name} in palette ${i}`);
     }
   }
 });
