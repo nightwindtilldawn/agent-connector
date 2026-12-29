@@ -97,7 +97,7 @@ These are how the parts behave together when nobody is there. The check says eac
   (Allow), a session the engine can't tell apart from others still asks. The check can't say that beforehand: how far
   a session is trusted is known only when it calls.
 - **Who would take over is the choice of this moment.** Among sessions that know the work, the one that held a task
-  most recently comes first ([Team autonomy](team-autonomy.md), "Who can lead"). As the work goes on, another
+  most recently comes first ([Team autonomy](team-autonomy.md), "When the leader is gone"). As the work goes on, another
   session can come before the one the check named.
 - The check reads a moment. It doesn't follow the run, and it isn't read again by itself.
 - It doesn't know what the agents' own clients will do: a sign-in that ends in the night, or a provider's limit.
