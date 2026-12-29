@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import { Button, ChevronRightIcon, Picker } from "./ui/index.ts";
-import type { SettingsSection } from "./settings-routes.ts";
+import { providers, type SettingsSection } from "./settings-routes.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 
 const paths = {
@@ -50,14 +50,7 @@ export function Mark({ name }: { name: Mark }) {
   );
 }
 
-export const providers = [
-  ["claude", "Claude Code"],
-  ["codex", "Codex"],
-  ["grok", "Grok Build"],
-  ["deepseek", "DeepSeek"],
-  ["antigravity", "Antigravity"],
-  ["muse", "Muse"],
-];
+export { providers } from "./settings-routes.ts";
 export const navigation = [
   ["agents", "integrations", "Integrations"],
   ["usage", "usage", "Usage"],

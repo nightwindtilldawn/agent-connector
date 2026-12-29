@@ -279,7 +279,8 @@ function LeaveQuestion({
 }
 
 /** The page owns all drafts, even when a provider disappears. Reads and writes are serialized. */
-export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
+export function BillingSettings({ ref, initialTarget }: { ref: Ref<LeaveGuard>; initialTarget?: string }) {
+  const requested = useRef(initialTarget?.startsWith("budget-") ? initialTarget.slice("budget-".length) : undefined).current;
   const [state, setState] = useState<{ view: BillingView; drafts: Drafts }>();
   const [saving, setSaving] = useState<Scope>();
   const [loading, setLoading] = useState(true);
@@ -454,6 +455,11 @@ export function BillingSettings({ ref }: { ref: Ref<LeaveGuard> }) {
         <Notice tone="neutral" live={false}>
           Read only. Use the desktop app to change billing settings.
         </Notice>
+      )}
+      {requested && !view.providers.some((p) => p.id === requested) && (
+        <div id={"budget-" + requested}>
+          <Notice tone="warning">No spending rule is available for {providerTitle(requested)} on this installation.</Notice>
+        </div>
       )}
       <SpendingOverview view={view} stale={!!loadError} />
       <Group

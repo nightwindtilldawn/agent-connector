@@ -114,6 +114,10 @@ app
       await require("./polish.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);
     }
+    if (process.env.UI_PREVIEW_SEARCH) {
+      await require("./search.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_CATALOG) {
       await require("./catalog.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);

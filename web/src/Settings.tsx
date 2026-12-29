@@ -242,11 +242,11 @@ export function SettingsDialog({
         sub.back();
         setSub(null);
       }
-      setLanding(target);
+      setLanding(to === "usage" && target ? "settings-title" : target);
       select(selected);
       if (to === "usage") {
         setSource(back ? last?.source : selected === "all" ? undefined : sourceForIntegration(selected));
-        setUsageView(back && last ? last.usageView : "activity");
+        setUsageView(back && last ? last.usageView : target === "usage-allowance" ? "allowance" : target === "usage-budget" ? "budget" : "activity");
       }
       if (to === section) revise((v) => v + 1);
       onSection(to);
@@ -285,6 +285,8 @@ export function SettingsDialog({
     if (landing) setLanding(undefined);
     root.scrollTop = scroll;
     if (!target && !focus && !scroll) return;
+    // Keep keyboard focus in a safe parent while a requested row loads or if it is unavailable.
+    if (target) subHeading.current?.focus({ preventScroll: true });
     const stop = new AbortController();
     const observer = new MutationObserver(attempt);
     function cancel() {
@@ -294,8 +296,14 @@ export function SettingsDialog({
     function attempt() {
       if (!root) return;
       if (target) {
-        const item = document.getElementById(target);
-        if (!item || !root.contains(item)) return;
+        let item = document.getElementById(target);
+        // Only the isolated Claude Agent host owns a Monitored Budget. After integration
+        // discovery settles, ordinary installations offer the existing API requirements.
+        if (!item && target === "claude-agent-budget") {
+          item = document.getElementById("claude-api-preview");
+          if (root.querySelector("[data-missing-provider=claude-agent]")) select("claude");
+        }
+        if (!item || !root.contains(item) || item.closest("[hidden]")) return;
         const row = item.closest<HTMLElement>(".ui-row,summary") ?? item;
         const control = row.matches("button,summary,input")
           ? row
@@ -303,7 +311,9 @@ export function SettingsDialog({
         cancel();
         const details = row.closest("details");
         if (details) details.open = true;
-        control?.focus({ preventScroll: true });
+        const focusable = control && !control.matches(":disabled") ? control : item;
+        if (focusable === item && !item.matches("button,summary,input,[tabindex]")) item.tabIndex = -1;
+        focusable.focus({ preventScroll: true });
         row.scrollIntoView({ block: "nearest" });
         return;
       }
@@ -319,7 +329,7 @@ export function SettingsDialog({
         if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) origin.scrollIntoView({ block: "nearest" });
       }
     }
-    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "open", "aria-busy"] });
+    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "open", "aria-busy", "data-missing-provider"] });
     for (const event of ["pointerdown", "keydown", "wheel"]) document.addEventListener(event, cancel, { capture: true, signal: stop.signal });
     attempt();
     return cancel;
@@ -504,7 +514,7 @@ export function SettingsDialog({
                   )}
                   {section === "billing" && (
                     <div className="manage-stack">
-                      <BillingSettings ref={guard} />
+                      <BillingSettings ref={guard} initialTarget={landing} />
                     </div>
                   )}
                   {section === "capabilities" && (

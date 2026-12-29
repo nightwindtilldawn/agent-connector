@@ -638,7 +638,9 @@ export function ClaudeSettings({ view, session, onClaude }: Props & { onClaude: 
       }
       usageCard={
         <>
-          <div className="agent-heading">Monitored Budget</div>
+          <div className="agent-heading" id="claude-agent-budget">
+            Monitored Budget
+          </div>
           {conversation ? <ConversationSpending session={session} view={view} conversation={conversation} /> : <Spending session={session} view={view} />}
         </>
       }
