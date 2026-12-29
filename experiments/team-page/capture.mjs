@@ -35,6 +35,12 @@
 //         --room autonomy follows what a run may do without asking (autonomy.cjs): the policy form with review rounds, succession and
 //         the terms for handing on a workstream's run, set with the keyboard and the pointer, a refused save, a handoff that
 //         waits, and who can lead. With --pictures, coordinator and autonomy take their pictures of an earlier build and stop there.
+//         --room adoption follows adoption by a run's leader (adoption.cjs): the term in the form, off and on, a task adopted, tasks
+//         left for the owner with why, and more of them than the panel lists. --room rounds follows a task's review rounds in its
+//         row (rounds.cjs): rounds with and without progress, the hold, the arbiter asked, the ruling, and a reviewer session taken
+//         up again or replaced. --room overnight follows "Before you leave" (overnight.cjs): each answer of the check, a check that
+//         fails, one still being read, and one never read. Their pictures are <room>-<state>-<theme>-<width>x<height>.png, at
+//         1440x900, 390x800 and the usual window at 150% and 200% (pictured.cjs). With --pictures they take them of an earlier build.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -523,6 +529,209 @@ const steps = {
     await world.wake();
     await world.pass();
     return { handoff: world.autonomy.view(run).handoff ?? null };
+  },
+  // ---- adoption by the leader, review rounds and the unattended check (adoption.cjs, rounds.cjs, overnight.cjs) ----
+  /**
+   * The owner's write of a run's policy from another window: `change` laid over the policy that stands, or over one
+   * that allows nothing where none stands. Every term is sent, the newer ones too. Answers the engine's refusal where
+   * it refuses.
+   */
+  "policy-writes": ({ run, change }) => {
+    const view = world.autonomy.view(run);
+    const policy = view.stands ? view.policy : null;
+    try {
+      world.autonomy.owner({
+        action: "set",
+        run,
+        revision: view.policy?.revision ?? 0,
+        standing: Boolean(policy),
+        minutes: policy ? null : 480,
+        workers: policy?.workers ?? [],
+        reviewers: policy?.reviewers ?? "off",
+        standby: policy?.standby ?? [],
+        succession: policy?.succession ?? "listed",
+        workstreamHandoff: policy?.workstreamHandoff ? { role: policy.workstreamHandoff.role, endOpen: policy.workstreamHandoff.endOpen } : null,
+        endGoneClaims: policy?.endGoneClaims ?? false,
+        graceMinutes: policy ? Math.round(policy.graceMs / 60_000) : 10,
+        actsMax: policy?.actsMax ?? 40,
+        reviewRounds: policy?.reviewRounds ?? 0,
+        adoption: policy?.adoption ?? false,
+        ...change,
+      });
+    } catch (error) {
+      return { refused: error.code ?? "error", says: error.message };
+    }
+    world.changed();
+    return { revision: world.autonomy.view(run).policy.revision };
+  },
+  /** The owner withdraws what they allowed a run, from another window. */
+  "policy-withdrawn": ({ run }) => {
+    world.autonomy.owner({ action: "withdraw", run, revision: world.autonomy.view(run).policy.revision });
+    world.changed();
+  },
+  /** One more session of the project, with a role for the whole project or for one workstream. Answers its key. */
+  "session-joins": async ({ player, agent, title, role, stream }) => {
+    const key = world.joins(player, agent, title);
+    const as = role === "arbiter" ? ROLE.arbitrates : ROLE.review;
+    if (stream) await world.scoped(player, as, stream);
+    else await world.claims.designate(world.project, key, as);
+    return key;
+  },
+  /**
+   * A workstream's run gets its plan, approved: each task with a worker and a reviewer (`tasks`; with none, the run
+   * is left as it is). Beside the run, in the same workstream, tasks are under way that no run has: each is the
+   * owner's own task, delegated to the workstream and taken by the session named. `reviewed`: its holder proposed
+   * it, and a review asked for changes.
+   */
+  "workstream-work": async ({ stream, reviewer, tasks = [], outside = [], claimsEach }) => {
+    const { run, designation, session } = world.runs.execution(world.project).targets.find((t) => t.scope === stream);
+    // The owner lets one session hold more tasks at once than the project's three, in its settings.
+    if (claimsEach) world.claims.setSettings(world.project, { limits: { ...world.claims.settings(world.project).limits, claimsPerSession: claimsEach } });
+    if (tasks.length) {
+      await world.call(session.slice(session.indexOf(":") + 1), "propose_plan", {
+        run,
+        designation,
+        plan: { schema: "plan/1", workstream: { existing: stream }, tasks: tasks.map(([key, title, agent, more]) => planTask(key, title, { agent: world.keyOf(agent), reviewer, ...more })) },
+      });
+      const plan = world.plans.waitingFor(run);
+      await world.claims.readWaiting(world.plans.named(plan.id));
+      world.plans.approve(plan.id, plan.revision);
+      await world.settled();
+    }
+    const claims = {};
+    for (const [id, title, holder, reviewed] of outside) {
+      world.task(id, title);
+      await world.claims.applyScope(world.claims.previewScope({ kind: "delegate", project: world.project, scope: stream, task: id }).token);
+      claims[id] = await world.claim(holder, id);
+      await world.call(holder, "report_progress", { claim: claims[id], progress: "in_progress", note: "Started." });
+      if (!reviewed) continue;
+      const at = world.state.task(id).revision;
+      const proposal = { revision: at, evidence: [{ label: "Tests", ref: `${id}.test.ts` }], report: { revision: at, criteria: [{ index: 0, status: "met", evidence: [0] }], summary: "Done." } };
+      await world.call(holder, "report_progress", { claim: claims[id], proposal });
+      const by = reviewed.by;
+      const { designations } = await world.call(by, "list_tasks");
+      const taken = await world.call(by, "review_task", { designation: designations.find((d) => d.applicableTasks?.includes(id)).id, proposal: world.claims.board().tasks.find((t) => t.id === id).proposal.id });
+      await world.call(by, "review_task", { review: taken.review, verdict: "changes-requested", findings: [{ blocking: true, criterion: 0, text: reviewed.finding }], summary: "Not yet." });
+    }
+    world.changed();
+    return { run, designation, claims };
+  },
+  /**
+   * The run's leader asks through its own tool (`team_run`) to bring one task into its run, as it read it. It answers
+   * what the engine answered: adopted, left for the owner with the reasons, or the refusal with its code.
+   */
+  "leader-adopts": async ({ by, run, designation, task, claim, request }) => {
+    try {
+      return await world.call(by, "team_run", { action: "adopt", run, designation, task, revision: world.state.task(task).revision, claim, request });
+    } catch (error) {
+      const said = String(error?.message ?? error);
+      return JSON.parse(said.slice(said.indexOf("{")));
+    } finally {
+      world.changed();
+    }
+  },
+  /**
+   * A run of the whole project whose leader manages review rounds: a leader, a reviewer, and a plan of two tasks,
+   * approved, each taken by its worker. The policy holds a task after `rounds` rounds in a row without progress.
+   */
+  "rounds-begin": async ({ rounds }) => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.trust("mobile", "corroborated");
+    const { designation: leader } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review);
+    world.runs.start(world.project, { goal: "Make signing in simpler.", leader });
+    const run = runId();
+    await steps["policy-writes"]({ run, change: { reviewRounds: rounds } });
+    await world.propose("lead", {
+      workstream: { create: { name: "Login fixes", purpose: "Sign-in, sign-up and password reset" } },
+      tasks: [
+        planTask("form", "Shorten the sign-in form", { acceptance: ["The form asks for the email address and the password, and nothing else.", "Tests cover it."], agent: world.keyOf("auth"), reviewer: world.keyOf("docs") }),
+        planTask("reset", "Fix the reset email bug", { acceptance: ["A reset link works for the full 60 minutes in any time zone.", "New tests cover a fresh link and an expired one."], agent: world.keyOf("mobile"), reviewer: world.keyOf("docs") }),
+      ],
+    });
+    const plan = world.plans.waitingFor(run);
+    await world.claims.readWaiting(world.plans.named(plan.id));
+    world.plans.approve(plan.id, plan.revision);
+    await world.settled();
+    return { run, leader, claims: { form: await accept("auth", "form"), reset: await accept("mobile", "reset") } };
+  },
+  /**
+   * One review round of a task: its worker proposes with this evidence, and the reviewer gives its verdict. `noted`:
+   * what the engine records of the reviewer between two rounds (world.reviewerRound), for the proposal just made.
+   * Answers the task as the engine shows it to the page.
+   */
+  "rounds-round": async ({ key, worker, claim, says, evidence, by, verdict, summary, finding, noted }) => {
+    const at = revision(key);
+    await world.call(worker, "report_progress", {
+      claim,
+      proposal: { revision: at, evidence, report: { revision: at, criteria: [0, 1].map((index) => ({ index, status: "met", evidence: evidence.map((_, i) => i) })), summary: says } },
+    });
+    const task = taskId(key);
+    const proposal = world.claims.board().tasks.find((t) => t.id === task).proposal.id;
+    if (noted) world.reviewerRound(runId(), { task, proposal, ...noted });
+    const { designations } = await world.call(by, "list_tasks");
+    const taken = await world.call(by, "review_task", { designation: (designations.find((d) => d.applicableTasks?.includes(task)) ?? designations[0]).id, proposal });
+    await world.call(by, "review_task", { review: taken.review, verdict, findings: finding ? [{ blocking: true, criterion: finding.criterion, text: finding.text }] : [], summary });
+    world.changed();
+    return steps["rounds-task"]({ key });
+  },
+  /** One of the open run's tasks as the engine shows it to the page: what it is listed for, its marks and its rounds. */
+  "rounds-task": ({ key }) => {
+    const { listed, needsOwner, reviewRounds, status } = world.claims.runTasks(runId()).find((t) => t.key === key);
+    return { task: taskId(key), listed: listed && { reason: listed.reason, last: listed.last }, needsOwner, status, rounds: (reviewRounds ?? []).map((r) => `${r.verdict} ${r.continuity}${r.reason ? ` ${r.reason}` : ""}`) };
+  },
+  /** The run's leader reads its holds, and asks the arbiter to rule on the first. Answers the hold and the arbitration. */
+  "rounds-arbitrate": async ({ leader, arbiter, reason }) => {
+    const run = runId();
+    const { holds } = await world.call("lead", "team_run", { action: "rounds", run, designation: leader });
+    const asked = await world.call("lead", "team_run", { action: "arbitrate", run, designation: leader, task: holds[0].task, hold: holds[0].hold, arbiter, reason });
+    world.changed();
+    return { hold: holds[0], arbitration: asked.arbitration };
+  },
+  /** The arbiter reads what it is asked, and rules on each blocking finding of the disputed verdict. */
+  "rounds-rule": async ({ by, ruling, evidence, summary }) => {
+    const { arbitrations } = await world.call(by, "team_run", { action: "arbitrations" });
+    const ruled = await world.call(by, "team_run", {
+      action: "rule",
+      arbitration: arbitrations[0].arbitration,
+      findings: arbitrations[0].disputed.findings.filter((f) => f.blocking).map((f) => ({ finding: f.finding, ruling, ...(ruling === "dismissed" && { evidence }) })),
+      summary,
+    });
+    world.changed();
+    return ruled;
+  },
+  /** The owner names another session to review one of the run's tasks, from another window. */
+  "rounds-reviewer": ({ key, reviewer }) => {
+    world.runs.setReviewer(taskId(key), reviewer);
+    world.changed();
+  },
+  /** The unattended check as the engine answers the desktop app's owner: what the page's own read is compared with. */
+  "overnight-check": async ({ run }) => {
+    const check = await world.overnight(run);
+    return check && { goesOn: check.goesOn, lines: check.lines.map(({ id, when, part, says, can, keys, session }) => ({ id, when, part, says, can, keys: keys ?? [], session: session ?? null })) };
+  },
+  /** The owner changes one of a run's tasks after approving it, in Plan: it waits for them until they approve it as it stands. */
+  "task-edited": ({ run, key, title }) => {
+    const { task } = world.runs.tasks(run).find((t) => t.key === key);
+    const { schema: _s, revision: was, createdAt: _c, updatedAt: _u, ...stored } = world.state.task(task);
+    world.state.update({ ...stored, title }, was);
+    world.changed();
+  },
+  /** Something changes for a run or its sessions, from elsewhere than the page: what the next check finds. */
+  "overnight-change": async ({ run, pause, resume, untold, told, close, open, develops, turns, ends }) => {
+    if (pause) world.runs.pause(run);
+    if (resume) world.runs.resume(run);
+    for (const p of untold ?? []) world.untold(p);
+    for (const p of told ?? []) world.untold(p, false);
+    for (const p of close ?? []) world.close(p);
+    for (const p of open ?? []) world.open(p);
+    if (develops !== undefined) world.develops(develops);
+    if (turns) {
+      const turn = world.db.prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at, handed_at) VALUES (?, ?, ?, 'reserved', ?, ?)");
+      for (let n = world.runs.run(run).turnsUsed + 1; n <= turns; n++) turn.run(`turn-${run}-${n}`, run, world.folder, Date.now(), Date.now());
+    }
+    if (ends) world.runs.stop(run);
+    world.changed();
   },
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */
