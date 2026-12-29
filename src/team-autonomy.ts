@@ -47,6 +47,7 @@ import {
 import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
+import type { HeadlessSessions } from "./team-headless.ts";
 import { bars, type TeamLeadership } from "./team-leadership.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
@@ -278,6 +279,12 @@ export class TeamAutonomy {
    * memory like the count it rests on, so a restart shows none until a pass has looked, and nothing is decided by it.
    */
   private readonly handoffs = new Map<string, LeaderHandoff>();
+  /**
+   * Headless sessions under a run's worker delegation (docs/team-headless-sessions.md), where the engine has that
+   * part: set by whoever makes it (src/server.ts), since it is made after this. Without it nothing here changes: a
+   * reviewer that is gone is replaced under the policy, or waits for the owner, as before.
+   */
+  headless?: HeadlessSessions;
 
   constructor(db: Db, deps: TeamAutonomyDeps) {
     this.db = db;
@@ -591,7 +598,9 @@ export class TeamAutonomy {
     for (const shown of this.deps.claims.runTasks(runId)) {
       if (!approved(shown)) continue;
       if (policy.workers.length && (await this.replaceWorker(run, policy, shown, wakes))) acts++;
-      else if (policy.reviewers !== "off" && (await this.nameReviewer(run, policy, shown, wakes))) acts++;
+      // Also with no reviewer rule, where the engine has headless sessions: a named reviewer's own session may be taken
+      // up again under the task's worker delegation, which names nobody (nameReviewer stops there without a rule).
+      else if ((policy.reviewers !== "off" || this.headless) && (await this.nameReviewer(run, policy, shown, wakes))) acts++;
     }
     return acts;
   }
@@ -835,12 +844,17 @@ export class TeamAutonomy {
     const need = this.reviewerNeed(run.id, shown, wakes);
     if (!need) return false;
     const named = shown.reviewer;
+    // The same reviewer session across rounds: where the named reviewer is gone and the engine has headless sessions.
+    const resumes = !!this.headless && !!named && !!shown.proposal && need === "reviewerGone";
+    if (policy.reviewers === "off" && !resumes) return false;
     // A task that names nobody is given a reviewer at once. One that names somebody keeps it for the owner's grace
     // time, counted from when the reason was first found and through every pass since.
     // By reviewer and by naming: one the owner names in another's place begins its own time, also when it is a session
     // that was named before.
     const since = this.reviewerSince(shown.task);
     const what = `${need}\n${shown.task}\n${shown.proposal?.id}\n${named}\n${since}`;
+    // Why the named reviewer's own session wasn't taken up again, where that was tried: kept with the act that names another.
+    let notResumed: string | undefined;
     if (named) {
       const lasted =
         need === "reviewerGone"
@@ -848,7 +862,24 @@ export class TeamAutonomy {
           : need === "reviewerStalled"
             ? Math.max(this.lasting(run.id, what, true) ?? 0, this.clock() - (shown.listed?.at ?? this.clock()))
             : this.lasting(run.id, what, true);
-      if (lasted === null || lasted < policy.graceMs) return false;
+      if (lasted === null) return false;
+      if (resumes && this.headless && shown.proposal) {
+        // Before anybody else is considered, and without the grace time: taking the same session up again takes
+        // nothing from anybody. Decided by the part that holds the owner's delegation, with this pass's own reading
+        // asked again inside its write: the policy as it stands then, the task as approved, the same reviewer by the
+        // same naming for the same proposal, and still gone while the proposal waits for it.
+        const round = await this.headless.reviewerRound({ run: run.id, task: shown.task, session: named, proposal: shown.proposal.id }, () => {
+          if (this.standing(run.id, this.clock())?.revision !== policy.revision) return false;
+          const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
+          if (!unchanged(again, shown) || again.reviewer !== named || again.proposal?.id !== shown.proposal?.id) return false;
+          if (this.reviewerSince(shown.task) !== since) return false;
+          return this.reviewerNeed(run.id, again, this.deps.wakes.list({ run: run.id })) === need;
+        });
+        if (round.outcome === "resumed") return true;
+        if (round.outcome === "changed") return false;
+        if (round.outcome === "not-resumed") notResumed = round.reason;
+      }
+      if (policy.reviewers === "off" || lasted < policy.graceMs) return false;
     }
     const worker = shown.claim?.session ?? shown.proposal?.by ?? shown.reservedFor;
     const before = this.removed(run.id, shown.task, ["replace-reviewer"]);
@@ -901,7 +932,7 @@ export class TeamAutonomy {
               policy.revision,
               named ? "replace-reviewer" : "appoint-reviewer",
               shown.task,
-              { from: named, to: next.session, crossProvider: next.cross, listed: again.listed?.reason ?? null },
+              { from: named, to: next.session, crossProvider: next.cross, listed: again.listed?.reason ?? null, ...(notResumed && { notResumed }) },
               reason,
               stamp(),
             );

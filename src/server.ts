@@ -311,6 +311,8 @@ export function startServer({
       () => engine.emit("change"),
       teamAutonomy && ((run) => teamAutonomy.standing(run)?.until ?? null),
     );
+  // Headless sessions under a run's worker delegation are that same part's (docs/team-headless-sessions.md).
+  if (workers && teamAutonomy) teamAutonomy.headless = workers;
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);

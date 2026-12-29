@@ -480,7 +480,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
   const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
-  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }));
+  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention, sessions: () => teamAutonomy.headless }));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
