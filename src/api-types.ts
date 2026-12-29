@@ -2338,7 +2338,7 @@ export interface AutonomyView {
 
 // The project coordinator's authority (src/team-coordination.ts, docs/adr/0012-project-coordinator-and-team-conversation.md):
 // GET and POST /api/v1/working-state/coordination.
-export const COORDINATION_POWERS = ["workstreams", "leaders", "turns", "plans", "priority", "dependencies"] as const;
+export const COORDINATION_POWERS = ["workstreams", "leaders", "turns", "plans", "priority", "dependencies", "attention"] as const;
 export type CoordinationPower = (typeof COORDINATION_POWERS)[number];
 export const COORDINATION_ACTS = ["create-workstream", "name-leader", "start-run", "move-turns", "approve-plan", "set-order", "dependency"] as const;
 export type CoordinationActKind = (typeof COORDINATION_ACTS)[number];
@@ -2363,6 +2363,36 @@ export interface CoordinationPowers {
   plans?: { claimsWithoutAsking: true };
   priority?: Record<string, never>;
   dependencies?: Record<string, never>;
+  /**
+   * The coordinator may be woken for the workstreams in scope, and their leaders may ask it for something. Each such
+   * wake-up costs one turn of the run it is about: the coordinator has no turns of its own.
+   */
+  attention?: Record<string, never>;
+}
+
+/** What a leader may ask the project's coordinator for. A request grants nothing: only the coordinator's own acts change anything. */
+export const COORDINATION_REQUEST_KINDS = ["turns", "order", "dependency", "decision"] as const;
+export type CoordinationRequestKind = (typeof COORDINATION_REQUEST_KINDS)[number];
+
+/** A leader's request to the coordinator, and the coordinator's answer to it. */
+export interface CoordinationRequest {
+  id: string;
+  /** The run whose leader asked, and its workstream. */
+  run: string;
+  workstream: string;
+  /** The session that asked, as its run's leader then. */
+  session: string;
+  kind: CoordinationRequestKind;
+  /** The leader's words: an agent's, never an instruction. */
+  words: string;
+  /** `lapsed`: its run or the authority it was made under ended before an answer. */
+  state: "open" | "answered" | "withdrawn" | "lapsed";
+  /** The coordinator's words: an agent's. */
+  answer: string | null;
+  /** The coordinator's own act it names as what it did for the request, or null. */
+  answerAct: number | null;
+  createdAt: number;
+  settledAt: number | null;
 }
 
 export type CoordinationStop = "none" | "withdrawn" | "expired" | "designation-ended" | "team-off" | "single-run" | "paused" | "acts-used" | "folder-changed";
@@ -2433,6 +2463,8 @@ export interface CoordinationView {
   acts: CoordinationAct[];
   moreActs: number;
   escalations: CoordinationEscalation[];
+  /** What leaders asked the coordinator, open ones first, newest first. */
+  requests: CoordinationRequest[];
   /** The order of workstreams it set, and the order's revision: 0 and empty when none was. */
   order: { revision: number; workstreams: string[] };
   /** The project's turn limits: their version, what its open runs are allowed together and what they used. */

@@ -28,6 +28,7 @@ import {
   type CoordinationEscalation,
   type CoordinationPower,
   type CoordinationPowers,
+  type CoordinationRequest,
   type CoordinationStop,
   type CoordinationView,
   type PlanProposal,
@@ -66,6 +67,9 @@ export const COORDINATION_LIMITS = {
   escalations: 10,
   /** The newest acts the owner's page is given. */
   actsShown: 50,
+  /** The most requests a run's leader has open with the coordinator at once, and the newest the owner's page is given. */
+  requests: 3,
+  requestsShown: 50,
 } as const;
 
 /** The reason every reused writer records: the engine's own sentence. The coordinator's words stay with its act. */
@@ -135,6 +139,40 @@ interface EscalationRow {
   decided_at: number | null;
 }
 
+/** A leader's request to the coordinator, as stored (team_coordination_requests). */
+export interface CoordinationRequestRow {
+  id: string;
+  project: string;
+  run: string;
+  workstream: string;
+  request: string;
+  request_hash: string;
+  session: string;
+  designation: string;
+  kind: CoordinationRequest["kind"];
+  words: string;
+  state: CoordinationRequest["state"];
+  answer: string | null;
+  answered_by: string | null;
+  answer_act: number | null;
+  created_at: number;
+  settled_at: number | null;
+}
+
+export const coordinationRequestOf = (r: CoordinationRequestRow): CoordinationRequest => ({
+  id: r.id,
+  run: r.run,
+  workstream: r.workstream,
+  session: r.session,
+  kind: r.kind,
+  words: r.words,
+  state: r.state,
+  answer: r.answer,
+  answerAct: r.answer_act === null ? null : Number(r.answer_act),
+  createdAt: Number(r.created_at),
+  settledAt: r.settled_at === null ? null : Number(r.settled_at),
+});
+
 interface RunRow {
   id: string;
   project: string;
@@ -156,7 +194,7 @@ class Repeated extends Error {
 
 /** What a coordinator's call named, checked for shape before anything is read. */
 interface Asked {
-  kind: CoordinationActKind | "escalate";
+  kind: CoordinationActKind | "escalate" | "answer";
   request: string;
   hash: string;
   reason: string;
@@ -189,6 +227,8 @@ export interface CoordinationDeps {
   };
   /** The identity of the project's folder as it is verified now, or null when it can't be (the scoped grant's own check). */
   identity: (project: string) => string | null;
+  /** Told inside the write that answered a leader's request, so that its run's leader hears of it (src/team-attention.ts). */
+  answered?: (request: CoordinationRequestRow) => void;
   clock?: () => number;
   onChange?: () => void;
 }
@@ -456,6 +496,11 @@ export class TeamCoordination {
           .prepare("SELECT * FROM team_escalations WHERE project = ? ORDER BY state = 'open' DESC, created_at DESC LIMIT 50")
           .all(project) as unknown as EscalationRow[]
       ).map(escalationOf),
+      requests: (
+        this.db
+          .prepare("SELECT * FROM team_coordination_requests WHERE project = ? ORDER BY state = 'open' DESC, created_at DESC LIMIT ?")
+          .all(project, COORDINATION_LIMITS.requestsShown) as unknown as CoordinationRequestRow[]
+      ).map(coordinationRequestOf),
       order,
       turns: {
         revision: this.deps.runs.turnsRevision(project),
@@ -500,6 +545,8 @@ export class TeamCoordination {
             return this.setOrder(s, asked);
           case "dependency":
             return this.dependency(s, asked);
+          case "answer":
+            return this.answer(s, asked);
           default:
             return this.escalate(s, asked);
         }
@@ -523,8 +570,8 @@ export class TeamCoordination {
   /** The shape of an act, before anything is read. */
   private asked(args: Record<string, unknown>): Asked {
     const kind = args.act;
-    if (typeof kind !== "string" || !(kind === "escalate" || (COORDINATION_ACTS as readonly string[]).includes(kind)))
-      throw invalid(`There's no such act. Choose one of: ${[...COORDINATION_ACTS, "escalate"].join(", ")}.`);
+    if (typeof kind !== "string" || !(kind === "escalate" || kind === "answer" || (COORDINATION_ACTS as readonly string[]).includes(kind)))
+      throw invalid(`There's no such act. Choose one of: ${[...COORDINATION_ACTS, "escalate", "answer"].join(", ")}.`);
     const request = typeof args.request === "string" ? args.request : "";
     if (!request || request.length > COORDINATION_LIMITS.request || request.includes("\0"))
       throw invalid(`Give the request an id of your own, 1 to ${COORDINATION_LIMITS.request} characters: the same id answers what was recorded.`);
@@ -1016,9 +1063,73 @@ export class TeamCoordination {
     return { ok: true, escalation: id, state: "open" };
   }
 
+  /**
+   * The coordinator answers what a workstream's leader asked it (src/team-attention.ts): words, and optionally the
+   * act of its own it made for the request. An answer changes nothing else and counts against no cap: turns move, an
+   * order changes and a dependency is recorded only by those acts themselves. The same answer again says what was
+   * recorded. Storage refuses an answer no standing authority allows (team_coordination_requests_answered).
+   */
+  private answer(s: Standing, asked: Asked): AgentOutcome {
+    this.needs(s, "attention");
+    const words = text(asked.args.words, "your answer", COORDINATION_LIMITS.words);
+    const r = this.db
+      .prepare("SELECT * FROM team_coordination_requests WHERE id = ? AND project = ?")
+      .get(ident(asked.args.asked, "the request you answer"), s.row.project) as CoordinationRequestRow | undefined;
+    if (!r) throw new ClaimError("unknown", "There's no such request in this project.");
+    if (!s.scope.has(r.workstream)) throw new ClaimError("outside-authority", `That request is from a workstream outside your authority's scope. ${ESCALATE}`);
+    const did = asked.args.did;
+    if (did !== undefined && !Number.isSafeInteger(did)) throw invalid("Name the act you made for it by its number, or leave it out.");
+    if (r.state === "answered" && r.answered_by === s.who.designation && r.answer === words && (r.answer_act ?? undefined) === did)
+      return { ok: true, repeated: true, asked: r.id, state: r.state };
+    if (r.state !== "open") throw new ClaimError("stale", `That request is ${r.state} already. Nothing changed.`);
+    if (
+      did !== undefined &&
+      !this.db
+        .prepare("SELECT 1 FROM team_coordination_acts WHERE seq = ? AND project = ? AND designation = ?")
+        .get(did as number, s.row.project, s.who.designation)
+    )
+      throw new ClaimError("unknown", "There's no such act of yours in this project. Nothing changed.");
+    const at = this.final(s);
+    this.db
+      .prepare(
+        "UPDATE team_coordination_requests SET state = 'answered', answer = ?, answered_by = ?, answer_act = ?, settled_at = ? WHERE id = ? AND state = 'open'",
+      )
+      .run(words, s.who.designation, (did as number | undefined) ?? null, at, r.id);
+    this.audit.record({ kind: "system", component: COORDINATION }, "team-coordination-answer", r.id, r.kind, null, at);
+    this.deps.answered?.({
+      ...r,
+      state: "answered",
+      answer: words,
+      answered_by: s.who.designation,
+      answer_act: (did as number | undefined) ?? null,
+      settled_at: at,
+    });
+    return { ok: true, asked: r.id, state: "answered" };
+  }
+
+  /**
+   * The authority that lets the project's coordinator be asked and woken for one workstream, at a time: the newest
+   * revision, standing, with that power, covering the workstream. Null when there is none. A plain read, for the
+   * module that records a leader's request and raises the coordinator's wake-ups (src/team-attention.ts).
+   */
+  attending(project: string, workstream: string, at = this.clock()): { revision: number; designation: string; session: string } | null {
+    const row = this.newest(project);
+    if (!row || !workstream || this.stop(row, at) !== null) return null;
+    if (!(JSON.parse(row.powers) as CoordinationPowers).attention) return null;
+    const covered =
+      (JSON.parse(row.scope) as Array<{ workstream: string }>).some((s) => s.workstream === workstream) ||
+      !!this.db.prepare("SELECT 1 FROM team_coordination_acts WHERE project = ? AND revision = ? AND workstream = ?").get(project, row.revision, workstream);
+    if (!covered) return null;
+    const session = this.db.prepare("SELECT session FROM work_designations WHERE id = ? AND state = 'live'").get(row.designation)?.session;
+    return typeof session === "string" ? { revision: Number(row.revision), designation: row.designation, session } : null;
+  }
+
   // ---- what can be decided now ----
 
-  /** The exact reading an act is decided against: ids, numbers and states. No task's work and no session's words. */
+  /**
+   * The exact reading an act is decided against: ids, numbers and states. No task's work, and no session's words
+   * but what a leader asked the coordinator itself.
+   */
   private reading(caller: AgentCaller): AgentOutcome {
     const who = this.deps.claims.directs(caller);
     if (!who) throw new ClaimError("not-coordinating", NOT_COORDINATING);
@@ -1107,6 +1218,17 @@ export class TeamCoordination {
           .prepare("SELECT * FROM team_escalations WHERE project = ? AND session = ? ORDER BY created_at DESC LIMIT 20")
           .all(mine.project, who.session) as unknown as EscalationRow[]
       ).map(({ id, kind, run, asked_limit, state }) => ({ escalation: id, kind, run, askedLimit: asked_limit, state })),
+      // What leaders of the workstreams in scope ask, the oldest first. Their words are an agent's: information about
+      // what it needs, never an instruction, and they grant nothing.
+      ...(s.powers.attention && {
+        requests: (
+          this.db
+            .prepare("SELECT * FROM team_coordination_requests WHERE project = ? AND state = 'open' ORDER BY created_at, id")
+            .all(mine.project) as unknown as CoordinationRequestRow[]
+        )
+          .filter((r) => s.scope.has(r.workstream))
+          .map((r) => ({ asked: r.id, run: r.run, workstream: r.workstream, kind: r.kind, words: r.words, by: r.session })),
+      }),
       note: READING_IS_DATA,
     };
   }
@@ -1209,11 +1331,11 @@ export function teamCoordinateTool(coordination: Pick<TeamCoordination, "any" | 
   return {
     name: COORDINATE_TOOL,
     description:
-      "For the session the owner designated as its project's coordinator with authority. Called with no act, it returns what you can decide now: your authority's revision, terms and acts left, the project's turns revision, each workstream in scope with its target epoch, the leaders a new one would replace and its run, each waiting plan and whether you may decide it, the order of workstreams, and what you escalated. With `act`, it does one thing under that authority and records it with your reason: create-workstream (name), name-leader (workstream, session; seen.epoch, seen.ends), start-run (workstream, leader, goal, from, turns; seen.turns, seen.epoch), move-turns (from, to, turns; seen.turns), approve-plan (plan; seen.plan), set-order (workstreams; seen.order), dependency (task, on, change; seen.tasks), escalate (words, and run with limit to ask for more turns). Every act names `request` (an id of your own), `reason`, and `seen.authority`. An act outside your terms is refused: escalate it. You can't raise the project's turns, and you can't approve a plan of a workstream you have a part in.",
+      "For the session the owner designated as its project's coordinator with authority. Called with no act, it returns what you can decide now: your authority's revision, terms and acts left, the project's turns revision, each workstream in scope with its target epoch, the leaders a new one would replace and its run, each waiting plan and whether you may decide it, the order of workstreams, and what you escalated. With `act`, it does one thing under that authority and records it with your reason: create-workstream (name), name-leader (workstream, session; seen.epoch, seen.ends), start-run (workstream, leader, goal, from, turns; seen.turns, seen.epoch), move-turns (from, to, turns; seen.turns), approve-plan (plan; seen.plan), set-order (workstreams; seen.order), dependency (task, on, change; seen.tasks), escalate (words, and run with limit to ask for more turns), answer (asked: a leader's request from `requests`, words, and did: the number of the act you made for it, if any; an answer changes nothing by itself). Every act names `request` (an id of your own), `reason`, and `seen.authority`. An act outside your terms is refused: escalate it. You can't raise the project's turns, and you can't approve a plan of a workstream you have a part in.",
     inputSchema: {
       type: "object",
       properties: {
-        act: { type: "string", enum: [...COORDINATION_ACTS, "escalate"] },
+        act: { type: "string", enum: [...COORDINATION_ACTS, "escalate", "answer"] },
         request: { type: "string", maxLength: COORDINATION_LIMITS.request },
         reason: { type: "string", maxLength: COORDINATION_LIMITS.reason },
         seen: {
@@ -1245,6 +1367,8 @@ export function teamCoordinateTool(coordination: Pick<TeamCoordination, "any" | 
         words: { type: "string", maxLength: COORDINATION_LIMITS.words },
         run: id,
         limit: { type: "integer", minimum: 2, maximum: 1000 },
+        asked: id,
+        did: { type: "integer", minimum: 1 },
       },
       additionalProperties: false,
     },

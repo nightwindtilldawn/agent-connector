@@ -1,0 +1,202 @@
+// Asking the project's coordinator (docs/team-coordinator.md, "Asking the coordinator"; ADR 0012, "Not in this
+// change", now built).
+//
+// A workstream's leader may need something only the coordinator can give: unused turns of another workstream, a
+// place in the order, a dependency on another workstream's task, a decision across workstreams. It says so with a
+// request: a kind and its own words. A request changes nothing. Turns move, an order changes and a dependency is
+// recorded only by the coordinator's own acts under the authority the owner wrote (src/team-coordination.ts), and the
+// coordinator answers the request with words and, where it acted, the number of that act.
+//
+// It is possible only where the owner wrote the power for it (`attention`) into a standing authority that covers the
+// leader's workstream. Everywhere else the leader is told to ask the owner, as before, and nothing is recorded.
+// Storage holds the same rules whoever writes (team_coordination_requests and its triggers).
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+import { COORDINATION_REQUEST_KINDS } from "./api-types.ts";
+import type { Db } from "./db.ts";
+import { AuditLog } from "./messaging/audit.ts";
+import { meetsTrust, sessionKey } from "./messaging/principal.ts";
+import { COORDINATION_LIMITS, type CoordinationRequestRow, type TeamCoordination } from "./team-coordination.ts";
+import type { TeamRuns } from "./team-runs.ts";
+import { askFirst, writeTransaction } from "./transaction.ts";
+import type { AgentCaller, AgentOutcome, WorkClaims } from "./working-claims.ts";
+import { ClaimError } from "./working-errors.ts";
+
+const key = z.string().min(1).max(200);
+/** What a run's leader may send about the coordinator: a request, or the withdrawal of one of its own. */
+export const attentionCommand = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("ask-coordinator"),
+    run: key,
+    designation: key,
+    kind: z.enum(COORDINATION_REQUEST_KINDS),
+    words: z.string().min(1).max(COORDINATION_LIMITS.words),
+    request: z.string().min(1).max(COORDINATION_LIMITS.request),
+  }),
+  z.strictObject({ action: z.literal("withdraw-request"), run: key, designation: key, asked: key }),
+]);
+export type AttentionCommand = z.infer<typeof attentionCommand>;
+
+const NOT_LEADING = "This is for the session that leads the run, under the designation it leads by. Call list_tasks.";
+const NO_COORDINATOR =
+  "Nobody coordinates this run's workstream with the owner's leave to be asked. Nothing changed. Say what you need in your report: the owner reads it.";
+const ASKED =
+  "Recorded. It changes nothing by itself: the coordinator answers with what it did, or says why not. Go on with what doesn't depend on it, and read the answer with status.";
+
+export interface AttentionDeps {
+  coordination: Pick<TeamCoordination, "attending">;
+  runs: Pick<TeamRuns, "run">;
+  claims: Pick<WorkClaims, "checkDesignation">;
+  /** Told inside the write that recorded a request, so that the coordinator hears of it. */
+  asked?: (request: CoordinationRequestRow, coordinator: string) => void;
+  clock?: () => number;
+  onChange?: () => void;
+}
+
+export class TeamAttention {
+  private readonly db: Db;
+  private readonly deps: AttentionDeps;
+  private readonly audit: AuditLog;
+  private readonly clock: () => number;
+
+  constructor(db: Db, deps: AttentionDeps) {
+    this.db = db;
+    this.deps = deps;
+    this.audit = new AuditLog(db);
+    this.clock = deps.clock ?? Date.now;
+  }
+
+  /** Whether any authority that hasn't been withdrawn has the power: the leader's tool offers asking only then. */
+  offered(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM team_coordination WHERE withdrawn_at IS NULL AND json_type(powers, '$.attention') IS NOT NULL LIMIT 1").get();
+  }
+
+  /** One call of the leader's tool about the coordinator. A refusal changes nothing and goes to the audit log. */
+  leader(caller: AgentCaller, command: AttentionCommand): AgentOutcome {
+    askFirst(this.db);
+    try {
+      const out = writeTransaction(this.db, () => (command.action === "ask-coordinator" ? this.ask(caller, command) : this.withdraw(caller, command)));
+      if (!("repeated" in out)) this.deps.onChange?.();
+      return out;
+    } catch (error) {
+      const refused = this.refusal(error);
+      if (!(refused instanceof ClaimError)) throw refused;
+      this.audit.record(caller.principal, "team-coordination-ask", command.action, "refused", refused.code, this.clock());
+      return { ok: false, code: refused.code, refused: refused.message };
+    }
+  }
+
+  /**
+   * What a run's leader reads of its own requests: whether the coordinator can be asked now, what is open, and the
+   * newest answers. The coordinator's words are an agent's. A plain read.
+   */
+  of(run: string, at = this.clock()): Record<string, unknown> {
+    const r = this.db.prepare("SELECT project, leader_scope FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as
+      | { project: string; leader_scope: string }
+      | undefined;
+    const rows = this.db
+      .prepare("SELECT * FROM team_coordination_requests WHERE run = ? ORDER BY state = 'open' DESC, coalesce(settled_at, created_at) DESC LIMIT 8")
+      .all(run) as unknown as CoordinationRequestRow[];
+    return {
+      canAsk: !!r?.leader_scope && !!this.deps.coordination.attending(r.project, r.leader_scope, at),
+      requests: rows.map((q) => ({
+        asked: q.id,
+        kind: q.kind,
+        state: q.state,
+        ...(q.answer !== null && { answer: q.answer, ...(q.answer_act !== null && { did: Number(q.answer_act) }) }),
+      })),
+    };
+  }
+
+  /** The run the caller leads now, under the designation it named: read inside the write, as its own tool reads it. */
+  private leads(caller: AgentCaller, command: { run: string; designation: string }) {
+    const run = this.deps.runs.run(command.run);
+    if (
+      !run ||
+      run.state === "ended" ||
+      run.leader !== command.designation ||
+      run.leaderSession !== sessionKey(caller.principal) ||
+      (caller.current && !caller.current()) ||
+      !meetsTrust(caller.principal.trust, "corroborated")
+    )
+      throw new ClaimError("not-leading", NOT_LEADING);
+    this.deps.claims.checkDesignation(caller, run.project, command.designation, "oversee");
+    const scope = this.db.prepare("SELECT leader_scope FROM team_runs WHERE id = ?").get(run.id)?.leader_scope;
+    return { id: run.id, project: run.project, workstream: typeof scope === "string" ? scope : "", session: run.leaderSession };
+  }
+
+  private ask(caller: AgentCaller, command: Extract<AttentionCommand, { action: "ask-coordinator" }>): AgentOutcome {
+    const run = this.leads(caller, command);
+    const words = command.words.trim();
+    if (!words || words.includes("\0")) throw new ClaimError("invalid", "Say what you need in your own words.");
+    const hash = createHash("sha256")
+      .update(JSON.stringify([command.kind, words]))
+      .digest("hex");
+    const prior = this.db.prepare("SELECT * FROM team_coordination_requests WHERE run = ? AND request = ?").get(run.id, command.request) as
+      | CoordinationRequestRow
+      | undefined;
+    if (prior) {
+      if (prior.request_hash !== hash)
+        throw new ClaimError("request-reused", "That request id was used for a different request. Nothing changed. Use a new id for a new request.");
+      return { ok: true, repeated: true, asked: prior.id, state: prior.state };
+    }
+    const at = this.clock();
+    const coordinator = run.workstream ? this.deps.coordination.attending(run.project, run.workstream, at) : null;
+    if (!coordinator) throw new ClaimError("no-coordinator", NO_COORDINATOR);
+    if (coordinator.session === run.session) throw new ClaimError("invalid", "You coordinate this project yourself. Nothing changed.");
+    const open = Number(this.db.prepare("SELECT count(*) AS n FROM team_coordination_requests WHERE run = ? AND state = 'open'").get(run.id)?.n ?? 0);
+    if (open >= COORDINATION_LIMITS.requests)
+      throw new ClaimError(
+        "limit",
+        `${COORDINATION_LIMITS.requests} of this run's requests wait for the coordinator already. Nothing changed. Wait for an answer, or withdraw one.`,
+      );
+    const row: CoordinationRequestRow = {
+      id: randomUUID(),
+      project: run.project,
+      run: run.id,
+      workstream: run.workstream,
+      request: command.request,
+      request_hash: hash,
+      session: run.session!,
+      designation: command.designation,
+      kind: command.kind,
+      words,
+      state: "open",
+      answer: null,
+      answered_by: null,
+      answer_act: null,
+      created_at: at,
+      settled_at: null,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO team_coordination_requests(id, project, run, workstream, request, request_hash, session, designation, kind, words, state, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      )
+      .run(row.id, row.project, row.run, row.workstream, row.request, row.request_hash, row.session, row.designation, row.kind, row.words, at);
+    this.audit.record(caller.principal, "team-coordination-ask", row.id, row.kind, null, at);
+    this.deps.asked?.(row, coordinator.session);
+    return { ok: true, asked: row.id, state: "open", note: ASKED };
+  }
+
+  private withdraw(caller: AgentCaller, command: Extract<AttentionCommand, { action: "withdraw-request" }>): AgentOutcome {
+    const run = this.leads(caller, command);
+    const row = this.db.prepare("SELECT * FROM team_coordination_requests WHERE id = ? AND run = ?").get(command.asked, run.id) as
+      | CoordinationRequestRow
+      | undefined;
+    if (!row) throw new ClaimError("unknown", "This run has no such request.");
+    if (row.state === "withdrawn") return { ok: true, repeated: true, asked: row.id, state: row.state };
+    if (row.state !== "open") throw new ClaimError("stale", `That request is ${row.state} already. Nothing changed.`);
+    const at = this.clock();
+    this.db.prepare("UPDATE team_coordination_requests SET state = 'withdrawn', settled_at = ? WHERE id = ? AND state = 'open'").run(at, row.id);
+    this.audit.record(caller.principal, "team-coordination-ask", row.id, "withdrawn", null, at);
+    return { ok: true, asked: row.id, state: "withdrawn" };
+  }
+
+  /** A refusal in the caller's terms, also where storage refused what this module allowed a moment before. */
+  private refusal(error: unknown): unknown {
+    if (error instanceof ClaimError) return error;
+    if (error instanceof Error && error.message.includes("Nobody can be asked for this run now.")) return new ClaimError("no-coordinator", NO_COORDINATOR);
+    return error;
+  }
+}

@@ -44,6 +44,8 @@ const TABLES = [
   "team_escalations",
   "team_priorities",
   "team_turn_revisions",
+  // Made by a later version still (what a leader asks the coordinator): the version before knows it as little.
+  "team_coordination_requests",
 ];
 
 /** One installation: its data folder, the engine that runs on it, checkpoints, and going back to one. */

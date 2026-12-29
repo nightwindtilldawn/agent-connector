@@ -34,9 +34,9 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(team_(autonomy|autonomy_acts|run_ends|waits)|session_access|desktop_only_agents)$/, "stays"],
   // What became of a run and who had a part in it, and the generations by which a reading of that is known to be old.
   [/^team_(run_events|target_events|membership)$/, "stays"],
-  // What a project coordinator was allowed, did, approved, asked for and had a part in, and the version of a project's turn
-  // limits. The order it gave the workstreams is content, and goes back with them.
-  [/^team_(coordination(_acts|_approvals|_parts)?|escalations|turn_revisions)$/, "stays"],
+  // What a project coordinator was allowed, did, approved, asked for, was asked and had a part in, and the version of a
+  // project's turn limits. The order it gave the workstreams is content, and goes back with them.
+  [/^team_(coordination(_acts|_approvals|_parts|_requests)?|escalations|turn_revisions)$/, "stays"],
   [/^team_priorities$/, "as then"],
   // How often somebody called in the last minute.
   [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],

@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
-import { teamCoordinationSchema } from "./team-coordination-schema.ts";
+import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
@@ -3454,6 +3454,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     makes: ["team_coordination", "team_turn_revisions"],
     up(db) {
       teamCoordinationSchema(db);
+    },
+  },
+  {
+    // The next number on this branch. The Team autonomy branches that are merged into it take the numbers after it.
+    version: 54,
+    description: "Team: what a workstream's leader asks the project's coordinator, and its answer",
+    makes: ["team_coordination_requests"],
+    up(db) {
+      teamCoordinationRequestsSchema(db);
     },
   },
 ];

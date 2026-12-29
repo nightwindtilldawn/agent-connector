@@ -33,6 +33,7 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
+import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
 import { TeamRecipients } from "./team-recipient.ts";
@@ -440,7 +441,15 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     reviews: (agent) => !!offered(agent, "review_task"),
     onChange: () => engine.emit("change"),
   });
-  tools.register(teamRunTool(teamAutonomy));
+  // What a workstream's leader asks the project's coordinator (src/team-attention.ts). The coordination service is
+  // made further down and only asked when a leader calls.
+  const teamAttention = new TeamAttention(db, {
+    coordination: { attending: (project, workstream, at) => teamCoordination.attending(project, workstream, at) },
+    runs: teamRuns,
+    claims: workClaims,
+    onChange: () => engine.emit("change"),
+  });
+  tools.register(teamRunTool(teamAutonomy, teamAttention));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {

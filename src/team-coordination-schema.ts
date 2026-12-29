@@ -279,3 +279,79 @@ export function teamCoordinationSchema(db: Db) {
     END;
   `);
 }
+
+/** An authority that stands at a time, has the power to be asked, and covers a workstream at its revision. */
+const ATTENDS = (p: string, at: string, workstream: string) => `
+  ${STANDS(p, at)}
+  AND json_type(${p}.powers, '$.attention') IS NOT NULL
+  AND (EXISTS (SELECT 1 FROM json_each(${p}.scope) s WHERE json_extract(s.value, '$.workstream') = ${workstream})
+    OR EXISTS (SELECT 1 FROM team_coordination_acts a WHERE a.project = ${p}.project AND a.revision = ${p}.revision AND a.workstream = ${workstream}))`;
+
+/**
+ * What a workstream's leader asks the project's coordinator (docs/team-coordinator.md, "Asking the coordinator").
+ * A request is words and a kind. It changes nothing by itself: turns move, an order changes and a dependency is
+ * recorded only by the coordinator's own acts under its authority. Storage holds what never changes whoever writes:
+ * a request is made by the designation that leads its run, for a workstream a standing authority covers with the
+ * power to be asked, at most three open for a run; it is settled once; an answer is the word of the designation a
+ * standing authority names; and it lapses with its run.
+ */
+export function teamCoordinationRequestsSchema(db: Db) {
+  db.exec(`
+    CREATE TABLE team_coordination_requests (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL,
+      -- A run is named and not referenced, as in the approvals: a restoration keeps this record whatever becomes of
+      -- the run (src/deployment/reconcile.ts). That the run is there and open is asked when the request is made.
+      run TEXT NOT NULL, workstream TEXT NOT NULL CHECK (workstream <> ''),
+      -- The caller's own id for the request, and what it asked: the same id answers what was recorded.
+      request TEXT NOT NULL CHECK (length(request) BETWEEN 1 AND 100), request_hash TEXT NOT NULL,
+      -- Who asked: the designation that led the run then, and its session.
+      session TEXT NOT NULL, designation TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('turns', 'order', 'dependency', 'decision')),
+      -- The leader's words: an agent's, shown as such and never as an instruction.
+      words TEXT NOT NULL CHECK (length(words) BETWEEN 1 AND 1000),
+      state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'withdrawn', 'lapsed')),
+      -- The coordinator's words, its designation, and the act of its own it names for the request, if any.
+      answer TEXT CHECK (answer IS NULL OR length(answer) BETWEEN 1 AND 1000),
+      answered_by TEXT, answer_act INTEGER REFERENCES team_coordination_acts(seq),
+      created_at INTEGER NOT NULL, settled_at INTEGER,
+      UNIQUE (run, request),
+      CHECK ((state = 'open') = (settled_at IS NULL)),
+      CHECK ((state = 'answered') = (answer IS NOT NULL AND answered_by IS NOT NULL)),
+      CHECK (answer_act IS NULL OR state = 'answered')
+    ) WITHOUT ROWID;
+    CREATE INDEX team_coordination_requests_open ON team_coordination_requests(project, created_at) WHERE state = 'open';
+    CREATE INDEX team_coordination_requests_run ON team_coordination_requests(run, state);
+    CREATE TRIGGER team_coordination_requests_live BEFORE INSERT ON team_coordination_requests
+      WHEN NEW.state IS NOT 'open'
+        OR (SELECT count(*) FROM team_coordination_requests q WHERE q.run = NEW.run AND q.state = 'open') >= 3
+        OR NOT EXISTS (
+          SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader
+           WHERE r.id = NEW.run AND r.project = NEW.project AND r.leader_scope = NEW.workstream AND r.state <> 'ended'
+             AND r.leader = NEW.designation AND d.session = NEW.session AND d.state = 'live')
+        OR NOT EXISTS (
+          SELECT 1 FROM team_coordination p WHERE p.project = NEW.project AND ${ATTENDS("p", "NEW.created_at", "NEW.workstream")})
+      BEGIN SELECT RAISE(ABORT, 'Nobody can be asked for this run now.'); END;
+    CREATE TRIGGER team_coordination_requests_fixed BEFORE UPDATE ON team_coordination_requests
+      WHEN OLD.state <> 'open' OR NEW.state = 'open' OR NEW.settled_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.project IS NOT OLD.project
+        OR NEW.run IS NOT OLD.run OR NEW.workstream IS NOT OLD.workstream OR NEW.request IS NOT OLD.request
+        OR NEW.request_hash IS NOT OLD.request_hash OR NEW.session IS NOT OLD.session OR NEW.designation IS NOT OLD.designation
+        OR NEW.kind IS NOT OLD.kind OR NEW.words IS NOT OLD.words OR NEW.created_at IS NOT OLD.created_at
+      BEGIN SELECT RAISE(ABORT, 'A request is only settled, once.'); END;
+    -- An answer is the word of the designation a standing authority names, for a workstream it covers, and the act
+    -- it names is one of its own in this project.
+    CREATE TRIGGER team_coordination_requests_answered BEFORE UPDATE ON team_coordination_requests
+      WHEN NEW.state = 'answered' AND (
+        NOT EXISTS (
+          SELECT 1 FROM team_coordination p WHERE p.project = NEW.project AND p.designation = NEW.answered_by
+             AND ${ATTENDS("p", "NEW.settled_at", "NEW.workstream")})
+        OR (NEW.answer_act IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM team_coordination_acts a WHERE a.seq = NEW.answer_act AND a.project = NEW.project AND a.designation = NEW.answered_by)))
+      BEGIN SELECT RAISE(ABORT, 'No authority allows this answer now.'); END;
+    CREATE TRIGGER team_coordination_requests_kept BEFORE DELETE ON team_coordination_requests
+      BEGIN SELECT RAISE(ABORT, 'A request is kept.'); END;
+    -- A request lapses with its run: nobody leads it any more.
+    CREATE TRIGGER team_coordination_requests_lapse AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+      UPDATE team_coordination_requests SET state = 'lapsed', settled_at = NEW.ended_at WHERE run = NEW.id AND state = 'open';
+    END;
+  `);
+}
