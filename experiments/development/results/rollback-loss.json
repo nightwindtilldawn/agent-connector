@@ -17,7 +17,7 @@
           0
         ],
         "Messages between agents": [
-          298,
+          305,
           0,
           0
         ],
@@ -48,13 +48,13 @@
         ],
         "Sessions and usage": [
           5889,
-          5739,
+          5784,
           5889
         ],
         "Workstreams": [
-          48,
-          26,
-          28
+          49,
+          24,
+          29
         ],
         "Shared Memory": [
           30,
@@ -67,12 +67,12 @@
           0
         ],
         "Turns and what they changed": [
-          72,
-          139,
-          148
+          70,
+          135,
+          146
         ],
         "Team runs": [
-          99,
+          89,
           0,
           0
         ],
@@ -110,7 +110,7 @@
     "said": [
       {
         "what": "Messages between agents",
-        "added": 298,
+        "added": 305,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -118,15 +118,15 @@
       },
       {
         "what": "Turns and what they changed",
-        "added": 72,
-        "changed": 139,
-        "removed": 148,
+        "added": 70,
+        "changed": 135,
+        "removed": 146,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 99,
+        "added": 89,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -134,9 +134,9 @@
       },
       {
         "what": "Workstreams",
-        "added": 48,
-        "changed": 26,
-        "removed": 28,
+        "added": 49,
+        "changed": 24,
+        "removed": 29,
         "again": false,
         "ongoing": false
       },
@@ -175,15 +175,16 @@
       {
         "what": "Sessions and usage",
         "added": 5889,
-        "changed": 5739,
+        "changed": 5784,
         "removed": 5889,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2962,
-    "checkpointMs": 520,
-    "previewMs": 2252,
-    "longestPauseMs": 16.2
+    "carriedOver": 2950,
+    "putRight": 298,
+    "checkpointMs": 784,
+    "previewMs": 4979,
+    "longestPauseMs": 21
   }
 }
