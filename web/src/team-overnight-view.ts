@@ -37,6 +37,13 @@ export function overnightVerdict(check: OvernightReadiness): { tone: OvernightTo
   return { tone: "success", text: "Nothing stops it now" };
 }
 
+/**
+ * What is so, then what the owner can do, as two sentences. Where the engine says a cause in the morning report's
+ * words (a task that waits is one line of its list) the first ends without a full stop: it is given one here, so the
+ * two don't run together. Nothing else of either is changed.
+ */
+export const overnightNote = (says: string, can: string) => (can ? `${/[.!?]$/.test(says) ? says : `${says}.`} ${can}` : says);
+
 function row(line: OvernightLine, index: number, name: (session: string) => string, time: (at: number) => string): OvernightRow {
   const about = [
     PART[line.part],
@@ -54,7 +61,7 @@ function row(line: OvernightLine, index: number, name: (session: string) => stri
           : line.when === "unknown"
             ? "Not known"
             : "Fine";
-  return { key: `${index}:${line.id}`, tone: TONE[line.when], label: about.join(" · "), value, note: [line.says, line.can].filter(Boolean).join(" ") };
+  return { key: `${index}:${line.id}`, tone: TONE[line.when], label: about.join(" · "), value, note: overnightNote(line.says, line.can) };
 }
 
 /**

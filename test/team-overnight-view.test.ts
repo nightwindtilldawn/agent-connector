@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { OVERNIGHT_PARTS, OVERNIGHT_SCHEMA, OVERNIGHT_WHEN, type OvernightLine, type OvernightReadiness } from "../src/api-types.ts";
-import { overnightRows, overnightVerdict } from "../web/src/team-overnight-view.ts";
+import { overnightNote, overnightRows, overnightVerdict } from "../web/src/team-overnight-view.ts";
 
 const AT = Date.UTC(2026, 11, 29, 22, 0, 0);
 const line = (when: OvernightLine["when"], id: string, more: Partial<OvernightLine> = {}): OvernightLine => ({
@@ -62,6 +62,11 @@ test("Unattended check on the page: what stops the run now, what comes at a time
   // Each note is the engine's sentence with what the owner can do, and nothing else.
   assert.equal(rows.critical[0]!.note, "run-paused is so. Do something about run-paused.");
   assert.equal(rows.fine[0]!.note, "succession-ready is so.");
+  // A cause the engine says in the report's words ends without a full stop: the two sentences still read as two.
+  const listed = line("now", "task-waits", { part: "tasks", keys: ["a"], says: 'a "Write it": task-edited', can: "Decide it on the task's card." });
+  assert.equal(overnightRows(check([listed], "no"), name, time).critical[0]!.note, 'a "Write it": task-edited. Decide it on the task\'s card.');
+  assert.equal(overnightNote("Is it so?", "Look."), "Is it so? Look.");
+  assert.equal(overnightNote("It holds", ""), "It holds");
   // Every line is shown once, and two lines of one cause have keys of their own.
   const all = [...rows.critical, ...rows.later, ...rows.fine];
   assert.equal(all.length, 6);
