@@ -743,6 +743,46 @@ test("who approved a plan and was given a part there on a version that doesn't k
   }
 });
 
+test("two who approved plans of one workstream and are both named for one of its tasks on such a version are both taken off it", async () => {
+  const s = new Site("two-apart");
+  const a = await s.world.workstream("Auth", "alpha:l1", 10);
+  let run = a.run;
+  for (const session of ["alpha:coord", "beta:spare"]) {
+    if (session === "beta:spare") {
+      s.world.runs.stop(run.id);
+      run = s.world.begin(a.scope, 10);
+    }
+    const designation = await s.world.appoint(session);
+    s.world.grant([a.scope], { plans: { claimsWithoutAsking: true } });
+    await s.world.propose("alpha:l1", run, a.scope, [planTask(`first-${session.slice(0, 4)}`), planTask("second", { agent: "beta:w2" })]);
+    const plan = s.world.waiting(run.id);
+    assert.equal((await s.world.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } }, session)).ok, true);
+    s.world.claims.removeDesignation(designation);
+  }
+  const [first, second] = s.rows("SELECT task FROM team_run_tasks WHERE run = ? ORDER BY position", run.id) as [string, string];
+  const then = await s.checkpoint();
+  olden(then);
+  await s.restore(then);
+  const named = () => s.rows("SELECT coalesce(agent, 'nobody'), coalesce(reviewer, 'nobody') FROM team_run_tasks WHERE run = ? ORDER BY position", run.id);
+  s.former((old) => {
+    // One name after the other, as the owner gives them, with that version's own rules on.
+    old.prepare("UPDATE team_run_tasks SET agent = 'alpha:coord' WHERE task = ?").run(first);
+    old.prepare("UPDATE team_run_tasks SET reviewer = 'beta:spare' WHERE task = ?").run(first);
+    old.prepare("UPDATE team_run_tasks SET reviewer = 'beta:spare' WHERE task = ?").run(second);
+  });
+  s.start();
+  assert.deepEqual(named(), ["nobody nobody", "beta:w2 nobody"], "and who approved nothing stays named");
+  assert.deepEqual(s.rows("SELECT subject, json_extract(actor, '$.kind') FROM audit_log WHERE action = 'team-approval-apart' ORDER BY subject"), [
+    "alpha:coord system",
+    "beta:spare system",
+  ]);
+  assert.equal(s.world.target(a.scope).session, "alpha:l1", "the workstream has its leader");
+  s.stop();
+  s.start();
+  assert.equal(s.rows("SELECT count(*) FROM audit_log WHERE action = 'team-approval-apart'")[0], "2", "the next start has nothing to end");
+  s.stop();
+});
+
 /** What the checkpoint would be if the version before the coordinator had made it: no such table, and nothing that needs one. */
 function olden(file: string) {
   const db = openDb(file);

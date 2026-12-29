@@ -43,8 +43,8 @@
     }
   ],
   "results": {
-    "from": "832f9be0",
-    "to": "3f764144",
+    "from": "afab447b",
+    "to": "469acee2",
     "schemas": [
       51,
       52,
@@ -54,23 +54,23 @@
     "deployment": {
       "state": "done",
       "detail": null,
-      "planMs": 2529,
-      "downMs": 4975,
+      "planMs": 9799,
+      "downMs": 4303,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 6616."
+          "detail": "Process 63424."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-41056\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-14156\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "3f764144."
+          "detail": "469acee2."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -98,23 +98,23 @@
     "restoration": {
       "state": "done",
       "detail": null,
-      "planMs": 2105,
-      "downMs": 4886,
+      "planMs": 2570,
+      "downMs": 4093,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 57120."
+          "detail": "Process 54892."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-41056\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-14156\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "832f9be0."
+          "detail": "afab447b."
         },
         {
           "name": "The ledger has the schema that was planned",

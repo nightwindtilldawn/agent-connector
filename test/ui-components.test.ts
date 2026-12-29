@@ -1,3 +1,5 @@
+import { integrationForSource, sourceForIntegration } from "../web/src/usage-sources.ts";
+import { showsClient } from "../web/src/settings-clients.ts";
 // The shared component system of docs/ui-components.md: its stylesheet uses only the design tokens and the
 // colour roles, every token it names exists, Settings composes the components instead of its own controls, and
 // the older control classes stay in the files that still use them (the list below can only shrink).
@@ -188,7 +190,6 @@ const NATIVE = {
   "RequestCard.tsx": { input: 1 },
   "RunPlan.tsx": { button: 2, select: 1 },
   "SessionMemory.tsx": { input: 1 },
-  "Settings.tsx": { button: 1 },
   "Sidebar.tsx": { button: 12, input: 2, details: 1 },
   "Stats.tsx": { details: 1 },
   "TaskCard.tsx": { button: 3, details: 5 },
@@ -243,7 +244,7 @@ test("the local directory preserves every Settings entry and resolves existing n
   assert.equal(new Set(names("")).size, settingsRoutes.length);
   assert.deepEqual(
     settingsRoutes.map((r) => r.title),
-    ["General", "Notifications", "Integrations", "Usage & Billing", "Access & Security", "Knowledge", "Diagnostics"],
+    ["Settings", "Notifications", "Integrations", "Usage", "Spending controls", "Access", "Knowledge", "Diagnostics"],
   );
   for (const [query, id] of Object.entries({
     General: "general",
@@ -296,5 +297,54 @@ test("search aliases reveal the consolidated row even on the selected page", () 
       assert.equal(settingsTarget(id, query), target, query);
     }
   }
-  assert.equal(settingsTarget("messaging", "agent access"), undefined);
+  assert.equal(settingsTarget("messaging", "agent access"), "ms-open-access");
+});
+
+test("session shortcuts retain the source and offer only its matching settings", () => {
+  for (const [source, provider] of [
+    ["claude", "claude"],
+    ["grok-acp", "grok"],
+    ["muse-acp", "muse"],
+    ["codex", "codex"],
+    ["deepseek", "deepseek"],
+    ["antigravity", "antigravity"],
+  ]) {
+    assert.equal(integrationForSource(source), provider);
+    assert.equal(sourceForIntegration(provider), source);
+  }
+  assert.equal(integrationForSource("antigravity-acp"), "antigravity");
+  for (const source of ["grok", "grok-bot", "unknown"]) assert.equal(integrationForSource(source), undefined);
+});
+
+test("Diagnostics keeps client evidence in the matching provider view", () => {
+  const fixtures = {
+    claude: ["claude-native", "claude-path"],
+    "claude-agent": ["claude-agent-sdk"],
+    codex: ["codex-native"],
+    grok: ["grok-standalone", "grok-unified", "grok-native"],
+    antigravity: ["antigravity-desktop", "antigravity-cli"],
+    muse: ["muse-native"],
+  };
+  for (const [provider, names] of Object.entries(fixtures)) {
+    for (const name of names) {
+      for (const suffix of ["", "/image", "/version"]) {
+        assert.deepEqual(
+          Object.keys(fixtures).filter((id) => showsClient(id, name + suffix)),
+          [provider],
+        );
+      }
+      assert.equal(showsClient(provider, name + "/other"), false);
+    }
+  }
+});
+
+test("Settings keeps the old spending name and points nested searches at their controls", () => {
+  for (const term of ["Usage & Billing", "usage and billing", "budget"]) assert.equal(findSettings(term)[0].id, "billing");
+  for (const [term, target] of [
+    ["session pairs", "ms-open-pairs"],
+    ["sign out", "set-browsers"],
+    ["agent tools", "ms-open-tools"],
+  ]) {
+    assert.equal(settingsTarget(findSettings(term)[0].id, term), target);
+  }
 });

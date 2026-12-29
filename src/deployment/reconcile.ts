@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
 import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
+import { leaveToOwner, namedSince } from "./tasks.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
@@ -37,6 +38,10 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   // limits. The order it gave the workstreams is content, and goes back with them.
   [/^team_(coordination(_acts|_approvals|_parts)?|escalations|turn_revisions)$/, "stays"],
   [/^team_priorities$/, "as then"],
+  // How often somebody called in the last minute.
+  [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],
+  // What a workstream is for. Whether it is hidden from agents is a bar, and is taken over (HIDDEN).
+  [/^team_workstream_notes$/, "as then"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
@@ -52,6 +57,20 @@ const SPENDING = "billing_policy";
 const untouched = (table: string) => ruleOf(table) === "stays" && !BARS.has(table) && table !== SPENDING;
 const PAUSE = "team_pause";
 type Add = (table: string, n: number | bigint) => void;
+/** A workstream that the owner hid from agents, then or now, is hidden. One without a note isn't, so there is a note then. */
+const HIDDEN = `INSERT INTO main.team_workstream_notes (workstream, hidden, updated_at)
+  SELECT n.workstream, 1, n.updated_at FROM present.team_workstream_notes n JOIN main.workstreams w ON w.id = n.workstream WHERE n.hidden = 1
+  ON CONFLICT (workstream) DO UPDATE SET hidden = 1 WHERE hidden = 0`;
+/** Sessions are placed for one folder. Where another one was found at that path since, what was placed for the first ended. */
+const PLACES = `UPDATE main.session_places SET state = 'ended', reason = 'folder', ended_at = max(at, coalesce(placed_at, 0), ?) WHERE state <> 'ended' AND (
+  id IN (SELECT id FROM present.session_places WHERE reason = 'folder') OR project IN (SELECT a.project FROM main.work_project_settings a
+    JOIN present.work_project_settings b ON b.project = a.project WHERE a.organize_identity IS NOT b.organize_identity))`;
+/** Every change of a rule or a bar gives a project's trust another number, and the owner's forms go by it. Where a restoration changed one, too. */
+const TRUST = `UPDATE main.knowledge_trust AS t SET revision = revision + 1 WHERE mode IS NOT (SELECT mode FROM present.knowledge_trust p WHERE p.enrollment = t.enrollment)
+  OR EXISTS (SELECT agent, session_id FROM main.knowledge_trust_exclusions WHERE enrollment = t.enrollment
+    EXCEPT SELECT agent, session_id FROM present.knowledge_trust_exclusions WHERE enrollment = t.enrollment)
+  OR EXISTS (SELECT agent, profile, can_read, contribute FROM present.knowledge_trust_rules WHERE enrollment = t.enrollment
+    EXCEPT SELECT agent, profile, can_read, contribute FROM main.knowledge_trust_rules WHERE enrollment = t.enrollment)`;
 /**
  * Ends what a run or a project coordinator was allowed without asking, with whatever was given for as long as that (the
  * ledger's own trigger). It stays on record, and isn't in force after a restoration until the owner allows it again.
@@ -107,33 +126,47 @@ export const NOTED: ReadonlyArray<{ into: string; with: string; rows(from: strin
 ];
 /**
  * Who approved a workstream's plan takes no part there. An earlier version doesn't know that, so on it the owner can have
- * given such a session a part. When the approval is brought back, that ends as if the owner ended it: here with the
- * ledger's own rules on, which take the lead from a run whose leader's role ends. Says how many sessions it concerned.
+ * given such sessions a part. When the approvals are back, that ends as if the owner ended it: here with the ledger's own
+ * rules on, which take the lead from a run whose leader's role ends. They look at both names of a task whenever one of
+ * them changes, so who approved is taken off all tasks at once. Says how many sessions it concerned.
  */
 export function endForbidden(db: DatabaseSync, clock: number): number {
+  const approvals = db.prepare("SELECT DISTINCT project, workstream, session FROM main.team_coordination_approvals ORDER BY 1, 2, 3").all() as Array<
+    Record<"project" | "workstream" | "session", string>
+  >;
   const tasks = "SELECT t.task FROM main.team_run_tasks t JOIN main.team_runs r ON r.id = t.run WHERE r.project = :project AND r.leader_scope = :workstream";
-  const over = `ended_at = max(created_at, :at) WHERE session = :session`;
-  const ends = [
-    `UPDATE main.work_offers SET state = 'ended', reason = 'designation-ended', ${over} AND state IN ('held', 'pending') AND task IN (${tasks})`,
-    `UPDATE main.work_reviews SET state = 'ended', reason = 'designation-ended', ${over.replace("created_at", "taken_at")} AND state = 'active' AND task IN (${tasks})`,
-    `UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over.replace("created_at", "renewed_at")} AND state = 'active' AND task IN (${tasks})`,
-    `UPDATE main.team_run_tasks SET agent = nullif(agent, :session), reviewer = nullif(reviewer, :session) WHERE :session IN (agent, reviewer)
-      AND run IN (SELECT id FROM main.team_runs WHERE project = :project AND leader_scope = :workstream AND state <> 'ended')`,
-    `UPDATE main.work_designations SET state = 'ended', reason = 'removed', ${over} AND state = 'live' AND project = :project AND scope = :workstream`,
-  ].map((sql) => db.prepare(sql));
-  for (const end of ends) end.setAllowUnknownNamedParameters(true);
+  const concerned = new Set<(typeof approvals)[number]>();
+  const each = (sql: string) => {
+    const asked = db.prepare(`${sql} RETURNING 1`);
+    asked.setAllowUnknownNamedParameters(true);
+    for (const a of approvals) if (asked.all({ ...a, at: clock }).length) concerned.add(a);
+  };
+  const over = (since: string) => `ended_at = max(${since}, :at) WHERE session = :session`;
+  each(
+    `UPDATE main.work_offers SET state = 'ended', reason = 'designation-ended', ${over("created_at")} AND state IN ('held', 'pending') AND task IN (${tasks})`,
+  );
+  each(`UPDATE main.work_reviews SET state = 'ended', reason = 'designation-ended', ${over("taken_at")} AND state = 'active' AND task IN (${tasks})`);
+  each(`UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over("renewed_at")} AND state = 'active' AND task IN (${tasks})`);
+  const named = db.prepare(`SELECT 1 FROM main.team_run_tasks WHERE :session IN (agent, reviewer) AND task IN (${tasks} AND r.state <> 'ended')`);
+  for (const a of approvals) if (named.get(a)) concerned.add(a);
+  const apart = `(SELECT a.session FROM main.team_runs r JOIN main.team_coordination_approvals a ON a.project = r.project AND a.workstream = r.leader_scope
+    WHERE r.id = t.run AND r.state <> 'ended')`;
+  db.exec(`UPDATE main.team_run_tasks AS t SET agent = CASE WHEN agent IN ${apart} THEN NULL ELSE agent END,
+    reviewer = CASE WHEN reviewer IN ${apart} THEN NULL ELSE reviewer END WHERE agent IN ${apart} OR reviewer IN ${apart}`);
+  each(
+    `UPDATE main.work_designations SET state = 'ended', reason = 'removed', ${over("created_at")} AND state = 'live' AND project = :project AND scope = :workstream`,
+  );
   const noted = db.prepare("INSERT INTO main.audit_log (at, actor, action, subject, outcome, reason) VALUES (?, ?, 'team-approval-apart', ?, 'ended', ?)");
-  const actor = JSON.stringify({ kind: "engine", component: "deployment" });
-  let concerned = 0;
-  for (const approved of db.prepare("SELECT DISTINCT project, workstream, session FROM main.team_coordination_approvals ORDER BY 1, 2, 3").all()) {
-    const { project, workstream, session } = approved as Record<string, string>;
-    let ended = 0;
-    for (const end of ends) ended += Number(end.run({ project: project!, workstream: workstream!, session: session!, at: clock }).changes);
-    if (!ended) continue;
-    noted.run(clock, actor, session!, `It approved a plan of workstream ${workstream} in ${project}, and had been given a part there on an earlier version.`);
-    concerned++;
-  }
-  return concerned;
+  const actor = JSON.stringify({ kind: "system", component: "deployment" });
+  for (const a of approvals)
+    if (concerned.has(a))
+      noted.run(
+        clock,
+        actor,
+        a.session,
+        `It approved a plan of workstream ${a.workstream} in ${a.project}, and had been given a part there on an earlier version.`,
+      );
+  return concerned.size;
 }
 /**
  * What rows say of others that went. Each is put right as the ledger's own rules would have when that role ended: they are
@@ -161,6 +194,12 @@ const RIGHTED: ReadonlyArray<readonly [table: string, sql: string]> = [
     "team_priorities",
     `UPDATE main.team_priorities SET rotation_from = (SELECT coalesce(max(rowid), 0) FROM main.agent_messages)
       WHERE rotation_from > (SELECT coalesce(max(rowid), 0) FROM main.agent_messages)`,
+  ],
+  // Nothing waits to be placed in a project whose sessions aren't organized.
+  [
+    "session_places",
+    `UPDATE main.session_places SET state = 'ended', reason = 'off', ended_at = max(at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+      WHERE state = 'waiting' AND project NOT IN (SELECT project FROM main.work_project_settings WHERE organize <> 'off')`,
   ],
   // What was chosen for one audience isn't for the next one: with the collection the choice goes.
   ["knowledge_read_items", "DELETE FROM main.knowledge_read_items WHERE enrollment NOT IN (SELECT enrollment FROM main.knowledge_read_collections)"],
@@ -230,9 +269,12 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const triggers = db.prepare("SELECT name, sql FROM main.sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
     for (const { name } of triggers) db.exec(`DROP TRIGGER main.${quote(name)}`);
     const [here, there] = [new Set(tablesOf(db)), new Set(tablesOf(db, "present"))];
+    const inBoth = (...tables: string[]) => tables.every((t) => here.has(t) && there.has(t));
     const policies = (schema: string) =>
       db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
-    const spends = there.has(SPENDING) && here.has(SPENDING) ? spending(policies("main"), policies("present")) : [];
+    const spends = inBoth(SPENDING) ? spending(policies("main"), policies("present")) : [];
+    const named = inBoth("team_run_tasks") ? namedSince(db) : [];
+    if (inBoth("session_places")) add("session_places", db.prepare(PLACES).run(clock).changes);
     for (const table of here) {
       const rule = ruleOf(table);
       if (rule === "as then") continue;
@@ -259,10 +301,13 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
       ).run(provider);
     }
     references(db, add);
+    if (inBoth("team_workstream_notes")) add("team_workstream_notes", db.prepare(HIDDEN).run().changes);
+    if (inBoth("knowledge_trust", "knowledge_trust_rules", "knowledge_trust_exclusions")) add("knowledge_trust", db.prepare(TRUST).run().changes);
     putRight(db, here, add);
     if (here.has(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
     endPolicies(db, here, clock, add);
+    if (inBoth("work_task_scopes", "work_delegations")) leaveToOwner(db, named, clock, add); // older than runs
     db.exec("COMMIT");
     db.exec("DETACH DATABASE present; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
     return changed;

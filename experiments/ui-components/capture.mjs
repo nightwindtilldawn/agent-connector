@@ -154,7 +154,8 @@ let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
 // Model the owner's open offline helper in the first preview without launching a process.
-let helperOpen=true;
+// The refresh rehearsal edits the helper's workspace. A running helper makes this field read-only.
+let helperOpen = !args["checks-only"];
 const helperView=launcher.view.bind(launcher);
 launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
@@ -292,12 +293,23 @@ seedAgents(registry, [
   { id: "codex", name: "Codex" },
   { id: "grok", name: "Grok" },
 ]);
-const exampleWindow=(name,usedPercent)=>({id:name,name,short:name,usedPercent,resetAt:null,windowSeconds:null});
+const { claudeWindows } = await import("../../src/agents/claude-quota.ts");
+const { codexWindows } = await import("../../src/agents/codex-quota.ts");
+const later = hours => new Date(Date.now() + hours * 3600000);
+const exampleClaude = claudeWindows({
+  five_hour: { utilization: 32, resets_at: later(2).toISOString() },
+  seven_day: { utilization: 48, resets_at: later(82).toISOString() },
+  limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Claude Fable 5" } }, percent: 87, resets_at: later(38).toISOString() }],
+});
+const exampleCodex = codexWindows({rateLimitsByLimitId:{
+  codex: {primary:{usedPercent:12,windowDurationMins:300,resetsAt:+later(1)/1000},secondary:{usedPercent:76,windowDurationMins:10080,resetsAt:+later(58)/1000}},
+  other: {limitName:"Future model",primary:{usedPercent:9,windowDurationMins:90}},
+}}).windows;
 const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   agent,
   everyMs: 60_000,
-  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:[exampleWindow("Weekly",76)]}),
-    ...(args["agents-only"] && agent==="claude" && {windows:[exampleWindow("Session",32),exampleWindow("Weekly",48)]}),
+  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:exampleCodex}),
+    ...(args["agents-only"] && agent==="claude" && {windows:exampleClaude}),
     ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
 });
 const wallet = {
@@ -399,7 +411,8 @@ try {
       engine.emit("change");
     }
   });
-  const killed = setTimeout(() => child.kill(), 240_000);
+  // The provider matrix renders two pages at each of 72 sizes and theme combinations.
+  const killed = setTimeout(() => child.kill(), args["agents-only"] ? 480_000 : 240_000);
   code = await new Promise((r) => child.on("close", r));
   clearTimeout(killed);
   if (code !== 0) throw Error(`The preview window failed (${code}).`);

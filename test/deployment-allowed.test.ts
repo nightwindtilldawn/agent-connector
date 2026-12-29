@@ -155,6 +155,19 @@ const PERMISSIONS: Record<string, Permission> = {
     },
     left: { mode: "observe", wake: false, github: true, reruns: 1, corrections: 2, checks: 1, column: "observe" },
   },
+  "whether a project may have several runs at once": {
+    narrow: (db) => db.exec("INSERT INTO team_execution VALUES ('p', 'single', 1) ON CONFLICT DO UPDATE SET mode = 'single', revision = revision + 1"),
+    wide: (db) => db.exec("INSERT INTO team_execution VALUES ('p', 'workstreams', 1) ON CONFLICT DO UPDATE SET mode = 'workstreams', revision = revision + 1"),
+    allows: (db) => [list(db, "SELECT mode, revision FROM team_execution"), list(db, "SELECT project FROM team_parallel")],
+    // The number is another one than any page has read.
+    left: [["single 3"], []],
+  },
+  "sessions organized in one folder, and in another one at that path": {
+    narrow: works({ mode: "allow", acceptance: "owner", team: "ask", organize: "auto", organize_identity: "one" }),
+    wide: works({ mode: "allow", acceptance: "owner", team: "ask", organize: "auto", organize_identity: "other" }),
+    allows: (db) => list(db, "SELECT organize FROM work_project_settings"),
+    left: ["off"],
+  },
   "the commands it runs on this computer": {
     narrow: develops({ ...everything, checks: [] }),
     wide: develops({ ...everything, checks: [check("npm run other")] }),
@@ -269,6 +282,83 @@ test("a bar that was there then is there again though it was lifted since, and o
     ["Permissions of agents 3", "Shared Memory 1"],
     "the owner reads that they come back",
   );
+});
+
+test("a form about trust that was read before a restoration isn't saved after it", async (t) => {
+  const at = tempDir(ending(t), "ac-allowed-");
+  const file = (name: string) => join(at, name);
+  const db = openDb(file("ledger.db"));
+  const unit = { agent: "claude", sessionId: "s1" } as never;
+  enrolled(db);
+  trusted([["claude", "full", true, true]])(db);
+  inside(db, () => new ProjectTrust(db).exclude("e", unit));
+  await copyLedger(file("ledger.db"), file("then.db"));
+  inside(db, () => new ProjectTrust(db).restore("e", new ProjectTrust(db).view("e").revision, unit));
+  const read = new ProjectTrust(db).view("e").revision;
+  await copyLedger(file("ledger.db"), file("now.db"));
+  db.close();
+  reconcile(file("then.db"), file("now.db"));
+  const back = openDb(file("then.db"));
+  back.exec("BEGIN");
+  assert.throws(() => new ProjectTrust(back).save("e", read, "project", []), "the session is excluded again, and the form doesn't show it");
+  new ProjectTrust(back).restore("e", read + 1, unit);
+  back.exec("COMMIT");
+  back.close();
+});
+
+test("sessions that were placed for a folder aren't placed again once another one was found at its path", async (t) => {
+  const at = tempDir(ending(t), "ac-allowed-");
+  const file = (name: string) => join(at, name);
+  const db = openDb(file("ledger.db"));
+  const project = db.prepare(`INSERT INTO work_project_settings (project, mode, acceptance, limits, updated_at, team, organize, organize_identity)
+    VALUES (?1, 'ask', 'owner', '{}', 1, 'ask', 'auto', ?1) ON CONFLICT DO UPDATE SET organize = ?2, organize_identity = coalesce(?3, organize_identity)`);
+  const place = db.prepare(`INSERT INTO session_places (id, project, session, workstream, ground, author, why, evidence, waits, state, at, placed_at)
+    VALUES (?1, ?2, ?1, ?3, 'lead', '{}', '', '', CASE ?4 WHEN 'waiting' THEN 'suggest' END, ?4, 1, 1)`);
+  for (const [i, p] of ["replaced", "found", "kept", "owner"].entries()) {
+    db.prepare(
+      "INSERT INTO workstreams (id, project, name, position, state, revision, created_at, updated_at) VALUES (?1, ?1, 'W', ?2, 'active', 1, 1, 1)",
+    ).run(p, i);
+    project.run(p, "auto", null);
+    for (const state of ["placed", "waiting"]) place.run(`${p} ${state}`, p, p, state);
+  }
+  await copyLedger(file("ledger.db"), file("then.db"));
+  const end = db.prepare("UPDATE session_places SET state = 'ended', reason = ?, ended_at = 2 WHERE project = ? AND state <> 'ended'");
+  // Turned on for the other folder, as the settings do it. Found by the engine's own pass, which turns it off for both.
+  project.run("replaced", "auto", "another");
+  project.run("found", "off", null);
+  end.run("folder", "found");
+  project.run("owner", "off", null);
+  end.run("owner", "owner");
+  await copyLedger(file("ledger.db"), file("now.db"));
+  db.close();
+  reconcile(file("then.db"), file("now.db"));
+  const back = openDb(file("then.db"));
+  assert.deepEqual(list(back, "SELECT id, coalesce(reason, 'there') FROM session_places ORDER BY id"), [
+    ...["found placed folder", "found waiting off", "kept placed there", "kept waiting there"],
+    // What the owner took out of a workstream is content like the workstream. Nothing waits where nothing is organized.
+    ...["owner placed there", "owner waiting off", "replaced placed folder", "replaced waiting folder"],
+  ]);
+  back.close();
+});
+
+test("how often somebody called in the last minute isn't forgotten", async (t) => {
+  const at = tempDir(ending(t), "ac-allowed-");
+  const file = (name: string) => join(at, name);
+  const db = openDb(file("ledger.db"));
+  const tables = ["work_agent_writes", "team_plan_calls", "organize_calls"];
+  const call = (at: number) => {
+    for (const table of tables) db.prepare(`INSERT INTO ${table} (session, at) VALUES ('claude:a', ?)`).run(at);
+  };
+  call(1);
+  await copyLedger(file("ledger.db"), file("then.db"));
+  for (const table of tables) db.exec(`DELETE FROM ${table}`);
+  for (const n of [2, 3, 4]) call(n);
+  await copyLedger(file("ledger.db"), file("now.db"));
+  db.close();
+  reconcile(file("then.db"), file("now.db"));
+  const back = openDb(file("then.db"));
+  for (const table of tables) assert.deepEqual(list(back, `SELECT at FROM ${table} ORDER BY at`), ["2", "3", "4"], table);
+  back.close();
 });
 
 test("what may be spent is the stricter of then and now, for a provider with a rule of its own and for one without", async (t) => {
