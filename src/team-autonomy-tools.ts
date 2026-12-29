@@ -1,28 +1,65 @@
-// The run leader's tool for what the owner allowed its run (src/team-autonomy.ts). It is in no list while no run has
-// a policy that stands, so a client without Team's autonomy sees exactly the tools it saw before.
-import { z } from "zod";
+// The run leader's tool for what the owner allowed its run (src/team-autonomy.ts), and for the review rounds it
+// manages where the owner allowed that, with the arbiter's part in them (src/team-review-rounds.ts). It is in no list
+// while no run has a policy that stands, so a client without Team's autonomy sees exactly the tools it saw before.
 import type { AgentTool } from "./messaging/agent-tools.ts";
 import { leaderCommand, type TeamAutonomy } from "./team-autonomy.ts";
+import { ROUNDS_ACTIONS, ROUNDS_LIMITS, type ReviewRounds, roundsCommand } from "./team-review-rounds.ts";
 import { callerOf } from "./working-claims-tools.ts";
 
 export const TEAM_RUN_TOOL = "team_run";
 
-export function teamRunTool(autonomy: TeamAutonomy): AgentTool {
+export function teamRunTool(autonomy: TeamAutonomy, rounds?: ReviewRounds): AgentTool {
+  const text = { type: "string", maxLength: 128 };
   return {
     name: TEAM_RUN_TOOL,
     description:
-      "For the session that leads a team run. Name the run and your leader designation from list_tasks. Use status to read the turns used, the turns left under the owner's limit, and what the owner allowed this run until when. The limit is the most the whole run may use and never a number to reach: pace the work inside it and finish early when the work is done. Only the owner changes it, and a run at its limit wakes nobody, so say in your report when the turns left won't cover the work left. A turn limit counts deliveries and never authorizes spending. This tool reads and changes nothing. Reviewers, workers and a standby leader are named by Agent Connector under the owner's policy.",
+      "For the session that leads a team run. Name the run and your leader designation from list_tasks. Use status to read the turns used, the turns left under the owner's limit, and what the owner allowed this run until when. The limit is the most the whole run may use and never a number to reach: pace the work inside it and finish early when the work is done. Only the owner changes it, and a run at its limit wakes nobody, so say in your report when the turns left won't cover the work left. A turn limit counts deliveries and never authorizes spending. Reviewers, workers and a standby leader are named by Agent Connector under the owner's policy. " +
+      "Where status says reviewRounds isn't 0, a task whose review rounds made no measurable progress that many times in a row is held for you: nobody is asked for another round of the same. rounds lists those holds and what you can do for each. resume (task, hold, how: investigated or changed-approach, reason) lets the round go on, once for a claim. arbitrate (task, hold, arbiter, reason) asks a session the owner designated as arbiter, which had no part in the task or in leading the run, to rule. escalate (task, hold, reason) hands the task to the owner. " +
+      "For an arbiter: arbitrations lists what you are asked to rule on, with the criteria the owner approved. rule (arbitration, findings: [{finding, ruling: upheld or dismissed, evidence}], summary) rules on each blocking finding of the disputed verdict; a dismissal needs evidence. A ruling approves nothing and changes no criterion.",
     requiredTrust: "corroborated",
     listed: () => autonomy.offered(),
-    inputSchema: z.toJSONSchema(leaderCommand, { target: "draft-7" }) as Record<string, unknown>,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["status", ...ROUNDS_ACTIONS] },
+        run: text,
+        designation: text,
+        task: text,
+        hold: text,
+        how: { type: "string", enum: ["investigated", "changed-approach"] },
+        arbiter: { type: "string", maxLength: 170 },
+        reason: { type: "string", maxLength: ROUNDS_LIMITS.reason },
+        arbitration: text,
+        findings: {
+          type: "array",
+          maxItems: ROUNDS_LIMITS.findings,
+          items: {
+            type: "object",
+            properties: {
+              finding: { type: "integer", minimum: 0 },
+              ruling: { type: "string", enum: ["upheld", "dismissed"] },
+              evidence: { type: "string", maxLength: ROUNDS_LIMITS.evidence },
+            },
+            required: ["finding", "ruling"],
+            additionalProperties: false,
+          },
+        },
+        summary: { type: "string", maxLength: ROUNDS_LIMITS.summary },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
     async run(call) {
-      const parsed = leaderCommand.safeParse(call.args);
-      if (!parsed.success) return { ok: false, code: "invalid", refused: "Name the run, your leader designation and the action." };
+      const status = leaderCommand.safeParse(call.args);
+      const step = roundsCommand.safeParse(call.args);
+      if (!status.success && !(rounds && step.success))
+        return { ok: false, code: "invalid", refused: "Name the action and what it needs: for a run, the run and your leader designation." };
       const caller = callerOf(call);
       const current = caller.current;
       // The call's own grant must still stand when it is decided, as for every write that affects other sessions.
       caller.current = () => !!current?.() && (call.sessionExpiresAt?.() ?? call.grantExpiresAt) > Date.now();
-      return autonomy.leader(caller, parsed.data);
+      if (status.success) return autonomy.leader(caller, status.data);
+      return rounds && step.success ? rounds.call(caller, step.data) : { ok: false, code: "invalid", refused: "Name the action and what it needs." };
     },
   };
 }

@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationSchema } from "./team-coordination-schema.ts";
+import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
@@ -3454,6 +3455,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     makes: ["team_coordination", "team_turn_revisions"],
     up(db) {
       teamCoordinationSchema(db);
+    },
+  },
+  {
+    // The number is this branch's until it lands, as above.
+    version: 54,
+    description: "Team: review rounds a run's leader manages, the hold after rounds without measurable progress, and what an independent arbiter ruled",
+    makes: ["team_review_rounds", "team_review_holds", "team_arbitrations"],
+    up(db) {
+      teamReviewRoundsSchema(db);
     },
   },
 ];

@@ -172,6 +172,23 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                     ))}
                   </>
                 )}
+                <Checkbox
+                  label="Let the leader manage review rounds"
+                  help="Off, two change requests in a row wait for you. On, they don't: a task is held for the leader once its rounds stop making progress, and the leader may ask a session you made an arbiter to rule. A ruling approves nothing."
+                  checked={form.leaderRounds}
+                  onChange={(e) => change({ leaderRounds: e.target.checked })}
+                />
+                {form.leaderRounds && (
+                  <NumberField
+                    label="Hold a task after"
+                    help="Review rounds in a row in which no finding was closed, no criterion newly shown met and no finding newly answered."
+                    unit="rounds"
+                    min={AUTONOMY_FORM.rounds.min}
+                    max={AUTONOMY_FORM.rounds.max}
+                    value={form.rounds}
+                    onChange={(e) => change({ rounds: e.target.value })}
+                  />
+                )}
                 <NumberField
                   label="A session counts as gone after"
                   help="How long a worker, a reviewer or the leader must be gone before another is named in its place."

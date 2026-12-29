@@ -12,6 +12,8 @@ export const AUTONOMY_FORM = {
   grace: { min: 1, max: 60, default: 10 },
   /** The most steps taken without asking under what the owner allowed once. */
   acts: { min: 1, max: 200, default: 40 },
+  /** Review rounds in a row without progress before a task is held for its leader, where the owner lets the leader manage rounds. */
+  rounds: { min: 2, max: 5, default: 2 },
 } as const;
 
 export const REVIEWER_RULE: Record<ReviewerRule, string> = {
@@ -50,6 +52,9 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
       : "A worker that is gone isn't replaced.",
     `Reviewers appointed without asking: ${REVIEWER_RULE[policy.reviewers].toLowerCase()}.`,
     policy.standby.length ? `If the leader is gone, leading passes to: ${list(policy.standby)}.` : "If the leader is gone, the run waits for you.",
+    policy.reviewRounds
+      ? `The leader manages review rounds. After ${policy.reviewRounds} in a row without progress a task is held, and the leader may ask an arbiter.`
+      : "Two change requests in a row wait for you.",
     `A session counts as gone after ${Math.round(policy.graceMs / 60_000)} minutes. At most ${policy.actsMax} steps are taken without asking.`,
   ];
 }
@@ -89,6 +94,9 @@ export interface AutonomyDraft {
   grace: string;
   /** The most steps taken without asking. */
   acts: string;
+  /** Whether the leader manages review rounds, and after how many in a row without progress a task is held for it. */
+  leaderRounds: boolean;
+  rounds: string;
 }
 
 /** A form that allows nothing but the time, with the engine's own limits. */
@@ -100,6 +108,8 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
   endGoneClaims: false,
   grace: String(AUTONOMY_FORM.grace.default),
   acts: String(AUTONOMY_FORM.acts.default),
+  leaderRounds: false,
+  rounds: String(AUTONOMY_FORM.rounds.default),
 };
 
 /** Whether the policy itself stands: written, not withdrawn, its time not passed. What a form was opened over. */
@@ -121,6 +131,9 @@ export function draftOf(policy: AutonomyPolicy | null, now: number): AutonomyDra
     endGoneClaims: policy.endGoneClaims,
     grace: String(Math.round(policy.graceMs / 60_000)),
     acts: String(policy.actsMax),
+    // An engine that says nothing of review rounds doesn't manage them: off.
+    leaderRounds: !!policy.reviewRounds,
+    rounds: String(policy.reviewRounds || AUTONOMY_FORM.rounds.default),
   };
 }
 
@@ -148,6 +161,9 @@ export function writeOf(
   const acts = Number(draft.acts);
   if (draft.acts.trim() === "" || !Number.isInteger(acts) || acts < AUTONOMY_FORM.acts.min || acts > AUTONOMY_FORM.acts.max)
     return { error: `Allow ${AUTONOMY_FORM.acts.min} to ${AUTONOMY_FORM.acts.max} steps without asking.` };
+  const rounds = Number(draft.rounds);
+  if (draft.leaderRounds && (draft.rounds.trim() === "" || !Number.isInteger(rounds) || rounds < AUTONOMY_FORM.rounds.min || rounds > AUTONOMY_FORM.rounds.max))
+    return { error: `Hold a task after ${AUTONOMY_FORM.rounds.min} to ${AUTONOMY_FORM.rounds.max} review rounds without progress.` };
   return {
     body: {
       action: "set",
@@ -161,6 +177,8 @@ export function writeOf(
       endGoneClaims: draft.endGoneClaims && draft.workers.length > 0,
       graceMinutes: grace,
       actsMax: acts,
+      // Always sent: left out, the engine writes it off.
+      reviewRounds: draft.leaderRounds ? rounds : 0,
     },
   };
 }

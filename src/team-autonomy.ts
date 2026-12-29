@@ -56,6 +56,8 @@ export const AUTONOMY_LIMITS = {
   standby: 4,
   /** The most acts under one revision. */
   acts: { max: 200, default: 40 },
+  /** Review rounds in a row without progress before a task is held for its leader, where the owner turned that on (0 is off). */
+  reviewRounds: { min: 2, max: 5, default: 2 },
 } as const;
 
 // What the owner's page reads is in the shared contract (src/api-types.ts), which the page can import.
@@ -86,6 +88,8 @@ const written = z.strictObject({
   endGoneClaims: z.boolean().default(false),
   graceMinutes: z.number().int().min(AUTONOMY_LIMITS.grace.min).max(AUTONOMY_LIMITS.grace.max).default(AUTONOMY_LIMITS.grace.default),
   actsMax: z.number().int().min(1).max(AUTONOMY_LIMITS.acts.max).default(AUTONOMY_LIMITS.acts.default),
+  /** Off unless the owner says a number: a policy written without it lets no leader manage review rounds. */
+  reviewRounds: z.union([z.literal(0), z.number().int().min(AUTONOMY_LIMITS.reviewRounds.min).max(AUTONOMY_LIMITS.reviewRounds.max)]).default(0),
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
 /** A policy given with the goal, for a run that doesn't exist yet: it has no earlier end to keep. */
@@ -107,6 +111,7 @@ interface PolicyRow {
   end_claims: number;
   grace_ms: number;
   acts_max: number;
+  review_rounds: number;
   withdrawn_at: number | null;
 }
 
@@ -121,6 +126,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   endGoneClaims: Number(r.end_claims) === 1,
   graceMs: Number(r.grace_ms),
   actsMax: Number(r.acts_max),
+  reviewRounds: Number(r.review_rounds),
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
@@ -252,6 +258,21 @@ export class TeamAutonomy {
     return row && this.stop(run, now) === null ? policyOf(row) : null;
   }
 
+  /**
+   * What a run's policy says of review rounds its leader manages (docs/team-review-rounds.md), read as the ledger
+   * stands in the caller's transaction: the owner's number and the revision that says it. `standing`: whether the
+   * policy allows anything right now, by the same reading as everything else it allows. A pause is the one stop that
+   * passes by itself, so it is told apart: nothing is decided under a paused policy, and nothing held under it is
+   * taken from its leader. Null where no leader manages rounds: no policy, the number 0, withdrawn, past its time, its
+   * steps used, or the run ended.
+   */
+  leaderRounds(run: string, now = this.clock()): { rounds: number; revision: number; standing: boolean } | null {
+    const row = this.newest(run);
+    if (!row || Number(row.review_rounds) === 0) return null;
+    const why = this.stop(run, now);
+    return why === null || why === "paused" ? { rounds: Number(row.review_rounds), revision: Number(row.revision), standing: why === null } : null;
+  }
+
   private actsOf(run: string, limit = 200): AutonomyAct[] {
     return (
       this.db.prepare("SELECT * FROM team_autonomy_acts WHERE run = ? ORDER BY seq DESC LIMIT ?").all(run, limit) as unknown as Array<
@@ -345,8 +366,8 @@ export class TeamAutonomy {
       return refuse("invalid", "Name each session once.");
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, end_claims, grace_ms, acts_max)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, end_claims, grace_ms, acts_max, review_rounds)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
@@ -359,6 +380,7 @@ export class TeamAutonomy {
         command.endGoneClaims ? 1 : 0,
         command.graceMinutes * 60_000,
         command.actsMax,
+        command.reviewRounds,
       );
   }
 
@@ -370,23 +392,12 @@ export class TeamAutonomy {
    * and a leader paces its work inside it. Refused with the same words whatever the reason.
    */
   leader(caller: AgentCaller, command: LeaderCommand): Record<string, unknown> {
-    const me = sessionKey(caller.principal);
     askFirst(this.db);
     try {
       // One reading of the ledger, as the designation's own check asks for: it writes nothing.
       return writeTransaction(this.db, () => {
         const now = this.clock();
-        const run = this.deps.runs.run(command.run);
-        if (
-          !run ||
-          run.state === "ended" ||
-          run.leader !== command.designation ||
-          run.leaderSession !== me ||
-          (caller.current && !caller.current()) ||
-          !meetsTrust(caller.principal.trust, "corroborated")
-        )
-          return refuse("not-leading", "This is for the session that leads the run, under the designation it leads by. Call list_tasks.");
-        this.deps.claims.checkDesignation(caller, run.project, command.designation, "oversee");
+        const run = this.leading(caller, command);
         const policy = this.standing(run.id, now);
         return {
           ok: true,
@@ -399,6 +410,8 @@ export class TeamAutonomy {
             replacesWorkers: policy.workers.length > 0,
             appointsReviewers: policy.reviewers !== "off",
             failover: policy.standby.length > 0,
+            // After how many review rounds in a row without progress a task is held for this leader. 0: the owner decides disputes.
+            reviewRounds: policy.reviewRounds,
           },
         };
       });
@@ -406,6 +419,26 @@ export class TeamAutonomy {
       if (error instanceof ClaimError) return { ok: false, code: error.code, refused: error.message };
       throw error;
     }
+  }
+
+  /**
+   * The run a call leads, by the check every call of a run's leader goes through, inside the caller's own
+   * transaction: the run not ended, led by the designation the call names, that designation the caller's and usable
+   * now, and an identity the engine derived itself. Refused with the same words whatever the reason.
+   */
+  leading(caller: AgentCaller, command: { run: string; designation: string }) {
+    const run = this.deps.runs.run(command.run);
+    if (
+      !run ||
+      run.state === "ended" ||
+      run.leader !== command.designation ||
+      run.leaderSession !== sessionKey(caller.principal) ||
+      (caller.current && !caller.current()) ||
+      !meetsTrust(caller.principal.trust, "corroborated")
+    )
+      return refuse("not-leading", "This is for the session that leads the run, under the designation it leads by. Call list_tasks.");
+    this.deps.claims.checkDesignation(caller, run.project, command.designation, "oversee");
+    return run;
   }
 
   // ---- the engine's part ----

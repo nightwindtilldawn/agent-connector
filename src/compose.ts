@@ -35,6 +35,7 @@ import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts
 import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
+import { ReviewRounds } from "./team-review-rounds.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
@@ -323,6 +324,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       folders: teamBaselines,
       ownCalls: (session, turnAt, endAt) => ownCalls(db, engine, session, turnAt, endAt),
       offered,
+      // Review rounds a run's leader manages: read from the run's policy as it actually stands when a verdict is given.
+      leaderRounds: (run, now) => teamAutonomy.leaderRounds(run, now),
       // Where a channel can tell "can't be read now" from "not known", that read: the first is asked again, the second didn't arrive.
       reply: (agent, session, id) => {
         const replies = integrations.get(agent)?.replies;
@@ -440,7 +443,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     reviews: (agent) => !!offered(agent, "review_task"),
     onChange: () => engine.emit("change"),
   });
-  tools.register(teamRunTool(teamAutonomy));
+  // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
+  // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
+  const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
+  tools.register(teamRunTool(teamAutonomy, reviewRounds));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
