@@ -36,17 +36,6 @@ const ALL = {
   priority: {},
   dependencies: {},
 };
-const TABLES = [
-  "team_coordination",
-  "team_coordination_acts",
-  "team_coordination_approvals",
-  "team_coordination_parts",
-  "team_escalations",
-  "team_priorities",
-  "team_turn_revisions",
-  // Made by a later version still (what a leader asks the coordinator): the version before knows it as little.
-  "team_coordination_requests",
-];
 
 /** One installation: its data folder, the engine that runs on it, checkpoints, and going back to one. */
 class Site {
@@ -905,16 +894,37 @@ for (const mode of ["ask", "allow"] as const)
     s.stop();
   });
 
-/** What the checkpoint would be if the version before the coordinator had made it: no such table, and nothing that needs one. */
+/**
+ * What the checkpoint would be if the version before the coordinator had made it: nothing in it that that version
+ * didn't make. It is read from an empty ledger of that version, so it holds for whatever a later version adds: each
+ * table, index and column made since is gone, and the triggers are that version's own again. Every later migration
+ * then finds what it found the first time.
+ */
 function olden(file: string) {
+  type Made = { type: string; name: string; sql: string | null };
+  const made = (db: ReturnType<typeof openDb>) =>
+    db.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid").all() as unknown as Made[];
+  const columns = (db: ReturnType<typeof openDb>, table: string) =>
+    (db.prepare(`PRAGMA table_info("${table}")`).all() as unknown as Array<{ name: string }>).map((c) => c.name);
+  const old = openDb(":memory:", former);
+  const then = made(old);
+  const had = new Set(then.map((o) => `${o.type} ${o.name}`));
   const db = openDb(file);
-  const triggers = db
-    .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND (sql LIKE '%team_coordination%' OR sql LIKE '%team_turn_revisions%')")
-    .all() as Array<{ name: string }>;
-  for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
-  for (const table of [...TABLES].reverse()) db.exec(`DROP TABLE IF EXISTS ${table}`);
+  db.exec("PRAGMA foreign_keys = OFF");
+  const now = made(db);
+  for (const o of now) if (o.type === "trigger") db.exec(`DROP TRIGGER "${o.name}"`);
+  for (const o of now) if (o.type === "index" && !had.has(`index ${o.name}`)) db.exec(`DROP INDEX "${o.name}"`);
+  for (const o of [...now].reverse()) if (o.type === "table" && !had.has(`table ${o.name}`)) db.exec(`DROP TABLE "${o.name}"`);
+  for (const o of then) {
+    if (o.type !== "table") continue;
+    const known = columns(old, o.name);
+    for (const column of columns(db, o.name)) if (!known.includes(column)) db.exec(`ALTER TABLE "${o.name}" DROP COLUMN "${column}"`);
+    assert.deepEqual(columns(db, o.name), known, `${o.name} has the columns that version knew`);
+  }
+  for (const o of then) if (o.type === "trigger") db.exec(o.sql!);
   db.exec(`PRAGMA user_version = ${COORDINATOR - 1}`);
   db.close();
+  old.close();
   openDb(file, former).close();
 }
 

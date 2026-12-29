@@ -11,7 +11,7 @@ import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
-import { teamWorkerSchema } from "./team-worker-schema.ts";
+import { teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
 import { developmentSchema } from "./development/schema.ts";
@@ -3464,6 +3464,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     up(db) {
       teamCoordinationRequestsSchema(db);
     },
+  },
+  {
+    // It makes no table: a column and a trigger on Team's worker tables.
+    version: 55,
+    description: "Team: what a worker grant's choices are compared with after a restart, and no creation on a choice that ran another model",
+    up: teamWorkerRecoverySchema,
   },
 ];
 

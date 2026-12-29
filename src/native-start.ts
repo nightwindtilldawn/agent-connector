@@ -11,6 +11,27 @@ export interface NativeModels {
   models: NativeModel[];
   /** Whether the installation that gave this list is still the one a launch would use. */
   current(): boolean;
+  /**
+   * The adapter's own name for the exact installation that gave this list. The shared code only ever asks whether two
+   * of them are equal: after a restart, a delegation goes on with a choice only where the installation read then has
+   * the name written down when the owner reviewed it (NativeStarts.resume). It grants nothing and qualifies nothing.
+   * Absent: nothing of this adapter's is taken up again after a restart.
+   */
+  installation?: string;
+}
+/**
+ * What a restart compares a delegated choice with before any worker is created on it again. Written with the owner's
+ * grant, for that grant and choice only. It is no authority: with everything equal the owner's own grant goes on, and
+ * any difference withholds the choice.
+ */
+export interface WorkerPin {
+  id: string;
+  model: string;
+  /** The project as it was verified when the owner chose it. */
+  identity: string;
+  installation: string;
+  /** The key of the settings the owner was shown (NativeStart.review), where the adapter shows any. */
+  retained: string | null;
 }
 export interface WorkerChoice {
   token: string;
@@ -34,6 +55,10 @@ export interface WorkerStart {
    * Workbench's poll asks the same question and is only one of its askers. True where the adapter has nothing to say.
    */
   ready(session: string): Promise<boolean>;
+  /** What a restart would compare this start with. Null where its adapter names no installation: it ends with the engine. */
+  pin: WorkerPin | null;
+  /** Whether the adapter confirms the model only after a first turn (NativeStart.modelUnverified). */
+  modelUnverified: boolean;
 }
 export interface NativeStart {
   /** Explicit adapter contract: a new top-level blank conversation, verified cwd, settings and model, no turn or automatic spending. */
@@ -45,6 +70,12 @@ export interface NativeStart {
    * (WorkerChoice.unverifiedModel). Without it the delegation is refused: the engine never assumes it.
    */
   modelUnverified?: true;
+  /**
+   * For an adapter whose model is confirmed after a first turn: whether the model a session's own records name is the
+   * one that was chosen for it. The client's names for a choice and for what ran are the adapter's to compare. One it
+   * can't place is not the same. Absent: only the very same id is.
+   */
+  sameModel?(chosen: string, reported: string): boolean;
   /**
    * For a blank worker whose conversation the owner can reach before a task is offered to it (a terminal): whether
    * the conversation `open` returned under this id is still the one it made, in that folder, with no turn in it. Asked
@@ -121,6 +152,11 @@ interface Pending {
 }
 
 export class LaunchRefusal extends Error {}
+/**
+ * After a restart, a delegated choice is no longer what the owner reviewed: another installation, a model no longer
+ * offered, other settings, another project, an adapter that no longer offers the contract. Not something that passes.
+ */
+export class PinChanged extends LaunchRefusal {}
 const changed = "The project or launch options changed. Reopen New session to check them again.";
 export const UNVERIFIED_MODEL =
   "This client can't confirm the model it runs before a first turn. Accept that for this worker where you choose its model, then add it again.";
@@ -178,7 +214,7 @@ export class NativeStarts {
     if (reason) throw Error(reason);
     let offer = p.offers.get(id);
     if (offer?.start !== start) {
-      const next: Offer = { start, list: start.models().then(({ models, current }) => ({ models: offered(models), current })) };
+      const next: Offer = { start, list: start.models().then(({ models, current, installation }) => ({ models: offered(models), current, installation })) };
       p.offers.set(id, next);
       // A failed read may be tried again.
       next.list.catch(() => {
@@ -242,7 +278,70 @@ export class NativeStarts {
     const shown = p.review;
     if (start.review && (!shown || shown.id !== review || shown.start !== start || shown.model !== model)) throw new LaunchRefusal(changed);
     this.gate(p, id, provider, start, chosen)();
-    const gate = this.gate({ ...p, until: expires }, id, provider, start, chosen);
+    const retained = start.review ? shown!.key : null;
+    const pin = chosen.installation ? { id, model, identity: p.identity, installation: chosen.installation, retained } : null;
+    return this.worker(p, id, provider, start, chosen, model, shown?.key, expires, pin);
+  }
+
+  /**
+   * After a restart: the same start for a choice the owner delegated before it, if everything it was reviewed against
+   * is as it was. There is no preview to consume, so each part is read again and compared with what was written down
+   * with the grant: the project, the adapter's contract, billing, the installation by the adapter's own name for it,
+   * the model among those it offers now, and the settings a session would keep, by a fresh review. `accepted`: the
+   * owner's acceptance of an unconfirmed model stands now, as the caller reads it. A difference is PinChanged, and the
+   * caller retires the choice. Anything that only can't be asked now, or an acceptance that isn't there now, is a
+   * LaunchRefusal, and may be asked again.
+   * Nothing here creates a session, and an equal reading grants nothing the owner's grant didn't.
+   */
+  async resume(project: string, pin: WorkerPin, expires: number, accepted: boolean): Promise<WorkerStart> {
+    const { id, model } = pin;
+    const provider = this.integrations.get(id);
+    if (!provider) throw new LaunchRefusal(changed);
+    const start = provider.workbench?.nativeStart;
+    if (!start?.blankWorker || !start.models) throw new PinChanged(changed);
+    // The owner's acceptance can be withdrawn and given again, as while the engine runs: without it the choice waits.
+    if (start.modelUnverified && !accepted) throw new LaunchRefusal(UNVERIFIED_MODEL);
+    const identity = this.verify(project);
+    if (!identity) throw new LaunchRefusal(changed);
+    if (identity !== pin.identity || !!start.review !== (pin.retained !== null)) throw new PinChanged(changed);
+    const reason = this.reason(provider);
+    if (reason) throw new LaunchRefusal(reason);
+    const read = await start.models();
+    const chosen: NativeModels = { models: offered(read.models), current: read.current, installation: read.installation };
+    if (!chosen.installation || chosen.installation !== pin.installation || !chosen.models.some((m) => m.id === model)) throw new PinChanged(changed);
+    const p: Pending = { project, identity, until: expires, offers: new Map() };
+    const check = this.gate(p, id, provider, start, chosen);
+    check();
+    if (start.review && (await start.review(project, model, check)).key !== pin.retained) throw new PinChanged(changed);
+    check();
+    return this.worker(p, id, provider, start, chosen, model, pin.retained ?? undefined, expires, pin);
+  }
+
+  /** Whether an adapter confirms its model only after a first turn. */
+  unverified(id: string): boolean {
+    const start = this.integrations.get(id)?.workbench?.nativeStart;
+    return !!start?.blankWorker && !!start.modelUnverified;
+  }
+
+  /** Whether the model a session's records name is the one chosen for it, by its adapter. With none to ask: the same id. */
+  sameModel(id: string, chosen: string, reported: string): boolean {
+    const compare = this.integrations.get(id)?.workbench?.nativeStart?.sameModel;
+    return compare ? compare(chosen, reported) === true : chosen === reported;
+  }
+
+  private worker(
+    p: Pick<Pending, "project" | "identity">,
+    id: string,
+    provider: AgentIntegration,
+    start: NativeStart,
+    chosen: NativeModels,
+    model: string,
+    retained: string | undefined,
+    expires: number,
+    pin: WorkerPin | null,
+  ): WorkerStart {
+    const project = p.project;
+    const gate = this.gate({ ...p, until: expires, offers: new Map() }, id, provider, start, chosen);
     const { open, models, review: settings } = start;
     const current = () => {
       if (this.integrations.get(id) !== provider || !start.blankWorker || open !== start.open || models !== start.models || settings !== start.review)
@@ -251,6 +350,8 @@ export class NativeStarts {
     };
     return {
       current,
+      pin,
+      modelUnverified: !!start.modelUnverified,
       untouched: (session) =>
         session.startsWith(id + ":") &&
         (!start.untouched || (start.untouched(session.slice(id.length + 1), project) && start === provider.workbench?.nativeStart)),
@@ -267,7 +368,7 @@ export class NativeStarts {
             authorize();
           };
           recheck();
-          const key = await start.open(project, name, recheck, model, shown?.key);
+          const key = await start.open(project, name, recheck, model, retained);
           if (!/^[\w-]{1,128}$/.test(key)) throw Error(changed);
           return id + ":" + key;
         } finally {
