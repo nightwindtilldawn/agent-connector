@@ -1,9 +1,11 @@
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import type { RegistryAccountView, InstallationRecord } from "../../src/api-types.ts";
 import { CHECK_LABELS, checkLine, FACT_LABELS, factLine, installationState } from "./registry-view.ts";
-import { Button, CardHelp, ChevronRightIcon, Dialog, Disclosure, StatusItem, StatusList } from "./ui/index.ts";
+import { Button, CardHelp, ChevronRightIcon, GearIcon, Dialog, Disclosure, StatusItem, StatusList } from "./ui/index.ts";
 
 export function IntegrationDetails({
+  open,
+  show,
   title,
   status,
   accounts,
@@ -11,6 +13,8 @@ export function IntegrationDetails({
   children,
   now,
 }: {
+  open: boolean;
+  show: (open: boolean) => void;
   title: string;
   status: ReactNode;
   accounts: RegistryAccountView[];
@@ -18,11 +22,10 @@ export function IntegrationDetails({
   children: ReactNode;
   now: number;
 }) {
-  const [open, show] = useState(false);
   return (
     <>
       {/* Keep editors, consent and session portals mounted when the native dialog closes. */}
-      <Dialog open suspended={!open} side="details" stepEscape className="agent-details" title={title + " details"} onClose={() => show(false)}>
+      <Dialog open docked={false} suspended={!open} side="details" stepEscape className="agent-details" title={title + " details"} onClose={() => show(false)}>
         <section className="ui-stack">
           <h3>Connection</h3>
           {typeof status === "string" ? <CardHelp>{status}</CardHelp> : status}
@@ -70,6 +73,7 @@ export function IntegrationDetails({
         )}
       </Dialog>
       <Button className="settings-jump ui-row-link details-open" variant="quiet" aria-haspopup="dialog" aria-expanded={open} onClick={() => show(true)}>
+        <GearIcon />
         <span>Integration details</span>
         <ChevronRightIcon />
       </Button>

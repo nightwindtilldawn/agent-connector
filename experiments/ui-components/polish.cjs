@@ -44,6 +44,29 @@ module.exports = async ({w,run,wait,shot,sleep,label})=>{
     await click('#settings-tab-agents');
     await wait(q('.agent-pane:not([hidden]) .summary-stats')+"?.innerText.includes('%')");
     await snap("integrations");
+    if(!before){
+      const hero='[data-profile=claude] .agent-hero', finish=hero+' button', profile=q('[data-profile=claude]');
+      const banner=await run(q(hero)+".innerText");
+      assert.match(banner,/Connection unverified/);
+      assert.match(banner,/· Max/);
+      assert.doesNotMatch(banner,/Connected|Reply plugin|Max plan/);
+      assert.match(banner,/Finish setup/);
+      assert.match(await run(profile+".innerText"),/Default model[\s\S]*Ask each time[\s\S]*Supported sessions[\s\S]*Anthropic API/);
+      const stamp=q('[data-profile=claude] time.limit-reset');
+      assert.ok(await run(stamp+".innerText.startsWith('Resets in ') && "+stamp+".title===new Date("+stamp+".dateTime).toLocaleString()"));
+      await click(finish);
+      await wait(q(".agent-details[open]")+"?.innerText.includes('Reply plugin')","setup drawer");
+      key("Escape");await wait("document.activeElement==="+q(finish),"setup focus return");
+      const trend=q('[data-profile=claude] .summary-link .agent-trend');
+      await run(trend+".scrollIntoView({block:'center'});void 0");await sleep(200);
+      const [x,y]=await run("(()=>{const r="+trend+".getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()");
+      w.webContents.sendInputEvent({type:"mouseMove",x:Math.round(x*zoom),y:Math.round(y*zoom)});
+      await wait(q(".summary-stats .ui-tooltip:popover-open")+"?.textContent.includes('Reported tokens per')","trend hover");
+      assert.ok(await run("(()=>{const row="+trend+".closest('button');return Math.abs(row.getBoundingClientRect().width-row.closest('.ui-group-body').getBoundingClientRect().width)<2.1})()"),"full-width usage row");
+      await snap("trend");
+      w.webContents.sendInputEvent({type:"mouseMove",x:1,y:1});
+      await wait("!"+q(".summary-stats .ui-tooltip:popover-open"),"trend leave");
+    }
     await hover('[data-profile=claude] [data-return^=messaging-]',"related");
     await hover('[data-profile=claude] [data-return^=billing-]',"api");
     if(!before)await require("./api-route.cjs")({run,wait,shot:name=>snap("requirements"),key,prefix:label,page:"agents"});

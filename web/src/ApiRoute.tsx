@@ -6,7 +6,7 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import {
   Actions,
   Dialog,
-  SettingRow,
+  NavRow,
   Button,
   CardHelp,
   Disclosure,
@@ -24,20 +24,14 @@ export function ApiAgentRow() {
   const [open, show] = useState(false);
   return (
     <>
-      <SettingRow
+      <NavRow
         id="claude-api-preview"
-        label={
-          <span className="billing-name">
-            <AgentLogo agent="claude" size={16} />
-            {claudeAgent.name} {claudeAgent.funding}
-          </span>
-        }
-        help="Preview · Live requests off"
-      >
-        <Button size="sm" aria-haspopup="dialog" onClick={() => show(true)}>
-          Requirements
-        </Button>
-      </SettingRow>
+        opensDialog
+        icon={<AgentLogo agent="claude" size={16} />}
+        label="Anthropic API"
+        summary="Preview · Live requests off"
+        onOpen={() => show(true)}
+      />
       <Dialog title="Requirements for live requests" open={open} stepEscape onClose={() => show(false)}>
         <CardHelp>{claudeAgent.reason} The offline example is in Diagnostics.</CardHelp>
         <StatusList>

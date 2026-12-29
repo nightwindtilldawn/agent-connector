@@ -79,8 +79,8 @@
 .billing-page .ui-group-title{scroll-margin-block-start:var(--space-4)}
 @container settings (max-width:590px){.management-content .billing-editor .ui-row-text{flex-basis:auto}}
 .summary-stats{display:grid;gap:var(--space-5);padding-block:var(--space-5)}
-.summary-link .ui-button{padding-inline:0;color:var(--color-accent-fg)}
-.summary-link .agent-trend{width:45%;height:38px}
+.summary-link.ui-button{height:auto;min-height:var(--control-height-lg);justify-content:space-between;padding-block:var(--space-3);color:var(--color-accent-fg)}
+.summary-link .agent-trend{flex:0 1 auto;min-width:0;width:45%;height:38px}
 .usage-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-4)}
 .usage-tiles>div,.management-content .usage-content{padding:var(--space-5);margin-top:0}
 .usage-tiles .manage-stat{margin-top:var(--space-2)}

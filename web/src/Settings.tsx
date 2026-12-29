@@ -1016,7 +1016,7 @@ function Agents({
               <StatusItem tone={claudePlugin[0]} label="Reply plugin" value={claudePlugin[1]} />
             </>
           }
-          status={"Reply plugin · " + claudePlugin[1]}
+          setup={claudePlugin[0] === "off"}
           hook={{ agent: "claude", status: claude, onChange: setHooks }}
           details={
             <>
@@ -1069,7 +1069,6 @@ function Agents({
               </>
             ) : undefined
           }
-          status={"Approval hook · " + hookState(codex)[1]}
           hook={{ agent: "codex", status: codex, onChange: setHooks }}
           details={
             <>
@@ -1130,7 +1129,7 @@ function Agents({
         <AgentCard
           agent="deepseek"
           name="DeepSeek"
-          status={"Plugin · " + dsh[1]}
+          setup={dsh[0] === "off"}
           warn={dsh[0] === "warning"}
           states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
           approvalsNote="A running plugin can show questions and permission requests. Replies are disabled in every billing mode."
@@ -2150,7 +2149,8 @@ function LauncherCard({
 function AgentCard({
   agent,
   name,
-  status,
+  status = "Connection unverified",
+  setup,
   states,
   warn,
   notice,
@@ -2160,7 +2160,8 @@ function AgentCard({
 }: {
   agent: string;
   name: string;
-  status: string;
+  status?: string;
+  setup?: boolean;
   states: ReactNode;
   warn?: boolean;
   notice?: ReactNode;
@@ -2196,6 +2197,7 @@ function AgentCard({
       agent={agent}
       title={name}
       status={status}
+      setup={setup || warn}
       warn={warn}
       connection={<StatusList>{states}</StatusList>}
       details={

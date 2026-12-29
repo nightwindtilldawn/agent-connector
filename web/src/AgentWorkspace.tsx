@@ -259,6 +259,7 @@ export function AgentPage({
   status,
   connection,
   connected,
+  setup,
   warn,
   fields,
   usageCard,
@@ -272,6 +273,7 @@ export function AgentPage({
   status: string;
   connection?: ReactNode;
   connected?: boolean;
+  setup?: boolean;
   warn?: boolean;
   fields?: ReactNode;
   /** For routes that account through a dedicated ledger, separate from imported session usage. */
@@ -281,6 +283,7 @@ export function AgentPage({
   details: ReactNode;
   footer?: ReactNode;
 }) {
+  const [detailsOpen, showDetails] = useState(false);
   const [sessionSlot, setSessionSlot] = useState<HTMLDivElement | null>(null);
   const { registry, now } = useContext(AccountContext);
   // The registry's "grok" quota reader describes CLI, never the selected Build setup.
@@ -306,9 +309,14 @@ export function AgentPage({
           <span>
             <StatusDot tone={warn ? "warning" : connected ? "success" : "neutral"} />
             {status}
-            {plan && <span className="agent-plan">{plan} plan</span>}
+            {plan && <span className="agent-plan">· {plan}</span>}
           </span>
         </div>
+        {setup && (
+          <Button size="sm" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => showDetails(true)}>
+            Finish setup
+          </Button>
+        )}
       </div>
       <div className="agent-body management-grid">
         <div className="manage-stack">
@@ -318,16 +326,16 @@ export function AgentPage({
               <>
                 <SettingRow
                   id={agent + "-model"}
-                  label="Model"
+                  label="Default model"
                   help={profile.unavailable ? "No approved launcher" : agent === "claude" || agent === "codex" ? "For new sessions" : "Managed by the client"}
                 >
-                  <span>{profile.unavailable ? "Unavailable" : agent === "claude" || agent === "codex" ? "Choose in New session" : "Client default"}</span>
+                  <span>{profile.unavailable ? "Unavailable" : agent === "claude" || agent === "codex" ? "Ask each time" : "Client default"}</span>
                 </SettingRow>
                 <SettingRow
                   id={agent + "-sessions"}
                   label={
                     <span className="ui-topic">
-                      Session type <SessionInfo />
+                      Supported sessions <SessionInfo />
                     </span>
                   }
                 >
@@ -336,7 +344,15 @@ export function AgentPage({
               </>
             )}
             {children}
-            <IntegrationDetails title={title} status={connection ?? status} accounts={accounts} installations={installations} now={now}>
+            <IntegrationDetails
+              open={detailsOpen}
+              show={showDetails}
+              title={title}
+              status={connection ?? status}
+              accounts={accounts}
+              installations={installations}
+              now={now}
+            >
               <SessionSlot.Provider value={sessionSlot}>{details}</SessionSlot.Provider>
             </IntegrationDetails>
           </SettingsGroup>

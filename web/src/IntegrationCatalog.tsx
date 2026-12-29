@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { apiProviders } from "../../src/api-routes/provider-catalog.ts";
 import { SettingsHeaderActions } from "./settingsParts.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { ApiSetupLink } from "./ApiSetupLink.tsx";
+import { apiLabel, ApiSetupLink } from "./ApiSetupLink.tsx";
 import { moveIntegration } from "./integration-list.ts";
 import { Actions, Button, CardHelp, Dialog, Notice, TextField, Segmented, PlusIcon, Badge } from "./ui/index.ts";
 
@@ -37,14 +37,14 @@ export function IntegrationCatalog({
   const standalone =
     view !== "available"
       ? []
-      : apiProviders.filter((p) => !entries.some((e) => e.id === p.agent) && (p.name + " API").toLowerCase().includes(filter.trim().toLowerCase()));
+      : apiProviders.filter((p) => !entries.some((e) => e.id === p.agent) && apiLabel(p).toLowerCase().includes(filter.trim().toLowerCase()));
   const results = items.filter((e) =>
     [
       e.title,
       e.id,
       e.connection ?? "",
       e.preview ? "preview" : e.id === "claude" ? "Anthropic API preview" : "",
-      ...apiProviders.filter((p) => p.agent === e.id).map((p) => p.name + " API"),
+      ...apiProviders.filter((p) => p.agent === e.id).flatMap((p) => [apiLabel(p), p.name + " API"]),
     ]
       .join(" ")
       .toLowerCase()
@@ -105,9 +105,9 @@ export function IntegrationCatalog({
                   <small>
                     {!known ? "Unavailable" : (connection ?? (preview ? "Preview" : "Native client"))}
                     {api
-                      ? " · " + api.name + " API " + (window.agentConnector?.openApiSetup ? "setup" : "unavailable")
+                      ? " · " + apiLabel(api) + " " + (window.agentConnector?.openApiSetup ? "setup" : "unavailable")
                       : id === "claude"
-                        ? " · API preview"
+                        ? " · Anthropic API preview"
                         : null}
                   </small>
                 </div>

@@ -253,7 +253,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | --- | --- |
 | `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. |
 | `SettingRow` | One setting: label and help on the left, its control on the right. `stack` puts the control below. |
-| `NavRow` | A row that opens a subpage, with a one-line summary |
+| `NavRow` | A row that opens a subpage or dialog, with a one-line summary. Set `opensDialog` for dialogs. |
 | `Card` | A provider or launched session with `mark`, `title` and `status`. [Agent settings](agent-settings.md) uses a shared profile and keeps existing control groups under Integration details. |
 | `Picker` | A compact choice with icons, optional descriptions and automatic search above four options. Supply a unique stable ID per option, an accessible label, a visible label and the selected ID. Arrow keys, Home and End navigate. Enter chooses and Escape returns focus. |
 | `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |

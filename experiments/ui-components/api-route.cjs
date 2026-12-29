@@ -1,6 +1,6 @@
 // Called by the disposable Settings capture. No account, billing edit or session launch.
 module.exports = async function checkApiRoute({ run, wait, shot, key, prefix, page }) {
-  const trigger = "document.querySelector('#claude-api-preview')?.closest('.ui-row').querySelector('button')";
+  const trigger = "(document.querySelector('button#claude-api-preview') ?? document.querySelector('#claude-api-preview')?.closest('.ui-row').querySelector('button'))";
   if(page==="agents" && await run("!!"+trigger)){
     await run(trigger+".focus()");
     key("Space");

@@ -388,6 +388,7 @@ function Overlays() {
 }
 
 function Anatomy() {
+  const [requirements, showRequirements] = useState(false);
   const [visible, toggle] = useState(true);
   return (
     <>
@@ -410,7 +411,11 @@ function Anatomy() {
       <UI.SettingsGroup id="destinations" title="Related" framed>
         <UI.NavRow label="Access rules" onOpen={() => toggle((v) => !v)} />
         <UI.NavRow label="Diagnostics" onOpen={() => toggle((v) => !v)} />
+        <UI.NavRow opensDialog label="API requirements" summary="Preview" onOpen={() => showRequirements(true)} />
       </UI.SettingsGroup>
+      <UI.Dialog open={requirements} title="API requirements" onClose={() => showRequirements(false)}>
+        Live requests are off.
+      </UI.Dialog>
       <UI.SettingsGroup id="alert" title="Attention" tone="warning">
         <UI.FieldMessage tone="warning">Verify the target before removing it.</UI.FieldMessage>
       </UI.SettingsGroup>

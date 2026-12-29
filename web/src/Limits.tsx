@@ -36,7 +36,7 @@ export function LimitRows({ windows, compact = false, stale = false }: { windows
   const next = Math.min(...windows.map((w) => (w.resetAt != null && w.resetAt > now ? w.resetAt : Infinity)));
   useEffect(() => {
     if (!Number.isFinite(next)) return;
-    const timer = setTimeout(() => update((n) => n + 1), Math.min(2147483647, Math.max(0, next - Date.now() + 1)));
+    const timer = setTimeout(() => update((n) => n + 1), Math.min(60_000, Math.max(0, next - Date.now() + 1)));
     return () => clearTimeout(timer);
   });
   return windows.map((w) => <Bar key={w.id} w={w} compact={compact} stale={stale} />);
@@ -44,7 +44,6 @@ export function LimitRows({ windows, compact = false, stale = false }: { windows
 
 function Bar({ w, compact, stale }: { w: QuotaWindow; compact: boolean; stale: boolean }) {
   const reset = w.resetAt != null && Number.isFinite(new Date(w.resetAt).getTime()) ? new Date(w.resetAt) : null;
-  const date = reset?.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const used = Math.min(100, Math.max(0, w.usedPercent));
   const expired = reset && reset.getTime() <= Date.now();
   const contribution = w.id.startsWith("product:");
@@ -68,9 +67,9 @@ function Bar({ w, compact, stale }: { w: QuotaWindow; compact: boolean; stale: b
       />
       {remaining && !compact && <span className="limit-reset">{percentText(remainingOf(w))} remaining</span>}
       {reset ? (
-        <div className="limit-reset" title={reset.toLocaleString() + (expired ? "" : " · " + resetsIn(reset.getTime()))}>
-          {expired ? "Stale · Reset " + reset.toLocaleString() : "Resets " + date}
-        </div>
+        <time className="limit-reset" dateTime={reset.toISOString()} title={reset.toLocaleString()} aria-label={"Reset " + reset.toLocaleString()}>
+          {expired ? "Stale · Reset " + reset.toLocaleString() : "Resets " + resetsIn(reset.getTime())}
+        </time>
       ) : (
         !contribution && <span className="limit-reset">Reset time unknown</span>
       )}
