@@ -140,6 +140,7 @@ export function AgentWorkspace({
           }}
         >
           <div
+            data-missing-provider={missing && !refreshing ? current : undefined}
             aria-busy={refreshing || registry === undefined || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
             className={"agent-workspace" + (panes.length > 6 || long ? " agent-many" : "")}
           >
@@ -347,6 +348,7 @@ export function AgentPage({
             )}
             {children}
             <IntegrationDetails
+              agent={agent}
               open={detailsOpen}
               show={showDetails}
               title={title}

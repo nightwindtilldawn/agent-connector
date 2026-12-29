@@ -56,6 +56,7 @@ export function IntegrationCatalog({
         <Button
           variant="primary"
           icon={<PlusIcon />}
+          id="integration-catalog"
           className="catalog-open"
           onClick={() => {
             search("");

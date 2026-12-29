@@ -50,10 +50,16 @@
 .manage-actions .ui-picker{min-height:38px}
 .settings-frame .settings-head-actions:empty{display:none}
 .management-page .manage-back{margin-bottom:var(--space-3);padding:0;color:var(--color-accent-fg)}
+.access-overview.management-grid{margin-top:0}
+.access-overview .ui-group-body>.ui-notice:first-child{margin-top:var(--space-4)}
+.settings[data-section=messaging] .ui-group-body>:is(.ms-add,.ms-actions,.ms-panel):last-child{padding-bottom:var(--space-4)}
+.access-overview .ui-nav-row .ui-row-help{white-space:normal}
+.access-overview .ui-row:has(+.settings-jump){border-bottom:0}
+@container settings (min-width:846px){.access-overview.management-grid{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}
 .management-grid{display:grid;grid-template-columns:minmax(0,1.48fr) minmax(0,1fr);gap:var(--gap-section);margin-top:var(--space-7)}
 .manage-stack{display:flex;flex-direction:column;gap:var(--gap-section);min-width:0}
 .management-content{min-width:0;overflow-wrap:anywhere}
-.settings:is([data-section=general],[data-section=notifications],[data-section=messaging],[data-section=knowledge]) .management-content{max-width:760px}
+.settings:is([data-section=general],[data-section=notifications],[data-section=messaging]:not(:has(.access-overview)),[data-section=knowledge]) .management-content{max-width:760px}
 .management-content .ui-group{margin-block:0}
 .management-content .ui-group+.ui-group{margin-top:var(--space-6)}
 .manage-stack>.ui-group+.ui-group{margin-top:0}
@@ -86,6 +92,7 @@
 .usage-tiles .manage-stat{margin-top:var(--space-2)}
 .settings-frame .settings-directory{display:flex;flex-direction:column;gap:var(--space-3)}
 .settings-frame .settings-directory .ui-group{margin:0}
+.settings-frame .settings-directory .ui-row-help{white-space:normal;overflow-wrap:anywhere}
 @container settings (max-width:1010px){
 .settings-frame>.modal.settings{grid-template-columns:194px minmax(0,1fr)}
 .management-page{padding:var(--space-7) var(--space-6)}
