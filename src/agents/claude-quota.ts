@@ -42,8 +42,7 @@ export function claudeWindows(limits: any): QuotaWindow[] | null {
   const session = window(limits?.five_hour, "utilization");
   const week = window(limits?.seven_day, "utilization");
   const out: QuotaWindow[] = [];
-  if (session)
-    out.push({ id: "session", name: "Current session · 5h", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
+  if (session) out.push({ id: "session", name: "5-hour limit", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
   if (week) out.push({ id: "weekly", name: "Weekly · All models", short: "Week", usedPercent: week.percent, resetAt: week.reset, windowSeconds: 7 * 86400 });
 
   const scopes: { id: string; title: string; percent: number; reset: number | null }[] = [];

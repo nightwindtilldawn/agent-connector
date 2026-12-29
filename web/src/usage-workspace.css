@@ -12,7 +12,7 @@
   flex-direction: column;
   gap: var(--space-5);
   margin-inline: auto;
-  width: min(100%, 64rem);
+  width: 100%;
 
   container-type: inline-size;
 }
@@ -28,7 +28,7 @@
 .usage-shell .ui-segmented { align-self: flex-start; max-width: 100% }
 .usage-shell .agent-usage>span:first-child strong { display:flex;align-items:center;gap:var(--gap-controls) }
 
-.usage-totals,.usage-budget {
+.usage-budget {
   display:grid;
   gap:var(--gap-stack);
   grid-template-columns:repeat(3,minmax(0,1fr));
@@ -36,10 +36,11 @@
   border:var(--border-width) solid var(--color-border-subtle);
   border-radius:var(--radius-xl);
 }
-.usage-totals {
-  background:var(--color-bg-inset);
-  font-size:calc(var(--font-size-xl) * 1.4);
-}
+.usage-heading.usage-totals { justify-content: space-between; gap: var(--gap-controls); }
+.usage-totals span { color:var(--muted); font-size:var(--font-size-md) }
+.usage-totals strong { color:var(--text) }
+.usage-shell .usage-content .usage-chart { background:none; border:0; padding:0; }
+.usage-shell .usage-content .usage-metrics { margin:0 }
 .usage-budget {grid-template-columns: minmax(0,3fr) repeat(3,minmax(0,1fr))}
 .usage-budget>:nth-child(n+5){grid-column:1/-1}
 .usage-shell .limits {padding:0;border:0}
@@ -50,14 +51,12 @@
 }
 .usage-shell .limits-who, .usage-shell .limit-head {flex-wrap:wrap}
 @container(max-width: 38rem) {
-  .usage-shell{padding:var(--space-3)}
   .usage-budget{grid-template-columns:repeat(3,minmax(0,1fr))}
   .usage-budget>:first-child{grid-column:1/-1}
-  .usage-totals {font-size:var(--font-size-xl)}
 }
 @container(max-width: 28rem) {
- .usage-totals,.usage-budget {grid-template-columns:minmax(0,1fr)}
- .usage-totals>div,.usage-budget>div:not(:first-child) {display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--gap-inline)}
+ .usage-budget {grid-template-columns:minmax(0,1fr)}
+ .usage-budget>div:not(:first-child) {display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--gap-inline)}
  .usage-shell>.ui-segmented.ui-peers {width:100%}
  .usage-shell .agent-usage.ui-button {padding:var(--space-2); gap:var(--gap-inline)}
 }

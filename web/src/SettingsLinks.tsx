@@ -95,7 +95,7 @@ export function Jump({ to, mark, label, detail, agent }: { to: SettingsSection; 
   const { go, suspended } = useContext(SettingsLinks);
   if (suspended && to === "usage") return null;
   return (
-    <Button variant="quiet" className="settings-jump" data-return={to + "-" + (agent ?? "") + "-" + label} onClick={() => go(to, agent)}>
+    <Button variant="quiet" className="settings-jump ui-row-link" data-return={to + "-" + (agent ?? "") + "-" + label} onClick={() => go(to, agent)}>
       {mark ? <Mark name={mark} /> : agent ? <AgentLogo agent={agent} size={21} /> : null}
       <span>{label}</span>
       {detail && <small>{detail}</small>}

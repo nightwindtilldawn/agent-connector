@@ -5,6 +5,7 @@
 // clicks; a disabled one can't be focused. One whose meaning can change while it is held names it in `subject`.
 import { type ButtonHTMLAttributes, type ReactNode, type Ref, useRef } from "react";
 import { type Press, type PressEvent, pressStep } from "./press-state.ts";
+import { RefreshIcon } from "./icons.tsx";
 import { useTooltip } from "./Tooltip.tsx";
 
 export type ButtonVariant = "secondary" | "primary" | "danger" | "danger-quiet" | "quiet";
@@ -142,6 +143,11 @@ export function IconButton({
       {tooltip}
     </>
   );
+}
+
+/** Use the same hit area and busy treatment for page and section reads. */
+export function RefreshButton(props: Omit<IconButtonProps, "icon" | "size" | "spinIcon">) {
+  return <IconButton {...props} icon={<RefreshIcon />} spinIcon />;
 }
 
 /** Adjacent controls: always --gap-controls apart, wrapping on a narrow window. */
