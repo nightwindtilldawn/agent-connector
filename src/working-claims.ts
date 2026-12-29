@@ -3154,13 +3154,16 @@ export class WorkClaims {
       this.db.prepare("DELETE FROM team_sightings WHERE seen_at <= ?").run(cutoff);
       // A live designation is never removed. An ended one goes once it is past retention and no kept task's event
       // refers to it, and its own events go with it: until then they are kept, whatever their age. One that led a run
-      // stays as long as the run's history names it: who led and until when is read from it (TeamRuns.record).
+      // stays as long as the run's history names it: who led and until when is read from it (TeamRuns.record). One
+      // that a coordinator's authority names stays with that authority, which is kept for good, also once withdrawn:
+      // what the coordinator was allowed and did is told by it (src/team-coordination-schema.ts).
       // CASE defers the leader lookup until an old designation needs it. CROSS JOIN checks both paths in one
       // pass over run history. A missing or null field must never make NOT IN unknown for every other id.
       this.db
         .prepare(
           `DELETE FROM work_designations WHERE state = 'ended' AND CASE
              WHEN ended_at <= ? AND id NOT IN (SELECT designation FROM work_events WHERE task IS NOT NULL AND designation IS NOT NULL)
+               AND id NOT IN (SELECT designation FROM team_coordination)
              THEN id NOT IN (
                WITH paths(path) AS (VALUES ('$.leader'), ('$.to'))
                SELECT json_extract(e.detail, paths.path) FROM team_run_events e CROSS JOIN paths

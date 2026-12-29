@@ -126,7 +126,7 @@ The page works out the recipient in `web/src/team-address.ts`, and which view an
 | # | Experiment | Evidence | Status |
 |---|---|---|---|
 | 1 | Multiple concurrent workstreams with separate leaders and budgets | CO1, CO16, PL1, TR3, WK12, `workstreams`, `coordinator` | Held by test and rehearsal |
-| 2 | Coordinator appointment, replacement, removal and revocation | CO2, CO8, CO17, CO26, WR1, `coordinator` | Held by test and rehearsal |
+| 2 | Coordinator appointment, replacement, removal and revocation | CO2, CO8, CO17, CO26, CO27, WR1, `coordinator` | Held by test and rehearsal |
 | 3 | Concurrent resource transfers and insufficient remaining allowance | CO4, CO5, CV7, CV8, `coordinator` | Held by test and rehearsal |
 | 4 | Coordinator conflicts of interest and unauthorized actions | CO2, CO7, CO9, CO10, CO22, CO23, CO24, CO25, TC1 | Held by test |
 | 5 | Multiple similarly named sessions from the same provider | RR7, RC3, AD6, TV1, PR10, `large` | Held by test and rehearsal |
@@ -247,6 +247,7 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CO24 | `test/team-coordination.test.ts` | "a past role for a workstream bars approving its plan for good: housekeeping removes the old designation, and not that fact" |
 | CO25 | `test/team-coordination.test.ts` | "the owner's routes: only the desktop app writes an authority, a browser reads, withdraws and moves turns by version" |
 | CO26 | `test/team-coordination.test.ts` | "revoking the coordinator's session, or its whole integration, while an authority stands ends the authority with the designation: nothing is decided afterwards and restoring access gives nothing back" |
+| CO27 | `test/team-coordination.test.ts` | "an ended coordinator's role is kept with the authority that names it: housekeeping and the board go on past retention, and a role no authority names is removed as before" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |
 | CV2 | `test/team-coordinator-view.test.ts` | "what the form sends is what the engine takes, and the view it answers reads back as the form" |
 | CV3 | `test/team-coordinator-view.test.ts` | "a form that can't be saved says what is missing, and sends nothing" |

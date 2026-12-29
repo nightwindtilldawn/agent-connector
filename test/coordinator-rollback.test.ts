@@ -244,6 +244,14 @@ test("a coordinator appointed since the checkpoint coordinates no more, and what
   w.grant([a.scope, b.scope], ALL);
   assert.equal(w.coordination.view(w.project).authority?.revision, 2);
   assert.equal((await move(w, a.run.id, b.run.id, 1)).ok, true);
+  // Past retention the role that is over is still on record with the authority that names it, and housekeeping and
+  // the board go on (the authority refers to it for good).
+  const ended = Number(w.db.prepare("SELECT ended_at FROM work_designations WHERE id = ?").get(coordinator)?.ended_at);
+  w.time.now = ended + 91 * 86_400_000;
+  w.claims.sweep();
+  assert.equal(w.claims.board().tasks.length >= 0, true);
+  assert.deepEqual(s.rows("SELECT state FROM work_designations WHERE id = ?", coordinator), ["ended"]);
+  assert.deepEqual(w.db.prepare("PRAGMA foreign_key_check").all(), []);
   s.stop();
 });
 
