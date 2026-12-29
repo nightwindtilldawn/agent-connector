@@ -39,6 +39,7 @@ import {
   type AutonomyPolicy,
   type AutonomyView,
   type LeaderHandoff,
+  type LeadershipRequirement,
   REVIEWER_RULES,
   type ReviewerRule,
   SUCCESSION_RULES,
@@ -51,7 +52,7 @@ import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
 import { adoptionsOf } from "./team-adoption.ts";
 import type { HeadlessSessions } from "./team-headless.ts";
-import { bars, type TeamLeadership } from "./team-leadership.ts";
+import { bars, type LeadTarget, type TeamLeadership } from "./team-leadership.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
 import { BACKGROUND_WAIT } from "./team-waits.ts";
@@ -267,6 +268,39 @@ const approved = (t: TeamTaskView) => t.applies && t.status === "open" && t.revi
 /** The same task as it was shown before the lookups, still approved as it was then: an edit meanwhile is the owner's to approve. */
 const unchanged = (again: TeamTaskView | undefined, shown: TeamTaskView): again is TeamTaskView =>
   !!again && approved(again) && again.revision === shown.revision && again.approvedRevision === shown.approvedRevision;
+
+/**
+ * What a standing policy would find for a run now if it had to act (TeamAutonomy.unattended): a reading, never a
+ * decision. Sessions are named, so whoever passes it on leaves out those its reader isn't told of.
+ */
+export interface Unattended {
+  /** The policy's revision this was read under. */
+  revision: number;
+  succession: {
+    /**
+     * Why the run passes to nobody under this policy, or null where it may: `nobody-named` with no standby and no
+     * succession to a session that knows the work, `workstream-word` for a workstream's run the owner gave no word for.
+     */
+    off: "nobody-named" | "workstream-word" | null;
+    /** For a workstream's run that may pass: why nobody at all could be named now (LeaderHandoff.held), or null. */
+    held: NonNullable<LeaderHandoff["held"]> | null;
+    /** In the order they would be tried, each with whether it is there and what it lacks. One that is there and lacks nothing would be named. */
+    candidates: Array<{ session: string; listed: boolean; presence: Presence; lacks: LeadershipRequirement[] }>;
+  };
+  /** The run's tasks the engine acts on by itself: open, and exactly as the owner approved them. */
+  tasks: Array<{
+    task: string;
+    key: string;
+    /** The session that holds it or is named for it, or null. `holds`: it has a live claim, which is never taken away. */
+    worker: string | null;
+    holds: boolean;
+    /** The listed sessions that could be named for it now in the named worker's place. */
+    replacements: string[];
+    reviewer: string | null;
+    /** The sessions that could be named to review it now, other than its named reviewer. Empty where the policy names no reviewers. */
+    reviewers: string[];
+  }>;
+}
 
 /** The listings a task has when its named worker stopped before holding it, or after its claim ended. */
 const workerStopped = (listed: NonNullable<TeamTaskView["listed"]>) =>
@@ -730,6 +764,148 @@ export class TeamAutonomy {
     }
   }
 
+  // ---- who could be named: one reading for the act and for the readiness check (`unattended`) ----
+
+  /**
+   * The sessions a policy lets stand in for a task's named worker, in the owner's order: listed in the project now,
+   * not the worker itself, not the task's reviewer, and none an act already took off the task. Whether each is there
+   * is asked by whoever reads this, one at a time.
+   */
+  private async workerPool(run: { id: string; project: string }, policy: AutonomyPolicy, shown: TeamTaskView, named: string): Promise<string[]> {
+    const before = this.removed(run.id, shown.task, ["replace-worker"]);
+    const listed = new Set((await this.deps.claims.candidates(run.project)).map((c) => c.session));
+    return policy.workers.filter((to) => !(to === named || to === shown.reviewer || before.has(to) || !listed.has(to)));
+  }
+
+  /**
+   * The sessions that could be named to review a task now, in the order they would be tried: designated to review in
+   * the project, apart from the task's worker and its named reviewer, not the run's leader, able to take the review
+   * by the checks a review is taken by, and listed by their integration now. Another provider's first where the owner
+   * prefers that, and only those where the owner requires it.
+   */
+  private async reviewerPool(
+    run: { id: string; project: string; leaderSession: string | null },
+    policy: AutonomyPolicy,
+    shown: TeamTaskView,
+    named: string | null,
+    presence: (session: string) => Promise<Presence> = this.deps.presence,
+  ): Promise<Array<{ session: string; cross: boolean; open: number }>> {
+    const worker = shown.claim?.session ?? shown.proposal?.by ?? shown.reservedFor;
+    const before = this.removed(run.id, shown.task, ["replace-reviewer"]);
+    const provider = (s: string) => this.deps.provider?.(agentOf(s)) ?? agentOf(s);
+    // The sessions the owner designated to review in this project, oldest designation first, with how many reviews each has open.
+    const designated = this.db
+      .prepare(
+        `SELECT d.session, min(d.created_at) AS since,
+                (SELECT count(*) FROM work_reviews r WHERE r.session = d.session AND r.state = 'active') AS open
+           FROM work_designations d WHERE d.project = ? AND d.state = 'live' GROUP BY d.session ORDER BY since, d.session`,
+      )
+      .all(run.project) as Array<{ session: string; since: number; open: number }>;
+    const able: Array<{ session: string; cross: boolean; open: number }> = [];
+    for (const d of designated) {
+      if (d.session === named || d.session === worker || d.session === shown.reservedFor || before.has(d.session)) continue;
+      // Never the run's own leader, by the engine's choice: it planned the work and handed it out. The owner may name it.
+      if (d.session === run.leaderSession) continue;
+      // The checks a review is taken by: its access, a role that reaches this task, that it is apart from every holder,
+      // and that its client offers it the review tool.
+      if (this.reviewerCannot(d.session, shown.task) !== null) continue;
+      // Named only when its integration lists it now: one that can't be told of is no better than the one replaced.
+      if ((await presence(d.session)) !== "here") continue;
+      able.push({ session: d.session, cross: !!worker && provider(d.session) !== provider(worker), open: Number(d.open) });
+    }
+    const pool = policy.reviewers === "require-cross-provider" ? able.filter((c) => c.cross) : able;
+    // Another provider's first where the owner prefers that, then whoever has the fewest reviews open. The sort is stable.
+    if (policy.reviewers !== "any") pool.sort((a, b) => Number(b.cross) - Number(a.cross) || a.open - b.open);
+    else pool.sort((a, b) => a.open - b.open);
+    return pool;
+  }
+
+  /**
+   * The sessions a run may pass to under a policy, in the order they are tried: the owner's standbys in the owner's
+   * order, then, only where the policy says so, the sessions that know the run's work, most familiar first.
+   */
+  private successionOrder(run: string, policy: AutonomyPolicy): Array<readonly [session: string, listed: boolean]> {
+    const known = policy.succession === "familiar" ? this.deps.leadership.familiar(run).filter((s) => !policy.standby.includes(s)) : [];
+    return [...policy.standby.map((s) => [s, true] as const), ...known.map((s) => [s, false] as const)];
+  }
+
+  /**
+   * What keeps a session from being handed a run now, before the write's own checks: whether it is there, and each
+   * requirement of leading that bars it. Nobody is named that isn't known to be there. Beyond that, what is missing
+   * bars anybody, and what can't be told bars a session the owner didn't list (src/team-leadership.ts, `bars`).
+   */
+  private async considered(target: LeadTarget, to: string, listed: boolean): Promise<{ presence: Presence; lacks: LeadershipRequirement[] }> {
+    const presence = await this.deps.presence(to);
+    const reading = await this.deps.leadership.eligibility(target, to, { presence });
+    return { presence, lacks: reading.requirements.filter((r) => bars(r, listed) || (r.id === "open" && r.state !== "met")) };
+  }
+
+  /**
+   * For a workstream's run, why nobody at all could be named under the owner's word for it, or null: the leader's
+   * role is no longer the one the owner allowed with the actions it had, or something is open under the leader and
+   * the owner didn't allow ending it.
+   */
+  private heldBy(led: string, terms: WorkstreamHandoff | null): NonNullable<LeaderHandoff["held"]> | null {
+    if (!terms) return null;
+    const lead = this.deps.claims.scopedLead(led);
+    if (!lead || lead.role !== terms.role || !sameActions(lead.actions, terms.actions)) return "role-changed";
+    return !terms.endOpen && lead.open ? "open-work" : null;
+  }
+
+  /**
+   * What the policy that stands would do for a run left unattended, read as things are now: who would be handed the
+   * run if its leader were gone, and for each task the engine acts on by itself who could stand in for its worker
+   * and who could review it. Null where no policy stands: then nothing is done without asking.
+   *
+   * A reading, for the readiness check (src/team-overnight.ts). It is made by the helpers the acts themselves use,
+   * so it says what a pass would find now, and it decides nothing: no grace time is counted, nobody is named,
+   * nothing is recorded, and each act still reads everything again inside its own write. A session that would be
+   * named here may not be named when the time comes.
+   */
+  async unattended(runId: string): Promise<Unattended | null> {
+    const policy = this.standing(runId);
+    const run = this.deps.runs.run(runId);
+    const scope = this.scopeOf(runId);
+    if (!policy || !run || scope === undefined) return null;
+    // One answer for a session within this reading: the same question is asked for several tasks.
+    const asked = new Map<string, Promise<Presence>>();
+    const presence = (session: string) => asked.get(session) ?? asked.set(session, this.deps.presence(session)).get(session)!;
+
+    const terms = scope ? policy.workstreamHandoff : null;
+    // Whether it passes to anybody is the acts' own question (`hands`). Which of its two halves says no is for the owner to read.
+    const off = hands(policy, scope) ? null : policy.standby.length === 0 && policy.succession !== "familiar" ? "nobody-named" : "workstream-word";
+    const target = { project: run.project, scope, run: run.id };
+    const candidates: Unattended["succession"]["candidates"] = [];
+    if (!off)
+      for (const [session, listed] of this.successionOrder(run.id, policy)) {
+        if (session === run.leaderSession) continue;
+        candidates.push({ session, listed, ...(await this.considered(target, session, listed)) });
+      }
+
+    const tasks: Unattended["tasks"] = [];
+    for (const shown of this.deps.claims.runTasks(runId)) {
+      if (!approved(shown)) continue;
+      const holds = shown.claim?.state === "active";
+      const named = shown.reservedFor;
+      const replacements: string[] = [];
+      if (named) for (const to of await this.workerPool(run, policy, shown, named)) if ((await presence(to)) === "here") replacements.push(to);
+      tasks.push({
+        task: shown.task,
+        key: shown.key,
+        worker: holds ? (shown.claim?.session ?? null) : named,
+        holds,
+        replacements,
+        reviewer: shown.reviewer,
+        reviewers: policy.reviewers === "off" ? [] : (await this.reviewerPool(run, policy, shown, shown.reviewer, presence)).map((c) => c.session),
+      });
+    }
+    return {
+      revision: policy.revision,
+      succession: { off, held: !off && run.leader ? this.heldBy(run.leader, terms) : null, candidates },
+      tasks,
+    };
+  }
+
   private async replaceWorker(run: { id: string; project: string }, policy: AutonomyPolicy, shown: TeamTaskView, wakes: TeamWake[]): Promise<boolean> {
     const named = shown.reservedFor;
     if (shown.claim?.state === "active") return policy.endGoneClaims && this.endGoneClaim(run, policy, shown, shown.claim, wakes);
@@ -739,11 +915,8 @@ export class TeamAutonomy {
     if (!waits(shown, wakes)) return false;
     const gone = await this.goneFor(run.id, `worker\n${shown.task}`, named);
     if (gone === null || gone < policy.graceMs) return false;
-    const before = this.removed(run.id, shown.task, ["replace-worker"]);
-    const listed = new Set((await this.deps.claims.candidates(run.project)).map((c) => c.session));
     // In the owner's order. One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
-    for (const to of policy.workers) {
-      if (to === named || to === shown.reviewer || before.has(to) || !listed.has(to)) continue;
+    for (const to of await this.workerPool(run, policy, shown, named)) {
       if ((await this.deps.presence(to)) !== "here") continue;
       // How the session is listed now, so the transaction that names it also makes its offer.
       await this.deps.claims.readForTask(shown.task, to);
@@ -896,35 +1069,8 @@ export class TeamAutonomy {
       }
       if (policy.reviewers === "off" || lasted < policy.graceMs) return false;
     }
-    const worker = shown.claim?.session ?? shown.proposal?.by ?? shown.reservedFor;
-    const before = this.removed(run.id, shown.task, ["replace-reviewer"]);
-    const provider = (s: string) => this.deps.provider?.(agentOf(s)) ?? agentOf(s);
-    // The sessions the owner designated to review in this project, oldest designation first, with how many reviews each has open.
-    const designated = this.db
-      .prepare(
-        `SELECT d.session, min(d.created_at) AS since,
-                (SELECT count(*) FROM work_reviews r WHERE r.session = d.session AND r.state = 'active') AS open
-           FROM work_designations d WHERE d.project = ? AND d.state = 'live' GROUP BY d.session ORDER BY since, d.session`,
-      )
-      .all(run.project) as Array<{ session: string; since: number; open: number }>;
-    const able: Array<{ session: string; cross: boolean; open: number }> = [];
-    for (const d of designated) {
-      if (d.session === named || d.session === worker || d.session === shown.reservedFor || before.has(d.session)) continue;
-      // Never the run's own leader, by the engine's choice: it planned the work and handed it out. The owner may name it.
-      if (d.session === run.leaderSession) continue;
-      // The checks a review is taken by: its access, a role that reaches this task, that it is apart from every holder,
-      // and that its client offers it the review tool.
-      if (this.reviewerCannot(d.session, shown.task) !== null) continue;
-      // Named only when its integration lists it now: one that can't be told of is no better than the one replaced.
-      if ((await this.deps.presence(d.session)) !== "here") continue;
-      able.push({ session: d.session, cross: !!worker && provider(d.session) !== provider(worker), open: Number(d.open) });
-    }
-    const pool = policy.reviewers === "require-cross-provider" ? able.filter((c) => c.cross) : able;
-    // Another provider's first where the owner prefers that, then whoever has the fewest reviews open. The sort is stable.
-    if (policy.reviewers !== "any") pool.sort((a, b) => Number(b.cross) - Number(a.cross) || a.open - b.open);
-    else pool.sort((a, b) => a.open - b.open);
     // One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
-    for (const next of pool) {
+    for (const next of await this.reviewerPool(run, policy, shown, named)) {
       // Read again after every candidate was looked at: a candidate that went meanwhile is passed over, and, as the
       // last thing before the act, a reviewer that came back keeps its review.
       if ((await this.deps.presence(next.session)) !== "here") continue;
@@ -1017,12 +1163,7 @@ export class TeamAutonomy {
     if (!role) return false;
     // For a workstream's run, what the owner allowed is one role with the actions it had, and what may end with the
     // leader's designation. Read here so that the view can say why nobody is considered, and again in the write.
-    const within = (): LeaderHandoff["held"] | null => {
-      if (!terms) return null;
-      const lead = this.deps.claims.scopedLead(led);
-      if (!lead || lead.role !== terms.role || !sameActions(lead.actions, terms.actions)) return "role-changed";
-      return !terms.endOpen && lead.open ? "open-work" : null;
-    };
+    const within = () => this.heldBy(led, terms);
     const held = within();
     if (held) {
       waiting("no-successor", [], held);
@@ -1030,16 +1171,11 @@ export class TeamAutonomy {
     }
     const target = { project: run.project, scope, run: run.id };
     const reason = ENGINE_REASONS.leaderGone;
-    const known = policy.succession === "familiar" ? this.deps.leadership.familiar(run.id).filter((s) => !policy.standby.includes(s)) : [];
     const passedOver: LeaderHandoff["passedOver"] = [];
     // The owner's order first. One that falls short, or that the owner's own path refuses, leaves the next its turn.
-    for (const [to, listed] of [...policy.standby.map((s) => [s, true] as const), ...known.map((s) => [s, false] as const)]) {
+    for (const [to, listed] of this.successionOrder(run.id, policy)) {
       if (to === was) continue;
-      const presence = await this.deps.presence(to);
-      const reading = await this.deps.leadership.eligibility(target, to, { presence });
-      // Nobody is named that isn't known to be there. Beyond that, what is missing bars anybody, and what can't be
-      // told bars a session the owner didn't list (src/team-leadership.ts, `bars`).
-      const lacks = reading.requirements.filter((r) => bars(r, listed) || (r.id === "open" && r.state !== "met"));
+      const { presence, lacks } = await this.considered(target, to, listed);
       if (presence !== "here" || lacks.length) {
         passedOver.push({ session: to, listed, lacks });
         continue;

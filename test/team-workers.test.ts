@@ -2076,7 +2076,7 @@ test("a restart in the middle of a resume starts nothing again: the resume is he
   taken.resolve();
   assert.equal((await pending).state, "quarantined");
   const seen = (await again.owner({ action: "view", run: s.scope.run })).requests.find((r) => r.id === replay.id);
-  assert.deepEqual([seen?.action, seen?.state, seen?.resumes, seen?.by], ["create", "quarantined", made.id, "leader"]);
+  assert.deepEqual([seen?.action, seen?.state, seen?.resumes, seen?.by], ["create", "quarantined", made.id, "run-leader"]);
   await again.owner({ action: "resolve", run: s.scope.run, id: replay.id });
   assert.equal((await ask("resume-session", grant, "r1", { creation: made.id })).state, "released");
   assert.deepEqual((await act({ action: "list" })).limits, { simultaneous: 1, total: 4, open: 1, started: 2 });

@@ -159,6 +159,19 @@ export function beginWait(
 }
 
 /**
+ * The open waits of a run's tasks, oldest first, each with whether its time has come. One whose time has come and
+ * that is still open is overdue: its holder was asked for the task when it was due and hasn't reported on its claim
+ * since. A plain read, for the readiness check (src/team-overnight.ts).
+ */
+export function runWaits(db: Db, run: string, now: number): Array<Wait & { overdue: boolean }> {
+  if (!keeps(db)) return [];
+  const rows = db
+    .prepare("SELECT w.* FROM team_waits w JOIN team_run_tasks t ON t.task = w.task AND t.run = ? WHERE w.ended IS NULL ORDER BY w.id")
+    .all(run) as Array<Record<string, unknown>>;
+  return rows.map(waitOf).map((wait) => ({ ...wait, overdue: now >= wait.until }));
+}
+
+/**
  * Whether a session waits now on something that may run in its own folder: an open wait of its own that isn't a CI
  * check's and whose time hasn't come. What it would do there meanwhile could disturb that, and nothing here can see
  * what it touches. So the engine offers it nothing further until then (TeamWork.place, src/team-work.ts).

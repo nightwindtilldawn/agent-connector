@@ -286,6 +286,9 @@ policy says `adoption` ([Adoption by the run's leader](team-adoption.md#by-the-r
 `allowance.adoption` whether it does. Any other action, and any argument an action doesn't take, is refused as
 invalid.
 
+`status` also answers, under `unattended`, what would stop the run if nobody were there, as far as the leader can do
+something about it ([The unattended check](team-overnight.md)). It is a reading of that moment and allows nothing.
+
 A run at its limit wakes nobody. A leader that sees the turns left won't cover the work left says so in its report,
 which the owner reads. It gets a turn whenever a plan is decided and whenever a task is done, which is when it looks.
 
@@ -347,6 +350,9 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   policy names that the page no longer lists is still shown, so it can be taken out.
 - **The report.** A "Report" section of its own, beside it, shows the project's last 12 hours
   ([team-report.md](team-report.md)). It stays after the run has ended.
+- **Before you leave.** For a run that hasn't ended, a section between the two says whether the run would go on by
+  itself until its policy ends, and what would stop it first ([team-overnight.md](team-overnight.md)). It reads and
+  changes nothing.
 
 Allowing and changing work in the desktop app only, as the engine says where it refuses. Withdrawing works anywhere.
 

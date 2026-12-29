@@ -2697,6 +2697,59 @@ export interface TeamReport {
   text: string;
 }
 
+// The readiness check for leaving a run unattended (src/team-overnight.ts, docs/team-overnight.md):
+// GET /api/v1/working-state/overnight?run=. A reading of what the engine's own rules say now. It allows nothing.
+export const OVERNIGHT_SCHEMA = "team-overnight/1";
+/**
+ * When a line would stop the run, and the order the lines are in: `now` holds at this moment; `at` comes at a known
+ * time (earliest first); `if` stops the run only if something happens that nobody can foretell; `unknown` couldn't be
+ * determined, and is never read as fine; `holds` was looked at and stops nothing.
+ */
+export const OVERNIGHT_WHEN = ["now", "at", "if", "unknown", "holds"] as const;
+export type OvernightWhen = (typeof OVERNIGHT_WHEN)[number];
+export const OVERNIGHT_PARTS = ["run", "policy", "turns", "leading", "tasks", "reviews", "workers", "waits", "sessions", "coordination"] as const;
+export type OvernightPart = (typeof OVERNIGHT_PARTS)[number];
+export interface OvernightLine {
+  /** The condition, as a code: the same cause has the same code every time. */
+  id: string;
+  part: OvernightPart;
+  when: OvernightWhen;
+  /** What is so, in the engine's fixed wording. Where the morning report says the same cause, in the report's own words. */
+  says: string;
+  /** What the owner can do about it. Empty for a line that stops nothing. */
+  can: string;
+  /** With `at`: when it comes. */
+  at?: number;
+  /** The tasks it is about, by their keys in the run. */
+  keys?: string[];
+  /** The session it is about. Left out for a reader that isn't told of the session, and in a leader's read. */
+  session?: string;
+  /** Whether the run's leader can do something about it itself, so that its own status names it. */
+  leader: boolean;
+}
+export interface OvernightReadiness {
+  schema: typeof OVERNIGHT_SCHEMA;
+  run: string;
+  /** When it was read. Everything in it is as of then: nothing is watched afterwards. */
+  at: number;
+  /** When the run's policy ends by itself, or null where none stands: the time the run is left to itself until. */
+  window: number | null;
+  /** How many of the run's tasks aren't done. How long they take is never estimated. */
+  open: number;
+  /**
+   * Whether the run would go on by itself as things are: `no` when something stops it now, `unknown` when nothing
+   * does and something couldn't be determined, `yes` otherwise. A `yes` promises nothing: every act is decided when
+   * it is made.
+   */
+  goesOn: "yes" | "no" | "unknown";
+  /** The line that stops it first, or null with none that stops it now or at a known time. */
+  first: OvernightLine | null;
+  /** In the order they would stop the run. */
+  lines: OvernightLine[];
+  /** One fixed sentence on what this is. */
+  note: string;
+}
+
 // Session organization (src/organize.ts, docs/adr/0008-session-organization.md): a project's workstreams and every top
 // session the Workbench shows in it, for the owner's Team page and Workbench. It reads the same whatever `policy` is.
 export const ORGANIZATION_SCHEMA = "organization/1";

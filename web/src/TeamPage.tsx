@@ -178,6 +178,7 @@ import {
 import { CanLead, TeamAutonomy } from "./TeamAutonomy.tsx";
 import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamActivity } from "./TeamActivity.tsx";
+import { TeamOvernight } from "./TeamOvernight.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -1617,6 +1618,8 @@ export function TeamPage({
             onChange={() => refresh.dispatchEvent(new Event("change"))}
           />
         )}
+        {/* What would stop the run if nobody were there, read beside what the run may do without asking. */}
+        {data.run && data.run.state !== "ended" && !sample && <TeamOvernight key={`overnight:${data.run.id}`} run={data.run.id} nameOf={nameOf} />}
         {/* The project's report stays after a run ends: that is when a night's run is read. */}
         {data.run && !sample && <TeamReport key={`report:${data.project}`} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}

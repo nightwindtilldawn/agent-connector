@@ -110,7 +110,7 @@ export interface WorkerView {
      * or, by the engine for a reviewer's round, that reviewer's session. It is listed as the start it was.
      */
     resumes?: string;
-    by?: "leader" | "engine";
+    by?: "run-leader" | "engine";
   }[];
   tasks: {
     run: string;

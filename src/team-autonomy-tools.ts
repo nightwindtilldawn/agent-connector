@@ -23,9 +23,14 @@ export interface TeamRunParts {
   adoption?: TeamAdoption;
   /** Headless sessions under a worker delegation, read at each call: the part that has them is made after this tool. */
   sessions?: () => HeadlessSessions | undefined;
+  /**
+   * What would stop the run if it were left to itself, as far as its leader can do something about it
+   * (src/team-overnight.ts, `leadersPart`). A read of the one run the caller was just found to lead.
+   */
+  unattended?: (run: string) => Promise<Record<string, unknown> | null>;
 }
 
-export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoption, sessions }: TeamRunParts = {}): AgentTool {
+export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoption, sessions, unattended }: TeamRunParts = {}): AgentTool {
   const text = { type: "string", maxLength: 128 };
   return {
     name: TEAM_RUN_TOOL,
@@ -39,6 +44,9 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
         : "") +
       (sessions
         ? " Where the owner delegated worker creation for a task (team_workers list names the grant and marks each choice whose adapter has headless sessions): start-session (task, revision, grant, provider, model, request) starts a headless session as a worker for that task, under that delegation and counted against its limits like any creation. resume-session (task, revision, grant, creation, request) takes the same session up again after its process exited, and counts as one start. end-session (task, revision, grant, creation, request) ends one that is idle and holds nothing. Give a request id of your own and reuse it on retry. A started session is a worker: offer it its task with team_workers assign. None of these names a reviewer, takes a turn or authorizes spending, and a choice whose adapter has no headless sessions is refused."
+        : "") +
+      (unattended
+        ? " status also says under `unattended` what would stop the run if nobody were there, as far as you can do something about it: a reading of that moment, which allows nothing."
         : ""),
     requiredTrust: "corroborated",
     listed: () => autonomy.offered() || !!attention?.offered() || !!sessions?.()?.delegated(),
@@ -106,7 +114,11 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
       caller.current = () => !!current?.() && (call.sessionExpiresAt?.() ?? call.grantExpiresAt) > Date.now();
       if (status.success) {
         const answer = autonomy.leader(caller, status.data);
-        return attention && answer.ok === true ? { ...answer, asking: attention.of(status.data.run) } : answer;
+        if (answer.ok !== true) return answer;
+        // Read only once the caller was found to lead this run, and of this run alone. A reading that fails is left
+        // out: the status itself is the engine's answer, and this beside it decides nothing.
+        const left = unattended ? await unattended(status.data.run).catch(() => null) : null;
+        return { ...answer, ...(attention && { asking: attention.of(status.data.run) }), ...(left && { unattended: left }) };
       }
       if (rounds && step?.success) return rounds.call(caller, step.data);
       if (adoption && adopts?.success) return adoption.call(caller, adopts.data);

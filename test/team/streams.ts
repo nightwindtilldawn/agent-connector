@@ -64,11 +64,12 @@ export interface TwoStreams {
 
 /**
  * Search and Billing, each with a leader, a worker and a reviewer of its own. The leaders only look until the test
- * gives them a script. Ends with the owner in the "run" phase.
+ * gives them a script. Ends with the owner in the "run" phase. `inProject`: a project that is there already, such as
+ * the rehearsal's folder as a repository. Without one the owner registers the folder.
  */
-export async function twoStreams(h: Harness): Promise<TwoStreams> {
+export async function twoStreams(h: Harness, inProject?: string): Promise<TwoStreams> {
   const { owner } = h;
-  const project = await owner.registerProject();
+  const project = inProject ?? (await owner.registerProject());
   await owner.settings(project, { mode: "ask", acceptance: "owner-after-review", team: "ask" });
   const open = (agent: { id: string }, id: string, title: string, script: Script) => h.agents.open(agent.id, id, { workspace: h.project, title, script });
   const idle: Script = async (turn) => void (await turn.call("list_tasks"));

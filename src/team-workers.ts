@@ -116,6 +116,85 @@ const providerOf = (s: string) => s.split(":")[0];
 type Lease = { id: string; model: string; start: WorkerStart };
 type Headless = NonNullable<WorkerStart["headless"]>;
 
+/** Whether a run's history says a worker created on this choice ran another model than the one approved. */
+function modelDiffers(db: Db, run: string, { id, model }: Choice): boolean {
+  return !!db
+    .prepare(`SELECT 1 FROM team_run_events WHERE run=? AND action='${WORKER_MODEL}' AND json_extract(detail,'$.same')=0
+      AND json_extract(detail,'$.provider') IS ? AND json_extract(detail,'$.model') IS ? LIMIT 1`)
+    .get(run, id, model);
+}
+
+/** A run's creations as a grant's two bounds count them: those that hold a place now, and all that ever started. */
+function creations(db: Db, run: string, except = ""): { open: number; started: number } {
+  const count = db
+    .prepare(`SELECT count(*) total,count(*) FILTER(WHERE state IN ${open}) active
+      FROM team_worker_requests WHERE run=? AND action='create' AND state NOT IN ('refused','cancelled','reserved') AND id<>?`)
+    .get(run, except) as { total: number; active: number };
+  return { open: Number(count.active), started: Number(count.total) };
+}
+
+/** One delegation that stands, as the readiness check reads it (src/team-overnight.ts). Ids and numbers only. */
+export interface WorkerDelegation {
+  grant: string;
+  task: string;
+  /** When it ends by itself. */
+  expires: number;
+  simultaneous: number;
+  total: number;
+  /** The run's creations against those two bounds: how many hold a place now, and how many ever started. */
+  open: number;
+  started: number;
+  /** How many choices it names, and how many sessions the owner listed for it. */
+  choices: number;
+  reuse: number;
+  /** Whether it was given to the leader the run has now. One given to an earlier leader can't be used by this one. */
+  current: boolean;
+  /**
+   * Its choices nothing is created on any more: `retired` after a restart found it no longer what the owner reviewed
+   * (with the recorded word for why), or `model-differs` where a worker of the run ran another model than approved.
+   */
+  refused: Array<{ id: string; model: string; reason: string }>;
+}
+
+/**
+ * A run's worker delegations that stand at a time: not revoked and not past their end, each with what is left of its
+ * bounds and the choices that were refused. Null for a run that can have none: only a workstream's run in a project
+ * whose workstreams run independently can (TeamWorkers.scope). SELECTs only: it ends nothing that ran out and reads
+ * no model, as the owner's own view does on its way. Whether the engine holds a grant's choices after a restart is
+ * decided at its leader's next call and is not said here.
+ */
+export function workerDelegations(db: Db, run: string, now: number): WorkerDelegation[] | null {
+  const r = db.prepare("SELECT project, leader, leader_scope FROM team_runs WHERE id=?").get(run) as
+    | { project: string; leader: string | null; leader_scope: string }
+    | undefined;
+  if (!r || !r.leader_scope || executionMode(db, r.project) !== "workstreams") return null;
+  const grants = db
+    .prepare(
+      "SELECT id, task, leader, expires, simultaneous, total, reuse, choices, pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>? ORDER BY expires, id",
+    )
+    .all(run, now) as unknown as Grant[];
+  const count = creations(db, run);
+  return grants.map((g) => {
+    const choices = JSON.parse(g.choices) as Choice[];
+    const pins = JSON.parse(g.pins) as Pin[];
+    return {
+      grant: g.id,
+      task: g.task,
+      expires: Number(g.expires),
+      simultaneous: Number(g.simultaneous),
+      total: Number(g.total),
+      ...count,
+      choices: choices.length,
+      reuse: (JSON.parse(g.reuse) as string[]).length,
+      current: g.leader === r.leader,
+      refused: choices.flatMap((c) => {
+        const retired = pins.find(same(c))?.retired;
+        return modelDiffers(db, run, c) ? [{ ...c, reason: "model-differs" }] : retired ? [{ ...c, reason: retired }] : [];
+      }),
+    };
+  });
+}
+
 export class TeamWorkers {
   private readonly db: Db;
   private readonly deps: Dependencies;
@@ -177,14 +256,12 @@ export class TeamWorkers {
 
   /** Whether the run's history says a worker created on this choice ran another model than the one approved. */
   private differs(run: string, choice: Choice): boolean {
-    const { id, model } = choice;
-    const noted = this.db
-      .prepare(`SELECT 1 FROM team_run_events WHERE run=? AND action='${WORKER_MODEL}' AND json_extract(detail,'$.same')=0
-      AND json_extract(detail,'$.provider') IS ? AND json_extract(detail,'$.model') IS ? LIMIT 1`)
-      .get(run, id, model);
     // Also what a worker's records name by now and the history doesn't say yet: a record that came while something
     // was awaited counts in the check that follows the wait, whichever step is the one to write it down (readModels).
-    return !!noted || this.unreadModels(run).some((read) => same(choice)(read.choice) && !this.deps.starts.sameModel(id, model, read.ran));
+    return (
+      modelDiffers(this.db, run, choice) ||
+      this.unreadModels(run).some((read) => same(choice)(read.choice) && !this.deps.starts.sameModel(choice.id, choice.model, read.ran))
+    );
   }
 
   /**
@@ -398,11 +475,7 @@ export class TeamWorkers {
 
   /** The run's creations against a grant's two bounds: what a leader that raises or lowers its number of workers has left. */
   private limits(run: string, grant: Pick<Grant, "simultaneous" | "total">, except = "") {
-    const count = this.db
-      .prepare(`SELECT count(*) total,count(*) FILTER(WHERE state IN ${open}) active
-      FROM team_worker_requests WHERE run=? AND action='create' AND state NOT IN ('refused','cancelled','reserved') AND id<>?`)
-      .get(run, except) as { total: number; active: number };
-    return { simultaneous: grant.simultaneous, total: grant.total, open: Number(count.active), started: Number(count.total) };
+    return { simultaneous: grant.simultaneous, total: grant.total, ...creations(this.db, run, except) };
   }
 
   listed() {
@@ -555,7 +628,7 @@ export class TeamWorkers {
           reason: asked.reason,
           // A headless session's start, and a resume: of which creation, or, for the engine's own, of which reviewer's session.
           ...(asked.headless && { headless: true as const }),
-          ...(asked.resumes && { resumes: asked.resumes, by: asked.engine ? ("engine" as const) : ("leader" as const) }),
+          ...(asked.resumes && { resumes: asked.resumes, by: asked.engine ? ("engine" as const) : ("run-leader" as const) }),
         };
       }),
     };

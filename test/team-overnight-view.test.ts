@@ -1,0 +1,99 @@
+// What the Team page says of the readiness check (web/src/team-overnight-view.ts; docs/team-overnight.md): the
+// engine's lines as status lines, what stops the run first kept in view, and nothing of its own.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { OVERNIGHT_PARTS, OVERNIGHT_SCHEMA, OVERNIGHT_WHEN, type OvernightLine, type OvernightReadiness } from "../src/api-types.ts";
+import { overnightRows, overnightVerdict } from "../web/src/team-overnight-view.ts";
+
+const AT = Date.UTC(2026, 11, 29, 22, 0, 0);
+const line = (when: OvernightLine["when"], id: string, more: Partial<OvernightLine> = {}): OvernightLine => ({
+  id,
+  part: "run",
+  when,
+  says: `${id} is so.`,
+  can: when === "holds" ? "" : `Do something about ${id}.`,
+  leader: false,
+  ...more,
+});
+const check = (lines: OvernightLine[], goesOn: OvernightReadiness["goesOn"]): OvernightReadiness => ({
+  schema: OVERNIGHT_SCHEMA,
+  run: "r",
+  at: AT,
+  window: AT + 3_600_000,
+  open: 2,
+  goesOn,
+  first: lines[0] ?? null,
+  lines,
+  note: "n",
+});
+const name = (session: string) => `<${session}>`;
+const time = (at: number) => new Date(at).toISOString().slice(11, 16);
+
+test("Unattended check on the page: what stops the run now, what comes at a time and what isn't known stay in view, in the engine's order", () => {
+  const rows = overnightRows(
+    check(
+      [
+        line("now", "run-paused"),
+        line("now", "leader-gone", { part: "leading", session: "a:lead" }),
+        line("at", "policy-ends", { part: "policy", at: AT + 3_600_000, keys: ["a", "b"] }),
+        line("if", "workers-off", { part: "tasks" }),
+        line("unknown", "session-unknown", { part: "sessions", session: "a:work", keys: ["a"] }),
+        line("holds", "succession-ready", { part: "leading", session: "a:standby" }),
+      ],
+      "no",
+    ),
+    name,
+    time,
+  );
+  assert.deepEqual(
+    rows.critical.map((r) => [r.tone, r.label, r.value]),
+    [
+      ["danger", "Run", "Now"],
+      ["danger", "Leader · <a:lead>", "Now"],
+      ["info", "Policy · a, b", "At 23:00"],
+      ["warning", "Session · a · <a:work>", "Not known"],
+    ],
+  );
+  assert.deepEqual(
+    [rows.later.map((r) => [r.tone, r.label, r.value]), rows.fine.map((r) => [r.tone, r.label, r.value])],
+    [[["warning", "Tasks", "If it happens"]], [["neutral", "Leader · <a:standby>", "Fine"]]],
+  );
+  // Each note is the engine's sentence with what the owner can do, and nothing else.
+  assert.equal(rows.critical[0]!.note, "run-paused is so. Do something about run-paused.");
+  assert.equal(rows.fine[0]!.note, "succession-ready is so.");
+  // Every line is shown once, and two lines of one cause have keys of their own.
+  const all = [...rows.critical, ...rows.later, ...rows.fine];
+  assert.equal(all.length, 6);
+  const twice = overnightRows(check([line("now", "task-waits"), line("now", "task-waits")], "no"), name, time).critical.map((r) => r.key);
+  assert.equal(new Set(twice).size, 2);
+});
+
+test("Unattended check on the page: the state is said in words, and every time and part the engine has is one the page can say", () => {
+  assert.deepEqual(
+    (["no", "unknown", "yes"] as const).map((g) => overnightVerdict(check([], g))),
+    [
+      { tone: "danger", text: "Stops now" },
+      { tone: "warning", text: "Not all known" },
+      { tone: "success", text: "Nothing stops it now" },
+    ],
+  );
+  for (const when of OVERNIGHT_WHEN)
+    for (const part of OVERNIGHT_PARTS) {
+      const rows = overnightRows(check([line(when, "x", { part, ...(when === "at" && { at: AT }) })], "yes"), name, time);
+      const [row] = [...rows.critical, ...rows.later, ...rows.fine];
+      assert.ok(row && row.label.length > 2 && row.value.length > 2 && !/undefined/.test(`${row.label}${row.value}`), `${when} ${part}`);
+    }
+  // A session the reader isn't told of comes without a name, and the line is there all the same.
+  assert.equal(overnightRows(check([line("now", "leader-gone", { part: "leading" })], "no"), name, time).critical[0]!.label, "Leader");
+});
+
+test("Unattended check on the page: the panel is made of the shared components, reads through the one client call and writes nothing", () => {
+  const panel = readFileSync(new URL("../web/src/TeamOvernight.tsx", import.meta.url), "utf8");
+  assert.ok(!/<(button|input|select|textarea|table)\b/.test(panel), "no element of its own where a shared component exists");
+  assert.ok(!/className=/.test(panel) && !/var\(--/.test(panel), "no class or custom property of its own");
+  assert.deepEqual(panel.match(/\bapi\.\w+\(/g), ["api.teamOvernight("]);
+  assert.match(panel, /from "\.\/ui\/index\.ts"/);
+  const client = readFileSync(new URL("../web/src/api.ts", import.meta.url), "utf8");
+  assert.match(client, /teamOvernight: \(run: string\) => get<[^>]+OvernightReadiness>\(`\/api\/v1\/working-state\/overnight\?run=/);
+});
