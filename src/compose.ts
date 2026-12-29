@@ -40,6 +40,7 @@ import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
+import type { ChecksSource } from "./team-waits.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
@@ -240,6 +241,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
   // recorded no history is current, and nothing completes by the rule.
   const turnLogs: { now?: TurnLogs } = {};
+  // What a wait on a CI check is told by development coordination (docs/team-recovery.md). Set where that is composed,
+  // further down: until then nothing is seen of any check.
+  const checksSeen: { by?: ChecksSource } = {};
   // Team wake-ups (docs/team.md): Agent Connector's own short notices that tell a session to call list_tasks. The
   // messenger's sender for them is taken here, once, and held by this module alone. main.ts runs their pass on a timer.
   const teamWakes = new TeamWakes(db, {
@@ -329,6 +333,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
         return (replies?.read ? replies.read(session, id) : replies?.status(session, id))?.state;
       },
       heard: (to, only) => messenger.follow(Date.now(), to, only),
+      checks: () => checksSeen.by,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),
@@ -455,6 +460,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     ...outside,
   });
   tools.register(developmentTool(development, ({ principal }, why) => new AuditLog(db).record(principal, "development", null, "refused", why)));
+  // Team reads four things of it for a holder's wait on a CI check, each as its last look left it, and writes none.
+  checksSeen.by = {
+    wakes: (project) => development.projects.wakes(project),
+    retargeted: (project) => development.branches.retargeted(project),
+    branches: (project) => development.branches.rows(project),
+    found: (project, commit) => development.ci.found(project, commit),
+  };
   // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
   // session it could write to, and the same reading asked again when a message arrives and before it is handed over.
   const teamRecipients = new TeamRecipients(db, {

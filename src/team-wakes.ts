@@ -383,13 +383,14 @@ export class TeamWakes {
    * is asked for. A cause dropped because it no longer stood told nobody: it waits again if it arises again.
    *
    * `notBefore`: a wake-up with nothing else in it isn't sent before this time. One that goes for something else
-   * takes it along.
+   * takes it along. A repeat leaves that time as it is, unless it says `sooner`: then a cause nobody was told of yet
+   * takes the earlier of the two. Whatever else gave a cause its time keeps it.
    */
   arise(
     cause: { reason: WakeReason; subject: string; task?: string | null },
     recipient: string | null,
     run: string,
-    opts: { attempt?: string; now?: number; notBefore?: number } = {},
+    opts: { attempt?: string; now?: number; notBefore?: number; sooner?: boolean } = {},
   ): Arisen {
     if (!isReason(cause?.reason)) throw new TypeError("Not a wake-up reason.");
     if (!text(cause.subject, 200)) throw new TypeError("A cause names the record it is about.");
@@ -429,7 +430,15 @@ export class TeamWakes {
           .run(this.nextArmed(), now, later, row.seq);
         return { arisen: true, renewed: true };
       }
-      if (opts.attempt === undefined) return { arisen: false, why: "repeat" };
+      if (opts.attempt === undefined) {
+        // The same event, which its caller says can be told sooner than was known when it arose (a wait whose result came
+        // before its time): only ever sooner, and only while it waits with the time it arose with. One that a turn of
+        // the recipient's own raised again has that turn's time, which nothing shortens. It is the one cause all the same.
+        const sooner = opts.sooner && row.state === "waiting" && later !== null && row.not_before !== null && later < Number(row.not_before);
+        if (sooner && !this.db.prepare("SELECT 1 FROM team_wake_attempts WHERE cause = ?").get(row.seq))
+          this.db.prepare("UPDATE team_wake_causes SET not_before = ? WHERE seq = ?").run(later, row.seq);
+        return { arisen: false, why: "repeat" };
+      }
       if (row.state === "waiting") return { arisen: false, why: "standing" };
       if (row.state === "sent" && row.wake && this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${OUTSTANDING}`).get(row.wake))
         return { arisen: false, why: "standing" };

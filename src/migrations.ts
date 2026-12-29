@@ -9,7 +9,7 @@ import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationSchema } from "./team-coordination-schema.ts";
-import { teamWaitsSchema } from "./team-waits.ts";
+import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
@@ -3454,6 +3454,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     makes: ["team_coordination", "team_turn_revisions"],
     up(db) {
       teamCoordinationSchema(db);
+    },
+  },
+  {
+    // The number is this branch's until it lands: the one that lands later takes the next free number.
+    version: 57,
+    description: "Team: the registered branch and the exact commit a holder's wait on a CI check is on",
+    up(db) {
+      teamWaitChecksSchema(db);
     },
   },
 ];
