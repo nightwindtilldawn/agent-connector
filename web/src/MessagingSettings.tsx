@@ -11,7 +11,7 @@ import { ReadinessPage } from "./MessagingReadiness.tsx";
 import type { Subpage } from "./Settings.tsx";
 import { AccessOverview, num, plural } from "./AccessOverview.tsx";
 import { Confirm, Group, type Tone, uiTone } from "./settingsParts.tsx";
-import { Actions, Button, RefreshButton, FieldMessage, FolderField, Notice } from "./ui/index.ts";
+import { Actions, Button, RefreshButton, FieldMessage, FolderField, Notice, Disclosure } from "./ui/index.ts";
 
 type PolicyKey = Exclude<keyof MessagingPolicy, "schema" | "enabled" | "firstContactApproval">;
 type Controls = { policy: MessagingPolicy; bounds: Record<PolicyKey, { min: number; max: number }> };
@@ -196,6 +196,7 @@ export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s:
         status={
           notice ? (
             <Notice
+              title="Couldn’t load messaging permissions. Try again."
               tone="danger"
               actions={
                 <RefreshButton
@@ -215,7 +216,7 @@ export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s:
                 />
               }
             >
-              {notice.text}
+              <Disclosure summary="Error details">{notice.text}</Disclosure>
             </Notice>
           ) : (
             <p role="status" className="ui-footnote">

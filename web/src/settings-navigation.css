@@ -51,6 +51,8 @@
 .settings-frame .settings-head-actions:empty{display:none}
 .management-page .manage-back{margin-bottom:var(--space-3);padding:0;color:var(--color-accent-fg)}
 .access-overview.management-grid{margin-top:0}
+.access-overview .ui-group-body>.ui-notice:first-child{margin-top:var(--space-4)}
+.settings[data-section=messaging] .ui-group-body>:is(.ms-add,.ms-actions,.ms-panel):last-child{padding-bottom:var(--space-4)}
 .access-overview .ui-nav-row .ui-row-help{white-space:normal}
 .access-overview .ui-row:has(+.settings-jump){border-bottom:0}
 @container settings (min-width:846px){.access-overview.management-grid{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}

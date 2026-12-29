@@ -119,6 +119,9 @@ module.exports = async ({ w, run, wait, sleep, shot, label }) => {
       const retry = '[aria-label="Retry access settings"]';
       await wait(q(retry));
       await capture("failed");
+      assert.ok(await run(panel+".innerText.includes('Try again.')"));
+      await click(".access-overview summary");
+      assert.ok(await run(panel+".innerText.includes('503')"));
       assert.ok(await run("!!" + q(sign)));
       await click(retry);
       await ready();
