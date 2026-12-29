@@ -57,9 +57,10 @@ and withdraw it.
 
 A [worker delegation](team-workers.md) lasts at most an hour by itself. While a run has a policy, the owner can give
 one for longer, up to the policy's own end. It is still the same grant with the same limits on starts, and it ends
-with the policy, however short the policy's remaining time made it. A restart still ends every delegation: the installation it was pinned to is lost, and nothing is
-started again on a guess. After a restart a run goes on with the sessions it has and the stand-ins the policy
-lists. Creating new workers needs the owner again.
+with the policy, however short the policy's remaining time made it. A restart no longer ends a delegation that still
+stands, and extends none: nothing is done under it until each of its choices was compared again with what the owner
+reviewed, and nothing is started again on a guess ([After a restart](team-workers.md#after-a-restart)). A choice
+that reads differently needs the owner again.
 
 ## What is done under it
 

@@ -26,7 +26,14 @@ const owner = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("view"), run: key }),
   z.strictObject({ action: z.literal("revoke"), run: key, grant: key }),
   // The owner's acceptance for one run of choices whose model is confirmed only after a first turn, and its withdrawal.
-  z.strictObject({ action: z.enum(["accept-models", "withdraw-models"]), run: key, choices: z.array(z.strictObject({ id: key, model })).min(1).max(6) }),
+  z.strictObject({
+    action: z.enum(["accept-models", "withdraw-models"]),
+    run: key,
+    choices: z
+      .array(z.strictObject({ id: key, model }))
+      .min(1)
+      .max(6),
+  }),
   z.strictObject({ action: z.literal("resolve"), run: key, id: key }),
 ]);
 export const command = z.strictObject({

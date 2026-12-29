@@ -157,7 +157,7 @@ export class LaunchRefusal extends Error {}
  * offered, other settings, another project, an adapter that no longer offers the contract. Not something that passes.
  */
 export class PinChanged extends LaunchRefusal {}
-const changed ="The project or launch options changed. Reopen New session to check them again.";
+const changed = "The project or launch options changed. Reopen New session to check them again.";
 export const UNVERIFIED_MODEL =
   "This client can't confirm the model it runs before a first turn. Accept that for this worker where you choose its model, then add it again.";
 export class NativeStarts {
@@ -289,7 +289,8 @@ export class NativeStarts {
    * with the grant: the project, the adapter's contract, billing, the installation by the adapter's own name for it,
    * the model among those it offers now, and the settings a session would keep, by a fresh review. `accepted`: the
    * owner's acceptance of an unconfirmed model stands now, as the caller reads it. A difference is PinChanged, and the
-   * caller retires the choice. Anything that only can't be asked now is a LaunchRefusal, and may be asked again.
+   * caller retires the choice. Anything that only can't be asked now, or an acceptance that isn't there now, is a
+   * LaunchRefusal, and may be asked again.
    * Nothing here creates a session, and an equal reading grants nothing the owner's grant didn't.
    */
   async resume(project: string, pin: WorkerPin, expires: number, accepted: boolean): Promise<WorkerStart> {
@@ -298,7 +299,8 @@ export class NativeStarts {
     if (!provider) throw new LaunchRefusal(changed);
     const start = provider.workbench?.nativeStart;
     if (!start?.blankWorker || !start.models) throw new PinChanged(changed);
-    if (start.modelUnverified && !accepted) throw new PinChanged(UNVERIFIED_MODEL);
+    // The owner's acceptance can be withdrawn and given again, as while the engine runs: without it the choice waits.
+    if (start.modelUnverified && !accepted) throw new LaunchRefusal(UNVERIFIED_MODEL);
     const identity = this.verify(project);
     if (!identity) throw new LaunchRefusal(changed);
     if (identity !== pin.identity || !!start.review !== (pin.retained !== null)) throw new PinChanged(changed);

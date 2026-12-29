@@ -140,7 +140,9 @@ export class TeamWorkers {
   }
 
   private note(run: string, action: string, actor: "owner" | "engine", detail: Record<string, unknown>) {
-    this.db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES (?, ?, ?, ?, ?)").run(run, action, actor, JSON.stringify(detail), this.now());
+    this.db
+      .prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES (?, ?, ?, ?, ?)")
+      .run(run, action, actor, JSON.stringify(detail), this.now());
   }
 
   /** Whether the run's history says a worker created on this choice ran another model than the one approved. */
@@ -225,8 +227,10 @@ export class TeamWorkers {
     const held = this.leases.get(grant.id) ?? [];
     const found: Array<{ pin: Pin; start?: WorkerStart; retired?: string }> = [];
     let later = false;
+    // Only a choice the grant itself names is compared: what is written down to compare with approves nothing.
+    const approved = JSON.parse(grant.choices) as Choice[];
     for (const pin of JSON.parse(grant.pins) as Pin[]) {
-      if (pin.retired || held.some(same(pin))) continue;
+      if (pin.retired || !approved.some(same(pin)) || held.some(same(pin))) continue;
       if (!pin.installation || !pin.identity || pin.retained === undefined) {
         found.push({ pin, retired: "not-kept" });
         continue;
@@ -421,7 +425,9 @@ export class TeamWorkers {
     });
     const grants = (
       this.db
-        .prepare("SELECT id, task,expires,simultaneous,total,replacement,reuse,choices,pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>?")
+        .prepare(
+          "SELECT id, task,expires,simultaneous,total,replacement,reuse,choices,pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>?",
+        )
         .all(run, this.now()) as unknown as Grant[]
     ).map(({ pins, ...grant }) => ({
       ...grant,
@@ -770,6 +776,7 @@ export class TeamWorkers {
     const { project, agent, grant } = writeTransaction(this.db, () => this.ready(caller, a));
     if (agent && !(await this.deps.unavailable(agent))) return deny("worker-available");
     const choice = { id: a.provider ?? "", model: a.model ?? "" };
+    if (this.differs(a.run, choice)) return deny("model-differs");
     const option = this.leases.get(grant.id)?.find(same(choice));
     // Approved and not held now (retired after a restart, or not compared again yet) is told apart from never approved:
     // the leader then names another of the grant's choices.

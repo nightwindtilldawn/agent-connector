@@ -360,7 +360,10 @@ export function claudeTranscriptWritten(id: string, home: string = config.claude
  * written again and another path each read as another installation. It is no digest and no version, and nothing is
  * qualified by it: it only says whether what the owner reviewed is still what is there.
  */
-const installationName = (exe: string, file: string) => createHash("sha256").update(JSON.stringify([exe, file])).digest("hex");
+const installationName = (exe: string, file: string) =>
+  createHash("sha256")
+    .update(JSON.stringify([exe, file]))
+    .digest("hex");
 
 /**
  * Whether the model Claude Code's records name is the one a worker was started with. Its picker names a choice by a
@@ -370,7 +373,11 @@ const installationName = (exe: string, file: string) => createHash("sha256").upd
  * made, and that is never read as a match). Not qualified against a real client.
  */
 export function claudeSameModel(chosen: string, reported: string): boolean {
-  const plain = (id: string) => id.trim().toLowerCase().replace(/\[[^\]]*\]$/, "");
+  const plain = (id: string) =>
+    id
+      .trim()
+      .toLowerCase()
+      .replace(/\[[^\]]*\]$/, "");
   const want = plain(chosen);
   const ran = plain(reported);
   if (!want || !ran) return false;
