@@ -167,11 +167,11 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await shot(theme + "-build-usage");
     // CLI is now a separate source, exercised independently in usage.cjs.
     await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
-    await click(button("Refresh"));
+    await click(report+".querySelector('[aria-label=\"Refresh usage\"]')");
     await wait(report+".innerText.includes('No current shared reading') && !"+report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used')");
     await shot(theme+"-build-expired");
     await run("Date.now=window.savedNow;delete window.savedNow;void 0");
-    await click(button("Refresh"));
+    await click(report+".querySelector('[aria-label=\"Refresh usage\"]')");
     await wait(report+".innerText.includes('25% used')");
     await wait("!!"+back+"&&!document.querySelector('dialog[open]')");
     await shot(theme + "-usage");
@@ -188,7 +188,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await click(report+".querySelector('[role=option][value=codex-preview]')");
     await wait(report+"?.querySelector('[name=usage-model]')?.value==='codex-preview'");
     await shot(theme+"-filtered");
-    const refresh=button("Refresh");
+    const refresh=report+".querySelector('[aria-label=\"Refresh usage\"]')";
     failRead("/api/stats");
     await click(refresh);
     await wait(report+".innerText.includes('Refresh failed.')");
@@ -254,9 +254,9 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
           failures.push(label + " bottom outside viewport");
         const layout = await run(`(() => {
           const pane=${active}, field=pane.querySelector(".agent-fields");
-          const details=pane.querySelector(".agent-details"), row=[...pane.querySelectorAll(".agent-body > .ui-row")].at(-1);
+          const details=pane.querySelector(".details-open"), row=details.previousElementSibling.previousElementSibling;
           const border=e=>e ? parseFloat(getComputedStyle(e).borderBottomWidth) : 0;
-          const dividers=Number(parseFloat(getComputedStyle(details).borderTopWidth)>0)+Number(border(row)>0);
+          const dividers=Number(parseFloat(getComputedStyle(details,"::before").borderTopWidth)>0)+Number(row?.matches(".ui-row")&&border(row)>0);
           if(!field) return {dividers};
           const controls=[...field.querySelectorAll(".ui-picker,.agent-read")].map(e=>e.getBoundingClientRect());
           const labels=[...field.querySelectorAll("strong")].map(e=>e.getBoundingClientRect().top);
@@ -304,6 +304,12 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     const before = await run(hook + ".getAttribute('aria-checked')");
     await click(hook);
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
+    await run(active + ".querySelector('.details-open').focus();void 0");
+    await click(active + ".querySelector('.details-open')");
+    await wait("document.querySelector('dialog.agent-details[open]')");
+    key("Escape");
+    await wait("document.activeElement === "+active+".querySelector('.details-open')");
+    await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'", "drawer preserved the draft");
     await page("grok");
     const go = button("Go to session");
     await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");

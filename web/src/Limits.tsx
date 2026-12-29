@@ -5,7 +5,7 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow } from "./api.ts";
 import { formatMoney, shownBalances } from "./money.ts";
 import { percentText, remainingOf } from "./ring.ts";
-import { Button, Notice, ProgressBar, Spinner } from "./ui/index.ts";
+import { RefreshButton, Notice, ProgressBar, Spinner } from "./ui/index.ts";
 import { useUsage, type UsageRead } from "./usageRead.ts";
 
 const readLimits = (signal: AbortSignal, refresh: boolean) => (refresh ? api.refreshQuotas() : api.quotas(signal));
@@ -107,16 +107,7 @@ export function LimitsPanel({
     <section className="limits pad">
       <div className="limits-title">
         <h3 className="group">{inspector ? "Provider usage" : "Plan limits"}</h3>
-        <Button
-          size="sm"
-          variant="quiet"
-          subject={refresh ? "refresh providers" : "read limits"}
-          aria-label={`${label} plan limits`}
-          busy={loading}
-          onClick={onRead}
-        >
-          {label}
-        </Button>
+        <RefreshButton subject={refresh ? "refresh providers" : "read limits"} label={`${label} plan limits`} busy={loading} onClick={onRead} />
       </div>
       <span className="sr-only" role="status">
         {activity === "reading" ? "Reading plan limits…" : unavailable ? `${problem} ${reason}` : activity === "updated" ? "Plan limits read." : ""}

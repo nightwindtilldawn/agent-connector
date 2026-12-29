@@ -1,0 +1,106 @@
+// UI_PREVIEW_POLISH=1, --agents-only. Run the same interactions on the two builds.
+const assert = require("node:assert/strict");
+module.exports = async ({w,run,wait,shot,sleep,label})=>{
+  w.webContents.debugger.attach("1.3");
+  await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled",{enabled:true});
+  const before=label==="before", q=s=>"document.querySelector("+JSON.stringify(s)+")";
+  const click=async s=>{const el=q(s);await wait(el);await run(el+".focus();"+el+".click();void 0");await sleep(120)};
+  const key=keyCode=>{for(const type of ["keyDown","keyUp"])w.webContents.sendInputEvent({type,keyCode})};
+  for(const [theme,width,zoom] of [["light",1280,1],["dark",1280,1],["dark",570,1],["light",640,2]]){
+    const id=theme+"-"+width+"-"+zoom+"x";
+    w.setSize(width,960);w.webContents.setZoomFactor(zoom);
+    await run('localStorage.removeItem("settings.integrations.v1");localStorage.setItem("theme","'+theme+'");location.replace("/");void 0');
+    await sleep(640);
+    await wait(q('[aria-label=Settings]'));
+    await run(`window.writes=[];window.original=window.fetch.bind(window);window.fetch=(url,opts)=>{
+      if((opts?.method??"GET")!=="GET" && /billing|quotas|launchers|hooks|setup/.test(String(url))) {writes.push(String(url));throw Error("unexpected write")};
+      return original(url,opts)
+    };void 0`);
+    const snap=async name=>{
+      await sleep(180);
+      const over=await run("Array.from(document.querySelectorAll('.settings-panel,.agent-pane:not([hidden]),.ui-group-body,.ui-dialog[open],.ui-dialog-body,.catalog-line,.usage-shell,.usage-chart,.manage-title')).filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>[e.className,e.scrollWidth,e.clientWidth])");
+      if(!before)assert.deepEqual(over,[],name);
+      await shot(label+"-"+name+"-"+id);
+      console.log(id,name,over);
+    };
+    const hover=async (s,name)=>{
+      await run(q(s)+".scrollIntoView({block:'center'});void 0");await sleep(200);
+      const [x,y,gap]=await run("(()=>{const e="+q(s)+",r=e.getBoundingClientRect(),p=e.closest('.ui-group-body').getBoundingClientRect();return [r.left+12,r.top+r.height/2,p.width-r.width]})()");
+      const at={x:Math.round(x*zoom),y:Math.round(y*zoom)};
+      w.webContents.sendInputEvent({type:'mouseMove',...at});
+      await wait(q(s)+".matches(':hover')","real hover "+name);
+      if(!before)assert.ok(Math.abs(gap)<=2.1,"inset row "+gap);
+      await snap(name);
+      if(!before && name==="related"){
+        w.webContents.sendInputEvent({type:"mouseDown",button:"left",clickCount:1,...at});
+        await wait(q(s)+".matches(':active')","pressed");
+        await snap("pressed");
+        w.webContents.sendInputEvent({type:"mouseMove",x:1,y:1});
+        w.webContents.sendInputEvent({type:"mouseUp",x:1,y:1,button:"left",clickCount:1});
+      }
+      w.webContents.sendInputEvent({type:'mouseMove',x:1,y:1});
+    };
+    await click('[aria-label=Settings]');
+    await click('#settings-tab-agents');
+    await wait(q('.agent-pane:not([hidden]) .summary-stats')+"?.innerText.includes('%')");
+    await snap("integrations");
+    await hover('[data-profile=claude] [data-return^=messaging-]',"related");
+    await hover('[data-profile=claude] [data-return^=billing-]',"api");
+    if(!before)await require("./api-route.cjs")({run,wait,shot:name=>snap("requirements"),key,prefix:label,page:"agents"});
+    const trigger=before?'[data-profile=claude] .agent-details>summary':'[data-profile=claude] .details-open';
+    await click(trigger);
+    if(before)await run(q(trigger)+".scrollIntoView({block:'start'});void 0");
+    await snap("details");
+    if(before)await click(trigger);
+    else{
+      const drawer=q(".agent-details[open]");
+      const [cw,dw]=await run("[innerWidth,"+drawer+".getBoundingClientRect().width]");
+      assert.ok(Math.abs(dw-(cw<=600?cw:460))<2,"drawer width "+dw+"/"+cw);
+      key("Tab");await wait(drawer+".contains(document.activeElement)&&document.activeElement.matches(':focus-visible')","drawer keyboard focus");
+      key("Escape");await wait("document.activeElement==="+q(trigger),"drawer focus return");
+    }
+    await run("document.querySelector('.settings-panel').scrollTop=0");
+    await click(".catalog-open");await snap("catalog");
+    if(!before){
+      key("Tab");const segment="dialog[open] .ui-segmented button";
+      await wait(q(segment)+"===document.activeElement","filter focus");
+      for(const filter of ["Added","Preview"]){
+        key("Right");
+        await wait("document.activeElement.textContent.trim()==='"+filter+"'","keyboard filter "+filter);
+        await snap(filter.toLowerCase());
+      }
+    }
+    key("Escape");await wait("document.activeElement==="+q(".catalog-open"));
+    await click("#settings-tab-usage");await wait(q(".usage-totals"));
+    await snap("usage");
+    await run(q(".usage-chart")+".scrollIntoView({block:'center'});void 0");
+    await snap("chart");
+    if (!before && width===1280 && theme==="light") {
+      // Hold the GET open to test the real busy control and prevent a second dispatch.
+      const refresh='.usage-page [aria-label="Refresh usage"]';
+      await run(`const previousFetch=window.fetch;window.reads=0;window.fetch=(url,opts)=>{
+        if(String(url).includes("stats?view=agents")){
+          reads++;
+          if(reads===1)return new Promise(resolve=>window.finish=()=>resolve(new Response("",{status:503})));
+          return Response.json({models:[],charges:[]});
+        }
+        return previousFetch(url,opts);
+      };void 0`);
+      const size=()=>run("["+q(refresh)+".offsetWidth,"+q(refresh)+".offsetHeight]");
+      const initial=await size();
+      await click(refresh);
+      await wait(q(refresh)+".matches('[aria-disabled=true][aria-busy=true]') && window.finish");
+      await click(refresh);
+      assert.deepEqual(await size(),initial);
+      assert.equal(await run("window.reads"),1);
+      await snap("busy");
+      await run("window.finish();void 0");
+      await wait(q(".usage-page")+".innerText.includes('Usage read failed')");
+      await snap("failed");
+      await click(refresh);
+      await wait(q(".usage-page")+".innerText.includes('No token activity')");
+      await snap("empty");
+    }
+    assert.deepEqual(await run("window.writes"),[]);
+  }
+};

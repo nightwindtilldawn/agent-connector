@@ -19,7 +19,7 @@ interface DialogProps {
   stepEscape?: boolean;
   onClose: () => void;
   /** true and "right" open at the right edge. */
-  side?: boolean | "left" | "right";
+  side?: boolean | "left" | "right" | "details";
   /** Responsive pane. While docked, draw its children in the page as ordinary landmarks. */
   docked?: boolean;
   /** The children fill the dialog and supply their own heading and close control. */
@@ -206,7 +206,14 @@ function OpenDialog({
       {host && createPortal(children, host)}
       <dialog
         ref={ref}
-        className={cls("ui-dialog", side && "ui-dialog--side", side === "left" && "ui-dialog--left", wide && "ui-dialog--wide", className)}
+        className={cls(
+          "ui-dialog",
+          side && "ui-dialog--side",
+          side === "left" && "ui-dialog--left",
+          side === "details" && "ui-dialog--details",
+          wide && "ui-dialog--wide",
+          className,
+        )}
         aria-label={panel ? title : undefined}
         aria-labelledby={panel ? undefined : heading}
         onKeyDown={(e) => {

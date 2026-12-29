@@ -1,11 +1,17 @@
 import { useRef, useState } from "react";
 import { apiProviders } from "../../src/api-routes/provider-catalog.ts";
+import { SettingsHeaderActions } from "./settingsParts.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ApiSetupLink } from "./ApiSetupLink.tsx";
 import { moveIntegration } from "./integration-list.ts";
-import { Actions, Button, CardHelp, Dialog, Notice, TextField } from "./ui/index.ts";
+import { Actions, Button, CardHelp, Dialog, Notice, TextField, Segmented, PlusIcon, Badge } from "./ui/index.ts";
 
-type Entry = { id: string; title: string; preview?: boolean };
+export type CatalogEntry = { id: string; title: string; preview?: boolean; connection?: string };
+const views = [
+  ["available", "Available"],
+  ["added", "Added"],
+  ["preview", "Preview"],
+] as const;
 export function IntegrationCatalog({
   entries,
   order,
@@ -14,7 +20,7 @@ export function IntegrationCatalog({
   error,
   visit,
 }: {
-  entries: Entry[];
+  entries: CatalogEntry[];
   order: string[];
   change: (next: string[]) => boolean;
   dirty: () => boolean;
@@ -24,17 +30,19 @@ export function IntegrationCatalog({
   const searchBox = useRef<HTMLInputElement>(null);
   const [open, show] = useState(false);
   const [filter, search] = useState("");
+  const [view, pick] = useState<(typeof views)[number][0]>("available");
   const [blocked, setBlocked] = useState(false);
   const added = order.map((id) => entries.find((e) => e.id === id) ?? { id, title: id });
-  const available = entries.filter((e) => !order.includes(e.id));
-  const items: Entry[] = [...added, ...available];
-  const standalone = apiProviders.filter(
-    (p) => !entries.some((e) => e.id === p.agent) && (p.name + " API").toLowerCase().includes(filter.trim().toLowerCase()),
-  );
+  const items: CatalogEntry[] = view === "added" ? added : entries.filter((e) => !!e.preview === (view === "preview"));
+  const standalone =
+    view !== "available"
+      ? []
+      : apiProviders.filter((p) => !entries.some((e) => e.id === p.agent) && (p.name + " API").toLowerCase().includes(filter.trim().toLowerCase()));
   const results = items.filter((e) =>
     [
       e.title,
       e.id,
+      e.connection ?? "",
       e.preview ? "preview" : e.id === "claude" ? "Anthropic API preview" : "",
       ...apiProviders.filter((p) => p.agent === e.id).map((p) => p.name + " API"),
     ]
@@ -44,19 +52,25 @@ export function IntegrationCatalog({
   );
   return (
     <>
-      <Button
-        className="catalog-open"
-        onClick={() => {
-          search("");
-          setBlocked(false);
-          show(true);
-        }}
-      >
-        + Add integration
-      </Button>
+      <SettingsHeaderActions>
+        <Button
+          variant="primary"
+          icon={<PlusIcon />}
+          className="catalog-open"
+          onClick={() => {
+            search("");
+            pick("available");
+            setBlocked(false);
+            show(true);
+          }}
+        >
+          Add integration
+        </Button>
+      </SettingsHeaderActions>
       <Dialog
         initialFocus={searchBox}
         title="Integration catalog"
+        stepEscape
         open={open}
         onClose={() => show(false)}
         footer={<Button onClick={() => show(false)}>Done</Button>}
@@ -68,11 +82,18 @@ export function IntegrationCatalog({
           }}
         >
           <TextField type="search" label="Search integrations" value={filter} onChange={(e) => search(e.target.value)} />
-          <CardHelp>Choose and order shortcuts on this device. Removing one keeps its sessions, permissions, billing and history.</CardHelp>
+          <Segmented peers label="Catalog filter" value={view} options={views} onChange={pick} />
+          <CardHelp>
+            {view === "added"
+              ? "Order or hide shortcuts on this device. Sessions, permissions, billing and history stay unchanged."
+              : view === "preview"
+                ? "Preview shortcuts don’t enable live connections."
+                : "Adding a shortcut doesn’t install software, sign you in or enable spending."}
+          </CardHelp>
           {error && <Notice tone="danger">{error}</Notice>}
-          {blocked && <Notice tone="warning">Save or discard your integration changes before removing a shortcut.</Notice>}
+          {blocked && <Notice tone="warning">Save or discard your integration changes before hiding a shortcut.</Notice>}
           {!results.length && !standalone.length && <CardHelp>No matching integrations.</CardHelp>}
-          {results.map(({ id, title, preview }) => {
+          {results.map(({ id, title, preview, connection }) => {
             const index = order.indexOf(id);
             const api = apiProviders.find((p) => p.agent === id);
             const known = entries.some((e) => e.id === id);
@@ -82,19 +103,18 @@ export function IntegrationCatalog({
                 <div>
                   <strong>{title}</strong>
                   <small>
-                    {!known
-                      ? "Unavailable"
-                      : preview
-                        ? "Preview"
-                        : api
-                          ? api.name + " API · " + (window.agentConnector?.openApiSetup ? "Desktop setup" : "Unavailable")
-                          : id === "claude"
-                            ? "Claude Code · API preview"
-                            : "Native client"}
+                    {!known ? "Unavailable" : (connection ?? (preview ? "Preview" : "Native client"))}
+                    {api
+                      ? " · " + api.name + " API " + (window.agentConnector?.openApiSetup ? "setup" : "unavailable")
+                      : id === "claude"
+                        ? " · API preview"
+                        : null}
                   </small>
                 </div>
                 <Actions>
-                  {index >= 0 ? (
+                  {view !== "added" && index >= 0 ? (
+                    <Badge>Added</Badge>
+                  ) : index >= 0 ? (
                     <>
                       {!filter &&
                         ([-1, 1] as const).map((delta) => {
@@ -113,21 +133,22 @@ export function IntegrationCatalog({
                         })}
                       <Button
                         size="sm"
-                        aria-label={"Remove " + title}
+                        aria-label={"Hide " + title}
                         onClick={() => {
                           if (dirty()) {
                             setBlocked(true);
                             return;
                           }
-                          change(order.filter((key) => key !== id));
+                          if (change(order.filter((key) => key !== id))) searchBox.current?.focus();
                         }}
                       >
-                        Remove
+                        Hide
                       </Button>
                     </>
                   ) : (
                     <Button
                       size="sm"
+                      icon={<PlusIcon />}
                       aria-label={"Add " + title}
                       onClick={() => {
                         if (change([...order, id])) {
@@ -143,6 +164,7 @@ export function IntegrationCatalog({
               </div>
             );
           })}
+          {!!standalone.length && <strong>Separate API connections</strong>}
           {standalone.map((p) => (
             <ApiSetupLink key={p.id} agent={p.agent} />
           ))}

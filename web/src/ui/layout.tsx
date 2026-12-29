@@ -32,6 +32,7 @@ export function SettingsGroup({
   title,
   help,
   actions,
+  framed,
   tone,
   children,
 }: {
@@ -39,11 +40,12 @@ export function SettingsGroup({
   title: string;
   help?: ReactNode;
   actions?: ReactNode;
+  framed?: boolean;
   tone?: Extract<Tone, "warning">;
   children?: ReactNode;
 }) {
   return (
-    <section className={cls("ui-group", tone && `ui-group--${tone}`)} aria-labelledby={id}>
+    <section className={cls("ui-group", framed && "ui-group--framed", tone && `ui-group--${tone}`)} aria-labelledby={id}>
       <div className="ui-group-head">
         <div>
           <h4 id={id} className="ui-group-title">

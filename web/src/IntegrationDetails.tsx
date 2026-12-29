@@ -1,0 +1,78 @@
+import { type ReactNode, useState } from "react";
+import type { RegistryAccountView, InstallationRecord } from "../../src/api-types.ts";
+import { CHECK_LABELS, checkLine, FACT_LABELS, factLine, installationState } from "./registry-view.ts";
+import { Button, CardHelp, ChevronRightIcon, Dialog, Disclosure, StatusItem, StatusList } from "./ui/index.ts";
+
+export function IntegrationDetails({
+  title,
+  status,
+  accounts,
+  installations,
+  children,
+  now,
+}: {
+  title: string;
+  status: ReactNode;
+  accounts: RegistryAccountView[];
+  installations: InstallationRecord[];
+  children: ReactNode;
+  now: number;
+}) {
+  const [open, show] = useState(false);
+  return (
+    <>
+      {/* Keep editors, consent and session portals mounted when the native dialog closes. */}
+      <Dialog open suspended={!open} side="details" stepEscape className="agent-details" title={title + " details"} onClose={() => show(false)}>
+        <section className="ui-stack">
+          <h3>Connection</h3>
+          {typeof status === "string" ? <CardHelp>{status}</CardHelp> : status}
+        </section>
+        {accounts.map((account) => {
+          const checks = account.readError ? [] : account.checks.filter((c) => checkLine(c, now).tone === "success");
+          return (
+            <section className="ui-stack" key={account.agent + ":" + (account.label ?? "")}>
+              <h3>Account</h3>
+              {account.label && <strong>{account.label}</strong>}
+              {account.readError ? (
+                <CardHelp>Account information is unavailable. Check Diagnostics.</CardHelp>
+              ) : (
+                <StatusList>
+                  {account.facts.map((f) => (
+                    <StatusItem key={f.field} label={FACT_LABELS[f.field]} {...factLine({ ...f, source: undefined }, now)} />
+                  ))}
+                </StatusList>
+              )}
+              {!!checks.length && (
+                <>
+                  <h3>Verified capabilities</h3>
+                  <StatusList>
+                    {checks.map((c) => (
+                      <StatusItem key={c.dimension} label={CHECK_LABELS[c.dimension]} {...checkLine({ ...c, source: undefined }, now)} />
+                    ))}
+                  </StatusList>
+                </>
+              )}
+            </section>
+          );
+        })}
+        <section className="ui-stack">
+          <h3>Setup and controls</h3>
+          {children}
+        </section>
+        {!!installations.length && (
+          <Disclosure summary="Advanced installation details">
+            {installations.map((i) => (
+              <CardHelp key={i.slot}>
+                {i.displayHarness ?? i.harness} · {i.version ?? "Version unavailable"} · {installationState(i, now)}
+              </CardHelp>
+            ))}
+          </Disclosure>
+        )}
+      </Dialog>
+      <Button className="settings-jump ui-row-link details-open" variant="quiet" aria-haspopup="dialog" aria-expanded={open} onClick={() => show(true)}>
+        <span>Integration details</span>
+        <ChevronRightIcon />
+      </Button>
+    </>
+  );
+}
