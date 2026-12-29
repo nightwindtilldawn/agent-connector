@@ -625,33 +625,36 @@ test("a column the earlier version doesn't have is kept too, and an upgrade says
   );
 });
 
-test("rolling back across a shared correction never republishes the retired finding", async (t) => {
-  const cleanup = ending(t);
-  const at = tempDir(cleanup, "memory-rollback-");
-  const current = join(at, "current.db");
-  const previous = join(at, "previous.db");
-  const db = openDb(current);
-  db.exec(`INSERT INTO knowledge_session_records(position,enrollment,revision,request_hash,author,digest,body,grounds,observed_at)
+for (const version of ["before links", "with links"])
+  test("rolling back across a shared correction never republishes the retired finding, " + version, async (t) => {
+    const cleanup = ending(t);
+    const at = tempDir(cleanup, "memory-rollback-");
+    const current = join(at, "current.db");
+    const previous = join(at, "previous.db");
+    const starting = openDb(current, version === "before links" ? MIGRATIONS.filter((m) => m.version <= 53) : MIGRATIONS);
+    starting.exec(`INSERT INTO knowledge_session_records(position,enrollment,revision,request_hash,author,digest,body,grounds,observed_at)
     VALUES (1,'e','r1','a','one','d1','old','experiment',1),
            (2,'e','r2','b','two','d2','unrelated','manual',1),
            (3,'erased','gone','x','other','dx','former project','manual',1)`);
-  await copyLedger(current, previous);
-  // Erasure frees the highest position. A new dependent reuses it, but did not exist at checkpoint time.
-  db.exec(`DELETE FROM knowledge_session_records WHERE enrollment='erased';
+    starting.close();
+    await copyLedger(current, previous);
+    const db = openDb(current);
+    // Erasure frees the highest position. A new dependent reuses it, but did not exist at checkpoint time.
+    db.exec(`DELETE FROM knowledge_session_records WHERE enrollment='erased';
     INSERT INTO knowledge_session_records(enrollment,revision,request_hash,author,digest,body,grounds,observed_at)
     VALUES ('e','late','l','one','dl','later dependent','manual',2),
            ('e','r3','c','one','d3','corrected','rerun',3);
     INSERT INTO knowledge_session_links VALUES ('e',3,1,'depends'),('e',4,1,'supersedes')`);
-  db.close();
-  reconcile(previous, current);
-  const restored = openDb(previous);
-  cleanup.after(() => restored.close());
-  assert.deepEqual(
-    restored
-      .prepare("SELECT revision FROM knowledge_session_records WHERE hidden=0")
-      .all()
-      .map((r) => r.revision),
-    ["r2"],
-  );
-  assert.deepEqual(restored.prepare("PRAGMA foreign_key_check").all(), []);
-});
+    db.close();
+    reconcile(previous, current);
+    const restored = openDb(previous);
+    cleanup.after(() => restored.close());
+    assert.deepEqual(
+      restored
+        .prepare("SELECT revision FROM knowledge_session_records WHERE hidden=0")
+        .all()
+        .map((r) => r.revision),
+      ["r2"],
+    );
+    assert.deepEqual(restored.prepare("PRAGMA foreign_key_check").all(), []);
+  });

@@ -23,9 +23,11 @@ Use **Revoke access** or exclude a disconnected session by its integration and f
 | --- | --- | --- |
 | `project_memory_status` | None | Current read and contribution permissions and transport expiry |
 | `project_memory_request` | None | Manual only. Matching code, session identity and expiry. Gives no access by itself. |
-| `project_memory_search` | Optional `query` (omit it to browse), optional `before` from prior `next` | Up to ten recent matches with provenance, excerpt, verification status and exact citation handles |
+| `project_memory_search` | Optional `query` (omit it to browse), optional `before` from prior `next`, optional `compact` | Up to ten recent matches with provenance, excerpt, dispute indicator and exact citation handles. Compact pages fit 4 KiB |
 | `project_memory_get` | `revision`, `digest` | Full shared record with author, time and grounds when supplied by its contributor |
-| `project_memory_contribute` | `body` up to 4,000 characters and `grounds` up to 500 | Revision and digest for this unverified submission |
+| `project_memory_contribute` | `body` up to 4,000 characters and `grounds` up to 500. Readers can also supply `dependsOn`, `disputes` or `supersedes` | Revision and digest for this unverified submission |
+
+Use [explicit evidence links](memory-lifecycle.md) when reporting a finding that relies on shared material. If its source is removed or superseded, readers lose access to that dependent finding too. The owner can inspect retained history. Correcting a private note has no effect on a published revision. An author can replace its own contribution. Disputes flag a conflict for readers to check.
 
 Search uses the existing all-terms tokenizer and literal matching on shared bodies. Newest shares appear first. A citation identifies the exact text, without certifying its truth. Avoid secrets, personal data and absolute paths. No files, transcript imports or automatic promotion. A channel permits up to 90 calls and ten contribution attempts per minute per binding.
 
