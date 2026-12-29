@@ -1,7 +1,10 @@
 # The project coordinator
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** Tested with test agents only. No page
-designates a coordinator yet: the owner's designation route does.
+**Status: on `main` since [#322](https://github.com/nightwindtilldawn/agent-connector/pull/322), not deployed.** Tested
+with test agents only. This page describes the coordinator that reads and reports. A coordinator the owner gives
+authority to act, and the Team page's view that shows and appoints one, are
+[ADR 0012](adr/0012-project-coordinator-and-team-conversation.md) and [the unified conversation](team-conversation.md),
+in development.
 
 A project whose workstreams run by themselves ([ADR 0009](adr/0009-team-workstream-independence.md)) has a leader
 for each. Nobody looks across them. A coordinator is one session the owner may designate to do that. It is optional,
@@ -88,4 +91,5 @@ reason of an act is the engine's own fixed sentence, and none of it is an instru
   inside its own run. Nothing lets a coordinator or a leader propose one across runs yet.
 - Shared resources are read from the records only: sessions and task dependencies. Agent Connector doesn't know which
   files, branches or services two workstreams both need.
-- No page shows who coordinates or designates one.
+- On `main` no page shows who coordinates or designates one. The Team page's view of all workstreams does, with ADR
+  0012.

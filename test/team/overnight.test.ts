@@ -307,7 +307,7 @@ test("Overnight: two workstreams run at once on their own turns, and what one ma
     assert.deepEqual([report.totals.runs, report.totals.ended, report.totals.turnsUsed], [2, 1, a.turnsUsed + b.turnsUsed]);
 
     // What the report says is so: the owner raises Billing's limit, and it goes on to its end with nothing done twice.
-    await owner.limitRun(runB.id, 40);
+    await owner.limitRun(runB.id, 40, project);
     await night(h, 120, async () => (await runs()).b.state === "ended");
     const end = await runs();
     assert.deepEqual([end.b.state, end.b.reason], ["ended", "completed"]);

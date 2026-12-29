@@ -6,26 +6,24 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { KEPT, quote, tablesOf } from "./checkpoint.ts";
-import { endPolicies, putRight, references, ruleOf, shape } from "./reconcile.ts";
+import { columnsOf, endForbidden, endPolicies, NOTED, putRight, references, ruleOf, shape } from "./reconcile.ts";
 
 interface Entry {
   id: number;
+  /** The table, or "<table> of <another>": rows that belong to a record of the other one, and come back with it. */
   name: string;
   /** The columns the earlier version has no place for. Null: it has none for the whole table. */
   columns: string | null;
 }
 const entries = (db: DatabaseSync, schema: string) => db.prepare(`SELECT id, name, columns FROM ${schema}.kept ORDER BY id`).all() as unknown as Entry[];
-const columnsOf = (db: DatabaseSync, schema: string, table: string) =>
-  (db.prepare("SELECT name, pk FROM pragma_table_info(?, ?)").all(table, schema) as Array<{ name: string; pk: number }>).map((c) => ({
-    name: c.name,
-    key: Number(c.pk) > 0,
-  }));
+const keyed = (db: DatabaseSync, schema: string, table: string) =>
+  db.prepare("SELECT 1 FROM pragma_table_info(?, ?) WHERE pk > 0").get(table, schema) !== undefined;
 
 /**
  * Writes to the file `to` what the ledger `now` has of what stays and the restored one, `ledger`, has no place for. What an
  * earlier restoration put aside (`before`) and no version has brought back yet goes with it. Says how many rows of each table.
  */
-export function putAside(ledger: string, now: string, before: string, to: string): Record<string, number> {
+export function putAside(ledger: string, now: string, before: string, to: string, clock = Date.now()): Record<string, number> {
   rmSync(to, { force: true });
   const db = new DatabaseSync(to);
   const rows: Record<string, number> = {};
@@ -37,21 +35,30 @@ export function putAside(ledger: string, now: string, before: string, to: string
     if (earlier) db.prepare("ATTACH DATABASE ? AS earlier").run(before);
     db.exec("BEGIN");
     const add = db.prepare("INSERT INTO kept (name, columns) VALUES (?, ?)");
-    const has = new Set(tablesOf(db, "restored"));
-    for (const table of tablesOf(db, "present")) {
+    const [has, there] = [new Set(tablesOf(db, "restored")), new Set(tablesOf(db, "present"))];
+    for (const table of there) {
       if (ruleOf(table) !== "stays") continue;
-      const columns = columnsOf(db, "present", table);
-      const there = has.has(table) ? new Set(columnsOf(db, "restored", table).map((c) => c.name)) : null;
-      const more = columns.filter((c) => !there?.has(c.name)).map((c) => c.name);
+      const known = has.has(table) ? new Set(columnsOf(db, "restored", table)) : null;
+      const more = columnsOf(db, "present", table).filter((c) => !known?.has(c));
       if (!more.length) continue;
-      const some = there ? ` WHERE ${more.map((c) => `${quote(c)} IS NOT NULL`).join(" OR ")}` : "";
+      const some = known ? ` WHERE ${more.map((c) => `${quote(c)} IS NOT NULL`).join(" OR ")}` : "";
       const n = Number(db.prepare(`SELECT count(*) AS n FROM present.${quote(table)}${some}`).get()!.n);
       if (!n) continue;
-      const id = Number(add.run(table, there ? JSON.stringify(more) : null).lastInsertRowid);
+      const id = Number(add.run(table, known ? JSON.stringify(more) : null).lastInsertRowid);
       // Where a table has no key of its own, its rows are told apart by the number SQLite gave them.
-      const number = columns.some((c) => c.key) ? "" : 'rowid AS "rowid", ';
+      const number = keyed(db, "present", table) ? "" : 'rowid AS "rowid", ';
       db.exec(`CREATE TABLE main.rows_${id} AS SELECT ${number}* FROM present.${quote(table)}${some}`);
       rows[table] = n;
+    }
+    for (const n of NOTED) {
+      if (!there.has(n.with) || has.has(n.with)) continue;
+      const noted = n.rows("present", columnsOf(db, "present", n.into), clock);
+      const more = Number(db.prepare(`SELECT count(*) AS n FROM (${noted})`).get()!.n);
+      if (!more) continue;
+      const own = n.into === n.with;
+      const id = Number(add.run(own ? n.into : `${n.into} of ${n.with}`, null).lastInsertRowid);
+      db.exec(`CREATE TABLE main.rows_${id} AS ${noted}`);
+      if (own) rows[n.into] = (rows[n.into] ?? 0) + more;
     }
     if (earlier)
       for (const e of entries(db, "earlier")) {
@@ -90,11 +97,12 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
         for (const { name } of triggers) db.exec(`DROP TRIGGER main.${quote(name)}`);
         const there = new Set(tablesOf(db));
         for (const e of all) {
-          if (!there.has(e.name)) continue;
-          const [t, rows] = [quote(e.name), `present.rows_${e.id}`];
-          const mine = new Set(columnsOf(db, "main", e.name).map((c) => c.name));
-          const { both, same, rowid, keyed } = shape(db, e.name, "present", `rows_${e.id}`);
-          const names = e.columns === null ? columnsOf(db, "present", `rows_${e.id}`).map((c) => c.name) : (JSON.parse(e.columns) as string[]);
+          const [table, of = table] = e.name.split(" of ") as [string, string?];
+          if (!there.has(table) || !there.has(of)) continue;
+          const [t, rows] = [quote(table), `present.rows_${e.id}`];
+          const mine = new Set(columnsOf(db, "main", table));
+          const { both, same, rowid, keyed } = shape(db, table, "present", `rows_${e.id}`);
+          const names = e.columns === null ? columnsOf(db, "present", `rows_${e.id}`) : (JSON.parse(e.columns) as string[]);
           let n: number | bigint;
           if (e.columns === null) {
             const number = rowid && !keyed ? "rowid, " : "";
@@ -108,16 +116,18 @@ export function bringBack(db: DatabaseSync, dataDir: string): Record<string, num
             const set = more.map((c) => `${c} = (SELECT b.${c} FROM ${rows} b WHERE ${same})`).join(", ");
             n = db.prepare(`UPDATE main.${t} AS a SET ${set} WHERE EXISTS (SELECT 1 FROM ${rows} b WHERE ${same})`).run().changes;
           }
-          if (Number(n)) back[e.name] = (back[e.name] ?? 0) + Number(n);
+          if (Number(n)) back[table] = (back[table] ?? 0) + Number(n);
           const waits = names.filter((c) => !mine.has(c) && c !== "rowid");
           const some = waits.length && db.prepare(`SELECT 1 FROM ${rows} WHERE ${waits.map((c) => `${quote(c)} IS NOT NULL`).join(" OR ")} LIMIT 1`).get();
           left.set(e.id, some ? waits : []);
         }
         // Only of what was content, and went back: a row that says something of one that isn't there any more.
         references(db, () => {});
-        putRight(db, new Set(Object.keys(back)), () => {});
+        const came = new Set(Object.keys(back));
+        putRight(db, came, () => {});
         for (const { sql } of triggers) db.exec(sql);
-        if (back.team_autonomy) endPolicies(db, Date.now());
+        endPolicies(db, came, Date.now(), () => {});
+        if (came.has("team_coordination_approvals")) endForbidden(db, Date.now());
         db.exec("COMMIT");
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");

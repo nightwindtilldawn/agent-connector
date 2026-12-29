@@ -643,7 +643,7 @@ test("the room's columns stand beside the conversation where they fit, in the or
   assert.match(page, /const railInline = parts\.includes\("streams"\);/);
   assert.match(page, /const sideInline = parts\.includes\("side"\);/);
   // The page writes them in that order too: the left column, the conversation, the overview.
-  const at = ["<TeamRail", '<main className="team-main">', '<aside className="team-side"'].map((part) => page.indexOf(part));
+  const at = ["<TeamRail", '<main className="team-main"', '<aside className="team-side"'].map((part) => page.indexOf(part));
   assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2]);
 });
 

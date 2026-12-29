@@ -24,7 +24,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   };
   const send = async (text) => {
     await type(composer, text, "the composer");
-    await click(button("Message leader", ".team-compose"), "Message leader");
+    await click(button("Send", ".team-compose"), "Send");
     await wait(`${composer}.value === ""`, "the composer, empty once it was sent");
   };
   /** The body of every request the page makes that isn't a read, from here on. */
@@ -282,8 +282,8 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await both("assignments", "Login fixes", says("1 working", now));
 
   // ---- what an agent's row does: its own conversation, and beside it what it did for the team ----
-  await click(labelled("Filter Team activity for Codex · Auth", ".team-rail"), "Codex · Auth's Team activity");
-  await wait(says("Team activity for Codex · Auth.", ".team-main"), "its Team activity");
+  await click(row("Codex · Auth"), "Codex · Auth's row");
+  await wait(says("Codex · Auth's own conversation, with what it sent the team.", ".team-main"), "its Team activity");
   check((await feed()).includes("I can see the wrong expiry in the log."), "A session's Team activity lacks its update");
   check(!(await feed()).includes("the camera screen is left"), "A session's Team activity shows what the leader said");
   await shot(`threads-session-activity-${THEMES[0]}-1440x900`);
@@ -297,7 +297,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   check(!(await strip()).includes("Running tests"), "The new leader is shown with activity that isn't its own");
   await shot(`threads-other-leader-${THEMES[0]}-1440x900`);
 
-  // An agent's row opens the agent's own conversation, outside Team.
-  await click(row("Codex · Mobile"), "Codex · Mobile");
+  // The button on an agent's row opens the agent's own conversation, outside Team.
+  await click(labelled("Open the conversation of Codex · Mobile", ".team-rail"), "Open the conversation of Codex · Mobile");
   await wait(`!document.querySelector(".team[data-state]")`, "its own conversation, outside Team");
 };

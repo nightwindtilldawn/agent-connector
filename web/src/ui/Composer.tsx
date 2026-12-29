@@ -21,6 +21,8 @@ export function Composer({
   disabled = false,
   busy = false,
   held = false,
+  to,
+  dense = false,
   tools,
   action,
   beside,
@@ -42,7 +44,16 @@ export function Composer({
   busy?: boolean;
   /** Nothing can be sent just now, and the field still takes text: who it would go to isn't known for sure. Say why in `status`. */
   held?: boolean;
-  /** Controls at the foot's start: a menu of prompts, the recipient. */
+  /** Who the message goes to, in a row over the field, with the way to choose another. Left out where that never changes. */
+  to?: ReactNode;
+  /**
+   * The window is short: the surface is two rows and no more, so the page keeps room for what is read. Who it goes to
+   * keeps its row over the field, as in a tall window, and shares it with the tools; the button that sends stands
+   * beside the field, and the hint isn't drawn. The order to read and to Tab through is the same: the recipient and
+   * its control, the tools, the field, the button.
+   */
+  dense?: boolean;
+  /** Controls at the foot's start: a menu of prompts. */
   tools?: ReactNode;
   /** What sending is called, on the button itself: for a page where something else can be done with the text as well. */
   action?: string;
@@ -54,46 +65,68 @@ export function Composer({
   ref?: Ref<HTMLTextAreaElement>;
 }) {
   const ready = !disabled && !busy && !held && value.trim() !== "";
+  const field = (
+    <textarea
+      ref={ref}
+      rows={1}
+      aria-label={label}
+      placeholder={placeholder}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+      onKeyDown={(e) => {
+        // Enter while a word is being composed belongs to the input method.
+        if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        if (ready && enterSends({ key: e.key, shiftKey: e.shiftKey, repeat: e.repeat, composing: e.nativeEvent.isComposing })) onSend();
+      }}
+    />
+  );
+  const acts = (
+    <div className="ui-composer-acts">
+      {beside}
+      {action === undefined ? (
+        <IconButton
+          className="ui-composer-send"
+          label="Send"
+          icon={<SendIcon />}
+          busy={busy}
+          subject={subject}
+          aria-disabled={!ready || undefined}
+          onClick={() => ready && onSend()}
+        />
+      ) : (
+        <Button variant="primary" icon={<SendIcon />} busy={busy} subject={subject} aria-disabled={!ready || undefined} onClick={() => ready && onSend()}>
+          {action}
+        </Button>
+      )}
+    </div>
+  );
   return (
     <div className="ui-composer-wrap">
       <div className="ui-composer" data-disabled={disabled || undefined}>
-        <textarea
-          ref={ref}
-          rows={1}
-          aria-label={label}
-          placeholder={placeholder}
-          value={value}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter while a word is being composed belongs to the input method.
-            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-            e.preventDefault();
-            if (ready && enterSends({ key: e.key, shiftKey: e.shiftKey, repeat: e.repeat, composing: e.nativeEvent.isComposing })) onSend();
-          }}
-        />
-        <div className="ui-composer-foot">
-          <div className="ui-composer-tools">{tools}</div>
-          <span className="ui-composer-hint">{hint}</span>
-          <div className="ui-composer-acts">
-            {beside}
-            {action === undefined ? (
-              <IconButton
-                className="ui-composer-send"
-                label="Send"
-                icon={<SendIcon />}
-                busy={busy}
-                subject={subject}
-                aria-disabled={!ready || undefined}
-                onClick={() => ready && onSend()}
-              />
-            ) : (
-              <Button variant="primary" icon={<SendIcon />} busy={busy} subject={subject} aria-disabled={!ready || undefined} onClick={() => ready && onSend()}>
-                {action}
-              </Button>
-            )}
-          </div>
-        </div>
+        {to && dense ? (
+          <>
+            <div className="ui-composer-head">
+              <div className="ui-composer-to">{to}</div>
+              <div className="ui-composer-tools">{tools}</div>
+            </div>
+            <div className="ui-composer-line">
+              {field}
+              {acts}
+            </div>
+          </>
+        ) : (
+          <>
+            {to && <div className="ui-composer-to">{to}</div>}
+            {field}
+            <div className="ui-composer-foot">
+              <div className="ui-composer-tools">{tools}</div>
+              <span className="ui-composer-hint">{hint}</span>
+              {acts}
+            </div>
+          </>
+        )}
       </div>
       <div className="ui-composer-status">{status}</div>
     </div>

@@ -18,6 +18,7 @@ import {
   type BoardTask,
   type ClaimState,
   type DesignationView,
+  type GoalBy,
   type RequestView,
   type ReviewView,
   type TeamRunTask,
@@ -65,6 +66,8 @@ export interface TeamContext {
 const LEAD = "propose";
 const OFFER = "offer";
 const REVIEW = "review";
+/** The action of a coordinator that can be given authority (src/working-roles.ts). */
+const DIRECT = "direct";
 
 const grants = (d: DesignationView, action: string) => d.actions.some((a) => a.action === action);
 
@@ -215,6 +218,26 @@ export function oneConversation(...parts: TeamEntry[][]): TeamEntry[] {
   return placed.sort((a, b) => a.from - b.from).map((p) => p.entry);
 }
 
+/**
+ * The page's conversation with the own conversations of the sessions the owner picked to look at: one session, or one
+ * agent's sessions in a group. Each line stays under the session it is from, and is marked as that session's own
+ * (`own`): it says nothing of who led. A line the conversation has already (a leader's, read for the time it led) is
+ * not added again. Nothing here is sent to anybody: it is what the owner could read in each session's own pane.
+ */
+export function withOwn(data: TeamPageData, own: TeamAnswers["own"], sessions: readonly string[], threads?: TeamAnswers["threads"]): TeamPageData {
+  const have = new Set(data.conversation.map((e) => e.id));
+  const parts = sessions.flatMap((session) => {
+    const talk = own?.[session];
+    if (!talk) return [];
+    return [
+      leaderTalk(talk.items, session, 0, null, threads)
+        .filter((e) => !have.has(e.id))
+        .map((e) => (e.kind === "to-leader" || e.kind === "leader-said" || e.kind === "background" ? { ...e, own: true as const } : e)),
+    ];
+  });
+  return parts.some((p) => p.length) ? { ...data, conversation: oneConversation(data.conversation, ...parts) } : data;
+}
+
 /** One thing a session sent, as a line of the conversation. Criteria that are no longer kept are named by position (web/src/report-view.ts). */
 function updateOf(u: TeamUpdate, workstream: string | null): TeamEntry {
   const { report, text, ...rest } = u;
@@ -309,6 +332,14 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const history = runsFor(answers.runs, scopeId);
   const run = history.find((r) => r.state !== "ended") ?? history[0] ?? null;
   const open = run !== null && run.state !== "ended";
+  // Only an answer about this project counts: one read for another is nobody's coordinator here.
+  const coordination = scoped && answers.coordination?.project === project ? answers.coordination : null;
+  // Whose words a run's goal is. The run's own record says that the coordinator wrote it, and the coordinator's record
+  // of starting that run, while it is still listed, says which session that was.
+  const goalOf = (r: { id: string; goalBy?: GoalBy }) =>
+    r.goalBy === "delegated"
+      ? { delegated: { session: coordination?.acts.find((a) => a.kind === "start-run" && a.detail.run === r.id)?.session ?? null } }
+      : {};
 
   // ---- roles and leaders ----
   const offered = rolesFor(board, project);
@@ -471,7 +502,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const reports = answers.projectUpdates?.updates ?? [];
   const independent = reports.map((u) => updateOf(u, streamOfReport(u.task, u.session)));
   if (run) {
-    work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal }, line("started", run.startedAt, "started"));
+    work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal, ...goalOf(run) }, line("started", run.startedAt, "started"));
     for (const p of plans) {
       work.push(line(`plan:${p.id}`, p.proposedAt, p.author === "owner" ? "plan-edited" : "plan-proposed"));
       if (p.decidedAt !== null && (p.state === "approved" || p.state === "declined" || p.state === "stale"))
@@ -523,7 +554,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   }
   const past: TeamEntry[] = [];
   for (const r of history.filter((r) => run && r !== run && r.startedAt < run.startedAt).sort((a, b) => a.startedAt - b.startedAt)) {
-    past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal }, line(`started:${r.id}`, r.startedAt, "started"));
+    past.push({ kind: "owner", id: `goal:${r.id}`, at: r.startedAt, text: r.goal, ...goalOf(r) }, line(`started:${r.id}`, r.startedAt, "started"));
     if (r.endedAt !== null) past.push(line(`ended:${r.id}`, r.endedAt, "ended"));
     for (const l of r.leaders ?? []) {
       const talk = l.session === null ? null : answers.talks[l.session];
@@ -658,6 +689,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   return {
     at: now,
     execution,
+    turnsTotal: answers.runs.turns,
     target,
     // An owner can still settle a worker duty from an ended scoped run after returning to single mode.
     history: scoped ? (scopeId ? history : answers.runs.runs) : execution?.revision ? answers.runs.runs.filter((r) => r.leaderScope) : undefined,
@@ -696,8 +728,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     leaders: leading
       .filter((l) => l.leads && (!scoped || (target && l.designation === target.designation && l.scope === target.scope)))
       .sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
-    roles: { lead: role(LEAD), review: role(REVIEW) },
+    roles: { lead: role(LEAD), review: role(REVIEW), direct: role(DIRECT) },
+    // The coordinator is who the engine's own view of the project names: with authority or without, it is who the
+    // owner writes to about the project as a whole.
+    coordinator: coordination?.coordinator ? { session: coordination.coordinator.session, designation: coordination.coordinator.designation } : null,
+    coordination,
     candidates: answers.candidates?.map((c) => c.session) ?? null,
+    recipients: answers.recipients ?? null,
     holders: rolesHeld(board, project),
     held: live.map(({ d, scope }) => ({ session: d.session, label: d.label, workstream: scope })),
     others: otherSessions(context.sessions, new Set(placed.keys())).map((s) => sessionAs(s.key)),
