@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
 import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
-import { leaveToOwner, namedSince } from "./tasks.ts";
+import { type Add, decidedThen, keepForOwner, leaveToOwner, reserved, revise, setsAside } from "./tasks.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
@@ -56,7 +56,6 @@ const SPENDING = "billing_policy";
 /** Whether a restoration leaves all of a table's present rows as they are. Of the others something can be lost, or come back. */
 const untouched = (table: string) => ruleOf(table) === "stays" && !BARS.has(table) && table !== SPENDING;
 const PAUSE = "team_pause";
-type Add = (table: string, n: number | bigint) => void;
 /** A workstream that the owner hid from agents, then or now, is hidden. One without a note isn't, so there is a note then. */
 const HIDDEN = `INSERT INTO main.team_workstream_notes (workstream, hidden, updated_at)
   SELECT n.workstream, 1, n.updated_at FROM present.team_workstream_notes n JOIN main.workstreams w ON w.id = n.workstream WHERE n.hidden = 1
@@ -136,25 +135,50 @@ export function endForbidden(db: DatabaseSync, clock: number): number {
   >;
   const tasks = "SELECT t.task FROM main.team_run_tasks t JOIN main.team_runs r ON r.id = t.run WHERE r.project = :project AND r.leader_scope = :workstream";
   const concerned = new Set<(typeof approvals)[number]>();
-  const each = (sql: string) => {
-    const asked = db.prepare(`${sql} RETURNING 1`);
+  /** The tasks that somebody had, or was to have, and has no more. */
+  const lost = new Set<string>();
+  const each = (sql: string, had = false) => {
+    const asked = db.prepare(`${sql} RETURNING ${had ? "task" : "1"}`);
     asked.setAllowUnknownNamedParameters(true);
-    for (const a of approvals) if (asked.all({ ...a, at: clock }).length) concerned.add(a);
+    for (const a of approvals)
+      for (const { task } of asked.all({ ...a, at: clock })) {
+        concerned.add(a);
+        if (had) lost.add(String(task));
+      }
   };
   const over = (since: string) => `ended_at = max(${since}, :at) WHERE session = :session`;
   each(
     `UPDATE main.work_offers SET state = 'ended', reason = 'designation-ended', ${over("created_at")} AND state IN ('held', 'pending') AND task IN (${tasks})`,
+    true,
   );
   each(`UPDATE main.work_reviews SET state = 'ended', reason = 'designation-ended', ${over("taken_at")} AND state = 'active' AND task IN (${tasks})`);
-  each(`UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over("renewed_at")} AND state = 'active' AND task IN (${tasks})`);
+  each(`UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over("renewed_at")} AND state = 'active' AND task IN (${tasks})`, true);
   const named = db.prepare(`SELECT 1 FROM main.team_run_tasks WHERE :session IN (agent, reviewer) AND task IN (${tasks} AND r.state <> 'ended')`);
   for (const a of approvals) if (named.get(a)) concerned.add(a);
   const apart = `(SELECT a.session FROM main.team_runs r JOIN main.team_coordination_approvals a ON a.project = r.project AND a.workstream = r.leader_scope
     WHERE r.id = t.run AND r.state <> 'ended')`;
+  const off = db
+    .prepare(`SELECT task, agent IN ${apart} AS works, reviewer IN ${apart} AS reviews FROM main.team_run_tasks t
+    JOIN main.work_tasks w ON w.id = t.task AND json_extract(w.body, '$.status') NOT IN ('done', 'cancelled')`)
+    .all();
   db.exec(`UPDATE main.team_run_tasks AS t SET agent = CASE WHEN agent IN ${apart} THEN NULL ELSE agent END,
     reviewer = CASE WHEN reviewer IN ${apart} THEN NULL ELSE reviewer END WHERE agent IN ${apart} OR reviewer IN ${apart}`);
   each(
     `UPDATE main.work_designations SET state = 'ended', reason = 'removed', ${over("created_at")} AND state = 'live' AND project = :project AND scope = :workstream`,
+  );
+  // Nobody else may do more because of it: neither begin the task without asking, nor complete it by their review.
+  for (const { task, works, reviews } of off) {
+    if (works) lost.add(String(task));
+    if (reviews) keepForOwner(db, String(task));
+  }
+  const free = db.prepare(`SELECT 1 FROM main.work_tasks WHERE id = ? AND id NOT IN (${reserved("main")})`);
+  const aside = setsAside(db, "Whoever had this on an earlier version had approved a plan of its workstream, and has no part in it.");
+  const again = [...lost].sort().filter((task) => free.get(task) && aside(task));
+  revise(
+    db,
+    new Map(again.map((task) => [task, "After an earlier version: who had it approved a plan of its workstream, and nothing reserves it any more."])),
+    clock,
+    () => {},
   );
   const noted = db.prepare("INSERT INTO main.audit_log (at, actor, action, subject, outcome, reason) VALUES (?, ?, 'team-approval-apart', ?, 'ended', ?)");
   const actor = JSON.stringify({ kind: "system", component: "deployment" });
@@ -273,7 +297,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const policies = (schema: string) =>
       db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
     const spends = inBoth(SPENDING) ? spending(policies("main"), policies("present")) : [];
-    const named = inBoth("team_run_tasks") ? namedSince(db) : [];
+    const then = inBoth("team_run_tasks") ? decidedThen(db) : null; // every other table it needs is older
     if (inBoth("session_places")) add("session_places", db.prepare(PLACES).run(clock).changes);
     for (const table of here) {
       const rule = ruleOf(table);
@@ -307,7 +331,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     if (here.has(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
     endPolicies(db, here, clock, add);
-    if (inBoth("work_task_scopes", "work_delegations")) leaveToOwner(db, named, clock, add); // older than runs
+    if (then) leaveToOwner(db, then, clock, add);
     db.exec("COMMIT");
     db.exec("DETACH DATABASE present; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
     return changed;

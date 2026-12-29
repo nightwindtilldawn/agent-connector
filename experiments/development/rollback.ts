@@ -1319,6 +1319,12 @@ async function loss(scope: { after(fn: () => void): void }) {
   const tables = tablesOf(db);
   const filled = quiet(() => {
     const out: Record<string, number> = Object.fromEntries(tables.map((t) => [t, 0]));
+    // A task's text has a form, so these are written by hand, under the names that `fill` gives the tasks of the scopes.
+    const task = db.prepare("INSERT INTO work_tasks (id, schema, body, revision, created_at, updated_at) VALUES (?, 'task/2', ?, ?, 1, 1)");
+    for (let i = 0; i < 200; i++) {
+      const body = { title: "T", objective: "O", acceptance: ["It works"], assignee: null, dependencies: [], status: "open", blocker: null, evidence: [], project: `then-${i}-project` };
+      out.work_tasks = (out.work_tasks ?? 0) + Number(task.run(`then-${i}-task`, JSON.stringify(body), 1 + c.whole(3)).changes);
+    }
     // Three rounds, so what refers to others finds them.
     for (let round = 0; round < 3; round++)
       for (const table of tables) if (!out[table]) out[table] = fill(db, c, table, ...(large[table] ?? ([200, 60] as const)), "then");
@@ -1346,6 +1352,12 @@ async function loss(scope: { after(fn: () => void): void }) {
         // a form that doesn't allow it
       }
     }
+    // Chance alone leaves few of these.
+    did.changed += Number(
+      db
+        .prepare("UPDATE work_task_scopes SET version = version + 1, scope = scope || '!' WHERE task IN (SELECT s.task FROM work_task_scopes s JOIN work_tasks t ON t.id = s.task WHERE s.suspended = 0 LIMIT 20)")
+        .run().changes,
+    );
   });
   await copyLedger(file(LEDGER), file("now.db"));
   mkdirSync(file("restored"));
@@ -1379,6 +1391,30 @@ async function loss(scope: { after(fn: () => void): void }) {
     if (!a || !b || b.suspended || (!a.suspended && ["generation", "scope", "identity"].every((f) => a[f] === b[f]))) continue;
     const { scope, identity } = a.scope ? a : b;
     if (row === JSON.stringify({ ...b, scope, identity, version: b.version + 1, suspended: 1 })) given.add(b.task);
+    else revived.push(`work_task_scopes ${key}: it can still be led from where it is given to now`);
+  }
+  // None of the three may be missing, or say something else than the task does now.
+  for (const task of given) {
+    const key = JSON.stringify([task]);
+    const [t, at] = ["work_tasks", "work_task_scopes"].map((table) => JSON.parse(to.get(table)!.get(key) ?? "{}"));
+    const added = (table: string, says: (row: Record<string, unknown>) => boolean) =>
+      [...to.get(table)!].filter(([k, row]) => !now.get(table)!.has(k) && says(JSON.parse(row))).length;
+    const records = [
+      added("work_task_history", (h) => h.task === task && h.revision === t.revision && h.body === t.body && h.schema === t.schema),
+      added("work_delegations", (d) => d.task === task && d.revision === t.revision && d.reason === "restoration" && ["generation", "version", "scope"].every((f) => d[f] === at[f])),
+      added("audit_log", (a) => a.subject === task && a.outcome === `revision ${t.revision}` && JSON.parse(String(a.actor)).component === "deployment"),
+    ];
+    if (t.revision !== JSON.parse(now.get("work_tasks")!.get(key)!).revision + 1 || records.some((n) => n !== 1)) revived.push(`${task}: its revision is ${records} times in its three records`);
+  }
+  const differs = (enrollment: unknown) => {
+    const [a, b] = [now, to].map((rows) =>
+      ["knowledge_trust_rules", "knowledge_trust_exclusions"].flatMap((t) => [...rows.get(t)!.values()].filter((r) => JSON.parse(r).enrollment === enrollment)).sort(),
+    );
+    return !same(a, b);
+  };
+  for (const [key, row] of to.get("knowledge_trust")!) {
+    const { enrollment, revision } = JSON.parse(row);
+    if (differs(enrollment) && revision !== JSON.parse(now.get("knowledge_trust")!.get(key) ?? "{}").revision + 1) revived.push(`knowledge_trust ${key}: a form from before still fits it`);
   }
   const once = new Set<string>();
   const rightly = (table: string, before: string | undefined, after: string) => {
@@ -1400,9 +1436,7 @@ async function loss(scope: { after(fn: () => void): void }) {
     }
     if (table === "knowledge_trust" && before !== undefined) {
       const trust = JSON.parse(before) as { enrollment: string; revision: number };
-      const of = (rows: typeof now) =>
-        ["knowledge_trust_rules", "knowledge_trust_exclusions"].flatMap((t) => [...rows.get(t)!.values()].filter((r) => JSON.parse(r).enrollment === trust.enrollment));
-      return of(now).sort().join() !== of(to).sort().join() && after === JSON.stringify({ ...trust, revision: trust.revision + 1 });
+      return differs(trust.enrollment) && after === JSON.stringify({ ...trust, revision: trust.revision + 1 });
     }
     if (table !== "team_membership" || before === undefined) return false;
     const m = JSON.parse(before) as { session: string; run: string | null; epoch: number };
@@ -1448,11 +1482,12 @@ async function loss(scope: { after(fn: () => void): void }) {
   return {
     results: {
       ...{ tables: now.size, tablesWithRows: Object.values(filled).filter(Boolean).length, rows: [...now.values()].reduce((n, t) => n + t.size, 0), megabytes: size("now.db") },
-      ...{ did, said, carriedOver, putRight: right.size, barred, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
+      ...{ did, said, carriedOver, givenToNobody: given.size, putRight: right.size, barred, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
     },
     verdicts: [
       { what: "the preview names every row that would be lost, by kind and no other, as a comparison of its own counts them", held: named, measured: Object.fromEntries(truth) },
       { what: "no permission, approval or delivery comes back in a state that is over, and content is the checkpoint's", held: !revived.length, measured: revived.slice(0, 5) },
+      { what: "tasks that were given to another part of their project since came up, and are given to nobody", held: given.size >= 10, measured: given.size },
       { what: "bars that were lifted since came up, and are there again", held: barred > 0, measured: barred },
       { what: "it was tried on a ledger like the real one", held: size("now.db") > 100 && Object.values(filled).filter(Boolean).length > 100, measured: [size("now.db"), Object.values(filled).filter(Boolean).length] },
     ],

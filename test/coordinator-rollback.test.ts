@@ -783,6 +783,93 @@ test("two who approved plans of one workstream and are both named for one of its
   s.stop();
 });
 
+for (const mode of ["ask", "allow"] as const)
+  test(`what is taken off who approved the plan is free for nobody without the owner, where sessions ${mode === "ask" ? "ask first" : "begin without asking"}`, async () => {
+    const s = new Site(`nobody-else-${mode}`);
+    const a = await s.world.workstream("Auth", "alpha:l1", 10);
+    await s.world.appoint();
+    s.world.grant([a.scope], { plans: { claimsWithoutAsking: true } });
+    const keys = ["named", "offered", "held", "reviewed", "finished", "other"];
+    await s.world.propose(
+      "alpha:l1",
+      a.run,
+      a.scope,
+      keys.map((key) => planTask(key, { agent: "beta:w2", reviewer: "beta:l3" })),
+    );
+    const plan = s.world.waiting(a.run.id);
+    assert.equal((await s.world.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } })).ok, true);
+    const ids = s.rows("SELECT task FROM team_run_tasks WHERE run = ? ORDER BY position", a.run.id);
+    const id = Object.fromEntries(keys.map((key, i) => [key, ids[i]!]));
+    const project = s.world.project;
+    const [first] = s.rows("SELECT DISTINCT revision FROM work_tasks").map(Number) as [number];
+    const then = await s.checkpoint();
+    olden(then);
+    await s.restore(then);
+    s.former((old) => {
+      // As that version leaves them, written directly: how each comes about is tested where it is made.
+      const triggers = old.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
+      for (const { name } of triggers) old.exec(`DROP TRIGGER ${name}`);
+      old.prepare("UPDATE work_project_settings SET mode = ? WHERE project = ?").run(mode, project);
+      old.exec("UPDATE work_offers SET state = 'ended', reason = 'designation-ended', ended_at = created_at + 1 WHERE state IN ('held', 'pending')");
+      const names = old.prepare("UPDATE team_run_tasks SET agent = ?, reviewer = ? WHERE task = ?");
+      names.run("alpha:coord", "beta:l3", id.named!);
+      for (const key of ["offered", "held"]) names.run(null, "beta:l3", id[key]!);
+      for (const key of ["reviewed", "finished"]) names.run("beta:w2", "alpha:coord", id[key]!);
+      old.prepare("UPDATE work_tasks SET body = json_set(body, '$.status', 'done') WHERE id = ?").run(id.finished!);
+      old
+        .prepare(
+          "INSERT INTO work_offers (id, task, project, session, integration, revision, maker, state, created_at, pending_at, expires_at) VALUES ('o', ?, ?, 'alpha:coord', 'alpha', 1, 'owner', 'pending', 5, 5, 9e12)",
+        )
+        .run(id.offered!, project);
+      old
+        .prepare(
+          `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+            VALUES ('c', ?, ?, 'alpha:coord', 'alpha', '{}', 'corroborated', 'owner-approved', 'active', 'in_progress', 5, 5)`,
+        )
+        .run(id.held!, project);
+      for (const { sql } of triggers) old.exec(sql);
+    });
+    const read = () =>
+      Object.fromEntries(
+        keys.map((key) => [
+          key,
+          s.rows(
+            `SELECT json_extract(t.body, '$.status'), t.revision, coalesce(r.agent, 'nobody'), coalesce(r.reviewer, 'nobody'), r.needs_owner
+              FROM work_tasks t JOIN team_run_tasks r ON r.task = t.id WHERE t.id = ?`,
+            id[key]!,
+          )[0],
+        ]),
+      );
+    s.start(false);
+    const waits = mode === "allow" ? `blocked ${first + 1}` : `open ${first}`;
+    const settled = {
+      named: `${waits} nobody beta:l3 []`,
+      offered: `${waits} nobody beta:l3 []`,
+      held: `${waits} nobody beta:l3 []`,
+      reviewed: `open ${first} beta:w2 nobody ["owner"]`,
+      finished: `done ${first} beta:w2 nobody []`,
+      other: `open ${first} beta:w2 beta:l3 []`,
+    };
+    assert.deepEqual(read(), settled);
+    s.world.claims.setSettings(project, { mode });
+    for (const key of ["named", "offered", "held"]) {
+      const answer = await s.world.call("beta:spare", "claim_task", { task: id[key]! });
+      assert.equal(answer.ok ? answer.state : answer.code, mode === "ask" ? "pending-approval" : "not-ready", key);
+      if (mode === "ask") continue;
+      assert.match(s.world.state.task(id[key]!)!.blocker ?? "", /^Whoever had this on an earlier version/);
+      assert.equal(s.rows("SELECT count(*) FROM work_task_history WHERE task = ? AND revision = ?", id[key]!, String(first + 1))[0], "1");
+      assert.equal(s.rows("SELECT count(*) FROM audit_log WHERE subject = ? AND reason LIKE 'After an earlier version%'", id[key]!)[0], "1");
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.world.state.task(id[key]!)!;
+      s.world.state.update({ ...body, status: "open", blocker: null }, revision);
+    }
+    if (mode === "allow") assert.equal((await s.world.call("beta:spare", "claim_task", { task: id.held! })).state, "active", "once the owner opened it");
+    const now = read();
+    s.stop();
+    s.start(false);
+    assert.deepEqual(read(), now, "the next start has nothing to set aside");
+    s.stop();
+  });
+
 /** What the checkpoint would be if the version before the coordinator had made it: no such table, and nothing that needs one. */
 function olden(file: string) {
   const db = openDb(file);
