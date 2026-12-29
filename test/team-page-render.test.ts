@@ -642,7 +642,10 @@ test("Pause all shows on every view while it is on, with the way to lift it, and
   // The app draws it once, around its own error line: outside the workbench and the other views, and under no condition.
   const app = readFileSync(new URL("../web/src/App.tsx", import.meta.url), "utf8");
   assert.equal(app.match(/<PausedNotice\b/g)?.length, 1);
-  assert.match(app, /\n {6}<PausedNotice changes=\{changes\}>.*<\/PausedNotice>\n {6}<UpdateNotice \/>\n\n {6}\{inWorkspace \? \(/);
+  assert.match(
+    app,
+    /\n {6}<PausedNotice changes=\{changes\}>.*<\/PausedNotice>\n {6}<UpdateNotice \/>\n\n {6}\{view === "claude-agent" \? \(\n {8}<ClaudePage .*\n {6}\) : inWorkspace \? \(/,
+  );
 });
 
 // ---- each thing the page must show, on the page and not only in the data behind it ----

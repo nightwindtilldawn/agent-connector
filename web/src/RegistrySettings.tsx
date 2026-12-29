@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { showsClient } from "./settings-clients.ts";
+import { SettingsLinks, Jump, providers, providerTitle } from "./SettingsLinks.tsx";
+import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { RegistryAccountView, RegistryView } from "../../src/api-types.ts";
 import { ClientEvidence } from "./ClientEvidence.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api } from "./api.ts";
 import { CHECK_LABELS, checkLine, FACT_LABELS, factLine, nextRecheck } from "./registry-view.ts";
 import { PageRefresh, providerName } from "./settingsParts.tsx";
-import { Card, CardHelp, EmptyState, Footnote, Notice, StatusItem, StatusList } from "./ui/index.ts";
+import { SettingsGroup, Card, CardHelp, EmptyState, Footnote, Notice, StatusItem, StatusList } from "./ui/index.ts";
 
 function Account({ account, now }: { account: RegistryAccountView; now: number }) {
   return (
@@ -95,6 +97,11 @@ export function RegistrySettings({ changes }: { changes: EventTarget }) {
     );
     return () => window.clearTimeout(timer);
   }, [view, now, reload]);
+  const { provider } = useContext(SettingsLinks);
+  const all = provider === "all";
+  const accounts = view?.accounts.filter((a) => all || a.agent === provider);
+  const match = (i: { harness: string }) => all || showsClient(provider, i.harness);
+  const clients = view?.clients && { installations: view.clients.installations.filter(match), checks: view.clients.checks.filter(match) };
   return (
     <div className="ui-page" aria-busy={loading}>
       <PageRefresh
@@ -111,9 +118,27 @@ export function RegistrySettings({ changes }: { changes: EventTarget }) {
         </Notice>
       )}
       {!view && !error && <Footnote>Reading account details…</Footnote>}
-      {view?.clients && <ClientEvidence clients={view.clients} now={now} />}
-      {view && !view.accounts.length && <EmptyState>No agent has reported its account yet.</EmptyState>}
-      {view?.accounts.map((account) => (
+      {all && view ? (
+        <SettingsGroup id="diagnostic-providers" title="Integration health">
+          {providers.map(([id, name]) => {
+            const account = view.accounts.find((a) => a.agent === id);
+            return (
+              <Jump
+                key={id}
+                to="capabilities"
+                agent={id}
+                label={name}
+                detail={account?.readError ? "Read failed" : account ? "Account reported" : "No reading"}
+              />
+            );
+          })}
+        </SettingsGroup>
+      ) : (
+        !all && <Jump to="agents" label="Integration settings" agent={provider} detail={providerTitle(provider)} />
+      )}
+      {clients && <ClientEvidence clients={clients} now={now} />}
+      {accounts && !accounts.length && <EmptyState>No account reading in this view.</EmptyState>}
+      {accounts?.map((account) => (
         <Account key={account.agent} account={account} now={now} />
       ))}
       {view && (

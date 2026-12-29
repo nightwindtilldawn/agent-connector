@@ -269,6 +269,7 @@ test("Claude status stays diagnostic with extra usage off, no quota, ambiguous k
       Object.assign(limits, { limits: list });
       return claudeReviewSignals(status, status, msg).windows;
     });
+  assert.deepEqual(both(scoped({ display_name: " ", id: "claude-fable-6" }, 100, reset)), ["exhausted", "exhausted"]);
   const named = { display_name: "Nova", id: "claude-nova-6" };
   for (const other of [named, { id: "nova" }]) {
     assert.deepEqual(both(scoped(other, 100, reset), scoped({ id: "nova" }, 1, reset)), ["exhausted", "exhausted"]);

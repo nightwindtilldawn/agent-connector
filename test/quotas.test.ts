@@ -54,12 +54,12 @@ test("Claude's windows: session, week, then each family's week", () => {
     [
       ["session", "5h", 5],
       ["weekly", "Week", 1],
-      ["weekly-fable", "Fable", 40],
+      ["weekly-claude fable 5", "Claude Fable 5", 40],
       ["weekly-sonnet", "Sonnet", 12.5],
     ],
   );
   assert.equal(w[0].resetAt, Date.parse("2026-11-29T02:40:00.876Z"));
-  assert.equal(claudeWindows({ seven_day_opus: { utilization: 3 } }), null);
+  assert.equal(claudeWindows({ seven_day_opus: { utilization: 3 } })?.[0].usedPercent, 3);
 });
 
 test("a weekly limit of a Claude family this code doesn't know is shown by the name Claude gives, or by its id", () => {
@@ -67,10 +67,10 @@ test("a weekly limit of a Claude family this code doesn't know is shown by the n
     claudeWindows({ five_hour: RATE_LIMITS.five_hour, seven_day: RATE_LIMITS.seven_day, limits: [{ kind: "weekly_scoped", scope: { model }, percent: 40 }] })!
       .slice(2)
       .map((w) => [w.id, w.name, w.usedPercent]);
-  assert.deepEqual(scoped({ display_name: "Claude Nova 6", id: "claude-nova-6" }), [["weekly-claude nova 6", "Weekly · Claude nova 6", 40]]);
-  assert.deepEqual(scoped({ id: "claude-nova-6" }), [["weekly-claude-nova-6", "Weekly · Claude-nova-6", 40]]);
-  // A new model of a known family needs only the family's name, in either field.
-  assert.deepEqual(scoped({ id: "claude-opus-9-1-20280101" }), [["weekly-opus", "Weekly · Opus", 40]]);
+  assert.deepEqual(scoped({ display_name: "Claude Nova 6", id: "claude-nova-6" }), [["weekly-claude-nova-6", "Weekly · Claude Nova 6", 40]]);
+  assert.deepEqual(scoped({ id: "claude-nova-6" }), [["weekly-claude-nova-6", "Weekly · claude-nova-6", 40]]);
+  // An ID alone must retain the model version.
+  assert.deepEqual(scoped({ id: "claude-opus-9-1-20280101" }), [["weekly-claude-opus-9-1-20280101", "Weekly · claude-opus-9-1-20280101", 40]]);
   // An id that repeats another's words is shown beside it, never in its place.
   const shared = [
     { kind: "weekly_scoped", scope: { model: { id: "nova" } }, percent: 1 },
@@ -82,17 +82,18 @@ test("a weekly limit of a Claude family this code doesn't know is shown by the n
         .slice(1)
         .map((w) => [w.id, w.name, w.usedPercent]),
       [
-        ["weekly-nova", "Weekly · Nova", 100],
-        ["weekly-nova (2)", "Weekly · Nova (2)", 1],
+        ["weekly-nova", "Weekly · nova", 1],
+        ["weekly-nova (2)", "Weekly · Nova · nova (2)", 100],
       ],
     );
   // Neither name nor id: there is nothing to call it.
-  for (const model of [{}, { id: "" }, { display_name: "", id: "claude-nova-6" }, null, undefined]) assert.deepEqual(scoped(model), []);
-  // An unknown seven_day_ key is not read: nothing says it is a model family's.
+  for (const model of [{}, { id: "" }, null, undefined]) assert.deepEqual(scoped(model), []);
+  assert.deepEqual(scoped({ display_name: "  ", id: "claude-fable-6" }), [["weekly-claude-fable-6", "Weekly · claude-fable-6", 40]]);
+  // Show a named period without assuming its scope is a model.
   const keyed = claudeWindows({ seven_day: RATE_LIMITS.seven_day, seven_day_nova: { utilization: 40 } })!;
   assert.deepEqual(
     keyed.map((w) => w.id),
-    ["weekly"],
+    ["weekly", "weekly-nova"],
   );
 });
 
@@ -214,6 +215,52 @@ test("Codex's app-server windows, the codex bucket first", () => {
     ],
   );
   assert.equal(windows[0].resetAt, 1800000000 * 1000);
+});
+
+test("A model keeps its limit across response reordering and blank labels", () => {
+  const rows = [5, 6].map((n) => ({
+    kind: "weekly_scoped",
+    scope: { model: { id: "model-" + n, display_name: "Claude Fable " + n } },
+    percent: n === 5 ? 100 : 1,
+    resets_at: "2030-01-0" + n + "T00:00:00Z",
+  }));
+  const read = (limits: unknown[]) => claudeWindows({ seven_day: RATE_LIMITS.seven_day, limits })!;
+  assert.deepEqual(read(rows), read(rows.toReversed()));
+  assert.deepEqual(
+    read(rows)
+      .slice(1)
+      .map((w) => [w.id, w.short, w.usedPercent]),
+    [
+      ["weekly-model-5", "Claude Fable 5", 100],
+      ["weekly-model-6", "Claude Fable 6", 1],
+    ],
+  );
+  const same = rows.map((r) => ({ ...r, scope: { model: { ...r.scope.model, display_name: "Fable" } } }));
+  assert.deepEqual(read(same), read(same.toReversed()));
+  assert.equal(new Set(read(same).map((w) => w.name)).size, 3);
+});
+
+test("Codex merges a distinct singleton with named buckets exactly once", () => {
+  const rateLimits = { limitId: "codex", primary: { usedPercent: 100 } };
+  const read = (rateLimitsByLimitId: object) => codexWindows({ rateLimits, rateLimitsByLimitId }).windows.map((w) => w.usedPercent);
+  assert.deepEqual(read({}), [100]);
+  assert.deepEqual(read({ other: { primary: { usedPercent: 1 } } }), [100, 1]);
+  assert.deepEqual(read({ codex: rateLimits }), [100]);
+});
+
+test("Model limits with shared names stay distinct and durations are never rounded to a familiar plan", () => {
+  const scoped = (name: string, percent: number) => ({ kind: "weekly_scoped", scope: { model: { display_name: name } }, percent });
+  const result = claudeWindows({ ...RATE_LIMITS, limits: [scoped("Claude Fable 5", 100), scoped("Claude Fable 6", 1), scoped("Future", 20)] })!;
+  assert.equal(new Set(result.map((w) => w.id)).size, result.length);
+  assert.deepEqual(
+    result.map((w) => w.usedPercent).sort((a, b) => a - b),
+    [1, 1, 5, 12.5, 20, 100],
+  );
+  const { windows } = codexWindows({ rateLimits: { primary: { usedPercent: 42, windowDurationMins: 305 }, secondary: { usedPercent: null } } });
+  assert.deepEqual(
+    windows.map((w) => w.name),
+    ["305-minute limit"],
+  );
 });
 
 test("Codex limits of a length or a kind not seen before are named from what Codex reports", () => {
