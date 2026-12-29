@@ -49,6 +49,7 @@ import { type LeaderRounds, lastHeldReview, leadersRound, openArbitration, progr
 import { runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
 import { latestWords } from "./team-updates.ts";
+import { REVIEWER_ROUND } from "./team-worker-api.ts";
 import { callsName } from "./turn-changes.ts";
 import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
@@ -2564,6 +2565,42 @@ export class TeamWork {
     return rows.filter((r) => this.host.reviews.countsByRule(r, settings)).length;
   }
 
+  /**
+   * A task's review history round by round (TeamTaskView.reviewRounds): each verdict with whether its reviewer was the
+   * session of the round before, there or taken up again, or another. Read from the verdicts themselves and from what
+   * the run's history says became of a reviewer between two rounds (REVIEWER_ROUND). It decides nothing.
+   */
+  private reviewRounds(run: string, task: string): NonNullable<TeamTaskView["reviewRounds"]> {
+    // A verdict's own number counts within its proposal only. Across a task's proposals the order is the ledger's, as
+    // the review history has it (src/team-review-history.ts): a clock can be set back, a sequence can't.
+    const given = this.db
+      .prepare(
+        `SELECT r.id, r.proposal, r.session, r.state, r.verdict_at,
+                (SELECT max(e.seq) FROM work_events e WHERE e.review = r.id AND e.action = 'review-verdict' AND e.outcome <> 'refused') AS given
+           FROM work_reviews r
+          WHERE r.task = ? AND r.verdict_seq IS NOT NULL AND r.state IN ('approved', 'changes-requested') ORDER BY given, r.verdict_at, r.id`,
+      )
+      .all(task) as Array<{ id: string; proposal: string; session: string; state: string; verdict_at: number | null }>;
+    if (!given.length) return [];
+    const noted = (
+      this.db
+        .prepare(`SELECT detail FROM team_run_events WHERE run = ? AND action = '${REVIEWER_ROUND}' AND json_extract(detail, '$.task') = ? ORDER BY seq`)
+        .all(run, task) as Array<{ detail: string }>
+    ).map((e) => JSON.parse(e.detail) as { proposal?: string; session?: string; outcome?: string; reason?: string });
+    return given.map((v, i) => {
+      const round = { review: v.id, reviewer: v.session, verdict: v.state, at: Number(v.verdict_at ?? 0) };
+      const before = given[i - 1];
+      if (!before) return { ...round, continuity: "first" as const };
+      if (before.session === v.session) {
+        const resumed = noted.some((n) => n.outcome === "resumed" && n.proposal === v.proposal && n.session === v.session);
+        return { ...round, continuity: resumed ? ("resumed" as const) : ("same" as const) };
+      }
+      // Why the reviewer of the round before wasn't taken up again for this proposal, where the engine tried to.
+      const reason = noted.findLast((n) => n.outcome === "not-resumed" && n.proposal === v.proposal && n.session === before.session)?.reason;
+      return { ...round, continuity: "replaced" as const, ...(typeof reason === "string" && { reason }) };
+    });
+  }
+
   /** Each task of a run as the owner's page shows it: where it stands, why the owner is shown it, and what the owner can do. */
   tasks(run: string): TeamTaskView[] {
     const rows = this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY position").all(run) as unknown as Array<{
@@ -2794,6 +2831,7 @@ export class TeamWork {
             beforeSetting: trusted(v) && this.host.reviews.adviceThen(v),
             at: Number(v.verdict_at ?? 0),
           })),
+          reviewRounds: this.reviewRounds(row.run, row.task),
           sentBack: settings ? this.sentBack(row.task, settings) : 0,
           completed: completedBy ? { by: completedBy, at: this.doneAt(task) } : null,
           late: this.lateOf(w),

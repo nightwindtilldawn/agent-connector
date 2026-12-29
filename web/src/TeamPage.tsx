@@ -76,6 +76,7 @@ import {
   fromRun,
   heldAdrift,
   heldFirst,
+  reviewerRounds,
   heldFor,
   inEarlier,
   lastTurn,
@@ -2462,6 +2463,8 @@ function TaskRow({
   const notTold = leaderUntold(data, task);
   const found = foundOn(data, task);
   const earlier = earlierVerdicts(data, task);
+  // Its review rounds, once there were two: whether each round's reviewer was the same session, resumed or replaced.
+  const rounds = reviewerRounds(data, task);
   const waits = waitsAs(data, task);
   const adrift = adriftAs(data, task);
   const silent = reviewSilent(data, task);
@@ -2509,6 +2512,13 @@ function TaskRow({
         )}
       </p>
       {earlier && <p className="team-meta">{earlier}</p>}
+      {rounds.length > 0 && (
+        <StatusList>
+          {rounds.map((r) => (
+            <StatusItem key={r.id} tone={r.tone} label={r.label} value={r.value} note={r.note} />
+          ))}
+        </StatusList>
+      )}
       {advised(data, task).map((said) => (
         <p key={said} className="team-meta">
           {said}

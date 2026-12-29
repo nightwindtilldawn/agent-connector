@@ -1734,6 +1734,69 @@ export function earlierVerdicts(data: TeamPageData, task: TeamTask): string | nu
 }
 
 /**
+ * Why a round's earlier reviewer session wasn't taken up again, as the engine recorded it (REVIEWER_ROUND,
+ * docs/team-headless-sessions.md), in words that follow "because". One the page doesn't know is left out: the round
+ * still says that the reviewer was replaced.
+ */
+const NOT_RESUMED: Record<string, string> = {
+  gone: "its client no longer had that conversation",
+  "no-capability": "its agent can't take a session up again",
+  "choice-unavailable": "your worker delegation had no usable choice for its agent",
+  "grant-ended": "your worker delegation for the task had ended",
+  "grant-inactive": "your worker delegation hadn't been compared again since a restart",
+  "run-not-ready": "the run couldn't start anything then",
+  "worker-limit": "your worker delegation's limits were reached",
+  "resource-limit": "the computer was starting as many sessions as it may at once",
+  "start-refused": "its client refused to start",
+  "start-cancelled": "a restart cancelled the attempt",
+  "start-uncertain": "an earlier attempt may not have finished",
+  "already-resumed": "it had been taken up once for that round already",
+  "model-differs": "its choice ran another model than you approved",
+  "model-not-accepted": "its choice's model wasn't accepted yet",
+};
+
+/** One round of a task's review history as the page lists it: who reviewed, and how that reviewer came to the round. */
+export interface ReviewerRoundLine {
+  id: string;
+  tone: "neutral" | "success" | "warning";
+  /** "Round 2 · <the reviewer>". */
+  label: string;
+  /** The verdict and the one fact: the first review, the same session, the same session resumed, or a replacement. */
+  value: string;
+  /** For a replacement the engine tried to avoid: why the earlier session wasn't resumed. */
+  note?: string;
+}
+
+/**
+ * A task's review rounds, oldest first, each with whether its reviewer was the same session as the round before
+ * (there, or resumed by the engine) or a replacement. Empty until a task has had two rounds: one round has nothing
+ * to compare, and an engine from before it told this lists none.
+ */
+export function reviewerRounds(data: TeamPageData, task: TeamTask): ReviewerRoundLine[] {
+  const rounds = workOf(data, task)?.reviewRounds ?? [];
+  if (rounds.length < 2) return [];
+  return rounds.map((r, i) => {
+    const verdict = r.verdict === "approved" ? "Approved" : "Asked for changes";
+    const why = r.continuity === "replaced" && r.reason ? NOT_RESUMED[r.reason] : undefined;
+    const how =
+      r.continuity === "first"
+        ? "first review"
+        : r.continuity === "same"
+          ? "same reviewer session"
+          : r.continuity === "resumed"
+            ? "same reviewer session, resumed"
+            : "reviewer replaced";
+    return {
+      id: r.review,
+      tone: r.continuity === "resumed" ? "success" : r.continuity === "replaced" ? "warning" : "neutral",
+      label: `Round ${i + 1} · ${sessionName(data, r.reviewer)}`,
+      value: `${verdict} · ${how}`,
+      ...(why && { note: `The earlier session wasn't resumed because ${why}.` }),
+    };
+  });
+}
+
+/**
  * What each review that counts for nothing here said of the work that waits, in a sentence: a confirmation names the
  * verdicts as shown (`proposal.shown`), and neither the task's state nor its rubric has these.
  */

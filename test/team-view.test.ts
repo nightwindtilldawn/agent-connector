@@ -34,6 +34,7 @@ import {
   pageState,
   planBy,
   planTarget,
+  reviewerRounds,
   runMeter,
   sessionFacts,
   sessionName,
@@ -770,6 +771,57 @@ test("a task's controls are what the engine says the owner can do now, each made
       reason,
     );
   }
+});
+
+// The same reviewer session across rounds (docs/team-headless-sessions.md): the one fact the page adds to a task's
+// review history.
+test("a task's review rounds say whether each reviewer was the same session, the same one resumed, or a replacement and why", () => {
+  const data = teamSample("run");
+  const task = data.tasks[0];
+  const [first, other] = data.sessions.map((s) => s.session);
+  assert.ok(first && other && first !== other);
+  const round = (n: number, reviewer: string, verdict: string, continuity: "first" | "same" | "resumed" | "replaced", reason?: string) => ({
+    review: `r${n}`,
+    reviewer,
+    verdict,
+    at: n,
+    continuity,
+    ...(reason && { reason }),
+  });
+  const withRounds = (rounds: ReturnType<typeof round>[] | undefined): TeamPageData => ({
+    ...data,
+    taskStates: { ...data.taskStates, [task.id]: { ...(data.taskStates?.[task.id] as TeamTaskView), reviewRounds: rounds } },
+  });
+  const said = (rounds: ReturnType<typeof round>[] | undefined) => reviewerRounds(withRounds(rounds), task);
+  // Nothing to compare in one round, and an engine from before this tells none.
+  assert.deepEqual(said(undefined), []);
+  assert.deepEqual(said([round(1, first, "approved", "first")]), []);
+
+  const lines = said([
+    round(1, first, "changes-requested", "first"),
+    round(2, first, "changes-requested", "same"),
+    round(3, first, "changes-requested", "resumed"),
+    round(4, other, "changes-requested", "replaced", "gone"),
+    round(5, first, "changes-requested", "replaced"),
+    round(6, other, "approved", "replaced", "a-reason-from-a-newer-engine"),
+  ]);
+  assert.deepEqual(
+    lines.map((l) => [l.id, l.tone, l.value, l.note]),
+    [
+      ["r1", "neutral", "Asked for changes · first review", undefined],
+      ["r2", "neutral", "Asked for changes · same reviewer session", undefined],
+      ["r3", "success", "Asked for changes · same reviewer session, resumed", undefined],
+      ["r4", "warning", "Asked for changes · reviewer replaced", "The earlier session wasn't resumed because its client no longer had that conversation."],
+      // Replaced with no attempt to resume, and for a reason this page doesn't know: the fact alone.
+      ["r5", "warning", "Asked for changes · reviewer replaced", undefined],
+      ["r6", "warning", "Approved · reviewer replaced", undefined],
+    ],
+  );
+  // Each round names its reviewer as the page names that session everywhere.
+  assert.deepEqual(
+    lines.map((l) => l.label),
+    [first, first, first, other, first, other].map((key, i) => `Round ${i + 1} · ${sessionName(data, key)}`),
+  );
 });
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).
