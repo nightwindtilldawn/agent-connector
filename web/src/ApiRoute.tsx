@@ -5,11 +5,10 @@ import { budgetForPrompt, type PromptBudget } from "../../src/api-routes/gateway
 import { AgentLogo } from "./AgentLogo.tsx";
 import {
   Actions,
-  Badge,
+  Dialog,
+  NavRow,
   Button,
-  Card,
   CardHelp,
-  CardSection,
   Disclosure,
   FieldMessage,
   Notice,
@@ -21,30 +20,37 @@ import {
   TextField,
 } from "./ui/index.ts";
 
-export function ApiAgentCard() {
+export function ApiAgentRow() {
+  const [open, show] = useState(false);
   return (
-    <Card mark={<AgentLogo agent="claude" size={24} />} title={claudeAgent.name} status={<Badge>{claudeAgent.funding} · Off</Badge>}>
-      <CardHelp>{claudeAgent.reason} The offline example is in Diagnostics.</CardHelp>
-      <CardSection>
-        <Disclosure summary="Requirements for live requests">
-          <StatusList>
-            <StatusItem tone="off" label="Session" value="Desktop owner only" note="One owner-opened session, separate from Claude Code and Team." />
-            <StatusItem
-              tone="off"
-              label="Billing"
-              value="Monitored Budget only"
-              note="Every request must go through the metering gateway. Charges may exceed the budget."
-            />
-            <StatusItem
-              tone="off"
-              label="Qualification"
-              value="Pending"
-              note="Account eligibility, client compatibility and final charge reporting need verification. No API key is collected."
-            />
-          </StatusList>
-        </Disclosure>
-      </CardSection>
-    </Card>
+    <>
+      <NavRow
+        id="claude-api-preview"
+        opensDialog
+        icon={<AgentLogo agent="claude" size={16} />}
+        label="Anthropic API"
+        summary="Preview · Live requests off"
+        onOpen={() => show(true)}
+      />
+      <Dialog title="Requirements for live requests" open={open} stepEscape onClose={() => show(false)}>
+        <CardHelp>{claudeAgent.reason} The offline example is in Diagnostics.</CardHelp>
+        <StatusList>
+          <StatusItem tone="off" label="Session" value="Desktop owner only" note="One owner-opened session, separate from Claude Code and Team." />
+          <StatusItem
+            tone="off"
+            label="Billing"
+            value="Monitored Budget only"
+            note="Every request must go through the metering gateway. Charges may exceed the budget."
+          />
+          <StatusItem
+            tone="off"
+            label="Qualification"
+            value="Pending"
+            note="Account eligibility, client compatibility and final charge reporting need verification. No API key is collected."
+          />
+        </StatusList>
+      </Dialog>
+    </>
   );
 }
 

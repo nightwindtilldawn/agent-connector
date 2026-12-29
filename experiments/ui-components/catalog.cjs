@@ -38,13 +38,15 @@ module.exports=async({w,run,wait,shot,sleep,label})=>{
     if(!before){
       await click(".catalog-open");
       await wait(q('[data-integration=muse]'));
+      await click("dialog[open] .ui-segmented button:nth-child(2)");
       await snap("catalog");
       const order=() => run("Array.from(document.querySelectorAll('.agent-nav button'),b=>b.dataset.agent)");
       const original=await order();
       assert.ok(!original.includes("native") && original.length===6);
       await click('[aria-label="Move Codex up"]');
       assert.equal((await order())[0],"codex");
-      for(const name of ["Muse","DeepSeek","Antigravity","Grok Build"])await click('[aria-label="Remove '+name+'"]');
+      for(const name of ["Muse","DeepSeek","Antigravity","Grok Build"])await click('[aria-label="Hide '+name+'"]');
+      await click("dialog[open] .ui-segmented button:first-child");
       const search=q("dialog[open] input[type=search]");
       await run("Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call("+search+",'grok');"+search+".dispatchEvent(new Event('input',{bubbles:true}));void 0");
       await wait("!"+q('[data-integration=claude]'));

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ClaudeTaskView, KnowledgeRevision } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { Actions, Button, Checkbox, Notice } from "./ui/index.ts";
+import { Actions, RefreshButton, Button, Checkbox, Notice } from "./ui/index.ts";
 
 export function ClaudeTaskSettings({
   enrollment,
@@ -24,6 +24,7 @@ export function ClaudeTaskSettings({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState(false);
+  const [retrying, retry] = useState(false);
   const [version, setVersion] = useState(0);
   const task = useRef<AbortController | null>(null);
   useEffect(() => () => task.current?.abort(), []);
@@ -43,6 +44,7 @@ export function ClaudeTaskSettings({
         return { scope: live, ...page };
       },
       ({ scope, rows, next }) => {
+        retry(false);
         setLoadError(false);
         setState(scope);
         setRecords(rows);
@@ -54,6 +56,7 @@ export function ClaudeTaskSettings({
         setState(null);
         setRecords([]);
         setIntake(undefined);
+        retry(false);
         setLoadError(true);
       },
     );
@@ -64,9 +67,14 @@ export function ClaudeTaskSettings({
       <Notice
         tone="danger"
         actions={
-          <Button type="button" onClick={() => setVersion((v) => v + 1)}>
-            Refresh
-          </Button>
+          <RefreshButton
+            label="Refresh Claude task settings"
+            busy={retrying}
+            onClick={() => {
+              retry(true);
+              setVersion((v) => v + 1);
+            }}
+          />
         }
       >
         Claude task settings could not be loaded.

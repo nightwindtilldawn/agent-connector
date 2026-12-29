@@ -49,6 +49,7 @@ const fakeClaude = (payload: unknown) =>
 
 test("Claude's windows: session, week, then each family's week", () => {
   const w = claudeWindows(RATE_LIMITS)!;
+  assert.equal(w[0].name, "5-hour limit");
   assert.deepEqual(
     w.map((x) => [x.id, x.short, x.usedPercent]),
     [

@@ -10,7 +10,7 @@ import { AccessPage, type Act, type PermissionData, PairsPage, ProjectsPage } fr
 import { ReadinessPage } from "./MessagingReadiness.tsx";
 import type { Subpage } from "./Settings.tsx";
 import { Confirm, Group, NavRow, SettingRow, Switch, type Tone, uiTone } from "./settingsParts.tsx";
-import { Actions, Button, FieldMessage, FolderField, Notice } from "./ui/index.ts";
+import { Actions, Button, RefreshButton, FieldMessage, FolderField, Notice } from "./ui/index.ts";
 
 type PolicyKey = Exclude<keyof MessagingPolicy, "schema" | "enabled" | "firstContactApproval">;
 type Controls = { policy: MessagingPolicy; bounds: Record<PolicyKey, { min: number; max: number }> };
@@ -178,7 +178,26 @@ export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s:
     return (
       <div className="ms-page">
         {notice ? (
-          <Notice tone="danger" actions={<Button onClick={() => load().catch((e) => setNotice({ tone: "danger", text: e.message }))}>Retry</Button>}>
+          <Notice
+            tone="danger"
+            actions={
+              <RefreshButton
+                label="Retry access settings"
+                busy={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await load();
+                    setNotice(null);
+                  } catch (e) {
+                    setNotice({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
+            }
+          >
             {notice.text}
           </Notice>
         ) : (
