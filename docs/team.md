@@ -648,7 +648,7 @@ Each of the run's tasks carries `overseen`:
 | `reason` | `stalled`, `blocked`, or for a task the reason it was listed for the owner by, such as `claim-released`, `offer-declined` or `late-change`. |
 | `session` | Whose it is to do. Left out for a task, and for the holder's or the offered session's part where the leader could also review the task. |
 | `since` | When it was reported or listed. |
-| `next` | What the leader may do, as the engine would let it now: `message-session` (messaging's own contact rules allow it, or ask the owner first), `offer-task` (the task names nobody, and the project lets a leader offer), or `owner-decides`. |
+| `next` | What the leader may do, as the engine would let it now: `message-session` (messaging's own contact rules allow it, or ask the owner first), `offer-task` (the task names nobody, and the project lets a leader offer), `review-rounds` (its review rounds stopped making progress: `team_run` says what the leader may do, [Review rounds](team-review-rounds.md)), or `owner-decides`. |
 
 - An entry is there exactly while its wake-up would still be sent. It goes when the item moves: the session does it, the leader answers the blocker, the owner settles it, or it is no longer that session's to do. After two change requests in a row nothing is there until the owner has decided, as for the wake-ups.
 - What the leader itself left undone isn't there. Only the owner is told of that.
