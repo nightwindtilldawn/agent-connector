@@ -247,6 +247,13 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CO24 | `test/team-coordination.test.ts` | "a past role for a workstream bars approving its plan for good: housekeeping removes the old designation, and not that fact" |
 | CO25 | `test/team-coordination.test.ts` | "the owner's routes: only the desktop app writes an authority, a browser reads, withdraws and moves turns by version" |
 | CO26 | `test/team-coordination.test.ts` | "revoking the coordinator's session, or its whole integration, while an authority stands ends the authority with the designation: nothing is decided afterwards and restoring access gives nothing back" |
+| CA1 | `test/team-attention.test.ts` | "a leader asks the coordinator only where the owner wrote that power, for a workstream the authority covers" |
+| CA2 | `test/team-attention.test.ts` | "without the power, without a standing authority, or without a coordinator, the leader is told to ask the owner and nothing is recorded" |
+| CA3 | `test/team-attention.test.ts` | "a request is capped, idempotent by its id, and taken back only by the leader that leads now" |
+| CA4 | `test/team-attention.test.ts` | "only the coordinator the standing authority names answers, an answer changes nothing by itself, and the leader reads it" |
+| CA5 | `test/team-attention.test.ts` | "an answer cites only an act of the same authority about the request's own work, and is given also after the last act allowed" |
+| CA6 | `test/team-attention.test.ts` | "a request lapses with the authority it was made under, and a later authority or coordinator begins with none" |
+| CA7 | `test/team-attention.test.ts` | "a request lapses with its run, a new leader of the run reads and withdraws what the one before asked, and a restart keeps all of it" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |
 | CV2 | `test/team-coordinator-view.test.ts` | "what the form sends is what the engine takes, and the view it answers reads back as the form" |
 | CV3 | `test/team-coordinator-view.test.ts` | "a form that can't be saved says what is missing, and sends nothing" |
@@ -255,6 +262,7 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CV6 | `test/team-coordinator-view.test.ts` | "a request for turns says what accepting it would change now, and offers nothing that can't be done" |
 | CV7 | `test/team-coordinator-view.test.ts` | "a move of turns is offered only within what the giving run can spare, as the engine counts it" |
 | CV8 | `test/team-coordinator-view.test.ts` | "a limit typed over one version of the project's turns is dropped when another run's limit changes, never sent with the newer version" |
+| CV9 | `test/team-coordinator-view.test.ts` | "what a leader asked the coordinator is said by its kind, its workstream and how it stands, whatever its state" |
 | WK1 | `test/team-wakes.test.ts` | "with no order, three waiting workstreams take the one slot in turn as they always did" |
 | WK2 | `test/team-wakes.test.ts` | "an order decides who goes first in a rotation, and every waiting workstream still gets its slot in each" |
 | WK3 | `test/team-wakes.test.ts` | "an order changed at a rotation's end can give one workstream two slots in a row, and never two in one rotation" |

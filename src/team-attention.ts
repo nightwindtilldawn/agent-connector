@@ -1,5 +1,5 @@
-// Asking the project's coordinator (docs/team-coordinator.md, "Asking the coordinator"; ADR 0012, "Not in this
-// change", now built).
+// Asking the project's coordinator (docs/adr/0012-project-coordinator-and-team-conversation.md, "Asking the
+// coordinator").
 //
 // A workstream's leader may need something only the coordinator can give: unused turns of another workstream, a
 // place in the order, a dependency on another workstream's task, a decision across workstreams. It says so with a
@@ -91,7 +91,7 @@ export class TeamAttention {
   }
 
   /** One call of the leader's tool about the coordinator. A refusal changes nothing and goes to the audit log. */
-  leader(caller: AgentCaller, command: AttentionCommand): AgentOutcome {
+  asks(caller: AgentCaller, command: AttentionCommand): AgentOutcome {
     askFirst(this.db);
     try {
       const out = writeTransaction(this.db, () => (command.action === "ask-coordinator" ? this.ask(caller, command) : this.withdraw(caller, command)));

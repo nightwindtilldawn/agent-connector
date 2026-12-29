@@ -7,6 +7,7 @@ import type {
   CoordinationAuthority,
   CoordinationEscalation,
   CoordinationPower,
+  CoordinationRequest,
   CoordinationStop,
   CoordinationView,
 } from "../../src/api-types.ts";
@@ -31,7 +32,33 @@ export const POWERS: ReadonlyArray<{ id: CoordinationPower; label: string; help?
   },
   { id: "priority", label: "Set which workstream goes first", help: "Order only. Each waiting workstream keeps its turn." },
   { id: "dependencies", label: "Add or remove a dependency between tasks" },
+  {
+    id: "attention",
+    label: "Be asked by workstream leaders",
+    help: "A leader of a workstream it covers may ask it for turns, a place in the order, a dependency or a decision. A request changes nothing by itself and starts no turn.",
+  },
 ];
+
+const REQUEST_KIND: Record<CoordinationRequest["kind"], string> = {
+  turns: "Asks for turns",
+  order: "Asks for a place in the order",
+  dependency: "Asks for a dependency",
+  decision: "Asks for a decision",
+};
+const REQUEST_STATE: Record<CoordinationRequest["state"], string> = {
+  open: "Waiting for the coordinator",
+  answered: "Answered",
+  withdrawn: "Taken back by the leader",
+  lapsed: "Over: the run ended, or the authority it was asked under did",
+};
+
+/**
+ * What a workstream's leader asked the coordinator, in the page's own words: the title, and how it stands. The
+ * leader's and the coordinator's own words are shown beside it, as agents' words.
+ */
+export function requestSaid(r: CoordinationRequest, names: Names): { title: string; state: string } {
+  return { title: `${REQUEST_KIND[r.kind]} · ${names.stream(r.workstream)}`, state: REQUEST_STATE[r.state] };
+}
 
 const WHY: Record<CoordinationStop, string> = {
   none: "No authority. The coordinator reads and reports, and decides nothing.",

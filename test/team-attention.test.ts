@@ -1,4 +1,4 @@
-// Asking the project's coordinator (src/team-attention.ts; docs/team-coordinator.md, "Asking the coordinator"). These
+// Asking the project's coordinator (src/team-attention.ts; ADR 0012, "Asking the coordinator"). These
 // tests hold that a workstream's leader can ask only where the owner wrote that power into a standing authority that
 // covers its workstream, that a request changes nothing by itself, that only the coordinator the authority names
 // answers it, that a stale or repeated call changes nothing, and that without the power everything is as it was.
@@ -39,12 +39,14 @@ test("a leader asks the coordinator only where the owner wrote that power, for a
   assert.deepEqual([w.runs.turnsAuthorized(w.project), w.runs.turnsRevision(w.project)], [before.total, before.turns]);
   assert.equal(w.count("SELECT count(*) AS n FROM team_coordination_acts WHERE project = ?", w.project), 0, "and is no act of the coordinator");
   // Its own status says so, and that it can ask.
-  const status = (await w.status("alpha:l1", a.run)).coordinator as { canAsk: boolean; requests: Array<Record<string, unknown>> };
+  const answered = await w.status("alpha:l1", a.run);
+  assert.equal(answered.allowance, null, "the run has no policy of its own: the tool is there for asking alone");
+  const status = answered.asking as { canAsk: boolean; requests: Array<Record<string, unknown>> };
   assert.equal(status.canAsk, true);
   assert.deepEqual(status.requests, [{ asked: asked.asked, kind: "turns", state: "open" }]);
   // A workstream outside the authority's scope has nobody to ask.
   assert.equal(refusedAs(await w.ask("beta:l3", c.run)), "no-coordinator");
-  assert.equal(((await w.status("beta:l3", c.run)).coordinator as { canAsk: boolean }).canAsk, false);
+  assert.equal(((await w.status("beta:l3", c.run)).asking as { canAsk: boolean }).canAsk, false);
   // Nobody but the session that leads the run, under the designation it leads by.
   assert.equal(refusedAs(await w.ask("alpha:l2", a.run)), "not-leading");
   assert.equal(refusedAs(await w.ask("alpha:l1", { id: a.run.id, leader: c.run.leader })), "not-leading");
@@ -160,7 +162,7 @@ test("only the coordinator the standing authority names answers, an answer chang
   assert.equal((await w.act("answer", { asked: asked.asked, words: "Three turns moved from Mobile.", did: moved.act })).repeated, true);
   assert.equal(refusedAs(await w.act("answer", { asked: asked.asked, words: "On second thought, no." })), "stale");
   // The leader reads it in its own status, and can't withdraw what was answered.
-  const status = (await w.status("alpha:l1", a.run)).coordinator as { requests: Array<Record<string, unknown>> };
+  const status = (await w.status("alpha:l1", a.run)).asking as { requests: Array<Record<string, unknown>> };
   assert.deepEqual(status.requests, [{ asked: asked.asked, kind: "turns", state: "answered", answer: "Three turns moved from Mobile.", did: moved.act }]);
   assert.equal(refusedAs(await w.takeBack("alpha:l1", a.run, asked.asked)), "stale");
   // The owner's page lists it.
@@ -254,7 +256,7 @@ test("a request lapses with the authority it was made under, and a later authori
   const fresh = await w.ask("alpha:l2", b.run);
   assert.equal((await w.act("answer", { asked: fresh.asked, words: "Yes, drop it." }, "beta:spare")).state, "answered");
   // The leader reads each of its requests as it ended.
-  const status = (await w.status("alpha:l2", b.run)).coordinator as { requests: Array<{ asked: string; state: string }> };
+  const status = (await w.status("alpha:l2", b.run)).asking as { requests: Array<{ asked: string; state: string }> };
   assert.deepEqual(
     status.requests.map((r) => [r.asked, r.state]).sort(),
     [
@@ -277,7 +279,7 @@ test("a request lapses with its run, a new leader of the run reads and withdraws
   await w.lead(a.scope, "beta:l4");
   const led = w.runs.run(a.run.id)!;
   assert.equal(refusedAs(await w.takeBack("alpha:l1", a.run, first.asked)), "not-leading", "the leader it replaced leads nothing");
-  const status = (await w.status("beta:l4", led)).coordinator as { requests: Array<Record<string, unknown>> };
+  const status = (await w.status("beta:l4", led)).asking as { requests: Array<Record<string, unknown>> };
   assert.deepEqual(status.requests, [{ asked: first.asked, kind: "turns", state: "open" }]);
   // The same id and words from the run's next leader is its own request, not the one before's: it gets no answer
   // meant for another asker.

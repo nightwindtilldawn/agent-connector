@@ -68,6 +68,7 @@ An act that has several consequences needs the power for each one.
 | Set the order of the workstreams in scope | `priority` | A workstream named isn't active or isn't in scope. The order's revision differs from what the caller read |
 | Add or remove one dependency between two tasks | `dependencies` | Below, "Dependencies" |
 | Escalate to the owner: more turns for a run, or a decision in words | (always) | More than ten open at once |
+| Answer what a leader of a workstream in scope asked. Not an act: nothing is counted and nothing changes | `attention` | Below, "Asking the coordinator" |
 
 A plan is approved only for a run led for one workstream. Such a plan can't create another workstream (`TeamPlans.conflicts` already refuses it), so `plans` alone never creates one. A task the plan marks as the owner's to confirm still waits for the owner. The coordinator has no discretion over a task's revisions: it approves no edit anybody made, no completion, no permission and no access. The one revision it causes is the dependency edge below, which the engine computes and approves in the same write. What a page or a report reads of who approved something names the engine acting for the coordinator there, not the owner.
 
@@ -209,13 +210,26 @@ A prompt a client already accepted can't be recalled, as before. One boundary is
 
 The combined views are the owner's page only. Nothing of one session's conversation is sent to another by any of this. A browser that isn't the desktop app is still not told of desktop-only sessions. The coordinator's report keeps its fixed fields and its scrubbing of session names.
 
+## Asking the coordinator
+
+Added after the first change. A workstream's leader may need what only the coordinator can give: unused turns of another workstream, a place in the order, a dependency on another workstream's task, a decision across workstreams. Before this it could only say so in its report to the owner.
+
+- **A power the owner writes.** `attention`, off unless the owner ticks it in an authority. Without it, and without a coordinator, nothing here exists: the leader's tool offers no such act, and every workstream goes on independently.
+- **A request is a record.** The leader of a run calls its own tool, `team_run`, with `ask-coordinator`: a kind (`turns`, `order`, `dependency`, `decision`), its own words, and an id of its own. It is recorded under the authority revision that stands then and covers the run's workstream. It changes nothing: no turn moves, no order changes, no dependency is recorded and nobody is woken by it. At most three wait for one run. The leader may take one back.
+- **The coordinator answers.** Its reading lists the open requests of the workstreams in scope, with the leader's words as an agent's. It acts, if it acts, by its own powers and their own checks, and answers with `team_coordinate`, act `answer`: words, and optionally the number of the act it made. That act must be the same revision's own and about the request's run, its workstream or a task of its run. An answer is no act: it counts against no cap, and it is given also after the last act the owner allowed, so the coordinator can say what it did. An answer alone decides no resource.
+- **Who asks and who answers, exactly.** The asker is the session that leads the run under the designation it leads by, checked as its other calls are. The answerer is the designation that the request's own revision names, while that revision stands. Storage holds both whoever writes.
+- **When it is over.** A request lapses with its run, and with the authority it was made under: a withdrawal, a later revision (also one with the same coordinator, scope and powers), the coordinator's removal, or the authority's time passing. A later authority and a coordinator appointed anew begin with none, so nothing asked under other terms is answered under these and an earlier authority's requests take no place under the next. A request stays with its run when the owner names another leader: the new leader reads it and may take it back. The answer is read by whoever leads the run then, in `team_run`'s status, and by the owner on the Team page.
+- **The same call again.** The same id from the same asker with the same request answers what was recorded, before anything else is asked. The same id with another request, or from another asker, is refused.
+- **Words.** A leader's request and the coordinator's answer are an agent's words, at most 1,000 characters, shown as data to the one session they are for and to the owner. It is not a conversation: one request, one answer, no thread.
+- **Restoration.** `team_coordination_requests` stays with the other records of what a coordinator was asked ([ADR 0010](0010-development-coordination.md), decision 12).
+
 ## Ledger
 
-One migration: `team_coordination`, `team_coordination_acts`, `team_coordination_approvals` with its triggers, `team_coordination_parts` (filled from the roles for a workstream the ledger holds at the upgrade, then by storage), `team_priorities`, `team_escalations`, `team_turn_revisions` with its triggers on `team_runs`, and the coordinator's actor where a history admits only the owner. Its number is the next free one when it lands, agreed with #318 and #319. No upgrade appoints a coordinator or writes an authority.
+A second migration adds `team_coordination_requests` with its triggers. The first: `team_coordination`, `team_coordination_acts`, `team_coordination_approvals` with its triggers, `team_coordination_parts` (filled from the roles for a workstream the ledger holds at the upgrade, then by storage), `team_priorities`, `team_escalations`, `team_turn_revisions` with its triggers on `team_runs`, and the coordinator's actor where a history admits only the owner. Its number is the next free one when it lands, agreed with #318 and #319. No upgrade appoints a coordinator or writes an authority.
 
 ## Not in this change
 
-- Waking the coordinator by itself. It has no run, so no turn budget to wake it on. Whose turns would pay is the owner's decision.
-- A leader writing to the coordinator. A run's participant can't start a turn in a session outside its run today (ADR 0009).
+- Waking the coordinator by itself, also for a leader's request. It has no run, so no turn budget to wake it on. Whose turns would pay is the owner's decision. Until then the coordinator reads what leaders ask when it next has a turn.
+- A leader writing to the coordinator in words of a message. A run's participant can't start a turn in a session outside its run (ADR 0009). A leader's request ("Asking the coordinator") is a record and starts no turn.
 - Arbitration, review rounds and proactive reassignment (ADR 0011, decisions 4 and 5).
 - Real-agent qualification. Everything is exercised with synthetic agents and disposable ledgers.

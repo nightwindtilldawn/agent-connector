@@ -288,7 +288,7 @@ const ATTENDS = (p: string, at: string, workstream: string) => `
     OR EXISTS (SELECT 1 FROM team_coordination_acts a WHERE a.project = ${p}.project AND a.revision = ${p}.revision AND a.workstream = ${workstream}))`;
 
 /**
- * What a workstream's leader asks the project's coordinator (docs/team-coordinator.md, "Asking the coordinator").
+ * What a workstream's leader asks the project's coordinator (ADR 0012, "Asking the coordinator").
  * A request is words and a kind. It changes nothing by itself: turns move, an order changes and a dependency is
  * recorded only by the coordinator's own acts under its authority. Storage holds what never changes whoever writes:
  * a request is made by the designation that leads its run, under the authority revision that stands then and covers
