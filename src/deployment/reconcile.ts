@@ -166,7 +166,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const policies = (schema: string) =>
       db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
     const spends = inBoth(SPENDING) ? spending(policies("main"), policies("present")) : [];
-    const then = inBoth("team_run_tasks") ? decidedThen(db) : null; // every other table it needs is older
+    const then = inBoth("work_tasks", "work_project_settings") ? decidedThen(db) : null; // before those, no session began anything
     if (inBoth("session_places")) add("session_places", db.prepare(PLACES).run(clock).changes);
     for (const table of here) {
       const rule = ruleOf(table);
@@ -203,7 +203,8 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
 
 function settle(db: DatabaseSync, table: string, rule: Rule): number {
   const t = quote(table);
-  const { rowid, both, rest, same } = shape(db, table, "present");
+  const { rowid, both, only, rest, same } = shape(db, table, "present");
+  const own = new Set([...both, ...only]);
   let n = BARS.has(table) ? 0 : Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
   if (rest.length) {
     const differs = rest.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ");
@@ -219,9 +220,9 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
       const row = NARROWER[table] ? NARROWER[table](then, { ...then, ...present }) : { ...then, ...present };
       n++;
       if (!row) continue;
-      const names = Object.keys(row);
+      const names = Object.keys(row).filter((name) => own.has(quote(name))); // what an earlier version has no word for is left out
       const into = [...(rowid && id !== undefined && !names.includes("rowid") ? ["rowid"] : []), ...names.map(quote)];
-      const values = [...(into[0] === "rowid" ? [id!] : []), ...Object.values(row)];
+      const values = [...(into[0] === "rowid" ? [id!] : []), ...names.map((name) => row[name]!)];
       try {
         db.prepare(`INSERT INTO main.${t} (${into.join(", ")}) VALUES (${into.map(() => "?").join(", ")})`).run(...values);
       } catch (error) {
