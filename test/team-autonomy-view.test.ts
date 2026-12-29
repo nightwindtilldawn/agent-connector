@@ -33,6 +33,7 @@ import {
   handoffLines,
   leaderAdoptions,
   leadershipSays,
+  leftOut,
   policyStands,
   REVIEWER_RULE,
   writeOf,
@@ -259,6 +260,17 @@ test("what the leader adopted is said with who, when and under which revision, a
   assert.match(panel, /adoptions\.waiting\.length > 0 && \(/);
   assert.match(panel, /<Notice tone="warning" live=\{false\} title="Work the leader asked to adopt waits for you">/);
   assert.match(panel, /<strong>Adopted by the leader<\/strong>/);
+});
+
+test("what a list leaves out is said with its number, and reads right when it is one", () => {
+  assert.equal(leftOut(1, "earlier step", "earlier steps", "in the project's report"), "1 earlier step is in the project's report.");
+  assert.equal(leftOut(4, "earlier step", "earlier steps", "in the project's report"), "4 earlier steps are in the project's report.");
+  assert.equal(leftOut(1, "more", "more", "in the project's report"), "1 more is in the project's report.");
+  assert.equal(leftOut(2, "more", "more", "in the project's report"), "2 more are in the project's report.");
+  assert.equal(leftOut(1, "earlier one", "earlier ones", "among the run's tasks"), "1 earlier one is among the run's tasks.");
+  // Each of the panel's three lists says what it leaves out this way, and none writes "are" after a number of its own.
+  assert.equal(panel.match(/<CardHelp>\{leftOut\(/g)?.length, 3);
+  assert.doesNotMatch(panel, /ACTS_SHOWN\} [a-z ]+ are /);
 });
 
 test("a handoff that waits is said with who is gone and what each session passed over lacks, and a reader is named no session it isn't told of", () => {

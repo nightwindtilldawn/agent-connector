@@ -14,6 +14,7 @@ import {
   handoffLines,
   leaderAdoptions,
   leadershipSays,
+  leftOut,
   policyStands,
   REVIEWER_RULE,
   writeOf,
@@ -178,7 +179,9 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                     {clock(a.at)} · {a.what} · Agent Connector: {a.reason}
                   </CardHelp>
                 ))}
-                {acts.length > ACTS_SHOWN && <CardHelp>{acts.length - ACTS_SHOWN} earlier steps are in the project's report.</CardHelp>}
+                {acts.length > ACTS_SHOWN && (
+                  <CardHelp>{leftOut(acts.length - ACTS_SHOWN, "earlier step", "earlier steps", "in the project's report")}</CardHelp>
+                )}
               </CardSection>
             )}
             {adoptions.waiting.length > 0 && (
@@ -191,7 +194,9 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                     {a.title} · {a.says}
                   </CardHelp>
                 ))}
-                {adoptions.waiting.length > ACTS_SHOWN && <CardHelp>{adoptions.waiting.length - ACTS_SHOWN} more are in the project's report.</CardHelp>}
+                {adoptions.waiting.length > ACTS_SHOWN && (
+                  <CardHelp>{leftOut(adoptions.waiting.length - ACTS_SHOWN, "more", "more", "in the project's report")}</CardHelp>
+                )}
               </CardSection>
             )}
             {adoptions.adopted.length > 0 && (
@@ -202,7 +207,9 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                     {a.title} · {a.says}
                   </CardHelp>
                 ))}
-                {adoptions.adopted.length > ACTS_SHOWN && <CardHelp>{adoptions.adopted.length - ACTS_SHOWN} earlier ones are among the run's tasks.</CardHelp>}
+                {adoptions.adopted.length > ACTS_SHOWN && (
+                  <CardHelp>{leftOut(adoptions.adopted.length - ACTS_SHOWN, "earlier one", "earlier ones", "among the run's tasks")}</CardHelp>
+                )}
               </CardSection>
             )}
             {view.why !== "run-ended" && (
