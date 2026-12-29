@@ -1061,6 +1061,51 @@ test("a past role for a workstream bars approving its plan for good: housekeepin
   assert.equal(never.w.plans.plan(never.plan.id)!.state, "approved");
 });
 
+test("an ended coordinator's role is kept with the authority that names it: housekeeping and the board go on past retention, and a role no authority names is removed as before", async () => {
+  const DAY = 86_400_000;
+  type World = ReturnType<typeof world>;
+  const kept = (w: World, designation: string) => w.count("SELECT count(*) AS n FROM work_designations WHERE id = ?", designation);
+  const ends: Record<string, (w: World, designation: string) => unknown> = {
+    "the owner removed it": (w, designation) => w.claims.removeDesignation(designation),
+    "its session was revoked": (w) => w.access.revoke({ kind: "session", agent: "alpha", sessionId: "coord" }, "the owner revoked it", w.time.now),
+  };
+  for (const [how, end] of Object.entries(ends)) {
+    const w = world();
+    const a = await w.workstream("Auth", "alpha:l1", 10);
+    const coordinator = await w.appoint();
+    w.grant([a.scope], { turns: {} });
+    end(w, coordinator);
+    assert.deepEqual(w.db.prepare("SELECT state FROM work_designations WHERE id = ?").get(coordinator)?.state, "ended", how);
+    // Day 89, then 91 and 92: before retention is over and after it, the sweep and every reader that sweeps go on.
+    for (const days of [89, 2, 1]) {
+      w.time.now += days * DAY;
+      w.claims.sweep();
+      assert.equal(w.claims.board().tasks.length >= 0, true);
+      assert.equal(w.claims.reviewsOf({ session: "alpha:l1" }).more, false);
+      assert.equal(kept(w, coordinator), 1, `${how}: the role its authority names is still on record`);
+    }
+    // The authority is there as it was withdrawn, naming who it was for, and the ledger is whole.
+    assert.equal(w.count("SELECT count(*) AS n FROM team_coordination WHERE designation = ? AND withdrawn_at IS NOT NULL", coordinator), 1);
+    assert.deepEqual(w.db.prepare("PRAGMA foreign_key_check").all(), []);
+    // The role is over all the same: nothing is decided under it, and the owner can appoint again.
+    assert.equal(w.coordination.view(w.project).coordinator, null);
+    if (how === "the owner removed it") assert.notEqual(await w.appoint(), coordinator);
+  }
+
+  // A coordinator that was never given an authority leaves a role nothing names: ordinary retention removes it.
+  const w = world();
+  await w.workstream("Auth", "alpha:l1", 10);
+  const never = await w.appoint();
+  w.claims.removeDesignation(never);
+  w.time.now += 89 * DAY;
+  w.claims.sweep();
+  assert.equal(kept(w, never), 1);
+  w.time.now += 2 * DAY;
+  w.claims.sweep();
+  assert.equal(kept(w, never), 0);
+  assert.equal(w.claims.board().tasks.length >= 0, true);
+});
+
 test("the owner's routes: only the desktop app writes an authority, a browser reads, withdraws and moves turns by version", async (t) => {
   const { w, a, b } = await three({ turns: {} });
   w.coordination.withdraw(w.project, 1);
