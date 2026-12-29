@@ -16,7 +16,7 @@ import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
 import { ClaudeSettings, useClaudeSession } from "./ClaudeSession.tsx";
-import { Mark, navigation, destination, SettingsLinks, ProviderChoice, Jump, providerTitle } from "./SettingsLinks.tsx";
+import { Mark, navigation, destination, SettingsLinks, ProviderChoice } from "./SettingsLinks.tsx";
 import { UsageWorkspace, type Limits } from "./UsageWorkspace.tsx";
 import { NativeSetup } from "./NativeSetup.tsx";
 import { integrationForSource, sourceForIntegration, isBuildRelease } from "./usage-sources.ts";
@@ -31,7 +31,7 @@ import { useReleaseClock } from "./useReleaseClock.ts";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
-import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
@@ -55,7 +55,6 @@ import {
   FolderField,
   Footnote,
   IconButton,
-  NavRow,
   SettingsGroup,
   Notice,
   NumberField,
@@ -470,7 +469,7 @@ export function SettingsDialog({
                   {sub?.title ?? destination(section)}
                 </h2>
                 <div className="manage-actions">
-                  {!sub && ["messaging", "capabilities"].includes(section) && <ProviderChoice all={section !== "messaging"} />}
+                  {!sub && section === "capabilities" && <ProviderChoice all />}
                   <div className="settings-head-actions" ref={setHeaderSlot} />
                 </div>
               </div>
@@ -486,24 +485,7 @@ export function SettingsDialog({
                       </SettingsGroup>
                     </div>
                   )}
-                  {section === "messaging" && (
-                    <>
-                      {!sub && (
-                        <div className="manage-stack">
-                          <SettingsGroup id="access-rules" title="Permissions">
-                            <Jump to="agents" label="Approval routing" agent={provider} detail={providerTitle(provider)} />
-                            <AccessOverview openIntegrations={() => choose("agents")} />
-                          </SettingsGroup>
-                          <SettingsGroup id="access-budget" title="Related">
-                            <Jump to="billing" mark="wallet" label="Spending limits and billing rules" />
-                            <Jump to="usage" mark="usage" label="Usage and charges" />
-                          </SettingsGroup>
-                          <h3>Agent messaging</h3>
-                        </div>
-                      )}
-                      <MessagingSettings onSubpage={setSub} initialTarget={landing} />
-                    </>
-                  )}
+                  {section === "messaging" && <MessagingSettings onSubpage={setSub} initialTarget={landing} />}
                   {(section === "usage" || last?.id === "usage") && (
                     <Activity mode={section === "usage" ? "visible" : "hidden"}>
                       <UsageWorkspace
@@ -565,66 +547,6 @@ function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => vo
         <Segmented peers value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
       </SettingRow>
     </div>
-  );
-}
-
-// Browser sessions are independent of the messaging read. Keep this row available even if that read fails.
-function AccessOverview({ openIntegrations }: { openIntegrations: () => void }) {
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const cancel = useRef<HTMLButtonElement>(null);
-  const [notice, setNotice] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
-  const close = () => {
-    if (!busy) setAsking(false);
-  };
-  async function signOut() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await messaging.post("sign-out-browsers", { confirmed: true });
-      setNotice({ tone: "info", text: "Browsers signed out." });
-    } catch (e) {
-      setNotice({ tone: "danger", text: (e as Error).message });
-    } finally {
-      setBusy(false);
-      setAsking(false);
-    }
-  }
-  return (
-    <>
-      <SettingRow id="set-browsers" label="Browser access" help="End all paired browser sessions.">
-        <Button
-          onClick={() => {
-            setNotice(null);
-            setAsking(true);
-          }}
-          aria-haspopup="dialog"
-        >
-          Sign out browsers
-        </Button>
-      </SettingRow>
-      {notice && <FieldMessage tone={notice.tone}>{notice.text}</FieldMessage>}
-      <Dialog
-        open={asking}
-        title="Sign out every paired browser?"
-        initialFocus={cancel}
-        stepEscape
-        onClose={close}
-        footer={
-          <Actions peers>
-            <Button ref={cancel} disabled={busy} onClick={close}>
-              Cancel
-            </Button>
-            <Button variant="danger" busy={busy} onClick={signOut}>
-              Sign out
-            </Button>
-          </Actions>
-        }
-      >
-        Each browser will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks keep working.
-      </Dialog>
-      <NavRow label="Agent trust" summary="Review installation and startup permissions in Integrations" onOpen={openIntegrations} />
-    </>
   );
 }
 
