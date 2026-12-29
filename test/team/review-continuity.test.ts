@@ -4,7 +4,8 @@
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REVIEW_HISTORY_NOTE, type ReviewHistory, reviewHistory } from "../../src/team-review-history.ts";
+import { HANDOFF_LIMIT } from "../../src/context-budget.ts";
+import { compactReviewHistory, REVIEW_HISTORY_NOTE, type ReviewHistory, reviewHistory } from "../../src/team-review-history.ts";
 import type { Script } from "./agents.ts";
 import { SECOND, verdicts } from "./checks.ts";
 import { type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
@@ -202,4 +203,160 @@ test("Reviewer continuity: a worker that takes a task over is shown what the rev
 test("Reviewer continuity: where no verdict was ever given there is nothing to continue from", () =>
   rehearse(async (h) => {
     assert.equal(reviewHistory(h.parts.db, "no-such-task", "no-such-project", null, { session: "a:b", integration: "a" }), null);
+  }));
+
+const bytes = (h: ReviewHistory) => Buffer.byteLength(JSON.stringify(h, null, 2));
+
+test("Compact reviews: retain a contradictory correction alongside a newer verdict and count omissions in the visible window", () => {
+  const long = '🧭"\n'.repeat(152);
+  const rounds = Array.from({ length: 7 }, (_, i) => ({
+    proposal: `proposal-${i}`,
+    revision: i + 1,
+    verdict: "changes-requested" as const,
+    at: "2026-12-27T03:10:00.000Z",
+    mine: false,
+    onCurrent: false,
+    findings: [
+      { blocking: false, text: "Style " + long },
+      { blocking: true, criterion: 1, text: "Missing rollback " + long },
+      { blocking: true, criterion: 0, text: "Recovery failed " + long },
+    ],
+    summary: "Recover first " + long,
+    answer: { proposal: `proposal-${i + 1}`, summary: "Fixed " + long, limitations: "Rollback still fails " + long },
+  }));
+  const added = { label: "fix", ref: "work/new.md" };
+  const removed = { label: "old", ref: "work/old.md" };
+  const h: ReviewHistory = {
+    rounds: [
+      ...rounds,
+      { proposal: "proposal-7", revision: 7, verdict: "approved", at: "2026-12-27T03:09:00.000Z", mine: true, onCurrent: true, findings: [] },
+    ],
+    earlier: 3,
+    changes: { since: "proposal-6", criteriaChanged: [0, 1], evidenceAdded: [added, { label: "big", ref: "🧭".repeat(500) }], evidenceRemoved: [removed] },
+  };
+  const snapshot = structuredClone(h);
+  const compact = compactReviewHistory(h);
+  assert.deepEqual(h, snapshot);
+  assert.deepEqual(compactReviewHistory(h), compact);
+  assert.ok(bytes(compact) <= HANDOFF_LIMIT && bytes(h) > HANDOFF_LIMIT);
+  assert.equal(compact.earlier, h.earlier);
+  assert.deepEqual(compact.changes, { ...h.changes, evidenceAdded: [added] });
+  assert.deepEqual(compact.rounds.at(-1), h.rounds.at(-1));
+  const previous = compact.rounds.at(-2)!;
+  assert.deepEqual([previous.proposal, previous.revision, previous.verdict, previous.answer?.proposal], ["proposal-6", 7, "changes-requested", "proposal-7"]);
+  assert.equal(previous.findings[0].criterion, 1);
+  assert.match(previous.findings[0].text, /^Missing rollback .*…$/s);
+  assert.match(previous.answer!.summary!, /^Fixed .*…$/s);
+  assert.match(previous.answer!.limitations!, /^Rollback still fails .*…$/s);
+  assert.doesNotMatch(JSON.stringify(compact), /\\[u]d[89ab][0-9a-f]{2}/i);
+  const kept = compact.rounds.flatMap((r) => r.findings);
+  assert.ok(compact.omitted && compact.omitted.excerpts > 0);
+  assert.deepEqual(compact.omitted, {
+    rounds: 8 - compact.rounds.length,
+    findings: 21 - kept.length,
+    blocking: 14 - kept.filter((f) => f.blocking).length,
+    evidenceAdded: 1,
+    evidenceRemoved: 0,
+    // Every older round has three long prose fields. Each finding in this fixture is also long.
+    excerpts: 3 * (compact.rounds.length - 1) + kept.length,
+  });
+  assert.deepEqual(compactReviewHistory({ ...h, changes: { ...h.changes!, criteriaChanged: null } }).changes?.criteriaChanged, null);
+  const small = { earlier: 0, rounds: h.rounds.slice(-1) };
+  assert.deepEqual(compactReviewHistory(small), small);
+});
+
+test("Compact reviews: fit the formatted history even when the unformatted JSON alone would fit", () => {
+  const h: ReviewHistory = {
+    earlier: 0,
+    rounds: Array.from({ length: 8 }, (_, i) => ({
+      proposal: `proposal-${i}`,
+      revision: 1,
+      verdict: "approved",
+      at: "2026-12-27T03:10:00.000Z",
+      mine: false,
+      onCurrent: false,
+      summary: "x".repeat(290),
+      findings: [],
+    })),
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(h)) <= HANDOFF_LIMIT && bytes(h) > HANDOFF_LIMIT);
+  assert.ok(bytes(compactReviewHistory(h)) <= HANDOFF_LIMIT);
+});
+
+test("Compact reviews: a replacement reads the same authorized corrections after interruption and can fetch the full rounds", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    let replacement: ReviewHistory | undefined;
+    let holder: ReviewHistory | undefined;
+    const second = h.agents.open(STEADY.id, SECOND, {
+      workspace: h.project,
+      title: "New reviewer",
+      script: async (turn) => {
+        const short = (await turn.call("list_tasks", { compactReviews: true })).result;
+        const full = (await turn.call("list_tasks")).result;
+        for (const [i, task] of full.tasks.entries()) {
+          const history = task.review?.history;
+          if (!history) {
+            assert.equal(short.tasks[i].review?.history, undefined);
+            continue;
+          }
+          assert.equal(full.historyNote, REVIEW_HISTORY_NOTE);
+          assert.match(short.historyNote, /without compactReviews/);
+          assert.deepEqual(short.tasks[i].review.proposal, task.review.proposal);
+          assert.deepEqual(short.tasks[i].review.history, compactReviewHistory(history));
+          assert.ok(bytes(history) > HANDOFF_LIMIT);
+          assert.equal(history.omitted, undefined);
+          replacement = short.tasks[i].review.history;
+        }
+        await reviewer()(turn);
+      },
+    });
+    await h.tick();
+    h.owner.phase = "setup";
+    await h.owner.designate(team.project, second, "reviewer");
+    h.owner.phase = "run";
+    h.agents.script(team.worker, async (turn) => {
+      await worker({ sloppyFirst: ["b"] })(turn);
+      const view = (await turn.call("list_tasks", { compactReviews: true })).result;
+      for (const task of view.tasks) if (task.earlierReviews) holder = task.earlierReviews;
+    });
+    h.agents.script(team.reviewer, async (turn) => {
+      await reviewer()({
+        ...turn,
+        call(tool, args) {
+          if (tool !== "review_task" || args?.verdict !== "changes-requested") return turn.call(tool, args);
+          return turn.call(tool, {
+            ...args,
+            findings: [
+              ...Array.from({ length: 4 }, (_, i) => ({ blocking: false, text: `${i} ${"🔎".repeat(350)}` })),
+              { blocking: true, criterion: 1, text: "Missing criterion" },
+            ],
+          });
+        },
+      });
+      if (verdicts(h).includes("b:changes-requested")) {
+        h.agents.close(team.reviewer);
+        await h.stop();
+      }
+    });
+    const run = await begin(h, team, { minutes: 600, graceMinutes: 1, reviewers: "any" });
+    for (let i = 0; h.running && i < 15; i++) await wait(h, 1);
+    assert.equal(h.running, false);
+    await h.start();
+    await wait(h, 30);
+    assert.ok((await h.owner.autonomy(run.id)).acts.some((a) => a.kind === "replace-reviewer"));
+    assert.deepEqual(verdicts(h), ["a:approved", "b:changes-requested", "b:approved", "c:approved"]);
+    assert.ok(replacement && holder);
+    assert.equal(holder.changes, undefined);
+    assert.deepEqual(
+      replacement.changes?.evidenceAdded.map((e) => e.label),
+      ["file, fixed"],
+    );
+    for (const history of [holder, replacement]) {
+      assert.ok(history.omitted && bytes(history) <= HANDOFF_LIMIT);
+      const [round] = history.rounds;
+      assert.equal(round.mine, false);
+      assert.equal(round.answer?.summary, "Done, with the review's finding fixed.");
+      assert.equal(round.findings[0].text, "Missing criterion");
+    }
   }));
