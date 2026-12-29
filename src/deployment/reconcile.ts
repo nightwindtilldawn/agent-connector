@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
 import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
+import { leaveToOwner, namedSince } from "./tasks.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
@@ -33,6 +34,10 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(team_(autonomy|autonomy_acts|run_ends|waits)|session_access|desktop_only_agents)$/, "stays"],
   // What became of a run and who had a part in it, and the generations by which a reading of that is known to be old.
   [/^team_(run_events|target_events|membership)$/, "stays"],
+  // How often somebody called in the last minute.
+  [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],
+  // What a workstream is for. Whether it is hidden from agents is a bar, and is taken over (HIDDEN).
+  [/^team_workstream_notes$/, "as then"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
@@ -47,6 +52,20 @@ const SPENDING = "billing_policy";
 /** Whether a restoration leaves all of a table's present rows as they are. Of the others something can be lost, or come back. */
 const untouched = (table: string) => ruleOf(table) === "stays" && !BARS.has(table) && table !== SPENDING;
 const PAUSE = "team_pause";
+/** A workstream that the owner hid from agents, then or now, is hidden. One without a note isn't, so there is a note then. */
+const HIDDEN = `INSERT INTO main.team_workstream_notes (workstream, hidden, updated_at)
+  SELECT n.workstream, 1, n.updated_at FROM present.team_workstream_notes n JOIN main.workstreams w ON w.id = n.workstream WHERE n.hidden = 1
+  ON CONFLICT (workstream) DO UPDATE SET hidden = 1 WHERE hidden = 0`;
+/** Sessions are placed for one folder. Where another one was found at that path since, what was placed for the first ended. */
+const PLACES = `UPDATE main.session_places SET state = 'ended', reason = 'folder', ended_at = max(at, coalesce(placed_at, 0), ?) WHERE state <> 'ended' AND (
+  id IN (SELECT id FROM present.session_places WHERE reason = 'folder') OR project IN (SELECT a.project FROM main.work_project_settings a
+    JOIN present.work_project_settings b ON b.project = a.project WHERE a.organize_identity IS NOT b.organize_identity))`;
+/** Every change of a rule or a bar gives a project's trust another number, and the owner's forms go by it. Where a restoration changed one, too. */
+const TRUST = `UPDATE main.knowledge_trust AS t SET revision = revision + 1 WHERE mode IS NOT (SELECT mode FROM present.knowledge_trust p WHERE p.enrollment = t.enrollment)
+  OR EXISTS (SELECT agent, session_id FROM main.knowledge_trust_exclusions WHERE enrollment = t.enrollment
+    EXCEPT SELECT agent, session_id FROM present.knowledge_trust_exclusions WHERE enrollment = t.enrollment)
+  OR EXISTS (SELECT agent, profile, can_read, contribute FROM present.knowledge_trust_rules WHERE enrollment = t.enrollment
+    EXCEPT SELECT agent, profile, can_read, contribute FROM main.knowledge_trust_rules WHERE enrollment = t.enrollment)`;
 const POLICIES = "team_autonomy";
 /**
  * Ends what runs were allowed without asking, with whatever was given for as long as that (the ledger's own trigger). It
@@ -72,6 +91,12 @@ const RIGHTED: ReadonlyArray<readonly [table: string, sql: string]> = [
   ],
   // What somebody read of a project's runs before this is old, also where the same leader is there again.
   ["team_target_events", "INSERT INTO main.team_target_events (project, scope, cause) SELECT project, NULL, 'restoration' FROM main.team_parallel"],
+  // Nothing waits to be placed in a project whose sessions aren't organized.
+  [
+    "session_places",
+    `UPDATE main.session_places SET state = 'ended', reason = 'off', ended_at = max(at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+      WHERE state = 'waiting' AND project NOT IN (SELECT project FROM main.work_project_settings WHERE organize <> 'off')`,
+  ],
   // What was chosen for one audience isn't for the next one: with the collection the choice goes.
   ["knowledge_read_items", "DELETE FROM main.knowledge_read_items WHERE enrollment NOT IN (SELECT enrollment FROM main.knowledge_read_collections)"],
 ];
@@ -136,11 +161,14 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     // The ledger's own rules are about one change after another as things happen. This is what became of all of them.
     const triggers = db.prepare("SELECT name, sql FROM main.sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
     for (const { name } of triggers) db.exec(`DROP TRIGGER main.${quote(name)}`);
-    const there = new Set(tablesOf(db, "present"));
+    const [here, there] = [new Set(tablesOf(db)), new Set(tablesOf(db, "present"))];
+    const inBoth = (...tables: string[]) => tables.every((t) => here.has(t) && there.has(t));
     const policies = (schema: string) =>
       db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
-    const spends = there.has(SPENDING) && tablesOf(db).includes(SPENDING) ? spending(policies("main"), policies("present")) : [];
-    for (const table of tablesOf(db)) {
+    const spends = inBoth(SPENDING) ? spending(policies("main"), policies("present")) : [];
+    const named = inBoth("team_run_tasks") ? namedSince(db) : [];
+    if (inBoth("session_places")) add("session_places", db.prepare(PLACES).run(clock).changes);
+    for (const table of here) {
       const rule = ruleOf(table);
       if (rule === "as then") continue;
       // One this version knows nothing of, or that is gone now: whether it still holds can't be told, so it doesn't.
@@ -158,10 +186,13 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
       ).run(provider);
     }
     references(db, add);
-    putRight(db, new Set(tablesOf(db)), add);
-    if (tablesOf(db).includes(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
+    if (inBoth("team_workstream_notes")) add("team_workstream_notes", db.prepare(HIDDEN).run().changes);
+    if (inBoth("knowledge_trust", "knowledge_trust_rules", "knowledge_trust_exclusions")) add("knowledge_trust", db.prepare(TRUST).run().changes);
+    putRight(db, here, add);
+    if (here.has(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
-    if (tablesOf(db).includes(POLICIES)) add(POLICIES, endPolicies(db, clock));
+    if (here.has(POLICIES)) add(POLICIES, endPolicies(db, clock));
+    if (inBoth("work_task_scopes", "work_delegations")) leaveToOwner(db, named, clock, add); // older than runs
     db.exec("COMMIT");
     db.exec("DETACH DATABASE present; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
     return changed;

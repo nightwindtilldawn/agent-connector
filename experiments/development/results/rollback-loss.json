@@ -17,7 +17,7 @@
           12
         ],
         "Messages between agents": [
-          304,
+          302,
           0,
           0
         ],
@@ -33,7 +33,7 @@
         ],
         "Settings and other records": [
           11,
-          6,
+          7,
           7
         ],
         "Development coordination": [
@@ -47,18 +47,18 @@
           0
         ],
         "Sessions and usage": [
-          5908,
-          5769,
-          5908
+          5878,
+          5758,
+          5878
         ],
         "Workstreams": [
-          49,
+          45,
           26,
-          29
+          25
         ],
         "Shared Memory": [
-          36,
-          0,
+          38,
+          8,
           4
         ],
         "Approvals of operations": [
@@ -67,18 +67,18 @@
           0
         ],
         "Turns and what they changed": [
-          68,
-          133,
-          144
+          71,
+          138,
+          147
         ],
         "Team runs": [
-          91,
-          0,
-          0
+          87,
+          4,
+          4
         ],
         "Tasks, claims and reviews": [
-          30,
-          0,
+          26,
+          1,
           0
         ]
       }
@@ -115,7 +115,7 @@
     "said": [
       {
         "what": "Messages between agents",
-        "added": 304,
+        "added": 302,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -123,40 +123,40 @@
       },
       {
         "what": "Turns and what they changed",
-        "added": 68,
-        "changed": 133,
-        "removed": 144,
+        "added": 71,
+        "changed": 138,
+        "removed": 147,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 91,
-        "changed": 0,
-        "removed": 0,
+        "added": 87,
+        "changed": 4,
+        "removed": 4,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Workstreams",
-        "added": 49,
+        "added": 45,
         "changed": 26,
-        "removed": 29,
+        "removed": 25,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Shared Memory",
-        "added": 36,
-        "changed": 0,
+        "added": 38,
+        "changed": 8,
         "removed": 4,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Tasks, claims and reviews",
-        "added": 30,
-        "changed": 0,
+        "added": 26,
+        "changed": 1,
         "removed": 0,
         "again": false,
         "ongoing": false
@@ -164,7 +164,7 @@
       {
         "what": "Settings and other records",
         "added": 11,
-        "changed": 6,
+        "changed": 7,
         "removed": 7,
         "again": false,
         "ongoing": false
@@ -179,18 +179,18 @@
       },
       {
         "what": "Sessions and usage",
-        "added": 5908,
-        "changed": 5769,
-        "removed": 5908,
+        "added": 5878,
+        "changed": 5758,
+        "removed": 5878,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2945,
-    "putRight": 300,
+    "carriedOver": 2934,
+    "putRight": 307,
     "barred": 16,
-    "checkpointMs": 470,
-    "previewMs": 2309,
+    "checkpointMs": 300,
+    "previewMs": 1653,
     "longestPauseMs": 16
   }
 }

@@ -4,7 +4,8 @@
 // can't be compared, as with another profile or another audience, neither is given, and the owner decides again.
 //
 // A decision on one thing is something else. A message that was let through, a plan or a claim that was approved: that is
-// used once, or not at all, and stays as it was decided.
+// used once, or not at all, and stays as it was decided. Who a task is given to is in between: it is about one thing, but
+// holds until it is changed. Such a task waits for the owner (src/deployment/tasks.ts).
 import type { SQLOutputValue } from "node:sqlite";
 import type { Mode, Rule } from "../billing-types.ts";
 import { DEFAULTS } from "../development/settings.ts";
@@ -28,6 +29,7 @@ const parsed = (text: unknown): Record<string, unknown> => {
   }
 };
 const same = (then: Row, now: Row, ...columns: string[]) => columns.every((c) => then[c] === now[c]);
+const up = (revision: Value) => BigInt(revision as bigint) + 1n;
 
 /** By table: the row a restoration leaves of one that says something else now than it did then. Null: none. */
 export const NARROWER: Readonly<Record<string, (then: Row, now: Row) => Row | null>> = {
@@ -39,10 +41,23 @@ export const NARROWER: Readonly<Record<string, (then: Row, now: Row) => Row | nu
     const budget = Number(both) < Number(now.used) ? now.used! : both;
     return { ...now, budget, state: now.state === "open" && Number(now.used) >= Number(budget) ? "capped" : now.state! };
   },
-  // A run that ended has nothing left to give, and is on record as it ended.
+  // A run that ended has nothing left to give, and is on record as it ended. One that the owner had paused is paused.
   team_runs: (then, now) => {
+    if (now.state === "ended") return now;
     const both = less(then.turn_limit, now.turn_limit)!;
-    return now.state === "ended" ? now : { ...now, turn_limit: Number(both) < Number(now.turns_used) ? now.turns_used! : both };
+    const paused: Row = then.state === "paused" && now.state === "running" ? { state: "paused", paused_at: then.paused_at! } : {};
+    return { ...now, turn_limit: Number(both) < Number(now.turns_used) ? now.turns_used! : both, ...paused };
+  },
+  // One run at a time, or one for each workstream. What somebody has open of it is old.
+  team_execution: (then, now) => ({ ...now, mode: stricter("single", "workstreams")(then.mode, now.mode), revision: up(now.revision) }),
+  // Whom a task is given to: the roles of the whole project, or those of one workstream in one folder. Given to others
+  // since, or again since, it is given to nobody until the owner does it (tasks.ts has the rest). It is off by the
+  // workstream that is there then, since one for the whole project can't be.
+  work_task_scopes: (then, now) => {
+    const as = same(then, now, "generation", "scope", "identity") && !Number(then.suspended);
+    if (as || Number(now.suspended) || (then.scope === "" && now.scope === "")) return now;
+    const { scope, identity } = then.scope === "" ? now : then;
+    return { ...now, scope: scope!, identity: identity!, suspended: 1n, version: up(now.version) };
   },
   development_projects: (then, now) => {
     const [a, b] = [
@@ -55,7 +70,7 @@ export const NARROWER: Readonly<Record<string, (then: Row, now: Row) => Row | nu
     const least = { reruns: less(a.reruns, b.reruns), corrections: less(a.corrections, b.corrections) };
     const settings = { ...b, ...least, mode, wake: a.wake && b.wake, github: a.github && b.github };
     // What somebody has open of it is old.
-    return { ...now, mode, settings: JSON.stringify(settings), revision: BigInt(now.revision as bigint) + 1n };
+    return { ...now, mode, settings: JSON.stringify(settings), revision: up(now.revision) };
   },
   knowledge_trust: (then, now) => ({ ...now, mode: stricter("manual", "project")(then.mode, now.mode) }),
   knowledge_trust_rules: (then, now) => {
@@ -80,7 +95,8 @@ export const NARROWER: Readonly<Record<string, (then: Row, now: Row) => Row | nu
       offers: stricter("owner", "designated")(then.offers, now.offers),
       review_separation: stricter("integration", "session")(then.review_separation, now.review_separation),
       review_trust: stricter("corroborated", "routing")(then.review_trust, now.review_trust),
-      organize: stricter("off", "suggest", "auto")(then.organize, now.organize),
+      // For the folder it was turned on for, and no other one at that path.
+      organize: same(then, now, "organize_identity") ? stricter("off", "suggest", "auto")(then.organize, now.organize) : "off",
       limits: JSON.stringify(limits),
     };
   },

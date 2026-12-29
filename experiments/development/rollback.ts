@@ -1359,7 +1359,8 @@ async function loss(scope: { after(fn: () => void): void }) {
   let barred = 0;
   // A record that stays can say something of a role or a claim that goes. Then it is put right, and in two forms only: a
   // session is in no run any more, and which one it was in is still told, and a project with runs beside each other has one
-  // more generation. No other change of what stays is accepted.
+  // more generation. No other change of what stays is accepted. Of the rest two are neither then's nor now's. A project whose
+  // trust is another than now has the next number, by which the owner's forms go.
   const right = new Set<string>();
   const restored = new DatabaseSync(join(file("restored"), LEDGER), { readOnly: true });
   const projects = new Set<unknown>(
@@ -1370,10 +1371,38 @@ async function loss(scope: { after(fn: () => void): void }) {
   );
   const part = restored.prepare("SELECT 1 FROM team_participants WHERE session = ? AND run = ?");
   const generations = new Set<unknown>();
+  // A task that was given to another part of its project since is given to none: the part from then, where it had one,
+  // suspended. With that it has its next revision, once in its history, once among what it was given to and once on record.
+  const given = new Set<unknown>();
+  for (const [key, row] of to.get("work_task_scopes")!) {
+    const [a, b] = [then, now].map((x) => JSON.parse(x.get("work_task_scopes")!.get(key) ?? "null"));
+    if (!a || !b || b.suspended || (!a.suspended && ["generation", "scope", "identity"].every((f) => a[f] === b[f]))) continue;
+    const { scope, identity } = a.scope ? a : b;
+    if (row === JSON.stringify({ ...b, scope, identity, version: b.version + 1, suspended: 1 })) given.add(b.task);
+  }
+  const once = new Set<string>();
   const rightly = (table: string, before: string | undefined, after: string) => {
+    const x = JSON.parse(after) as Record<string, unknown>;
+    if (table === "work_task_scopes") return given.has(x.task);
+    if (table === "work_tasks" && before !== undefined) {
+      const b = JSON.parse(before);
+      return given.has(x.id) && after === JSON.stringify({ ...b, revision: b.revision + 1, updated_at: x.updated_at });
+    }
+    if (before === undefined && ["work_task_history", "work_delegations", "audit_log"].includes(table)) {
+      const task = table === "audit_log" ? x.subject : x.task;
+      const latest = JSON.parse(to.get("work_tasks")!.get(JSON.stringify([task])) ?? "{}").revision;
+      const says = table === "audit_log" ? x.action === "task-update" && x.outcome === `revision ${latest}` : x.revision === latest;
+      return given.has(task) && says && !once.has(`${table} ${task}`) && !!once.add(`${table} ${task}`);
+    }
     if (table === "team_target_events" && before === undefined) {
       const { project, scope, cause } = JSON.parse(after) as Record<string, unknown>;
       return scope === null && cause === "restoration" && projects.has(project) && !generations.has(project) && !!generations.add(project);
+    }
+    if (table === "knowledge_trust" && before !== undefined) {
+      const trust = JSON.parse(before) as { enrollment: string; revision: number };
+      const of = (rows: typeof now) =>
+        ["knowledge_trust_rules", "knowledge_trust_exclusions"].flatMap((t) => [...rows.get(t)!.values()].filter((r) => JSON.parse(r).enrollment === trust.enrollment));
+      return of(now).sort().join() !== of(to).sort().join() && after === JSON.stringify({ ...trust, revision: trust.revision + 1 });
     }
     if (table !== "team_membership" || before === undefined) return false;
     const m = JSON.parse(before) as { session: string; run: string | null; epoch: number };
@@ -1383,12 +1412,11 @@ async function loss(scope: { after(fn: () => void): void }) {
     const l = truth.get(kindOf(table).what) ?? [0, 0, 0];
     truth.set(kindOf(table).what, l);
     const [was, is] = [then.get(table)!, to.get(table)!];
-    if (ruleOf(table) === "stays")
-      for (const [key, row] of is) if (row !== rows.get(key) && rightly(table, rows.get(key), row)) right.add(`${table} ${key}`);
+    for (const [key, row] of is) if (row !== rows.get(key) && rightly(table, rows.get(key), row)) right.add(`${table} ${key}`);
     if (table !== "team_pause") {
       for (const [key, row] of rows)
         if (!is.has(key)) l[0]++;
-        else if (is.get(key) !== row && !right.has(`${table} ${key}`)) l[1]++;
+        else if (is.get(key) !== row && !(ruleOf(table) === "stays" && right.has(`${table} ${key}`))) l[1]++;
       for (const key of is.keys()) if (!rows.has(key) && !right.has(`${table} ${key}`)) l[2]++;
     }
     const rule = ruleOf(table);

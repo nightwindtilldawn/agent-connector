@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import { openDb } from "../src/db.ts";
+import { NARROWER } from "../src/deployment/allowed.ts";
 import { copyLedger, inspect, KEPT, LEDGER, schemaOf, tablesOf } from "../src/deployment/checkpoint.ts";
 import { bringBack } from "../src/deployment/kept.ts";
 import { restoredLedger } from "../src/deployment/plan.ts";
@@ -23,40 +24,46 @@ import { tempDir } from "./temp-dir.ts";
  * chose for it: that is how seven tables with an authority, its spent acts and two version counters came to be treated
  * as grants. A new table is therefore named here too, once somebody has thought about it, with a test of what it does.
  * If a row of it can come to allow more or less, it belongs in src/deployment/allowed.ts too, and if it bars, in BARS.
+ * The rows of the others whose present state is kept are about one thing: a message, a claim, a turn, a finding. What names
+ * somebody for a task is settled in src/deployment/tasks.ts.
  */
-const PLACED: Record<Rule, string> = {
+const PLACED: Record<Rule | "as now, and no more than then", string> = {
   stays: `agent_access_revocations agent_pair_manual agent_projects_unregistered audit_log billing_included_pending billing_policy
     billing_request_holds billing_tasks codex_question_receipts desktop_only_agents development_branches development_checks development_failures
-    development_integrations development_notices development_reruns development_runs development_targets initiative_suppression
+    development_integrations development_notices development_reruns development_runs development_targets initiative_suppression organize_calls
     knowledge_access_epochs knowledge_context_attempts knowledge_context_offers knowledge_context_slots knowledge_read_debits
     knowledge_trust_events knowledge_trust_exclusions message_purge_cleanup operation_requests operation_steps owner_reply_receipts session_access
-    team_autonomy team_autonomy_acts team_membership team_run_ends team_run_events team_target_events team_waits work_agent_requests
+    team_autonomy team_autonomy_acts team_membership team_plan_calls team_run_ends team_run_events team_target_events team_waits
+    work_agent_requests work_agent_writes
     work_delegations work_designation_ids work_events work_offer_ids work_policy_decisions work_review_ids work_scope_endings work_scope_serial
     work_task_history`,
-  "as now": `agent_contact_consents agent_exchange_participants agent_exchanges agent_messages agent_pair_approvals agent_project_directions
-    agent_project_folders development_merges development_overlaps development_projects development_resolutions initiative_associations
-    initiative_audience initiative_incarnations initiative_intake initiative_proposals initiative_publications initiative_roots
-    knowledge_candidate_requests knowledge_candidates knowledge_enrollments knowledge_read_collections knowledge_read_items
-    knowledge_read_settings knowledge_read_units knowledge_revisions knowledge_session_records knowledge_session_scopes knowledge_trust
-    knowledge_trust_rules native_startup team_autonomy_standbys team_blockers team_blockers_facts team_blockers_written
-    team_blockers_written_as team_delivery_bindings team_delivery_resolutions team_execution team_folder_looks team_hold_folders
-    team_hold_gaps team_hold_marks team_offer_attempts team_pause team_plan_asks team_plan_calls team_plan_texts team_plans
-    team_prompt_handoffs team_review_levels team_run_tasks team_runs team_sightings team_stalls team_task_strays team_task_work
-    team_turn_checks team_turns team_unbound_places team_wake_attempts team_wake_causes team_wake_clock team_wakes team_worker_grants
-    team_worker_history team_worker_requests team_workstream_notes work_agent_writes work_claim_notes work_claim_requests work_claims
-    work_designations work_guidelines work_offers work_project_settings work_proposals work_reviews work_roles work_task_scopes work_tasks`,
-  "as then": `events files organize_calls organize_revision organized_workstreams plan_reports registry_head registry_observation
+  "as now": `agent_exchange_participants agent_messages agent_pair_approvals agent_project_folders development_merges
+    development_overlaps development_resolutions initiative_associations initiative_audience initiative_incarnations
+    initiative_intake initiative_proposals initiative_publications initiative_roots knowledge_candidate_requests
+    knowledge_candidates knowledge_enrollments knowledge_read_items knowledge_read_units knowledge_revisions
+    knowledge_session_records knowledge_session_scopes team_autonomy_standbys team_blockers team_blockers_facts
+    team_blockers_written team_blockers_written_as team_delivery_bindings team_delivery_resolutions team_folder_looks
+    team_hold_folders team_hold_gaps team_hold_marks team_offer_attempts team_pause team_plan_asks team_plan_texts team_plans
+    team_prompt_handoffs team_review_levels team_run_tasks team_sightings team_stalls team_task_strays team_task_work
+    team_turn_checks team_turns team_unbound_places team_wake_attempts team_wake_causes team_wake_clock team_wakes
+    team_worker_grants team_worker_history team_worker_requests work_claim_notes work_claim_requests work_claims
+    work_designations work_guidelines work_offers work_proposals work_reviews work_roles work_tasks`,
+  "as now, and no more than then": `agent_contact_consents agent_exchanges agent_project_directions development_projects knowledge_read_collections
+    knowledge_read_settings knowledge_trust knowledge_trust_rules native_startup team_execution team_runs
+    work_project_settings work_task_scopes`,
+  "as then": `events files organize_revision organized_workstreams plan_reports registry_head registry_observation
     registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions turn_changes turn_marks
     turn_record_claims turn_records workstream_batches workstream_bindings workstream_import_entries workstream_import_groups
     workstream_imports workstream_initiative_members workstream_initiative_names workstream_revision workstream_session_choices
-    workstream_session_matches workstream_sightings workstream_task_placements workstreams`,
+    workstream_session_matches workstream_sightings workstream_task_placements workstreams team_workstream_notes`,
 };
 test("every table of the ledger has the place in a restoration that somebody chose for it", () => {
   const db = openDb(":memory:");
   const tables = tablesOf(db as unknown as DatabaseSync);
   db.close();
   const placed = new Map(Object.entries(PLACED).flatMap(([rule, names]) => names.split(/\s+/).map((name) => [name, rule] as const)));
-  const other = tables.filter((t) => ruleOf(t) !== placed.get(t)).map((t) => `${t}: ${ruleOf(t)} by its name, ${placed.get(t) ?? "nothing"} by choice`);
+  const done = (t: string) => (NARROWER[t] ? `${ruleOf(t)}, and no more than then` : ruleOf(t));
+  const other = tables.filter((t) => done(t) !== placed.get(t)).map((t) => `${t}: ${done(t)} in the code, ${placed.get(t) ?? "nothing"} by choice`);
   assert.deepEqual(other, [], "Say in src/deployment/reconcile.ts what a restoration does with these, and here that it was thought about.");
   assert.deepEqual(
     [...placed.keys()].filter((t) => !tables.includes(t)),
