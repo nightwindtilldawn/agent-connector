@@ -159,9 +159,8 @@ export class TeamAttention {
     const hash = createHash("sha256")
       .update(JSON.stringify([command.kind, words]))
       .digest("hex");
-    const prior = this.db.prepare("SELECT * FROM team_coordination_requests WHERE run = ? AND request = ?").get(run.id, command.request) as
-      | CoordinationRequestRow
-      | undefined;
+    // Read as every other reader has it: one whose authority's time has passed is over, swept yet or not.
+    const prior = coordinationRequestsAt(this.db, this.clock(), "q.run = ? AND q.request = ?", run.id, command.request)[0];
     // The same id from the same asker for the same request answers what was recorded, before anything else is asked.
     if (prior) {
       if (prior.request_hash !== hash || prior.designation !== command.designation)

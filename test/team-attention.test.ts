@@ -425,8 +425,15 @@ test("an answer stays its author's and readable: after the authority is withdraw
 test("a request whose authority's time has passed is lapsed for everybody from then, also before the engine's pass records it", async () => {
   const { w, a } = await three({ attention: {} });
   w.grant([a.scope], { attention: {} }, { minutes: 5 });
-  const timed = await w.ask("alpha:l1", a.run, { words: "Words for the coordinator of that time only." });
+  const once = { words: "Words for the coordinator of that time only.", request: "retry" };
+  const timed = await w.ask("alpha:l1", a.run, once);
   w.time.now += 6 * 60_000;
+  // The leader's retry of the same call says what every other read says, before the pass and after it.
+  const retried = async () => {
+    const again = await w.ask("alpha:l1", a.run, once);
+    return { repeated: again.repeated, asked: again.asked, state: again.state };
+  };
+  assert.deepEqual(await retried(), { repeated: true, asked: timed.asked, state: "lapsed" });
   // No pass was made. The owner's page, the leader and the coordinator read it as lapsed, and the coordinator reads
   // none of its words.
   assert.equal(w.coordination.view(w.project).requests.find((r) => r.id === timed.asked)?.state, "lapsed");
@@ -437,6 +444,7 @@ test("a request whose authority's time has passed is lapsed for everybody from t
   assert.equal(w.attention.sweep(), 1);
   assert.deepEqual({ ...w.db.prepare("SELECT state FROM team_coordination_requests WHERE id = ?").get(timed.asked as string) }, { state: "lapsed" });
   assert.equal(refusedAs(await w.takeBack("alpha:l1", a.run, timed.asked)), "stale");
+  assert.deepEqual(await retried(), { repeated: true, asked: timed.asked, state: "lapsed" });
 });
 
 test("a request lapses with its run, a new leader of the run reads and withdraws what the one before asked, and a restart keeps all of it", async (t) => {
