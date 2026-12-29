@@ -11,12 +11,14 @@ import {
   autonomyAllows,
   autonomyStatus,
   draftOf,
+  handoffLines,
+  leadershipSays,
   policyStands,
   REVIEWER_RULE,
   writeOf,
 } from "./team-autonomy-view.ts";
 import { clock } from "./team-view.ts";
-import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, Notice, NumberField, Select } from "./ui/index.ts";
+import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, FieldMessage, Notice, NumberField, Select } from "./ui/index.ts";
 
 type View = Awaited<ReturnType<typeof api.teamAutonomy>>;
 type Props = {
@@ -29,6 +31,37 @@ type Props = {
 };
 
 const ACTS_SHOWN = 12;
+
+type Reading = Awaited<ReturnType<typeof api.teamLeadership>>;
+
+/**
+ * Under a choice of who leads: what the session lacks to lead this now and who could instead, as the engine reads it
+ * (docs/team-autonomy.md, "Who can lead"). It says nothing of a session that meets everything, and nothing where the
+ * reading can't be had: naming a leader is checked by its own write either way.
+ */
+export function CanLead({
+  of,
+  session,
+  nameOf,
+}: {
+  of: { run: string } | { project: string; scope: string | null };
+  session: string;
+  nameOf: (session: string) => string;
+}) {
+  const key = JSON.stringify([of, session]);
+  const [read, setRead] = useState<{ key: string; view: Reading }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key is what is asked about
+  useEffect(() => {
+    const stop = new AbortController();
+    api.teamLeadership(of, session, stop.signal).then(
+      (view) => setRead({ key, view }),
+      () => {},
+    );
+    return () => stop.abort();
+  }, [key]);
+  const said = read?.key === key ? leadershipSays(read.view, nameOf) : null;
+  return said && <FieldMessage tone={said.tone}>{said.text}</FieldMessage>;
+}
 
 /** One draft per run. Nothing is read until the owner opens it. */
 export function TeamAutonomy(props: Props) {
@@ -74,12 +107,16 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   // would put back everything that ended. The form then opens empty, and the engine refuses the earlier one anyway.
   const stands = policyStands(policy, Date.now());
   const draft = edited && edited.over === stands ? edited.form : undefined;
-  const form = draft ?? draftOf(policy, Date.now());
+  // For a workstream's run: the role a handoff of it would give, as the engine reads it of the run's leader now.
+  const scoped = view?.scoped;
+  const form = draft ?? draftOf(policy, Date.now(), scoped);
   const change = (part: Partial<AutonomyDraft>) => setDraft({ form: { ...form, ...part }, over: stands });
   const toggle = (list: "workers" | "standby", session: string, on: boolean) =>
     change({ [list]: on ? [...form[list], session] : form[list].filter((s) => s !== session) });
-  const write = writeOf(form, run, policy?.revision ?? 0, stands);
+  const write = writeOf(form, run, policy?.revision ?? 0, stands, scoped);
   const acts = view ? autonomyActs(view.acts) : [];
+  // The leader is gone and nobody leads in its place yet: said where the owner reads what is allowed.
+  const waits = view?.handoff && handoffLines(view.handoff, nameOf, clock);
   // Every session the form would send is one the owner can see and take out: one the policy names that the page no
   // longer lists (closed, moved, or leading now) is offered with the rest, by its key where it has no name here.
   const offered = (list: "workers" | "standby") => [...sessions, ...form[list].filter((s) => !sessions.includes(s))];
@@ -103,7 +140,12 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                 <Badge tone={status.tone === "info" ? "info" : status.tone === "warning" ? "warning" : "neutral"}>{view.stands ? "Allowed" : "Off"}</Badge>
               </strong>
               <CardHelp>{status.text}</CardHelp>
-              {policy && view.stands && autonomyAllows(policy, nameOf).map((line) => <CardHelp key={line}>{line}</CardHelp>)}
+              {policy && view.stands && autonomyAllows(policy, nameOf, scoped).map((line) => <CardHelp key={line}>{line}</CardHelp>)}
+              {waits && (
+                <Notice tone={view.handoff?.state === "grace" ? "info" : "warning"} title={waits.title}>
+                  {waits.lines.join(" ")}
+                </Notice>
+              )}
               {policy && policy.withdrawnAt === null && view.why !== "run-ended" && (
                 <Actions>
                   <Button
@@ -166,10 +208,38 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                 )}
                 {offered("standby").length > 0 && (
                   <>
-                    <CardHelp>May lead if the leader is gone:</CardHelp>
+                    <CardHelp>May lead if the leader is gone, in this order:</CardHelp>
                     {offered("standby").map((s) => (
                       <Checkbox key={`s:${s}`} label={nameOf(s)} checked={form.standby.includes(s)} onChange={(e) => toggle("standby", s, e.target.checked)} />
                     ))}
+                    {/* One that couldn't lead now is passed over when the time comes: said while it can still be changed. */}
+                    {form.standby.map((s) => (
+                      <CanLead key={`can:${s}`} of={{ run: run.id }} session={s} nameOf={nameOf} />
+                    ))}
+                  </>
+                )}
+                <Checkbox
+                  label="Then a session that knows the run's work"
+                  help="One that led this run before, or works on its tasks, and can lead it now. Never a reviewer of its work. No session is created: with nobody left, the run waits for you."
+                  checked={form.familiar}
+                  onChange={(e) => change({ familiar: e.target.checked })}
+                />
+                {/* A workstream's run is handed on only on the owner's word for it, with the role and what it ends named. */}
+                {scoped && (
+                  <>
+                    <Checkbox
+                      label="This workstream's run may be handed on"
+                      help={`Its successor is given the role ${scoped.label} for this workstream (${scoped.actions.join(", ")}), and the gone leader's role for it ends. Off, this run waits for you when its leader is gone, whoever is listed above.`}
+                      checked={form.handOn}
+                      onChange={(e) => change({ handOn: e.target.checked, ...(!e.target.checked && { endOpen: false }) })}
+                    />
+                    <Checkbox
+                      label="Also when the leader has open offers or undecided reviews"
+                      help="They end with its role. Off, the run waits for you while any is open."
+                      checked={form.handOn && form.endOpen}
+                      disabled={!form.handOn}
+                      onChange={(e) => change({ endOpen: e.target.checked })}
+                    />
                   </>
                 )}
                 <Checkbox

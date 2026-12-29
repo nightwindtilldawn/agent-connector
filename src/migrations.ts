@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
-import { teamAutonomySchema } from "./team-autonomy-schema.ts";
+import { teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
@@ -3479,6 +3479,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     up(db) {
       teamReviewRoundsSchema(db);
     },
+  },
+  {
+    // It makes no table: two columns of a run's policy, and the trigger that holds a revision fixed with every column
+    // added since.
+    version: 57,
+    description:
+      "Team: whether a run whose leader is gone may pass to a session that knows its work, beside the sessions the owner listed, and the owner's word that a workstream's run may be handed on at all",
+    up: teamSuccessionSchema,
   },
 ];
 

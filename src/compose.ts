@@ -35,6 +35,7 @@ import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts
 import { TeamPlans } from "./team-plans.ts";
 import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
+import { TeamLeadership } from "./team-leadership.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
 import { ReviewRounds } from "./team-review-rounds.ts";
 import { TeamRecipients } from "./team-recipient.ts";
@@ -406,32 +407,51 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   for (const tool of organizeTools(workClaims, organizer)) tools.register(tool);
   // Team autonomy (docs/team-autonomy.md): what the owner allowed a run's leader and the engine to do without asking.
   // With no policy written it reads one row and does nothing, and its tool is in no list.
+  const namedOnly = (session: string) => {
+    const split = session.indexOf(":");
+    return {
+      kind: "agent-session" as const,
+      agent: session.slice(0, split),
+      sessionId: session.slice(split + 1),
+      workspace: null,
+      evidence: [],
+      trust: "routing" as const,
+    };
+  };
+  // Its integration's own verdict on whether the session is there. "Couldn't tell now" is no verdict: nobody is
+  // replaced on it, and nobody is named on it.
+  const presence = async (session: string) => {
+    const principal = namedOnly(session);
+    if (!access.check(principal, principal.agent).ok) return "gone" as const;
+    const sessions = integrations.get(principal.agent)?.sessions;
+    if (!sessions) return "unknown" as const;
+    try {
+      const eligible = await sessions.eligibility(principal.sessionId);
+      return eligible.ok ? ("here" as const) : isUnavailable(eligible) ? ("unknown" as const) : ("gone" as const);
+    } catch {
+      return "unknown" as const;
+    }
+  };
+  // Who could lead a run (docs/team-autonomy.md, "Who can lead"): one list of requirements for every agent, read from
+  // what the engine already knows of a session. It reads only. A session's tools are met on what its own client
+  // reported (readiness), and the Capability Registry's record of its agent's clients makes nobody eligible.
+  const teamLeadership = new TeamLeadership(db, {
+    claims: workClaims,
+    access: (session) => access.check(namedOnly(session), namedOnly(session).agent).ok,
+    presence,
+    offered,
+    readiness: (sessions) => readinessOf(readinessDeps, sessions),
+    recorded: (agent) => recordedToolStartup(registry, agent),
+    // Who arbitrates, or arbitrated, a dispute over a run's work never leads it (ADR 0011, decisions 2 and 4): read
+    // from the arbitrations' own record, whatever became of each.
+    arbitrates: (run, session) => !!db.prepare("SELECT 1 FROM team_arbitrations WHERE run = ? AND session = ? LIMIT 1").get(run, session),
+  });
   const teamAutonomy = new TeamAutonomy(db, {
     runs: teamRuns,
     claims: workClaims,
+    leadership: teamLeadership,
     wakes: teamWakes,
-    // Its integration's own verdict on whether the session is there. "Couldn't tell now" is no verdict: nobody is
-    // replaced on it, and nobody is named on it.
-    presence: async (session) => {
-      const split = session.indexOf(":");
-      const principal = {
-        kind: "agent-session" as const,
-        agent: session.slice(0, split),
-        sessionId: session.slice(split + 1),
-        workspace: null,
-        evidence: [],
-        trust: "routing" as const,
-      };
-      if (!access.check(principal, principal.agent).ok) return "gone";
-      const sessions = integrations.get(principal.agent)?.sessions;
-      if (!sessions) return "unknown";
-      try {
-        const eligible = await sessions.eligibility(principal.sessionId);
-        return eligible.ok ? "here" : isUnavailable(eligible) ? "unknown" : "gone";
-      } catch {
-        return "unknown";
-      }
-    },
+    presence,
     // A failure to look up changes nothing: the write then reads nothing fresh of the session, and names nobody on it.
     lookAgain: async (session) => {
       const split = session.indexOf(":");
@@ -491,6 +511,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     state: workingState,
     workstreams,
     identity: (project) => nativeRoot(projects, project),
+    leadership: (target, session) => teamLeadership.eligibility(target, session),
     onChange: () => engine.emit("change"),
   });
   tools.register(teamCoordinateTool(teamCoordination));
@@ -634,6 +655,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamPlans,
     teamWakes,
     teamAutonomy,
+    teamLeadership,
     teamRecipients,
     teamCoordination,
     turnLogs,

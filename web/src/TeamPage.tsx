@@ -174,7 +174,7 @@ import {
   REVIEWER_RULE,
   writeOf,
 } from "./team-autonomy-view.ts";
-import { TeamAutonomy } from "./TeamAutonomy.tsx";
+import { CanLead, TeamAutonomy } from "./TeamAutonomy.tsx";
 import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamActivity } from "./TeamActivity.tsx";
 import { TeamReport } from "./TeamReport.tsx";
@@ -1981,6 +1981,18 @@ export function Leader({
         </div>
       </Disclosure>
       {why?.label === null && <FieldMessage tone="info">{why.why}</FieldMessage>}
+      {/* What the session about to be named lacks to lead this, and who could instead: the engine's reading. A sample asks nothing. */}
+      {sampleState() === null &&
+        [change && change.label !== null ? pick.value : "", byKey && byKey.label !== null ? entered : ""]
+          .filter((s, i, all) => s && all.indexOf(s) === i)
+          .map((s) => (
+            <CanLead
+              key={s}
+              of={runOpen(data) && data.run ? { run: data.run.id } : { project: data.project, scope: lane }}
+              session={s}
+              nameOf={(c) => sessionName(named, c)}
+            />
+          ))}
       {(entered || others.some((o) => o.session === pick.value)) && !why && (
         <FieldMessage tone="info">Agent Connector checks this session when you make it leader: {CHECKED_WHEN_NAMED}</FieldMessage>
       )}

@@ -31,6 +31,7 @@ import {
   type CoordinationRequest,
   type CoordinationStop,
   type CoordinationView,
+  type LeadershipEligibility,
   type PlanProposal,
   type TaskInput,
 } from "./api-types.ts";
@@ -254,6 +255,11 @@ export interface CoordinationDeps {
   identity: (project: string) => string | null;
   /** Told inside the write that answered a leader's request, so that its run's leader hears of it (src/team-attention.ts). */
   answered?: (request: CoordinationRequestRow) => void;
+  /**
+   * Whether a session could lead a run now, and what it lacks (src/team-leadership.ts): the reading the owner's page
+   * is given. Without it the coordinator's reading says nothing of it. It refuses and allows nothing here.
+   */
+  leadership?: (target: { project: string; scope: string; run: string | null }, session: string) => Promise<LeadershipEligibility>;
   clock?: () => number;
   onChange?: () => void;
 }
@@ -551,7 +557,7 @@ export class TeamCoordination {
    */
   async coordinate(caller: AgentCaller, args: Record<string, unknown>): Promise<AgentOutcome> {
     try {
-      if (args.act === undefined) return this.reading(caller);
+      if (args.act === undefined) return args.eligibility === undefined ? this.reading(caller) : await this.couldLead(caller, args.eligibility);
       const asked = this.asked(args);
       if (asked.kind === "name-leader") return await this.nameLeader(caller, asked);
       // Whether the leader's session is open is asked of its integration, which can't be asked inside a write: it is
@@ -1282,6 +1288,30 @@ export class TeamCoordination {
     };
   }
 
+  /**
+   * The reading, and for one workstream in scope which of the sessions the owner listed for this coordinator to name
+   * could lead it now, with what each other lacks (docs/team-autonomy.md, "Who can lead"). It tells of no session the
+   * owner didn't list, and it decides nothing: naming a leader refuses exactly what it refused before, by its own act.
+   */
+  private async couldLead(caller: AgentCaller, workstream: unknown): Promise<AgentOutcome> {
+    const reading = this.reading(caller);
+    const project = this.deps.claims.directs(caller)?.project;
+    const scope = ident(workstream, "the workstream");
+    const streams = reading.ok ? ((reading.workstreams ?? []) as Array<{ workstream: string; run: { run: string } | null }>) : [];
+    const stream = streams.find((w) => w.workstream === scope);
+    if (!reading.ok || !project || !stream) throw new ClaimError("outside-authority", `That workstream is outside your authority's scope. ${ESCALATE}`);
+    const listed = (reading.authority as { powers: CoordinationPowers } | null)?.powers.leaders?.sessions ?? [];
+    const read = this.deps.leadership;
+    if (!read) return reading;
+    const target = { project, scope, run: stream.run?.run ?? null };
+    const leaders = [];
+    for (const session of listed) {
+      const { eligible, requirements } = await read(target, session);
+      leaders.push({ session, couldLead: eligible, lacks: requirements.filter((r) => r.state !== "met") });
+    }
+    return { ...reading, eligibility: { workstream: scope, leaders } };
+  }
+
   // ---- reads ----
 
   private newest(project: string): AuthorityRow | undefined {
@@ -1380,7 +1410,7 @@ export function teamCoordinateTool(coordination: Pick<TeamCoordination, "any" | 
   return {
     name: COORDINATE_TOOL,
     description:
-      "For the session the owner designated as its project's coordinator with authority. Called with no act, it returns what you can decide now: your authority's revision, terms and acts left, the project's turns revision, each workstream in scope with its target epoch, the leaders a new one would replace and its run, each waiting plan and whether you may decide it, the order of workstreams, and what you escalated. With `act`, it does one thing under that authority and records it with your reason: create-workstream (name), name-leader (workstream, session; seen.epoch, seen.ends), start-run (workstream, leader, goal, from, turns; seen.turns, seen.epoch), move-turns (from, to, turns; seen.turns), approve-plan (plan; seen.plan), set-order (workstreams; seen.order), dependency (task, on, change; seen.tasks), escalate (words, and run with limit to ask for more turns), answer (asked: a leader's request from `requests`, words, and did: the number of the act you made for it, if any; an answer changes nothing by itself). Every act names `request` (an id of your own), `reason`, and `seen.authority`. An act outside your terms is refused: escalate it. You can't raise the project's turns, and you can't approve a plan of a workstream you have a part in.",
+      "For the session the owner designated as its project's coordinator with authority. Called with no act, it returns what you can decide now: your authority's revision, terms and acts left, the project's turns revision, each workstream in scope with its target epoch, the leaders a new one would replace and its run, each waiting plan and whether you may decide it, the order of workstreams, and what you escalated. With `eligibility` (a workstream in scope) and no act, it also says which sessions you may name could lead it now, and what each other lacks. With `act`, it does one thing under that authority and records it with your reason: create-workstream (name), name-leader (workstream, session; seen.epoch, seen.ends), start-run (workstream, leader, goal, from, turns; seen.turns, seen.epoch), move-turns (from, to, turns; seen.turns), approve-plan (plan; seen.plan), set-order (workstreams; seen.order), dependency (task, on, change; seen.tasks), escalate (words, and run with limit to ask for more turns), answer (asked: a leader's request from `requests`, words, and did: the number of the act you made for it, if any; an answer changes nothing by itself). Every act names `request` (an id of your own), `reason`, and `seen.authority`. An act outside your terms is refused: escalate it. You can't raise the project's turns, and you can't approve a plan of a workstream you have a part in.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1401,6 +1431,7 @@ export function teamCoordinateTool(coordination: Pick<TeamCoordination, "any" | 
           additionalProperties: false,
         },
         name: { type: "string", maxLength: 200 },
+        eligibility: id,
         workstream: id,
         workstreams: { type: "array", items: id, maxItems: COORDINATION_LIMITS.scope },
         session: id,

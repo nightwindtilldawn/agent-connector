@@ -26,6 +26,7 @@ import { Requests } from "../src/requests.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
 import { TeamAutonomy } from "../src/team-autonomy.ts";
+import { TeamLeadership } from "../src/team-leadership.ts";
 import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
 import { TeamRecipients } from "../src/team-recipient.ts";
 import { TeamPlans } from "../src/team-plans.ts";
@@ -365,11 +366,24 @@ export function teamWorld(
   });
   // What a run may do without asking (docs/team-autonomy.md) and the project's report (docs/team-report.md), so the
   // page's sections for them read a real answer. Nothing here makes the engine's pass: no act is taken by itself.
+  const presence = async (session: string) => (closed.has(session.slice(session.indexOf(":") + 1) as Player) ? ("gone" as const) : ("here" as const));
+  // Who could lead a run (docs/team-autonomy.md, "Who can lead"), read from this world's own sessions and tools.
+  const leadership = new TeamLeadership(db, {
+    claims,
+    access: (session) => {
+      const split = session.indexOf(":");
+      const agent = session.slice(0, split);
+      return access.check({ kind: "agent-session", agent, sessionId: session.slice(split + 1), workspace: null, evidence: [], trust: "routing" }, agent).ok;
+    },
+    presence,
+    offered,
+  });
   const autonomy = new TeamAutonomy(db, {
     runs,
     claims,
+    leadership,
     wakes,
-    presence: async (session) => (closed.has(session.slice(session.indexOf(":") + 1) as Player) ? "gone" : "here"),
+    presence,
     onChange: changed,
   });
   const report = (at: string, hours?: number, reader: ReportFor = {}) =>
@@ -465,7 +479,16 @@ export function teamWorld(
     workstreams: streams,
     ...(server.team === false
       ? {}
-      : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report, teamRecipients: recipients, teamCoordination: coordination }),
+      : {
+          teamRuns: runs,
+          teamPlans: plans,
+          teamWakes: wakes,
+          teamAutonomy: autonomy,
+          teamLeadership: leadership,
+          report,
+          teamRecipients: recipients,
+          teamCoordination: coordination,
+        }),
     messaging: {
       policy,
       grants: new Grants(),
