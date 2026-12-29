@@ -33,7 +33,9 @@ With it on:
 
 This is decided once, when the verdict is given, in the same write that records it. The engine reads the run's
 policy as it actually stands at that moment, by the same reading as everything else the policy allows
-(`TeamAutonomy.leaderRounds`, which uses `standing`). The change request is the leader's to manage only if the
+(`TeamAutonomy.leaderRounds`, which uses `standing`). The moment is read from the clock inside that write, not
+taken from when the reviewer's call began: a policy whose time ran out while the verdict was being written allows
+nothing, and that change request is the owner's. The change request is the leader's to manage only if the
 policy says a number and
 
 - it isn't withdrawn and its time hasn't passed,
@@ -59,8 +61,9 @@ least one of these holds:
 - **A criterion is newly met.** The proposal reports an acceptance criterion met, with evidence, that no earlier
   proposal of the claim reported so.
 - **A finding was answered.** For a finding that was open, the proposal gives evidence the proposal before it
-  didn't. For a finding that names a criterion, that is evidence the report cites for that criterion where it
-  reports it met. For a finding that names none, it is new evidence anywhere in the proposal.
+  gave nowhere. For a finding that names a criterion, that is such evidence cited for that criterion where the
+  report shows it met. For a finding that names none, it is new evidence anywhere in the proposal. Evidence the
+  proposal before already gave, now cited for another criterion, is the same evidence.
 
 Each of these counts once for a finding or a criterion on a claim. A finding that is closed, comes back and is
 closed again counts once.
@@ -144,8 +147,17 @@ arbitration and can't be changed.
 What a ruling does:
 
 - **Every blocking finding dismissed.** The disputed verdict and those before it no longer decide anything. The
-  reviewer is asked for a verdict again, on the proposal that waits. Nothing is approved.
+  reviewer is asked for a verdict again, on the proposal that waits. Nothing is approved. That holds for the owner's
+  own rule too: the next change request on that claim is a first, not the second of two in a row, also where the
+  policy no longer lets the leader manage rounds. Two in a row after it wait for the owner as always.
 - **Anything upheld.** The verdict stands. The worker is asked for the change.
+
+Whoever is shown the disputed verdict is shown the ruling with it: the worker on its own proposal
+(`claim.proposal.verdicts`), and the worker and the next reviewer among the earlier rounds (`earlierReviews`,
+`review.history`). The verdict itself is shown as the reviewer gave it. Its `ruling` says, for each blocking
+finding by its position, `upheld` or `dismissed`, with the arbiter's evidence for a dismissal and its summary. So
+after a ruling that dismissed one finding and upheld another, the worker can tell which one it still has to
+answer. Who ruled is never said.
 
 What a ruling never does:
 

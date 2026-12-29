@@ -79,11 +79,11 @@ export function roundOf(v: { id: string; review: string | null }, p: { report: s
  *             verdict that names at least one blocking finding. A change request that names none says nothing of
  *             what was open, so it closes nothing and all of it stays open;
  *   met       the proposal reports a criterion met with evidence that no earlier proposal did;
- *   answered  for a group that was open, the proposal gives evidence the one before it didn't: cited for that
+ *   answered  for a group that was open, the proposal gives evidence the one before it gave nowhere: cited for that
  *             criterion where its report shows it met, or anywhere for a finding that names no criterion.
  *
  * Anything else is no progress: a new proposal by itself, other words in a note or a summary, the same evidence in
- * another order, or a criterion that went from met to not applicable.
+ * another order or cited for another criterion, or a criterion that went from met to not applicable.
  */
 export function progressOf(rounds: readonly Round[]): boolean[] {
   const [closed, met, answered] = [new Set<string>(), new Set<number>(), new Set<string>()];
@@ -101,7 +101,9 @@ export function progressOf(rounds: readonly Round[]): boolean[] {
         closed.add(group);
         progress = true;
       }
-      const shown = new Set(before.cites(group));
+      // Against everything the proposal before gave, wherever it cited it: evidence that only moved from one
+      // criterion to another is the same evidence.
+      const shown = new Set(before.cites(NO_CRITERION));
       if (!answered.has(group) && round.cites(group).some((e) => !shown.has(e))) {
         answered.add(group);
         progress = true;
@@ -136,6 +138,20 @@ export type LeaderRounds = { rounds: number; revision: number; standing: boolean
  */
 export function leadersRound(db: Db, review: string): boolean {
   return db.prepare("SELECT 1 FROM team_review_rounds WHERE review = ?").get(review) !== undefined;
+}
+
+/**
+ * The verdicts on a task of which an arbiter dismissed every blocking finding. Such a verdict, and those before it on
+ * its claim, decide nothing any more: not the leader's count of rounds and not the owner's rule of two in a row.
+ */
+export function dismissedWhole(db: Db, task: string): Set<string> {
+  const rows = db
+    .prepare(
+      `SELECT a.review FROM team_arbitrations a WHERE a.task = ? AND a.state = 'ruled'
+          AND NOT EXISTS (SELECT 1 FROM json_each(a.ruling) f WHERE json_extract(f.value, '$.ruling') IS NOT 'dismissed')`,
+    )
+    .all(task) as Array<{ review: string }>;
+  return new Set(rows.map((r) => r.review));
 }
 
 /** Whether a verdict names a blocking finding: one that names none gives an arbiter nothing to rule on. */
