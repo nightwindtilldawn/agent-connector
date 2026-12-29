@@ -195,6 +195,73 @@ test("a message for the leader that waits for its turn is for the session as it 
   }
 });
 
+test("a message for a leader is held to its session as it was when the message arrived, also while the engine waits for a slow listing: a channel registered anew or another folder in that wait gets nothing", async () => {
+  const e = await engine("slow-listing");
+  try {
+    const designation = (await e.world.claims.designate(e.project, e.key("auth"), ROLE.lead)).designation;
+    const written = { project: e.project, run: null, designation };
+    /** One message that arrives, what happens while the sessions are being listed for it, and the route's answer. */
+    const whileListing = async (what: string, change: () => unknown, body: Record<string, unknown> = { leading: written }) => {
+      const slow = e.world.listsSlowly();
+      const answer = e.post(replyTo(e.key("auth")), { text: `Arrived before: ${what}.`, ...body });
+      await slow.arrived;
+      await change();
+      slow.release();
+      return answer;
+    };
+    // Nothing changed in the wait: it is delivered.
+    const same = await whileListing("nothing", () => {});
+    assert.equal(same.status, 200);
+    assert.equal((await e.status("auth", same.body.id!)).state, "started");
+    assert.deepEqual(e.reached("auth"), ["Arrived before: nothing."]);
+
+    // By the ledger the session leads all along, under the same designation, and it is listed where it was.
+    // Its agent's channel left and was registered again under the same id while the listing was awaited.
+    assert.deepEqual(refused(await whileListing("the channel was registered anew", () => e.world.registersAnew("codex"))), [409, "recipient-changed"]);
+    // The project's folder was verified as another in that wait.
+    assert.deepEqual(refused(await whileListing("the folder is another", () => e.world.rootIs("new-root"))), [409, "recipient-changed"]);
+    // And it couldn't be verified at all.
+    assert.deepEqual(refused(await whileListing("the folder can't be verified", () => e.world.rootIs(null))), [409, "recipient-unknown"]);
+    e.world.rootIs("new-root");
+    // The session got another role in that wait: its part changed.
+    let reviewer = "";
+    assert.deepEqual(
+      refused(
+        await whileListing(
+          "it got another role",
+          async () => void (reviewer = (await e.world.claims.designate(e.project, e.key("auth"), ROLE.review)).designation),
+        ),
+      ),
+      [409, "recipient-changed"],
+    );
+    e.world.claims.removeDesignation(reviewer);
+    assert.deepEqual(e.world.runs.leaderNow(e.project), { run: null, session: e.key("auth"), designation }, "the ledger names it as before, every time");
+    assert.deepEqual(e.reached("auth"), ["Arrived before: nothing."], "none of them reached it");
+
+    // The same wait with a message to the session as itself, which carries the page's stamp: refused as ever.
+    const stampNow = async () => (await e.world.recipients.list(e.project)).find((r) => r.session === e.key("auth"))!.stamp;
+    const stamp = await stampNow();
+    assert.deepEqual(
+      refused(
+        await whileListing("the channel was registered anew, direct", () => e.world.registersAnew("codex"), { recipient: { project: e.project, stamp } }),
+      ),
+      [409, "recipient-changed"],
+    );
+    const next = await stampNow();
+    assert.deepEqual(
+      refused(await whileListing("the folder is another, direct", () => e.world.rootIs("example-root"), { recipient: { project: e.project, stamp: next } })),
+      [409, "recipient-changed"],
+    );
+    // What stands now is what the next message is held to, and it is delivered.
+    const after = await whileListing("nothing more", () => {});
+    assert.equal(after.status, 200);
+    assert.deepEqual(e.reached("auth"), ["Arrived before: nothing.", "Arrived before: nothing more."]);
+    assert.deepEqual((["lead", "mobile", "docs"] as const).map(e.reached), [[], [], []], "and nobody else got anything");
+  } finally {
+    await e.world.stop();
+  }
+});
+
 test("outside a run a message for the project's leader is delivered, and nobody else is written to as the leader", async () => {
   const e = await engine("no-run");
   try {

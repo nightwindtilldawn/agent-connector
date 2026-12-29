@@ -122,6 +122,16 @@ export class TeamRecipients {
     if (!named || this.deps.projectOf(workspace) !== project) return GONE;
     const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace, evidence: [], trust: "routing" };
     if (!this.deps.access(principal, named[1])) return GONE;
+    return this.stamped(project, session);
+  }
+
+  /**
+   * The stamp of a session in a project, from what can be read at once, without asking where the session is open: its
+   * channel's registration, the project's verified folder, its place, its roles and the run it takes part in.
+   */
+  private stamped(project: string, session: string): { roles: RecipientRole[]; stamp: string } | RecipientRefusal {
+    const named = SESSION.exec(session);
+    if (!named) return GONE;
     const channel = this.deps.registration(named[1]);
     if (channel === null) return GONE;
     const identity = this.deps.identity(project);
@@ -192,7 +202,9 @@ export class TeamRecipients {
    * who leads, and not whether that session is still open in the project, in a folder that is verified, on the channel
    * the message was accepted for. Such a message carries no stamp, so it is held to the session as the engine reads it
    * when the message arrives: refused there where the session couldn't be written to as itself, and at the last step
-   * where it is no longer what it was then.
+   * where it is no longer what it was then. "When it arrives" is this call, before anything is waited for: the caller
+   * chose the channel and asked the ledger who leads in the same step, and what changes while the sessions are listed
+   * is a change, not what the message is held to.
    */
   holdNow(project: string, session: string): Promise<{ refusal: RecipientRefusal } | { check: () => RecipientRefusal | null }> {
     return this.held(project, session);
@@ -204,14 +216,23 @@ export class TeamRecipients {
     // What a listing says of a session is as old as the asking for it: an answer that was long in coming, from this
     // session's source or behind another's, is that old when it is used.
     const askedAt = clock();
+    // A message that names no stamp is held to what is read of its session here, before the listing is waited for.
+    // A listing can be long in coming, behind any integration's: a channel registered anew or a folder verified as
+    // another in that time must not become what the message is held to.
+    let pinned = stamp;
+    if (pinned === undefined) {
+      const before = this.stamped(project, session);
+      if ("code" in before) return { refusal: before };
+      pinned = before.stamp;
+    }
     const now = (await this.deps.listed()).find((s) => `${s.agent}:${s.sessionId}` === session);
     if (!now) return { refusal: GONE };
     /** The session's stamp as it is read in this folder, or why the message isn't for it: `as` is the stamp it has to be. */
-    const read = (workspace: string | null, as: string | undefined): RecipientRefusal | string => {
+    const read = (workspace: string | null, as: string): RecipientRefusal | string => {
       const facts = this.facts(project, session, workspace);
-      return "code" in facts ? facts : as !== undefined && facts.stamp !== as ? CHANGED : facts.stamp;
+      return "code" in facts ? facts : facts.stamp !== as ? CHANGED : facts.stamp;
     };
-    const first = read(now.workspace, stamp);
+    const first = read(now.workspace, pinned);
     if (typeof first !== "string") return { refusal: first };
     const check = (): RecipientRefusal | null => {
       const open = this.deps.openNow(session);
