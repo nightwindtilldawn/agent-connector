@@ -45,8 +45,21 @@ const revisions = (r: World, id: string) => [r.ws.task(id)!.revision, r.rows("SE
 const needs = (r: World, id: string) => r.rows("SELECT needs_owner FROM team_run_tasks WHERE task = ?", id)[0].needs_owner;
 const parse = [task("parse")];
 
+/** The owner opens a task that was set aside, as the page does. */
+function open(r: World, id: string) {
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = r.ws.task(id)!;
+  assert.equal(body.status, "blocked");
+  assert.match(body.blocker ?? "", /^Who does this was decided after the checkpoint/, "it says why");
+  return r.ws.update({ ...body, status: "open", blocker: null }, revision).revision;
+}
+const begins = async (r: World, who: string, id: string) => {
+  const answer = await r.call(who, "claim_task", { task: id });
+  return answer.ok ? answer.state : answer.code;
+};
+
 for (const mode of ["ask", "allow"]) {
-  test(`a task that names another worker since is begun by nobody until the owner opens it, where sessions ${mode === "ask" ? "ask first" : "begin without asking"}`, async (t) => {
+  const where = `where sessions ${mode === "ask" ? "ask first" : "begin without asking"}`;
+  test(`a task that names another worker since is begun by nobody without the owner, ${where}`, async (t) => {
     const { r, made } = await goesBack(
       t,
       (s) => s.begin(parse, { mode }),
@@ -56,20 +69,20 @@ for (const mode of ["ask", "allow"]) {
     assert.deepEqual(names(r, id), [W2, REV], "nobody else is let in, not even the one from then");
     assert.equal(r.pendingOffer(id), undefined, "an offer would let it begin without asking");
     assert.deepEqual(revisions(r, id), [2, 2], "it is another revision than the approved one, and in its history");
-    for (const who of [W1, W2, OUT]) assert.equal((await r.call(who, "claim_task", { task: id })).ok, false, who);
+    assert.deepEqual([await begins(r, W1, id), await begins(r, OUT, id)], ["reserved", "reserved"]);
+    assert.equal(await begins(r, W2, id), mode === "ask" ? "pending-approval" : "not-ready");
     assert.equal(r.rows("SELECT count(*) AS n FROM audit_log WHERE subject = ? AND reason LIKE 'A restoration%'", id)[0]!.n, 1);
+    if (mode === "ask") return;
     const listed = r.claims.runTasks(made.run)[0]!;
-    assert.deepEqual([listed.listed?.reason, listed.can.includes("edit-task")], ["task-blocked", true], "the owner reads why it waits, and what opens it");
-    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = r.ws.task(id)!;
-    r.ws.update({ ...body, status: "open" }, revision);
-    r.runs.approveTask(id, 3);
+    assert.deepEqual([listed.listed?.reason, listed.can.includes("edit-task")], ["task-blocked", true], "the owner reads that it waits, and what opens it");
+    r.runs.approveTask(id, open(r, id));
     await r.claims.teamSettled();
     await r.offerAgain(made.run, id);
     await r.claims.teamSettled();
     assert.equal(r.pendingOffer(id)!.session, W2, "as after any change of an offered task");
   });
 
-  test(`a task that was released since is reserved again, and one that nobody was named for keeps its new name, where sessions ${mode === "ask" ? "ask first" : "begin without asking"}`, async (t) => {
+  test(`a task that was released since is reserved again, and one that nobody was named for keeps its new name, ${where}`, async (t) => {
     const { r, made } = await goesBack(
       t,
       (s) => s.begin([task("parse"), task("store", { agent: null })], { mode }),
@@ -84,12 +97,130 @@ for (const mode of ["ask", "allow"]) {
     ] as const) {
       assert.deepEqual(names(r, id), [who, REV]);
       assert.equal(r.pendingOffer(id), undefined, "a name isn't an offer");
-      assert.equal((await r.call(OUT, "claim_task", { task: id })).ok, false, "who could only then, or only now");
-      const answer = await r.call(who, "claim_task", { task: id });
-      assert.equal(answer.state, mode === "ask" ? "pending-approval" : "active", "what this session could do both then and now");
+      assert.equal(await begins(r, OUT, id), "reserved", "who could only then, or only now");
+      assert.equal(await begins(r, who, id), mode === "ask" ? "pending-approval" : "active", "what this session could do both then and now");
     }
   });
+
+  // What reserves a task is a row of its own, which can go although the task stays.
+  const plain = (s: World, ...ids: string[]) => s.ws.create(ids.map((id) => ({ id, title: id, objective: "O", acceptance: ["It works"], project: s.P })));
+  const adopt = (s: World, run: string, claim: string | null = null, agent: string | null = W2) =>
+    s.runs.adoptTask(run, "outside", { revision: 1, claim }, { agent, reviewer: REV });
+  const setting = (s: World) => s.claims.setSettings(s.P, { mode, team: "ask", offers: "designated" });
+  const cases: Array<[string, then: (s: World) => Promise<string>, since: (s: World, run: string) => unknown, left?: "as it was"]> = [
+    ["taken into a run since", async (s) => (await s.begin(parse, { mode })).run, (s, run) => adopt(s, run)],
+    [
+      "taken into a run since, whose offer of it was withdrawn",
+      async (s) => (await s.begin(parse, { mode })).run,
+      async (s, run) => {
+        adopt(s, run);
+        await s.claims.teamSettled();
+        await s.claims.withdrawOffer(s.pendingOffer("outside")!.id);
+        await s.claims.teamSettled();
+        assert.equal(s.pendingOffer("outside"), undefined, "its name in the run reserves it still");
+      },
+    ],
+    [
+      "taken since into a run that was begun since",
+      async (s) => {
+        setting(s);
+        return "";
+      },
+      async (s) => adopt(s, (await s.begin(parse, { mode })).run),
+    ],
+    ["taken into a run since, without a worker", async (s) => (await s.begin(parse, { mode })).run, (s, run) => adopt(s, run, null, null), "as it was"],
+    [
+      "taken into a run since that has ended",
+      async (s) => (await s.begin(parse, { mode })).run,
+      (s, run) => {
+        adopt(s, run);
+        s.runs.stop(run);
+      },
+      "as it was",
+    ],
+    [
+      "of a run then that was stopped since",
+      async (s) => {
+        const { run } = await s.begin(parse, { mode });
+        adopt(s, run);
+        return run;
+      },
+      (s, run) => s.runs.stop(run),
+    ],
+    [
+      "offered since",
+      async (s) => {
+        setting(s);
+        return "";
+      },
+      (s) => s.claims.offer("outside", 1, W2),
+    ],
+    [
+      "begun since",
+      async (s) => {
+        setting(s);
+        return "";
+      },
+      (s) => holds(s, W2),
+    ],
+    [
+      "nothing was decided about",
+      async (s) => {
+        setting(s);
+        return "";
+      },
+      () => {},
+      "as it was",
+    ],
+  ];
+  for (const [what, then, since, left] of cases)
+    test(`a task is no freer than before: ${what}, ${where}`, async (t) => {
+      const { r } = await goesBack(
+        t,
+        async (s) => {
+          plain(s, "outside", "other");
+          return then(s);
+        },
+        since,
+      );
+      assert.deepEqual(revisions(r, "other"), [1, 1], "and no other one is touched");
+      if (left || mode === "ask") {
+        assert.deepEqual([r.ws.task("outside")!.status, revisions(r, "outside")], ["open", [1, 1]]);
+        assert.equal(await begins(r, OUT, "outside"), mode === "ask" ? "pending-approval" : "active", "as anybody could both times, or only with the owner");
+        return;
+      }
+      for (const who of [OUT, W2]) assert.equal(await begins(r, who, "outside"), "not-ready", who);
+      assert.deepEqual(revisions(r, "outside"), [2, 2]);
+      assert.equal(open(r, "outside"), 3);
+      assert.equal(await begins(r, OUT, "outside"), "active", "once the owner opened it");
+    });
 }
+/** Somebody has begun the task, with the owner's word where that is needed. */
+async function holds(s: World, who: string): Promise<string> {
+  const answer = await s.call(who, "claim_task", { task: "outside" });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  if (answer.claim) return answer.claim;
+  return (await s.claims.decideRequest(answer.request, true)).claim!;
+}
+
+test("who had begun a task then and still has it goes on, and nobody begins it after them without the owner", async (t) => {
+  const { r, made } = await goesBack(
+    t,
+    async (s) => {
+      const { run } = await s.begin(parse, { mode: "allow" });
+      s.ws.create([{ id: "outside", title: "T", objective: "O", acceptance: ["It works"], project: s.P }]);
+      return { run, claim: await holds(s, W2) };
+    },
+    (s, { run, claim }) => s.runs.adoptTask(run, "outside", { revision: 1, claim }, { reviewer: REV }),
+  );
+  assert.deepEqual(
+    r.rows("SELECT id, state FROM work_claims WHERE task = 'outside'").map((x) => Object.values(x)),
+    [[made.claim, "active"]],
+  );
+  assert.equal((await r.call(W2, "report_progress", { claim: made.claim, note: "Nearly there." })).ok, true);
+  assert.equal((await r.call(W2, "release_task", { claim: made.claim, reason: "Somebody else should." })).ok, true);
+  assert.equal(await begins(r, OUT, "outside"), "not-ready");
+});
 
 test("a task that nothing was decided about keeps its approval, its offer and its revision", async (t) => {
   const { r, made } = await goesBack(

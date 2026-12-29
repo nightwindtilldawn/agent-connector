@@ -1085,10 +1085,16 @@ test("the organization decides nothing: only the composition root and the owner'
   assert.doesNotMatch(key, /\bimport\(|\brequire\(|\bfetch\(/);
   // Session organization (docs/adr/0008-session-organization.md) is for display as well: the composition root builds it,
   // the owner's routes and its two tools reach it, and list_tasks may carry its reminder. Only it names its tables,
-  // beside the store of the setting and of the calls it counts.
+  // beside the store of the setting and of the calls it counts, and the restoration of a checkpoint, which settles every
+  // table of the ledger by its name (docs/adr/0010-development-coordination.md, decision 12).
   assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*organize\.ts"/).sort(), ["compose.ts", "organize-tools.ts", "server.ts", "working-claims-tools.ts"]);
-  assert.deepEqual(naming(/\b(session_places|session_purposes|session_reminders|organized_workstreams)\b/).sort(), ["migrations.ts", "organize.ts"]);
-  assert.deepEqual(naming(/\b(organize_calls|organize_identity)\b/).sort(), ["migrations.ts", "organize.ts", "working-claims.ts"]);
+  assert.deepEqual(naming(/\b(session_places|session_purposes|session_reminders|organized_workstreams)\b/).sort(), [
+    "deployment/reconcile.ts",
+    "migrations.ts",
+    "organize.ts",
+  ]);
+  const settled = ["deployment/allowed.ts", "deployment/reconcile.ts"];
+  assert.deepEqual(naming(/\b(organize_calls|organize_identity)\b/).sort(), [...settled, "migrations.ts", "organize.ts", "working-claims.ts"]);
   // It starts and sends nothing: no messenger, wake-up, turn, billing or launcher is within its reach.
   for (const file of ["organize.ts", "organize-tools.ts", "organize-evidence.ts", "session-place.ts"])
     assert.doesNotMatch(

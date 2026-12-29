@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
 import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
-import { leaveToOwner, namedSince } from "./tasks.ts";
+import { decidedThen, leaveToOwner } from "./tasks.ts";
 
 export type Rule = "stays" | "as now" | "as then";
 const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
@@ -166,7 +166,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const policies = (schema: string) =>
       db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
     const spends = inBoth(SPENDING) ? spending(policies("main"), policies("present")) : [];
-    const named = inBoth("team_run_tasks") ? namedSince(db) : [];
+    const then = inBoth("team_run_tasks") ? decidedThen(db) : null; // every other table it needs is older
     if (inBoth("session_places")) add("session_places", db.prepare(PLACES).run(clock).changes);
     for (const table of here) {
       const rule = ruleOf(table);
@@ -192,7 +192,7 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     if (here.has(PAUSE)) add(PAUSE, db.prepare("UPDATE main.team_pause SET paused = 1, at = ? WHERE paused = 0").run(clock).changes);
     for (const { sql } of triggers) db.exec(sql);
     if (here.has(POLICIES)) add(POLICIES, endPolicies(db, clock));
-    if (inBoth("work_task_scopes", "work_delegations")) leaveToOwner(db, named, clock, add); // older than runs
+    if (then) leaveToOwner(db, then, clock, add);
     db.exec("COMMIT");
     db.exec("DETACH DATABASE present; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE");
     return changed;

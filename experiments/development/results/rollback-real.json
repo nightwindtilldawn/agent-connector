@@ -44,7 +44,7 @@
   ],
   "results": {
     "from": "afab447b",
-    "to": "469acee2",
+    "to": "159344ad",
     "schemas": [
       51,
       52,
@@ -54,23 +54,23 @@
     "deployment": {
       "state": "done",
       "detail": null,
-      "planMs": 9799,
-      "downMs": 4303,
+      "planMs": 2268,
+      "downMs": 5118,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 63424."
+          "detail": "Process 43244."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-14156\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-60112\\app."
         },
         {
           "name": "The approved version is installed",
           "ok": true,
-          "detail": "469acee2."
+          "detail": "159344ad."
         },
         {
           "name": "The ledger has the schema that was planned",
@@ -98,18 +98,18 @@
     "restoration": {
       "state": "done",
       "detail": null,
-      "planMs": 2570,
-      "downMs": 4093,
+      "planMs": 2212,
+      "downMs": 4877,
       "checks": [
         {
           "name": "The engine answers",
           "ok": true,
-          "detail": "Process 54892."
+          "detail": "Process 61068."
         },
         {
           "name": "It runs from the approved installation",
           "ok": true,
-          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-14156\\app."
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-60112\\app."
         },
         {
           "name": "The approved version is installed",
