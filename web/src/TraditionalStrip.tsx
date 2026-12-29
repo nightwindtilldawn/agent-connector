@@ -1,0 +1,153 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { AgentLogo } from "./AgentLogo.tsx";
+import { clearFinished } from "./finished.ts";
+import { ringPercent } from "./ring.ts";
+import { setStripPrefs } from "./stripPrefs.ts";
+import { stripView, MAX_STRIP_ROWS } from "./waiting.ts";
+import { Allowances, Grip, Rows, type DockProps } from "./NotificationParts.tsx";
+import { Button, CheckIcon, ChevronDownIcon, MinusIcon, RefreshIcon } from "./ui/index.ts";
+
+export function Counter({ model: { waiting, working, done }, prefs }: DockProps) {
+  const label = waiting.length
+    ? waiting.length + " waiting"
+    : working.length
+      ? working.length + " working"
+      : done.length
+        ? done.length + " finished"
+        : "No requests";
+  return (
+    <div className="notify-head">
+      <Grip />
+      <Button
+        variant="quiet"
+        className="notify-expand"
+        aria-label={"Expand notifications · " + label}
+        onClick={() => setStripPrefs(prefs.style === "hud" ? { minimized: false } : { manual: "expanded" })}
+      >
+        <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" strokeWidth="1.5" aria-hidden="true">
+          <path d="M3 14h14l-2-3V8a5 5 0 0 0-10 0v3zM8 16q2 4 4 0" />
+        </svg>
+        {label}
+        <ChevronDownIcon />
+      </Button>
+    </div>
+  );
+}
+
+export function TraditionalStrip({ model: { waiting, working, done, readings }, prefs, stable }: DockProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [section, setSection] = useState<"working" | "finished" | "limits" | null>(null);
+  const view = stripView(waiting.length, prefs.mode, prefs.manual);
+  const single = useRef(false);
+  const standalone = stable ? single.current : view.kind === "single";
+  useLayoutEffect(() => {
+    single.current = standalone;
+  });
+  const toggle = (key: typeof section) => setSection(section === key ? null : key);
+  const collapse = (
+    <Button
+      variant="quiet"
+      className="notify-icon"
+      aria-label="Collapse to counter"
+      title="Collapse to counter"
+      onClick={() => setStripPrefs({ manual: "collapsed" })}
+    >
+      <MinusIcon />
+    </Button>
+  );
+  const peer = prefs.showWorking || prefs.showFinished;
+  const any = working.length + done.length > 0;
+  const summaries = any || section === "working" || section === "finished";
+  const limits = (!standalone || summaries) && prefs.showLimits && (readings.length > 0 || section === "limits");
+  return (
+    <>
+      {standalone ? (
+        <div className="notify-head notify-alone">
+          <Grip />
+          <Rows rows={waiting} limit={1} />
+          {collapse}
+        </div>
+      ) : (
+        <div className="notify-head">
+          <Grip />
+          <strong>{waiting.length ? "Waiting for you" : any ? "Activity" : "No requests"}</strong>
+          {waiting.length > 0 && <span className="notify-badge">{waiting.length}</span>}
+          {collapse}
+        </div>
+      )}
+      {!standalone && <Rows rows={waiting} limit={expanded ? undefined : MAX_STRIP_ROWS} />}
+      {standalone && waiting.length > 1 && (
+        <Button
+          variant="quiet"
+          className="notify-more"
+          onClick={() => {
+            single.current = false;
+            setExpanded(true);
+          }}
+        >
+          Show {waiting.length - 1} more
+        </Button>
+      )}
+      {!standalone && (waiting.length > MAX_STRIP_ROWS || expanded) && (
+        <Button variant="quiet" className="notify-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : "Show " + (waiting.length - MAX_STRIP_ROWS) + " more"}
+        </Button>
+      )}
+      {peer && summaries && (
+        <div className="notify-peers">
+          {prefs.showWorking && (
+            <Button variant="quiet" aria-expanded={section === "working"} onClick={() => toggle("working")}>
+              <RefreshIcon />
+              {working.length} working
+            </Button>
+          )}
+          {prefs.showFinished && (
+            <Button variant="quiet" aria-expanded={section === "finished"} onClick={() => toggle("finished")}>
+              <CheckIcon />
+              {done.length} finished
+            </Button>
+          )}
+        </div>
+      )}
+      {section === "working" && prefs.showWorking && (working.length ? <Rows rows={working} /> : <p className="notify-empty">No sessions working</p>)}
+      {section === "finished" &&
+        prefs.showFinished &&
+        (done.length ? (
+          <>
+            <Rows rows={done} />
+            <Button
+              className="notify-more"
+              variant="quiet"
+              subject={JSON.stringify(done.map((r) => [r.key, r.at]))}
+              onClick={() => clearFinished(done.map((r) => r.key))}
+            >
+              Clear all finished
+            </Button>
+          </>
+        ) : (
+          <p className="notify-empty">No finished turns</p>
+        ))}
+      {limits && (
+        <>
+          <Button
+            variant="quiet"
+            className="notify-remaining"
+            aria-expanded={section === "limits"}
+            aria-label="Remaining allowances"
+            onClick={() => toggle("limits")}
+          >
+            <span>Remaining</span>
+            {readings.slice(0, 3).map(({ q, state }) => (
+              <span key={q.agent} className={state?.kind === "limit" ? state.level : ""}>
+                <AgentLogo agent={q.agent} size={16} />
+                {state ? ringPercent(state) : "—"}
+              </span>
+            ))}
+            {readings.length > 3 && <span>+{readings.length - 3}</span>}
+          </Button>
+          {section === "limits" && <Allowances readings={readings} />}
+        </>
+      )}
+    </>
+  );
+}

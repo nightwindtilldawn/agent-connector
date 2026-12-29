@@ -3,6 +3,31 @@ import test from "node:test";
 import { providers, settingsRoutes } from "../web/src/settings-routes.ts";
 import { searchSettings } from "../web/src/settings-search.ts";
 
+test("notifications find both styles and nested controls without changing the selected style", () => {
+  for (const [query, target] of Object.entries({
+    "Desktop waiting strip": "set-strip",
+    "Traditional strip": "set-strip-style",
+    "Agent HUD": "set-strip-style",
+    "HUD layout": "set-hud-orientation",
+    "HUD visibility": "set-hud-agents",
+    "Allowance rings": "set-hud-indicators",
+    Envelope: "set-hud-animation",
+    "Quiet hours": "set-strip-quiet",
+    "Privacy mode": "set-strip-privacy",
+    "Notification sounds": "set-strip-sounds",
+    "Edge snapping": "set-strip-snap",
+    "Reduced motion": "set-strip-motion",
+    Monitor: "set-strip-monitor",
+    Opacity: "set-strip-opacity",
+    "Notification previews": "set-strip-previews",
+    "Keyboard shortcut": "set-shortcut",
+  })) {
+    const hit = searchSettings(query).find((r) => r.id === "notifications");
+    assert.equal(hit?.target, target, query);
+    assert.equal(hit?.provider, undefined);
+  }
+});
+
 test("the directory retains every public entry and scopes each integration without disclosing runtime data", () => {
   const empty = searchSettings("  ");
   assert.deepEqual(

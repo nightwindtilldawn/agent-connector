@@ -33,9 +33,8 @@ import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } 
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
 import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
-import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
+import { NotificationSettings } from "./NotificationSettings.tsx";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
-import type { StripMode } from "./waiting.ts";
 import {
   Actions,
   Badge,
@@ -53,7 +52,6 @@ import {
   Dialog,
   FieldMessage,
   FolderField,
-  Footnote,
   IconButton,
   SettingsGroup,
   Notice,
@@ -307,7 +305,8 @@ export function SettingsDialog({
         const row = item.closest<HTMLElement>(".ui-row,summary") ?? item;
         const control = row.matches("button,summary,input")
           ? row
-          : (row.querySelector<HTMLElement>("button[aria-checked=true],input:checked") ?? row.querySelector<HTMLElement>("button,input"));
+          : (row.querySelector<HTMLElement>("button[aria-checked=true],input:checked,.notification-settings [role=switch]") ??
+            row.querySelector<HTMLElement>("button,input,.notification-settings select"));
         cancel();
         const details = row.closest("details");
         if (details) details.open = true;
@@ -491,7 +490,7 @@ export function SettingsDialog({
                         <General theme={theme} setTheme={setTheme} />
                       </SettingsGroup>
                       <SettingsGroup id="main-notifications" title="Notifications">
-                        <Notifications />
+                        <NotificationSettings shortcut={<ShortcutRow />} />
                       </SettingsGroup>
                     </div>
                   )}
@@ -569,85 +568,6 @@ const WIDTHS: Array<[Width, string]> = [
   ["default", "Default"],
   ["wide", "Wide"],
 ];
-
-const SHOW_WHEN: Array<[StripShowWhen, string]> = [
-  ["background", "Workbench in the background"],
-  ["always", "Always"],
-];
-const POSITIONS: Array<[StripPosition, string]> = [
-  ["top-left", "Top left"],
-  ["top-right", "Top right"],
-  ["bottom-left", "Bottom left"],
-  ["bottom-right", "Bottom right"],
-];
-const STRIP_MODES: Array<[StripMode, string, string]> = [
-  ["adaptive", "Adaptive", "One waiting session as a single row; more as a list of up to five, the rest counted."],
-  ["compact", "Compact counter", "A small counter of sessions waiting; open it into the list when you want."],
-  ["expanded", "Expanded list", "Always the list with its header, even for one session; still at most five rows."],
-];
-
-/**
- * The app's waiting strip (stripPrefs.ts): on or off, when it shows, which
- * corner, and how. Saved like the other display settings and applied at once.
- * Collapsing or expanding the strip by hand holds until you pick a display
- * mode here again.
- */
-function Notifications() {
-  const prefs = useStripPrefs();
-  return (
-    <div className="ui-page">
-      <SettingRow
-        id="set-strip"
-        label="Desktop waiting strip"
-        help="Show sessions that need you outside Agent Connector, above your other windows. Turning it off hides the strip only: nothing waiting is answered or dismissed."
-      >
-        <Switch checked={prefs.enabled} state onChange={(on) => setStripPrefs({ enabled: on })} labelledBy="set-strip" />
-      </SettingRow>
-      <fieldset className="ui-fieldset" disabled={!prefs.enabled}>
-        <SettingRow stack id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
-          <Segmented peers value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
-        </SettingRow>
-        <SettingRow id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
-          <Segmented peers value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-mode"
-          label="Display mode"
-          help={`How the strip opens.${prefs.manual ? ` You ${prefs.manual} it by hand; picking a mode starts over from that mode.` : ""}`}
-          stack
-        >
-          <ChoiceList value={prefs.mode} options={STRIP_MODES} onChange={(v) => setStripPrefs({ mode: v })} labelledBy="set-strip-mode" />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-working"
-          label="Working sessions"
-          help="Also list the sessions at work now, below what's waiting, and show the strip while any are, even with nothing waiting."
-        >
-          <Switch checked={prefs.showWorking} state labelledBy="set-strip-working" onChange={(on) => setStripPrefs({ showWorking: on })} />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-finished"
-          label="Finished turns"
-          help="List sessions that finished a turn while you were elsewhere, until you open them or dismiss them. Only noticed while the app runs."
-        >
-          <Switch checked={prefs.showFinished} state labelledBy="set-strip-finished" onChange={(on) => setStripPrefs({ showFinished: on })} />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-limits"
-          label="Plan limits"
-          help="A line at the strip's foot with each plan's fullest limit. It never shows the strip on its own."
-        >
-          <Switch checked={prefs.showLimits} state labelledBy="set-strip-limits" onChange={(on) => setStripPrefs({ showLimits: on })} />
-        </SettingRow>
-      </fieldset>
-      <ShortcutRow />
-      <Footnote>
-        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting, working and finished; you answer in the
-        workbench. Saved in this browser, which the app shares.
-      </Footnote>
-    </div>
-  );
-}
 
 /** What went wrong with a shortcut, in words, and what still works. */
 function shortcutProblem(status: ShortcutStatus): string | null {
@@ -741,7 +661,7 @@ function ShortcutRow() {
     <SettingRow
       id="set-shortcut"
       label="Keyboard shortcut"
-      help="From any app: opens the most urgent waiting session, the same one the strip lists first. With nothing waiting, it brings the workbench forward as you left it."
+      help="Open the most urgent waiting session, or bring the Workbench forward if none are waiting. Works even when floating notifications are off."
       stack
     >
       <Actions>

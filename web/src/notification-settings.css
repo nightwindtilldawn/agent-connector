@@ -1,0 +1,126 @@
+/* The shared ChoiceList provides radio semantics and keyboard behavior.
+   Both examples occupy one track each, with the same room for their labels. */
+.notification-previews {
+  container: notification-previews / inline-size;
+}
+
+.notification-previews .ui-choice-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--gap-controls);
+}
+@container notification-previews (width < 256px) {
+  .notification-previews .ui-choice-list { grid-template-columns: minmax(0, 1fr); }
+}
+
+.notification-previews .ui-choice {
+  position: relative;
+  min-width: 0;
+  padding: var(--space-2);
+}
+
+.notification-previews .ui-choice-mark {
+  position: absolute;
+  left: var(--space-2);
+}
+
+.notification-previews .ui-choice-text {
+  flex: 1;
+  align-self: stretch;
+  justify-content: space-between;
+  gap: var(--gap-inline);
+}
+.notification-previews .ui-choice-label {
+  padding-inline-start: var(--space-5);
+  overflow-wrap: anywhere;
+}
+
+.notification-preview {
+  display: grid;
+  place-items: center;
+  background: var(--color-bg-inset);
+  min-height: calc(var(--space-8) * 2);
+  border-radius: var(--radius-md);
+}
+
+.notification-icons, .notification-list {
+  display: flex;
+  max-width: 100%;
+  background: var(--color-bg-raised);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--space-1);
+  gap: var(--space-1);
+}
+.notification-icons > span, .notification-list > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-inline);
+  min-width: 0;
+}
+
+.notification-list {
+  flex-direction: column;
+  width: min(100%, calc(4 * var(--space-6)));
+  padding: var(--space-1-5);
+}
+.notification-lines {
+  flex: 1;
+  height: var(--space-2);
+  border-block-start: var(--space-0-5) solid var(--color-fg-secondary);
+  border-block-end: var(--space-0-5) solid var(--color-border-subtle);
+}
+
+.notification-icons > span {
+  width: var(--space-6);
+  height: var(--space-6);
+  border-radius: var(--radius-pill);
+  border: var(--space-0-5) solid var(--color-accent-fill);
+  border-inline-start-color: var(--color-border-subtle);
+}
+.notification-icons > span:nth-child(2) {
+  border-bottom-color: var(--color-border-subtle);
+  border-right-color: var(--color-border-subtle);
+  border-top-color: var(--color-warning-fg);
+}
+
+.notification-settings > .ui-disclosure {
+  padding-block: var(--space-2);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+
+.notification-settings > .ui-disclosure > summary {
+  min-height: var(--control-height-lg);
+  font-size: var(--font-size-lg);
+}
+.notification-settings .ui-disclosure-body {
+  padding-inline-start: var(--subsection-indent);
+  gap: 0;
+}
+
+.notification-settings .ui-disclosure-body > .ui-row:last-child { border-bottom: 0; }
+
+.notification-settings .ui-row--stack > .ui-row-text { flex-basis: auto; }
+.notification-settings .ui-switch { height: var(--control-height-sm); }
+.notification-settings .ui-switch-knob { top: calc((100% - var(--space-4)) / 2); }
+
+.notification-times {
+  gap: var(--gap-controls);
+  padding-block: var(--space-2);
+}
+
+.notification-monitor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--gap-controls);
+}
+.notification-reset { padding-top: var(--space-4); }
+.notification-reset .ui-confirm { flex-wrap: wrap; }
+
+@media (forced-colors: active) {
+  .notification-icons > span { border-color: CanvasText; }
+  .notification-lines { border-color: CanvasText; }
+}

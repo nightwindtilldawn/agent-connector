@@ -11,11 +11,30 @@
 import { browserStore } from "./browserStore.ts";
 import type { StripManual, StripMode } from "./waiting.ts";
 
-export type StripShowWhen = "background" | "always";
+export type StripShowWhen = "background" | "always" | "pinned";
 export type StripPosition = "top-right" | "top-left" | "bottom-right" | "bottom-left";
 
 export interface StripPrefs {
   /** Show the strip at all (the app only). */
+  style: "traditional" | "hud";
+  topmost: boolean;
+  snap: boolean;
+  monitor: string;
+  reset: number;
+  opacity: number;
+  size: "small" | "medium" | "large";
+  privacy: boolean;
+  previews: boolean;
+  sounds: boolean;
+  quiet: boolean;
+  quietStart: string;
+  quietEnd: string;
+  reducedMotion: boolean;
+  orientation: "auto" | "horizontal" | "vertical";
+  minimized: boolean;
+  indicators: boolean;
+  agents: "active" | "all";
+  animation: "plane" | "envelope" | "off";
   enabled: boolean;
   /** While the workbench is in the background, or whenever something waits. */
   showWhen: StripShowWhen;
@@ -31,6 +50,25 @@ export interface StripPrefs {
 }
 
 export const STRIP_DEFAULTS: StripPrefs = {
+  style: "traditional",
+  topmost: true,
+  snap: true,
+  monitor: "primary",
+  reset: 0,
+  opacity: 100,
+  size: "medium",
+  privacy: false,
+  previews: true,
+  sounds: false,
+  quiet: false,
+  quietStart: "22:00",
+  quietEnd: "07:00",
+  reducedMotion: false,
+  orientation: "auto",
+  minimized: false,
+  indicators: true,
+  agents: "active",
+  animation: "plane",
   enabled: true,
   showWhen: "background",
   position: "top-right",
@@ -50,8 +88,27 @@ export function readStripPrefs(text: string | null): StripPrefs {
     v = JSON.parse(text ?? "null");
   } catch {} // not JSON: the defaults
   return {
+    style: oneOf(v?.style, ["traditional", "hud"] as const, STRIP_DEFAULTS.style),
+    topmost: typeof v?.topmost === "boolean" ? v.topmost : STRIP_DEFAULTS.topmost,
+    snap: typeof v?.snap === "boolean" ? v.snap : STRIP_DEFAULTS.snap,
+    monitor: typeof v?.monitor === "string" && /^-?\d{1,16}$/.test(v?.monitor) ? v.monitor : STRIP_DEFAULTS.monitor,
+    reset: Number.isSafeInteger(v?.reset) && v.reset >= 0 ? v.reset : STRIP_DEFAULTS.reset,
+    opacity: Number.isInteger(v?.opacity) && v.opacity >= 60 && v.opacity <= 100 ? v.opacity : STRIP_DEFAULTS.opacity,
+    size: oneOf(v?.size, ["small", "medium", "large"] as const, STRIP_DEFAULTS.size),
+    privacy: typeof v?.privacy === "boolean" ? v.privacy : STRIP_DEFAULTS.privacy,
+    previews: typeof v?.previews === "boolean" ? v.previews : STRIP_DEFAULTS.previews,
+    sounds: typeof v?.sounds === "boolean" ? v.sounds : STRIP_DEFAULTS.sounds,
+    quiet: typeof v?.quiet === "boolean" ? v.quiet : STRIP_DEFAULTS.quiet,
+    quietStart: typeof v?.quietStart === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v?.quietStart) ? v.quietStart : STRIP_DEFAULTS.quietStart,
+    quietEnd: typeof v?.quietEnd === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v?.quietEnd) ? v.quietEnd : STRIP_DEFAULTS.quietEnd,
+    reducedMotion: typeof v?.reducedMotion === "boolean" ? v.reducedMotion : STRIP_DEFAULTS.reducedMotion,
+    orientation: oneOf(v?.orientation, ["auto", "horizontal", "vertical"] as const, STRIP_DEFAULTS.orientation),
+    minimized: typeof v?.minimized === "boolean" ? v.minimized : STRIP_DEFAULTS.minimized,
+    indicators: typeof v?.indicators === "boolean" ? v.indicators : STRIP_DEFAULTS.indicators,
+    agents: oneOf(v?.agents, ["active", "all"] as const, STRIP_DEFAULTS.agents),
+    animation: oneOf(v?.animation, ["plane", "envelope", "off"] as const, STRIP_DEFAULTS.animation),
     enabled: typeof v?.enabled === "boolean" ? v.enabled : STRIP_DEFAULTS.enabled,
-    showWhen: oneOf(v?.showWhen, ["background", "always"] as const, STRIP_DEFAULTS.showWhen),
+    showWhen: oneOf(v?.showWhen, ["background", "always", "pinned"] as const, STRIP_DEFAULTS.showWhen),
     position: oneOf(v?.position, ["top-right", "top-left", "bottom-right", "bottom-left"] as const, STRIP_DEFAULTS.position),
     mode: oneOf(v?.mode, ["adaptive", "compact", "expanded"] as const, STRIP_DEFAULTS.mode),
     manual: v?.manual === "collapsed" || v?.manual === "expanded" ? v.manual : null,
@@ -61,6 +118,12 @@ export function readStripPrefs(text: string | null): StripPrefs {
   };
 }
 
+export function quietAt(prefs: StripPrefs, time: Date) {
+  const now = String(time.getHours()).padStart(2, "0") + ":" + String(time.getMinutes()).padStart(2, "0");
+  const { quietStart: start, quietEnd: end } = prefs;
+  return prefs.quiet && (start < end ? now >= start && now < end : now >= start || now < end);
+}
+
 /** A change, applied: picking a display mode clears a manual collapse or expand. */
 export function changeStripPrefs(prefs: StripPrefs, change: Partial<StripPrefs>): StripPrefs {
   const next = { ...prefs, ...change };
@@ -68,7 +131,19 @@ export function changeStripPrefs(prefs: StripPrefs, change: Partial<StripPrefs>)
   return next;
 }
 
-const store = browserStore("agent-connector.strip", readStripPrefs, { followsWindows: true });
+const storageKey = "agent-connector.strip";
+const store = browserStore(storageKey, readStripPrefs, { followsWindows: true });
+
+/** The shared store keeps a local choice even if writing it fails. Check the
+ * persisted values before presenting a privacy choice as saved to disk. */
+export function stripPrefsSaved(prefs: StripPrefs): boolean {
+  try {
+    const saved = readStripPrefs(localStorage.getItem(storageKey));
+    return (Object.keys(prefs) as (keyof StripPrefs)[]).every((key) => prefs[key] === saved[key]);
+  } catch {
+    return false;
+  }
+}
 export const setStripPrefs = (change: Partial<StripPrefs>) => store.set(changeStripPrefs(store.get(), change));
 /** The preferences, kept up to date, including changes made in another window. */
 export const useStripPrefs = store.use;

@@ -203,7 +203,6 @@ const NATIVE = {
   "markdown.tsx": { input: 1 },
   "rich/CopyButton.tsx": { button: 1 },
   "settingsParts.tsx": { input: 2, select: 1 },
-  "strip.tsx": { button: 9 },
 };
 
 test("native controls outside shared UI stay at the recorded sites, including nested features", () => {

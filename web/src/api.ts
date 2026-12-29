@@ -614,12 +614,13 @@ export const api = {
 };
 
 /** Calls `onChange` whenever the engine says something changed. */
-export function subscribe(onChange: () => void, onDomain?: (data: string) => void): () => void {
+export function subscribe(onChange: () => void, onDomain?: (data: string) => void, onDisconnect?: () => void): () => void {
   // An event stream can't send headers: the bind value goes in its address (to this engine only).
   const source = new EventSource(`/api/stream?bind=${bindValue()}`);
   // EventSource cannot expose the HTTP status. Recheck the credential when the stream closes,
   // including when another workbench has just signed out all browsers.
   source.addEventListener("error", () => {
+    onDisconnect?.();
     void signedIn().catch(() => {});
   });
   if (onDomain) source.addEventListener("domain", (event) => onDomain(event.data));

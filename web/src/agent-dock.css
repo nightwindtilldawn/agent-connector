@@ -1,0 +1,124 @@
+/* The track is also the animation viewport. Its scroll offset moves the marks
+   and the SVG together. Neither flight nor badge creates another hit target. */
+.agent-dock,
+.hud-bar,
+.hud-track,
+.hud-detail,
+.hud-detail header {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.agent-dock {
+  flex-direction: column;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--color-bg-raised) 94%, var(--color-bg-inset));
+}
+.agent-dock[data-side=true] {flex-direction: row;align-items:flex-start}
+.agent-dock[data-reverse=true] {flex-direction: column-reverse}
+.agent-dock[data-side=true][data-reverse=true] {flex-direction: row-reverse}
+.hud-bar, .hud-track {align-items:center;flex:none}
+.hud-bar {justify-content:center;padding-inline:var(--space-2);box-sizing:border-box}
+.hud-track {position:relative}
+.hud-scroll {min-width:0;min-height:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior:contain}
+.agent-dock[data-vertical=true] :is(.hud-bar,.hud-track){flex-direction: column}
+.agent-dock[data-vertical=true] .hud-scroll {overflow-y:auto;overflow-x:hidden}
+.agent-dock[data-vertical=true] .hud-bar {padding:var(--space-2) 0}
+.agent-dock[data-vertical=true] .notify-grip svg {transform: rotate(90deg)}
+.agent-dock[data-vertical=true] .notify-grip {height:var(--control-height-sm)}
+.hud-agent.ui-button, .hud-bell.ui-button {
+  position:relative;
+  padding:0;
+  border:0;
+  border-radius:var(--radius-pill);
+}
+.hud-bar .hud-bell {
+  width:40px;
+  height:40px;
+  color:var(--color-fg-secondary);
+}
+.hud-bell::before {
+  content:"";
+  position:absolute;
+  left:0;
+  width:var(--border-width);
+  height:var(--control-height-sm);
+  background:var(--color-border-subtle);
+}
+.agent-dock[data-vertical=true] .hud-bell::before {top:0;left:auto;height:var(--border-width);width:var(--control-height-sm)}
+.hud-bar .ui-button[aria-expanded=true] {background:var(--color-bg-selected);color:var(--color-accent-fg)}
+.hud-bar .ui-button[aria-expanded=true]:hover:not(:disabled) {background:var(--color-bg-selected-hover)}
+.hud-agent .ui-badge {
+  position:absolute;
+  inset-block-start:0;
+  inset-inline-end:0;
+  padding-inline:var(--space-1);
+  min-width:18px;
+  justify-content:center;
+  font-weight:var(--font-weight-semibold);
+  box-shadow:0 0 0 var(--border-width) var(--color-bg-raised);
+  pointer-events:none;
+}
+.hud-initials {
+  display:grid;place-items:center;
+  width:var(--space-6);height:var(--space-6);
+  border-radius:var(--radius-pill);
+  background:var(--color-bg-inset);
+  color:var(--color-fg-secondary);
+  font-size:var(--font-size-xs);
+  font-weight:var(--font-weight-semibold);
+}
+.hud-meter, .hud-flights {position:absolute;inset:0;pointer-events:none}
+.hud-meter {display:grid;place-items:center}
+.hud-meter .ui-ring {width:100%;height:100%}
+.hud-meter .ui-ring circle {stroke-width:1}
+.hud-meter .ui-ring-fill {stroke:var(--color-accent-fg);stroke-linecap:butt}
+.hud-meter[data-level=mid] .ui-ring-fill {stroke:var(--color-warning-fg)}
+.hud-meter[data-level=high] .ui-ring-fill {stroke:var(--color-danger-fg)}
+.hud-meter[data-level=unknown] .ui-ring-track {stroke:var(--color-border-control);stroke-dasharray:1 1;stroke-width:0.65}
+.hud-agent:is(:hover,:focus-visible) .ui-ring-track {stroke:var(--color-border-control)}
+.hud-agent[data-out=true] {box-shadow:inset 0 0 0 var(--border-width) var(--color-accent-fg)}
+.hud-agent[data-in=true] {background-color:var(--color-bg-selected)}
+.hud-flights {color:var(--color-accent-fg);overflow:hidden}
+.hud-letter {fill:currentColor;stroke:var(--color-bg-raised);stroke-linejoin:round}
+.hud-detail {
+  align-self:stretch;
+  flex:1 1 auto;
+  flex-direction:column;
+  background:var(--color-bg-raised);
+  border-top:var(--border-width) solid var(--color-border-subtle);
+  overflow:auto;
+  scrollbar-width:thin;
+}
+.agent-dock[data-reverse=true] .hud-detail {border-top:0;border-bottom:var(--border-width) solid var(--color-border-subtle)}
+.agent-dock[data-side=true] .hud-detail {border-block:0;border-left:var(--border-width) solid var(--color-border-subtle)}
+.agent-dock[data-side=true][data-reverse=true] .hud-detail {border-left:0;border-right:var(--border-width) solid var(--color-border-subtle)}
+.hud-detail header {
+  flex:none;
+  align-items:center;
+  justify-content:space-between;
+  gap:var(--gap-inline);
+  padding:var(--space-2) var(--space-3);
+}
+.hud-detail h2, .hud-detail h3 {
+  margin:0;
+  overflow-wrap:anywhere;
+  font-size:var(--font-size-lg);
+  font-weight:var(--font-weight-semibold);
+}
+.hud-detail h2:focus-visible {outline:var(--focus-ring-width) solid var(--color-focus-ring);outline-offset:var(--focus-ring-offset)}
+.hud-detail .ui-actions {flex:none}
+.hud-body {min-width:0;overflow-wrap:anywhere}
+.hud-recent {padding:var(--space-3);border-top:var(--border-width) solid var(--color-border-subtle)}
+.hud-recent h3, .hud-recent span {color:var(--color-fg-secondary);font-size:var(--font-size-sm)}
+.hud-recent .tone-danger {color:var(--color-danger-fg)}
+.hud-recent>div {margin-top:var(--space-2)}
+@media(prefers-reduced-motion:reduce) {.hud-flights {display:none}}
+@media(forced-colors:active) {
+  .hud-meter .ui-ring-track {stroke:GrayText}
+  .hud-meter .ui-ring-fill {stroke:ButtonText}
+  .hud-agent:is([data-out=true],[data-in=true]) {outline:var(--border-width) dashed Highlight;outline-offset:var(--focus-ring-inset)}
+  .hud-bar .ui-button[aria-expanded=true] {outline:var(--border-width) solid Highlight;outline-offset:var(--focus-ring-inset)}
+  .hud-letter {fill:ButtonText;stroke:ButtonFace}
+}
