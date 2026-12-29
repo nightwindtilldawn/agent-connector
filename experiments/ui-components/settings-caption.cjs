@@ -38,12 +38,19 @@ ${tests}`;
 module.exports = async ({run,wait,w,sleep}) => {
   await wait("document.querySelector('.topbar.titlebar')","Windows title bar");
   await run("document.querySelector('[aria-label=Settings]').click();void 0");
-  await wait("document.querySelector('#settings-tab-notifications')");
-  await run("document.querySelector('#settings-tab-notifications').click();void 0");
-  await wait("document.querySelector('.settings-origin button')");
+  const baseline=!!process.env.UI_PREVIEW_BASELINE;
+  const entry=baseline?"#settings-tab-notifications":"#settings-tab-usage";
+  const back=baseline?".settings-origin button":".manage-back";
+  await wait("document.querySelector('"+entry+"')");
+  await run("document.querySelector('"+entry+"').click();void 0");
+  if(!baseline){
+    await wait("document.querySelector('[data-return=usage-billing]')");
+    await run("document.querySelector('[data-return=usage-billing]').click();void 0");
+  }
+  await wait("document.querySelector('"+back+"')");
   await sleep(400);
   const [width,bar,points]=await run(`[innerWidth,navigator.windowControlsOverlay.getTitlebarAreaRect().height,
-    ['.settings-origin button','[aria-label="Close settings"]'].map(s=>{const r=document.querySelector(s).getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})]`);
+    ['${back}','[aria-label="Close settings"]'].map(s=>{const r=document.querySelector(s).getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})]`);
   const hits=await hitTests(w,points,width);
   console.log("Windows Back, Close", {width,bar,points,hits});
   if(!process.env.UI_PREVIEW_BASELINE) {
@@ -51,7 +58,7 @@ module.exports = async ({run,wait,w,sleep}) => {
     assert.deepEqual(hits,[1,1],"both buttons must hit HTCLIENT");
     for (const [i, [x,y]] of points.entries()) {
       for (const type of ["mouseDown","mouseUp"]) w.webContents.sendInputEvent({type,x,y,button:"left",clickCount:1});
-      await wait(i===0?"document.querySelector('#settings-tab-general')?.ariaSelected==='true'":"!document.querySelector('.settings-frame')");
+      await wait(i===0?"document.querySelector('#settings-tab-usage')?.getAttribute('aria-current')==='page' && !document.querySelector('.manage-back')":"!document.querySelector('.settings-frame')");
     }
   } else {
     await run("document.querySelector('#settings-tab-general').click();void 0");

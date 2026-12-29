@@ -8,11 +8,81 @@ import { breakdown, dayStart, periodsFor, type Stats, type StatsSnapshot } from 
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
 after(() => vite.close());
+const { ApiSetupLink } = await vite.ssrLoadModule("/src/ApiSetupLink.tsx");
+const { SpendingOverview } = await vite.ssrLoadModule("/src/SpendingOverview.tsx");
+const { UsageSummary } = await vite.ssrLoadModule("/src/UsageSummary.tsx");
+const { UsageContext } = await vite.ssrLoadModule("/src/AgentUsage.tsx");
+const { AccountSummary, costText } = await vite.ssrLoadModule("/src/UsageAccount.tsx");
 const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
 const { StatsPage, StatsReport, UsageTable } = await vite.ssrLoadModule("/src/Stats.tsx");
 const { ApiReadError } = await vite.ssrLoadModule("/src/api.ts");
 const { ComparisonError, periodName } = await vite.ssrLoadModule("/src/statsModel.ts");
 const checked = new Date(2026, 11, 26, 9, 30).getTime();
+
+test("Integration and Usage show every returned window, with per-window dates and stale handling", () => {
+  const at = Date.now() + 8_000_000;
+  const windows = [
+    { id: "other", name: "A new window", usedPercent: 12, resetAt: at },
+    { id: "family", name: "Model with no reset", usedPercent: 100, resetAt: null },
+    { id: "expired", name: "Expired", usedPercent: 9, resetAt: Date.now() - 10 },
+    { id: "product:cli", name: "CLI", usedPercent: 41 },
+  ];
+  for (const agent of ["codex", "claude", "antigravity", "future-provider"]) {
+    const quotas = [
+      { agent, windows, observedAt: Date.now(), source: "offline" },
+      { agent: "other", windows: [{ id: "weekly", name: "Foreign", usedPercent: 28 }] },
+    ];
+    const summary = (quotaFailed = false) =>
+      renderToStaticMarkup(createElement(UsageContext.Provider, { value: { quotas, quotaFailed, days: 7 } }, createElement(UsageSummary, { agent })));
+    for (const html of [summary(), renderToStaticMarkup(createElement(AccountSummary, { charges: [], build: false, quotas: quotas.slice(0, 1) }))]) {
+      for (const text of [
+        "A new window",
+        "88% remaining",
+        new Date(at).toLocaleString(),
+        "Model with no reset",
+        "0% remaining",
+        "Reset time unknown",
+        "9% used at last reading",
+        "41% of shared credits",
+      ])
+        assert.ok(html.includes(text), text);
+      assert.doesNotMatch(html, /Foreign|91% remaining|59% remaining/);
+    }
+    assert.doesNotMatch(summary(true), /% remaining/);
+  }
+});
+
+test("An absent desktop bridge shows applicable API setup without a key field or invented connection", () => {
+  const render = (agent: string) => renderToStaticMarkup(createElement(ApiSetupLink, { agent }));
+  assert.match(render("codex"), /OpenAI API/);
+  assert.match(render("codex"), /Unavailable/);
+  assert.doesNotMatch(render("codex"), /<button|<input|Connected/);
+  assert.equal(render("unsupported"), "");
+});
+
+test("Budget totals never advertise shared availability or count external spending", () => {
+  const view = {
+    month: "2026-12",
+    providers: [
+      { charged: 10, reserved: 5, pending: 1 },
+      { charged: 3, reserved: 0, pending: 1 },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(SpendingOverview, { view, stale: true }));
+  assert.match(html, /Last known spending/);
+  assert.match(html, /Provider Managed charges are external/);
+  assert.match(html, /\$0\.13/);
+  assert.match(html, /\$0\.05/);
+  assert.doesNotMatch(html, /remaining|available/i);
+});
+
+test("Both overview and detail distinguish withheld receipts, confirmed zero and pending charges", () => {
+  for (const detail of [true, false]) {
+    assert.equal(costText([], detail), "Unreported");
+    assert.match(costText([{ cents: 0, pending: 0 }], detail), /^\$0\.00/);
+    assert.equal(costText([{ cents: null, pending: 1 }], detail), "1 pending");
+  }
+});
 
 for (const inspector of [false, true]) {
   const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector, quotas: [], ...props }));
@@ -29,7 +99,17 @@ for (const inspector of [false, true]) {
     assert.match(stale, /stale/i);
     assert.ok(stale.includes(new Date(checked).toLocaleString()));
     assert.match(stale, /0% used/);
-    assert.match(stale, /100% remaining/);
+    assert.doesNotMatch(stale, /100% remaining/);
+  });
+
+  test(`${surface} expired cached limits do not advertise remaining capacity`, () => {
+    const html = render({
+      updatedAt: Date.now(),
+      quotas: [{ agent: "a", windows: [{ id: "day", name: "Day", usedPercent: 25, resetAt: Date.now() - 86400000 }] }],
+    });
+    assert.match(html, /25% used at last reading/);
+    assert.match(html, /Stale · Reset/);
+    assert.doesNotMatch(html, /remaining|Resets any moment/);
   });
 
   test(`${surface} limits label remaining, used, reset and shared credits and never infer a limit`, () => {

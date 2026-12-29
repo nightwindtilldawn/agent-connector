@@ -115,7 +115,7 @@ export function ClaudeTaskSettings({
       <h4 className="ui-group-title">Claude memory task</h4>
       {state.billingBlocked ? (
         <p className="ui-group-help">
-          Claude tasks are disabled because the current connection cannot verify billing before starting. See Usage &amp; Billing.
+          Claude tasks are disabled because the current connection cannot verify billing before starting. See Usage → Spending controls.
         </p>
       ) : (
         <p className="ui-group-help">

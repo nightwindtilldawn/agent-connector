@@ -1,3 +1,4 @@
+import { api } from "./api.ts";
 import { useRef, useState } from "react";
 import { claudeAgent, startExample, type Choice, type Scenario } from "../../src/api-routes/claude-agent.ts";
 import { budgetForPrompt, type PromptBudget } from "../../src/api-routes/gateway.ts";
@@ -23,7 +24,7 @@ import {
 export function ApiAgentCard() {
   return (
     <Card mark={<AgentLogo agent="claude" size={24} />} title={claudeAgent.name} status={<Badge>{claudeAgent.funding} · Off</Badge>}>
-      <CardHelp>{claudeAgent.reason} Try a sample prompt in Usage &amp; Billing.</CardHelp>
+      <CardHelp>{claudeAgent.reason} The offline example is in Diagnostics.</CardHelp>
       <CardSection>
         <Disclosure summary="Requirements for live requests">
           <StatusList>
@@ -182,9 +183,18 @@ function BudgetExample() {
   );
 }
 
-export function ApiBilling({ editable }: { editable: boolean }) {
+export function BillingPreview() {
+  const [state, setState] = useState<"closed" | "reading" | "off" | "ready" | "failed">("closed");
+  async function check() {
+    setState("reading");
+    try {
+      setState((await api.billing()).editable ? "ready" : "off");
+    } catch {
+      setState("failed");
+    }
+  }
   return (
-    <SettingsGroup id="api-routes" title="API billing" help={claudeAgent.reason}>
+    <SettingsGroup id="api-routes" title="Offline billing simulator" help="Fictional amounts only. This preview cannot send requests or change real budgets.">
       <Disclosure
         section
         className="billing-provider"
@@ -194,9 +204,20 @@ export function ApiBilling({ editable }: { editable: boolean }) {
             {claudeAgent.name}
           </span>
         }
-        meta={editable ? "Offline example" : "Off"}
+        meta="Simulation"
       >
-        {editable ? <BudgetExample /> : <p className="ui-row-help">Open the desktop app to try a sample budget.</p>}
+        {state === "ready" ? (
+          <BudgetExample />
+        ) : state === "off" ? (
+          <p className="ui-row-help">Open the desktop app to try a sample budget.</p>
+        ) : (
+          <>
+            <Button busy={state === "reading"} onClick={check}>
+              Open offline example
+            </Button>
+            {state === "failed" && <FieldMessage tone="danger">Couldn’t check desktop access. Try again.</FieldMessage>}
+          </>
+        )}
       </Disclosure>
     </SettingsGroup>
   );

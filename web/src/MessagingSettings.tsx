@@ -89,7 +89,8 @@ type Data = Awaited<ReturnType<typeof read>>;
 const num = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 
-export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null) => void }) {
+export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s: Subpage | null) => void; initialTarget?: string }) {
+  const requested = useRef(initialTarget);
   const [data, setData] = useState<Data | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
@@ -114,6 +115,14 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
     if (to !== "overview") cameFrom.current = to;
     setPage(to);
   }, []);
+  // A directory visit remounts this editor after the current page's leave guard.
+  // Resolve only known subpages and never activate a setting or a submit button.
+  useEffect(() => {
+    if (!data || !requested.current) return;
+    const next = (Object.keys(TITLES) as Exclude<Page, "overview">[]).find((id) => "ms-open-" + id === requested.current);
+    requested.current = undefined;
+    if (next && page === "overview") open(next);
+  }, [data, open, page]);
   useEffect(() => {
     if (page !== "overview" || !cameFrom.current) return;
     document.getElementById(`ms-open-${cameFrom.current}`)?.focus();
