@@ -125,6 +125,12 @@ export function autonomyActs(acts: readonly AutonomyAct[]): ActLine[] {
   return [...acts].sort((a, b) => b.seq - a.seq).map((a) => ({ seq: a.seq, what: ACT[a.kind] ?? a.kind, at: a.at, reason: a.reason }));
 }
 
+/**
+ * What a list that shows only its newest lines leaves out, as one sentence: how many, and where they are. One "is"
+ * there and several "are", so the sentence reads right when a single line is left out.
+ */
+export const leftOut = (count: number, one: string, several: string, where: string) => `${count} ${count === 1 ? `${one} is` : `${several} are`} ${where}.`;
+
 /** Why a task the leader asked to adopt stays where it is, in the owner's words. The engine's fixed reasons, never an agent's text. */
 const DISPUTE: Record<AdoptionDispute, string> = {
   scope: "it isn't in the part of the project this run is for",
