@@ -250,8 +250,11 @@ const SET_UNANSWERED = "UPDATE team_wakes SET state = 'unanswered', settled_at =
 const ARRIVED: readonly (MessageState | null)[] = ["queued", "observed"];
 /** The holds that go by the session's client: what comes before them is read from the ledger alone. */
 const CLIENTS: readonly WakeHold[] = ["busy", "closed", "not-ready"];
-/** Why a wake-up that was allowed is stopped at the last look, for the journal. */
-const STOPPED: Record<WakeHold, string> = {
+/**
+ * Why a wake-up that was allowed is stopped at the last look, for the journal. The readiness check for leaving a run
+ * unattended says a wake-up that waits in the same words (src/team-overnight.ts).
+ */
+export const STOPPED: Record<WakeHold, string> = {
   grouping: "what is left of it is still being gathered",
   outstanding: "an earlier one to the session isn't settled",
   paused: "the run is paused",

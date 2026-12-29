@@ -50,6 +50,40 @@ export interface ReportFor {
 
 const STOPPED_WORDS = { paused: "is paused", ended: "has ended", "turn-limit": "has used every turn of its limit" } as const;
 
+// ---- one text for a cause, wherever it is said ----
+//
+// Why a run goes no further, in the words the morning report says it in. The readiness check for leaving a run
+// unattended (src/team-overnight.ts) names the same causes before the night, and says them with these very functions:
+// what the owner read before leaving is what the report says in the morning.
+
+/** How a run is named among a project's runs: by its workstream, or as the project's own. */
+export const whereWords = (workstream: { id: string; name: string | null } | null | undefined) =>
+  workstream ? `Workstream ${JSON.stringify(workstream.name ?? workstream.id)}` : "Project run";
+
+/** A run that goes no further until the owner acts: what is so, and what makes it go on. */
+export function heldWords(where: string, why: TeamReport["held"][number]["why"], turns: { used: number; limit: number }): { says: string; can: string } {
+  return why === "paused"
+    ? { says: `${where}: paused.`, can: "It goes on when you resume it." }
+    : { says: `${where}: every turn of its limit is used (${turns.used} of ${turns.limit}) and work is left.`, can: "It goes on when you raise the limit." };
+}
+
+/** Whether a task is one the owner can act on: not done, and marked or listed for the owner. */
+export const waitsForOwner = (t: { status: string; needsOwner: readonly string[]; listed: unknown }) =>
+  t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null);
+
+/** A task that isn't done and is marked or listed for the owner, with why: the reasons are the engine's own codes. */
+export const ownerWaitWords = (w: { key: string; title: string; reasons: readonly string[] }) => `${w.key} ${JSON.stringify(w.title)}: ${w.reasons.join(", ")}`;
+
+/** Why a task waits for the owner, as the report's list of what waits has it: its marks, then what it is listed for. */
+export const ownerReasons = (t: { needsOwner: readonly string[]; listed: { reason: string } | null }): string[] => [
+  ...t.needsOwner,
+  ...(t.listed ? [t.listed.reason] : []),
+];
+
+/** Whether a run's policy allows anything now, and how many steps were taken under it. */
+export const policyWords = (p: { stands: boolean; why: string | null; actsUsed: number }) =>
+  `Policy: ${p.stands ? "stands" : `doesn't stand (${p.why})`}, ${plural(p.actsUsed, "act")} used.`;
+
 /** Where runs that haven't ended touch each other: a session with a part in several, a task that waits for another run's. */
 function sharedOf(runs: TeamReportRun[], deps: ReportDeps): TeamReport["shared"] {
   const open = runs.filter((r) => r.state !== "ended");
@@ -188,8 +222,8 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
   });
   const tasks = runs.flatMap((r) => r.tasks.map((t) => ({ run: r, t })));
   const forOwner = tasks
-    .filter(({ t }) => t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null))
-    .map(({ run, t }) => ({ run: run.run, task: t.task, key: t.key, title: t.title, reasons: [...t.needsOwner, ...(t.listed ? [t.listed.reason] : [])] }));
+    .filter(({ t }) => waitsForOwner(t))
+    .map(({ run, t }) => ({ run: run.run, task: t.task, key: t.key, title: t.title, reasons: ownerReasons(t) }));
   // For an agent, none that is shown in a workstream hidden from agents: not in a count, and so not in the text.
   // Nor one whose place can't be read: it may have been placed in such a workstream, and what isn't known to be shown
   // to agents isn't.
@@ -253,20 +287,17 @@ export function reportText(r: Omit<TeamReport, "text">): string {
       `${plural(t.turnsUsed, "turn")} used. ${plural(t.acts, "act")} under a policy. ${plural(t.stalls, "stall")}.`,
     "",
   );
-  const whereOf = (run: TeamReportRun) => (run.workstream ? `Workstream ${JSON.stringify(run.workstream.name ?? run.workstream.id)}` : "Project run");
+  const whereOf = (run: TeamReportRun) => whereWords(run.workstream);
   lines.push("## Waits for you", "");
   if (!r.forOwner.length && !r.held.length) lines.push("Nothing.", "");
   else {
     for (const h of r.held) {
       const run = r.runs.find((x) => x.run === h.run);
       if (!run) continue;
-      lines.push(
-        h.why === "paused"
-          ? `- ${whereOf(run)}: paused. It goes on when you resume it.`
-          : `- ${whereOf(run)}: every turn of its limit is used (${run.turns.used} of ${run.turns.limit}) and work is left. It goes on when you raise the limit.`,
-      );
+      const { says, can } = heldWords(whereOf(run), h.why, run.turns);
+      lines.push(`- ${says} ${can}`);
     }
-    lines.push(...r.forOwner.map((w) => `- ${w.key} ${JSON.stringify(w.title)}: ${w.reasons.join(", ")}`), "");
+    lines.push(...r.forOwner.map((w) => `- ${ownerWaitWords(w)}`), "");
   }
   for (const run of r.runs) {
     const where = whereOf(run);
@@ -279,7 +310,7 @@ export function reportText(r: Omit<TeamReport, "text">): string {
     lines.push(`Turns: ${run.turns.used} of ${run.turns.limit}.`);
     if (run.leaders.length > 1)
       lines.push(`Led by ${plural(run.leaders.length, "session")} in turn: ${run.leaders.map((l) => l.session ?? "unknown").join(", then ")}.`);
-    if (run.policy) lines.push(`Policy: ${run.policy.stands ? "stands" : `doesn't stand (${run.policy.why})`}, ${plural(run.policy.actsUsed, "act")} used.`);
+    if (run.policy) lines.push(policyWords(run.policy));
     lines.push("");
     for (const task of run.tasks) {
       if (task.status === MOVED) {

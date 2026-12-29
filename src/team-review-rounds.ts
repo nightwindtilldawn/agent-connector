@@ -317,6 +317,31 @@ export class ReviewRounds {
   }
 
   /**
+   * The sessions that could be asked to rule on one of a run's tasks now: each session with a live role in the run's
+   * project that passes the very check a leader's `arbitrate` and an arbiter's `rule` make (`independent`). A reading,
+   * for the readiness check (src/team-overnight.ts): it asks nobody, records nothing, and the request and the ruling
+   * each check again.
+   */
+  arbiters(runId: string, task: string, now = this.clock()): string[] {
+    const run = this.deps.runs.run(runId);
+    if (!run || run.state === "ended") return [];
+    const designated = this.db
+      .prepare("SELECT DISTINCT session FROM work_designations WHERE project = ? AND state = 'live' ORDER BY session")
+      .all(run.project) as Array<{ session: string }>;
+    return designated
+      .map((d) => d.session)
+      .filter((session) => {
+        try {
+          this.independent(run, task, session, now);
+          return true;
+        } catch (error) {
+          if (error instanceof ClaimError) return false;
+          throw error;
+        }
+      });
+  }
+
+  /**
    * Ends every arbitration nobody ruled in its time, and every one whose hold no longer stands: the worker or the
    * reviewer was replaced, the owner let the round go on, or the run ended. The hold itself stays as it is, so its
    * leader can ask again.

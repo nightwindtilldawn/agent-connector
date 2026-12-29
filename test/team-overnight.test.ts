@@ -1,0 +1,587 @@
+// The readiness check for leaving a run unattended (src/team-overnight.ts, docs/team-overnight.md), over readers that
+// answer what each test says: which line each cause gives, that it is absent without its cause, the order, what
+// couldn't be determined, and what a browser and a run's leader are told. test/team/unattended.test.ts reads the same
+// check from a real engine.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type {
+  AutonomyPolicy,
+  AutonomyView,
+  CoordinationView,
+  OvernightReadiness,
+  SessionReadiness,
+  TeamRun,
+  TeamTaskView,
+  TeamWake,
+} from "../src/api-types.ts";
+import type { Unattended } from "../src/team-autonomy.ts";
+import { leadersPart, type OvernightDeps, type OvernightFor, overnightText, teamOvernight } from "../src/team-overnight.ts";
+
+const NOW = Date.UTC(2026, 11, 29, 22, 0, 0);
+const HOUR = 3_600_000;
+const [LEAD, WORK, SEES, SPARE, STANDBY, ARBITER] = ["a:lead", "a:work", "b:sees", "a:spare", "a:standby", "c:arbiter"];
+
+const yes = { state: true as const };
+const ready = (): SessionReadiness => ({
+  supported: yes,
+  connected: yes,
+  advertised: yes,
+  sessionVerified: yes,
+  authorized: yes,
+  observedWorking: yes,
+  unattributedRelays: 0,
+});
+const task = (key: string, more: Partial<TeamTaskView> = {}) =>
+  ({
+    run: "r",
+    task: `t-${key}`,
+    key,
+    title: `Task ${key}`,
+    status: "open",
+    applies: true,
+    revision: 1,
+    approvedRevision: 1,
+    reservedFor: WORK,
+    reviewer: SEES,
+    needsOwner: [],
+    listed: null,
+    claim: { id: `c-${key}`, session: WORK, state: "active", progress: "", basis: "" },
+    proposal: null,
+    ...more,
+  }) as unknown as TeamTaskView;
+
+/** A run that nothing stops: led, staffed, inside a policy that has somebody for every part. Each test changes one thing. */
+interface World {
+  run: TeamRun;
+  workstream: { id: string; name: string | null } | null;
+  pausedAll: boolean;
+  tasks: TeamTaskView[];
+  planWaits: boolean;
+  view: AutonomyView;
+  unattended: Unattended | null;
+  holds: Record<string, { rounds: number; state: "held" | "escalated" }>;
+  arbitrations: Record<string, { lapsesAt: number }>;
+  arbiters: string[];
+  delegations: ReturnType<OvernightDeps["delegations"]>;
+  waits: ReturnType<OvernightDeps["waits"]>;
+  development: ReturnType<OvernightDeps["development"]>;
+  wakes: TeamWake[];
+  presence: Record<string, "here" | "gone" | "unknown" | Error>;
+  readiness: Record<string, Partial<SessionReadiness>> | Error;
+  coordination: CoordinationView | null;
+  asking: Array<{ kind: string; state: string }>;
+}
+const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
+  run: "r",
+  revision: 1,
+  writtenAt: NOW - HOUR,
+  until: NOW + 8 * HOUR,
+  workers: [SPARE],
+  reviewers: "any",
+  standby: [STANDBY],
+  succession: "listed",
+  workstreamHandoff: null,
+  endGoneClaims: true,
+  graceMs: 600_000,
+  actsMax: 40,
+  reviewRounds: 2,
+  withdrawnAt: null,
+  ...more,
+});
+const world = (): World => ({
+  run: {
+    id: "r",
+    project: "p",
+    leader: "d",
+    leaderSession: LEAD,
+    goal: "g",
+    state: "running",
+    reason: null,
+    turnLimit: 40,
+    turnsUsed: 10,
+    startedAt: NOW - HOUR,
+    pausedAt: null,
+    endedAt: null,
+  },
+  workstream: null,
+  pausedAll: false,
+  tasks: [task("a")],
+  planWaits: false,
+  view: { run: "r", policy: policy(), stands: true, why: null, actsUsed: 3, acts: [] },
+  unattended: {
+    revision: 1,
+    succession: { off: null, held: null, candidates: [{ session: STANDBY, listed: true, presence: "here", lacks: [] }] },
+    tasks: [{ task: "t-a", key: "a", worker: WORK, holds: true, replacements: [SPARE], reviewer: SEES, reviewers: ["b:other"] }],
+  },
+  holds: {},
+  arbitrations: {},
+  arbiters: [ARBITER],
+  delegations: null,
+  waits: [],
+  development: { mode: "coordinate", wake: true, github: true },
+  wakes: [],
+  presence: {},
+  readiness: {},
+  coordination: null,
+  asking: [],
+});
+const depsOf = (w: World): OvernightDeps => ({
+  run: (id) => (id === w.run.id ? w.run : null),
+  workstream: () => w.workstream,
+  pausedAll: () => w.pausedAll,
+  tasks: () => w.tasks,
+  planWaits: () => w.planWaits,
+  autonomy: { view: () => w.view, unattended: async () => w.unattended },
+  hold: (t) => w.holds[t] ?? null,
+  arbitration: (t) => w.arbitrations[t] ?? null,
+  arbiters: () => w.arbiters,
+  delegations: () => w.delegations,
+  waits: () => w.waits,
+  development: () => w.development,
+  wakes: () => w.wakes,
+  presence: async (s) => {
+    const answer = w.presence[s] ?? "here";
+    if (answer instanceof Error) throw answer;
+    return answer;
+  },
+  readiness: async (sessions) => {
+    if (w.readiness instanceof Error) throw w.readiness;
+    const given = w.readiness;
+    return new Map(sessions.map((s) => [`${s.agent}:${s.sessionId}`, { ...ready(), ...given[`${s.agent}:${s.sessionId}`] }]));
+  },
+  coordination: () => w.coordination,
+  asking: () => ({ requests: w.asking }),
+  clock: () => NOW,
+});
+async function read(change: (w: World) => void = () => {}, reader: OvernightFor = {}): Promise<OvernightReadiness> {
+  const w = world();
+  change(w);
+  const check = await teamOvernight(depsOf(w), "r", reader);
+  assert.ok(check);
+  return check;
+}
+const ids = (check: OvernightReadiness) => check.lines.map((l) => `${l.when}:${l.id}`);
+const lineOf = (check: OvernightReadiness, id: string) => check.lines.find((l) => l.id === id);
+const noPolicy =
+  (why: AutonomyView["why"], written = true) =>
+  (w: World) => {
+    w.view = { ...w.view, stands: false, why, policy: written ? w.view.policy : null };
+    w.unattended = null;
+  };
+const coordinated = (more: Partial<CoordinationView> = {}, until = NOW + 9 * HOUR): CoordinationView =>
+  ({
+    project: "p",
+    coordinator: { designation: "dc", session: "a:coord", label: "Coordinator", directs: true },
+    authority: {
+      project: "p",
+      revision: 1,
+      designation: "dc",
+      session: "a:coord",
+      objective: "o",
+      scope: [{ workstream: "ws", name: "Search" }],
+      powers: { turns: {}, attention: {} },
+      writtenAt: NOW - HOUR,
+      until,
+      actsMax: 20,
+      withdrawnAt: null,
+    },
+    version: 1,
+    stands: true,
+    why: null,
+    actsUsed: 0,
+    acts: [],
+    moreActs: 0,
+    escalations: [],
+    requests: [],
+    ...more,
+  }) as unknown as CoordinationView;
+const inWorkstream = (w: World) => {
+  w.workstream = { id: "ws", name: "Search" };
+};
+
+test("Unattended check: a run that nothing stops says so, with the policy's end as the first thing that comes and what was looked at kept apart", async () => {
+  const check = await read();
+  assert.deepEqual(ids(check), ["at:policy-ends", "if:turns-run-out", "if:policy-steps", "holds:succession-ready", "holds:ci-by-result"]);
+  assert.deepEqual([check.goesOn, check.first?.id, check.window, check.open], ["yes", "policy-ends", NOW + 8 * HOUR, 1]);
+  // Only what is known is said: the end, what is open and what is left. Nothing estimates how long the work takes.
+  assert.deepEqual([lineOf(check, "policy-ends")?.at, lineOf(check, "policy-ends")?.keys], [NOW + 8 * HOUR, ["a"]]);
+  assert.match(lineOf(check, "turns-run-out")!.says, /^30 of 40 turns are left\. .*nobody but you raises its limit\.$/);
+  assert.match(lineOf(check, "policy-steps")!.says, /^37 of 40 steps are left/);
+  assert.equal(lineOf(check, "succession-ready")?.session, STANDBY);
+  assert.match(check.note, /allows nothing/);
+});
+
+// Each cause gives its line, at its time, and the line is absent without the cause: none of these ids is in the
+// run that nothing stops (asserted above and again in the loop).
+const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = [
+  ["a run that ended", (w) => void (w.run = { ...w.run, state: "ended" }), "now:run-ended"],
+  ["everything paused", (w) => void (w.pausedAll = true), "now:everything-paused"],
+  ["a paused run", (w) => void (w.run = { ...w.run, state: "paused" }), "now:run-paused"],
+  ["a plan that waits for approval", (w) => void (w.planWaits = true), "now:plan-waits"],
+  ["a turn limit that is used", (w) => void (w.run = { ...w.run, turnsUsed: 40 }), "now:turn-limit"],
+  ["no policy", noPolicy("none", false), "now:policy-none"],
+  ["a withdrawn policy", noPolicy("withdrawn"), "now:policy-withdrawn"],
+  ["a policy whose time ran out", noPolicy("expired"), "now:policy-expired"],
+  ["a policy whose steps are used", noPolicy("acts-used"), "now:policy-acts-used"],
+  ["no leader", (w) => void (w.run = { ...w.run, leader: null, leaderSession: null }), "now:leader-none"],
+  ["a leader that is gone", (w) => void (w.presence[LEAD] = "gone"), "now:leader-gone"],
+  ["a leader of whom nothing can be told", (w) => void (w.presence[LEAD] = "unknown"), "unknown:leader-unknown"],
+  ["no succession", (w) => void (w.unattended!.succession = { off: "nobody-named", held: null, candidates: [] }), "if:succession-off"],
+  [
+    "a workstream's run without the owner's word",
+    (w) => void (w.unattended!.succession = { off: "workstream-word", held: null, candidates: [] }),
+    "if:succession-workstream",
+  ],
+  [
+    "a handoff the leader's role no longer fits",
+    (w) => void (w.unattended!.succession = { off: null, held: "role-changed", candidates: [] }),
+    "if:succession-held",
+  ],
+  [
+    "a standby that lacks something",
+    (w) =>
+      void (w.unattended!.succession.candidates = [
+        { session: STANDBY, listed: true, presence: "here", lacks: [{ id: "free", state: "missing", says: "It leads another run." }] },
+      ]),
+    "if:succession-nobody",
+  ],
+  [
+    "a standby that is gone",
+    (w) => void (w.unattended!.succession.candidates = [{ session: STANDBY, listed: true, presence: "gone", lacks: [] }]),
+    "if:succession-nobody",
+  ],
+  [
+    "a standby of whom nothing can be told",
+    (w) => void (w.unattended!.succession.candidates = [{ session: STANDBY, listed: true, presence: "unknown", lacks: [] }]),
+    "unknown:succession-unknown",
+  ],
+  [
+    "a successor whose tools can't be told",
+    (w) =>
+      void (w.unattended!.succession.candidates = [
+        { session: STANDBY, listed: false, presence: "here", lacks: [{ id: "tools", state: "unknown", says: "Its client hasn't reported." }] },
+      ]),
+    "unknown:succession-unknown",
+  ],
+  ["a task that waits for the owner", (w) => void (w.tasks = [task("a", { needsOwner: ["blocked"] as never })]), "now:task-waits"],
+  ["a listed task", (w) => void (w.tasks = [task("a", { listed: { id: null, reason: "stalled", at: NOW, last: null } })]), "now:task-waits"],
+  ["a policy that lists no worker", (w) => void (w.view.policy = policy({ workers: [] })), "if:workers-off"],
+  ["no listed session that could stand in", (w) => void (w.unattended!.tasks[0]!.replacements = []), "if:worker-no-replacement"],
+  ["a gone worker's claim that may not be ended", (w) => void (w.view.policy = policy({ endGoneClaims: false })), "if:claims-kept"],
+  ["a policy that names no reviewers", (w) => void (w.view.policy = policy({ reviewers: "off" })), "if:reviewers-off"],
+  ["no other session that could review", (w) => void (w.unattended!.tasks[0]!.reviewers = []), "if:reviewer-none"],
+  ["review rounds the leader doesn't manage", (w) => void (w.view.policy = policy({ reviewRounds: 0 })), "if:rounds-off"],
+  ["no independent arbiter", (w) => void (w.arbiters = []), "if:arbiter-none"],
+  ["a review that is held", (w) => void (w.holds["t-a"] = { rounds: 2, state: "held" }), "if:review-held"],
+  ["no worker delegation where one could be given", (w) => void (w.delegations = []), "if:delegation-none"],
+  [
+    "a delegation that ends before the policy",
+    (w) =>
+      void (w.delegations = [
+        { grant: "g", task: "t-a", expires: NOW + 2 * HOUR, simultaneous: 1, total: 2, open: 0, started: 0, choices: 1, reuse: 0, refused: [] },
+      ]),
+    "at:delegation-ends",
+  ],
+  [
+    "a delegation whose creations are used",
+    (w) =>
+      void (w.delegations = [
+        { grant: "g", task: "t-a", expires: NOW + 9 * HOUR, simultaneous: 1, total: 2, open: 0, started: 2, choices: 1, reuse: 0, refused: [] },
+      ]),
+    "if:delegation-used",
+  ],
+  [
+    "a model choice that was refused",
+    (w) =>
+      void (w.delegations = [
+        {
+          grant: "g",
+          task: "t-a",
+          expires: NOW + 9 * HOUR,
+          simultaneous: 1,
+          total: 2,
+          open: 0,
+          started: 0,
+          choices: 1,
+          reuse: 0,
+          refused: [{ id: "x", model: "m", reason: "model-differs" }],
+        },
+      ]),
+    "if:delegation-choice-refused",
+  ],
+  [
+    "an overdue wait",
+    (w) => void (w.waits = [{ id: 1, claim: "c-a", task: "t-a", kind: "tests", note: "", began: NOW - HOUR, until: NOW - 1, on: null, overdue: true }]),
+    "if:wait-overdue",
+  ],
+  ["development coordination that wakes nobody", (w) => void (w.development = { mode: "observe", wake: false, github: true }), "holds:ci-by-time"],
+  ["a worker that is gone, with somebody for its task", (w) => void (w.presence[WORK] = "gone"), "if:session-gone"],
+  [
+    "a worker that is gone, with nobody for its task",
+    (w) => {
+      w.presence[WORK] = "gone";
+      w.unattended!.tasks[0]!.replacements = [];
+    },
+    "now:session-gone",
+  ],
+  ["a reviewer of whom nothing can be told", (w) => void (w.presence[SEES] = "unknown"), "unknown:session-unknown"],
+  [
+    "a session whose agent has no tools",
+    (w) => void (w.readiness = { [WORK]: { supported: { state: false, reason: "This agent declares no Agent Connector tools." } } }),
+    "now:session-unsupported",
+  ],
+  [
+    "a session without access",
+    (w) => void (w.readiness = { [SEES]: { authorized: { state: false, reason: "Its access was revoked." } } }),
+    "now:session-access",
+  ],
+  ["a client that listed no tools", (w) => void (w.readiness = { [LEAD]: { advertised: { state: false } } }), "now:session-tools"],
+  [
+    "a session whose access can't be told",
+    (w) => void (w.readiness = { [WORK]: { authorized: { state: "unknown", reason: "No client is connected." } } }),
+    "unknown:session-access-unknown",
+  ],
+  ["readiness that can't be read", (w) => void (w.readiness = new Error("no")), "unknown:readiness-unread"],
+  [
+    "a wake-up for a closed session",
+    (w) =>
+      void (w.wakes = [
+        {
+          id: "w",
+          run: "r",
+          recipient: WORK,
+          causes: [],
+          state: "waiting",
+          hold: "closed",
+          heldBy: null,
+          messageId: null,
+          createdAt: NOW,
+          sentAt: null,
+          settledAt: null,
+        },
+      ]),
+    "now:wake-closed",
+  ],
+  [
+    "the coordinator's question to the owner",
+    (w) => {
+      inWorkstream(w);
+      w.coordination = coordinated({
+        escalations: [
+          { id: "e", kind: "turns", session: "a:coord", run: "r", seenLimit: 40, askedLimit: 60, words: "", state: "open", createdAt: NOW, decidedAt: null },
+        ],
+      });
+    },
+    "now:coordinator-asks-turns",
+  ],
+  [
+    "a request that waits for the coordinator",
+    (w) => {
+      inWorkstream(w);
+      w.coordination = coordinated();
+      w.asking = [{ kind: "turns", state: "open" }];
+    },
+    "if:coordinator-request",
+  ],
+  [
+    "a request nobody will answer",
+    (w) => {
+      inWorkstream(w);
+      w.coordination = coordinated({ stands: false, why: "expired" });
+      w.asking = [{ kind: "decision", state: "open" }];
+    },
+    "now:coordinator-request",
+  ],
+  [
+    "a coordinator's authority that ends before the policy",
+    (w) => {
+      inWorkstream(w);
+      w.coordination = coordinated({}, NOW + 2 * HOUR);
+    },
+    "at:coordinator-ends",
+  ],
+];
+
+test("Unattended check: each cause gives its own line at its time, and none of them is there without its cause", async () => {
+  const quiet = new Set(ids(await read()));
+  for (const [name, change, line] of CAUSES) {
+    assert.ok(!quiet.has(line), `${line} is in the run that nothing stops`);
+    const check = await read(change);
+    assert.ok(ids(check).includes(line), `${name}: ${line} among ${ids(check).join(" ")}`);
+    const found = check.lines.find((l) => `${l.when}:${l.id}` === line)!;
+    assert.ok(found.says.length > 10, `${name}: says what is so`);
+    if (found.when !== "holds") assert.ok(found.can.length > 10, `${name}: says what the owner can do`);
+    const stops = line.startsWith("now:");
+    assert.equal(check.goesOn === "no", stops || check.lines.some((l) => l.when === "now"), `${name}: whether it goes on`);
+  }
+});
+
+test("Unattended check: a wake-up that waits for a turn to end, or for something that passes by itself, is no line", async () => {
+  for (const hold of ["busy", "grouping", "outstanding", "folder-busy", "sessions-working", "not-permitted"] as const) {
+    const check = await read(
+      (w) =>
+        void (w.wakes = [
+          {
+            id: "w",
+            run: "r",
+            recipient: WORK,
+            causes: [],
+            state: "waiting",
+            hold,
+            heldBy: null,
+            messageId: null,
+            createdAt: NOW,
+            sentAt: null,
+            settledAt: null,
+          },
+        ]),
+    );
+    assert.deepEqual(
+      check.lines.filter((l) => l.id.startsWith("wake-")),
+      [],
+      hold,
+    );
+  }
+});
+
+test("Unattended check: the lines are in the order they would stop the run: what holds now, then by time, then what would, then what couldn't be determined", async () => {
+  const check = await read((w) => {
+    inWorkstream(w);
+    w.run = { ...w.run, state: "paused" };
+    w.tasks = [task("a", { needsOwner: ["blocked"] as never }), task("b")];
+    w.coordination = coordinated({}, NOW + 3 * HOUR);
+    w.delegations = [{ grant: "g", task: "t-b", expires: NOW + 2 * HOUR, simultaneous: 1, total: 2, open: 0, started: 0, choices: 1, reuse: 0, refused: [] }];
+    w.presence[SEES] = "unknown";
+    w.arbiters = [];
+  });
+  const whens = check.lines.map((l) => l.when);
+  assert.deepEqual(
+    whens,
+    [...whens].sort((a, b) => ["now", "at", "if", "unknown", "holds"].indexOf(a) - ["now", "at", "if", "unknown", "holds"].indexOf(b)),
+  );
+  // What comes at a known time is in the order of the clock, whichever part it is of.
+  assert.deepEqual(
+    check.lines.filter((l) => l.when === "at").map((l) => [l.id, l.at]),
+    [
+      ["delegation-ends", NOW + 2 * HOUR],
+      ["coordinator-ends", NOW + 3 * HOUR],
+      ["policy-ends", NOW + 8 * HOUR],
+    ],
+  );
+  assert.deepEqual([check.goesOn, check.first?.id], ["no", "run-paused"]);
+  // Without anything that holds now, the first is the first by the clock.
+  const later = await read(
+    (w) =>
+      void (w.delegations = [
+        { grant: "g", task: "t-a", expires: NOW + 2 * HOUR, simultaneous: 1, total: 2, open: 0, started: 0, choices: 1, reuse: 0, refused: [] },
+      ]),
+  );
+  assert.deepEqual([later.goesOn, later.first?.id, later.first?.at], ["yes", "delegation-ends", NOW + 2 * HOUR]);
+});
+
+test("Unattended check: what a reader has no answer for is said as not determined, never as fine and never as a stop", async () => {
+  // Whether a session is there couldn't be asked at all: the answer is the same as "can't tell".
+  const check = await read((w) => {
+    w.presence[LEAD] = new Error("the integration didn't answer");
+    w.presence[WORK] = "unknown";
+  });
+  assert.deepEqual(
+    check.lines.filter((l) => l.when === "unknown").map((l) => [l.id, l.session]),
+    [
+      ["leader-unknown", LEAD],
+      ["session-unknown", WORK],
+    ],
+  );
+  assert.deepEqual([check.goesOn, check.first?.id], ["unknown", "policy-ends"]);
+  for (const l of check.lines.filter((l) => l.when === "unknown")) assert.match(l.says, /couldn't be determined/);
+  // Something that stops it now is said first, and the answer is then "no", whatever else isn't known.
+  const both = await read((w) => {
+    w.presence[WORK] = "unknown";
+    w.planWaits = true;
+  });
+  assert.deepEqual([both.goesOn, both.first?.id], ["no", "plan-waits"]);
+  // A run with no policy says so once: what a policy would find for each task is nothing anybody read.
+  const none = await read(noPolicy("none", false));
+  assert.deepEqual(
+    none.lines.filter((l) => l.part === "tasks" || l.part === "reviews" || l.part === "leader"),
+    [],
+  );
+  assert.equal(none.window, null);
+});
+
+test("Unattended check: a browser is named no session it isn't told of, and loses no line for it", async () => {
+  const change = (w: World) => {
+    w.presence[WORK] = "gone";
+    w.presence[SEES] = "unknown";
+  };
+  const all = await read(change);
+  const browser = await read(change, { visible: (s) => s !== WORK && s !== STANDBY });
+  assert.deepEqual(ids(browser), ids(all));
+  assert.deepEqual(
+    browser.lines.map((l) => l.session ?? null).filter(Boolean),
+    all.lines.map((l) => l.session ?? null).filter((s) => s && s !== WORK && s !== STANDBY),
+  );
+  assert.ok(!JSON.stringify(browser).includes(WORK) && !JSON.stringify(browser).includes(STANDBY));
+  // No sentence names a session: only the field does, which is what is left out.
+  for (const l of all.lines) for (const s of [LEAD, WORK, SEES, SPARE, STANDBY, ARBITER]) assert.ok(!l.says.includes(s) && !l.can.includes(s), l.id);
+});
+
+test("Unattended check: a run's leader is told only what it can do something about, with no session named", async () => {
+  const check = await read((w) => {
+    inWorkstream(w);
+    w.coordination = coordinated();
+    w.asking = [{ kind: "turns", state: "open" }];
+    w.holds["t-a"] = { rounds: 2, state: "held" };
+    w.arbitrations["t-a"] = { lapsesAt: NOW + HOUR };
+    w.presence[WORK] = "gone";
+    w.tasks = [task("a", { needsOwner: ["blocked"] as never })];
+    w.delegations = [];
+  });
+  const part = leadersPart(check) as { lines: Array<Record<string, unknown>>; window: number; open: number };
+  assert.deepEqual(
+    part.lines.map((l) => l.id),
+    ["policy-ends", "turns-run-out", "review-held", "delegation-none", "coordinator-request"],
+  );
+  // Not the owner's own matters (a task that waits for the owner, a session that is gone, the policy's steps), and
+  // nothing that stops nothing.
+  for (const l of part.lines)
+    assert.deepEqual(
+      Object.keys(l).filter((k) => !["id", "when", "says", "at", "keys"].includes(k)),
+      [],
+    );
+  for (const s of [LEAD, WORK, SEES, SPARE, STANDBY, ARBITER, "a:coord"]) assert.ok(!JSON.stringify(part).includes(s), s);
+  assert.match(
+    String(part.lines.find((l) => l.id === "turns-run-out")?.says),
+    /coordinator may move turns to it from another workstream until 2026-12-30T07:00Z/,
+  );
+  assert.match(
+    String(part.lines.find((l) => l.id === "review-held")?.says),
+    /after 2 rounds without progress, and an arbiter was asked to rule by 2026-12-29T23:00Z/,
+  );
+});
+
+test("Unattended check: a task handed to the owner is said once, as what waits for the owner, and a task that is done is no line", async () => {
+  const check = await read((w) => {
+    w.tasks = [task("a", { needsOwner: ["review-rounds"] as never }), task("b", { status: "done" })];
+    w.holds["t-a"] = { rounds: 2, state: "escalated" };
+    w.holds["t-b"] = { rounds: 2, state: "held" };
+  });
+  assert.deepEqual(
+    check.lines.filter((l) => l.keys?.includes("a") && l.when === "now").map((l) => l.id),
+    ["task-waits"],
+  );
+  assert.equal(lineOf(check, "review-held"), undefined);
+  assert.equal(check.open, 1);
+});
+
+test("Unattended check: the text says the same lines under the same headings, and there is no such check for no such run", async () => {
+  const check = await read((w) => void (w.planWaits = true));
+  const text = overnightText(check);
+  assert.match(
+    text,
+    /^# Unattended check, 2026-12-29T22:00Z\n\nSomething stops this run now\.\n\n## Stops it now\n\n- A plan of the run waits for your approval\. Approve it, change it or decline it\.\n/,
+  );
+  for (const l of check.lines) assert.ok(text.includes(l.says), l.id);
+  assert.ok(text.endsWith(check.note));
+  assert.equal(await teamOvernight(depsOf(world()), "another"), null);
+});

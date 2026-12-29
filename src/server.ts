@@ -223,6 +223,8 @@ export interface ServerOptions {
   headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
   /** The consolidated report of a project's runs (docs/team-report.md); without it, its route is off. */
   report?: (project: string, hours?: number, reader?: import("./team-report.ts").ReportFor) => import("./api-types.ts").TeamReport;
+  /** The readiness check for leaving a run unattended (docs/team-overnight.md); without it, its route is off. */
+  overnight?: (run: string, reader?: import("./team-overnight.ts").OvernightFor) => Promise<import("./api-types.ts").OvernightReadiness | null>;
   /** Branches, CI and integrations, and which versions ran (docs/adr/0010-development-coordination.md); without them, their routes are off. */
   development?: Development;
   deployments?: DeploymentsPage;
@@ -284,6 +286,7 @@ export function startServer({
   organizer,
   headless,
   report,
+  overnight,
   development,
   deployments,
   workbenchKey,
@@ -1034,6 +1037,14 @@ export function startServer({
             const run = url.searchParams.get("run");
             if (!run) return json(res, 400, { error: "Name a run." });
             return json(res, 200, autonomyFor(teamAutonomy.view(run), toldOf(desktopOwner)));
+          }
+          // The readiness check for leaving a run unattended (docs/team-overnight.md): a read beside the run's policy,
+          // with the same rules as that read. A browser is named no session it isn't told of.
+          if (overnight && path === "/api/v1/working-state/overnight" && method === "GET") {
+            const run = url.searchParams.get("run");
+            if (!run) return json(res, 400, { error: "Name a run." });
+            const check = await overnight(run, { visible: toldOf(desktopOwner), prompting: () => requests.waitingSessions() });
+            return check ? json(res, 200, check) : json(res, 404, { error: "There's no such run." });
           }
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "POST") {
             try {

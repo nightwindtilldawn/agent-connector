@@ -37,13 +37,15 @@ import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { TeamLeadership } from "./team-leadership.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
-import { ReviewRounds } from "./team-review-rounds.ts";
+import { openArbitration, ReviewRounds, standingHold } from "./team-review-rounds.ts";
+import { leadersPart, type OvernightFor, teamOvernight } from "./team-overnight.ts";
+import { workerDelegations } from "./team-workers.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
-import type { ChecksSource } from "./team-waits.ts";
+import { type ChecksSource, runWaits } from "./team-waits.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
@@ -480,7 +482,17 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
   const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
-  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }));
+  tools.register(
+    teamRunTool(teamAutonomy, {
+      rounds: reviewRounds,
+      attention: teamAttention,
+      // The check is put together further down, and read only when a leader asks for its run's status.
+      unattended: async (run) => {
+        const check = await overnight(run);
+        return check && leadersPart(check);
+      },
+    }),
+  );
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
@@ -527,6 +539,38 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   tools.register(teamCoordinateTool(teamCoordination));
+  /**
+   * The readiness check for leaving a run unattended (docs/team-overnight.md): one read, put together from each
+   * part's own reader. It writes nothing and allows nothing. `reader` says whose sessions may be named.
+   */
+  const overnight = (run: string, reader: OvernightFor = {}) =>
+    teamOvernight(
+      {
+        run: (id) => teamRuns.run(id),
+        workstream: (id) => {
+          const led = teamLeadership.targetOf(id);
+          return led?.scope ? { id: led.scope, name: teamPlans.workstreams(led.project).find((w) => w.id === led.scope)?.name ?? null } : null;
+        },
+        pausedAll: () => teamRuns.pausedAll().paused,
+        tasks: (id) => workClaims.runTasks(id),
+        planWaits: (id) => !!teamPlans.waitingFor(id),
+        autonomy: teamAutonomy,
+        hold: (task) => standingHold(db, task),
+        arbitration: (task) => openArbitration(db, task),
+        arbiters: (id, task) => reviewRounds.arbiters(id, task),
+        delegations: (id, now) => workerDelegations(db, id, now),
+        waits: (id, now) => runWaits(db, id, now),
+        development: (project) => development.projects.of(project),
+        wakes: (id) => teamWakes.list({ run: id }),
+        presence,
+        readiness: (sessions) => readinessOf(readinessDeps, sessions),
+        coordination: (project) => teamCoordination.view(project),
+        asking: (id) => teamAttention.of(id),
+        clock: () => Date.now(),
+      },
+      run,
+      reader,
+    );
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -679,6 +723,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     organizer,
     headless,
     report,
+    overnight,
     development,
     messaging,
     registry,

@@ -91,6 +91,80 @@ const open = "('reserved','opening','waiting','assigned','quarantined')";
 const providerOf = (s: string) => s.split(":")[0];
 type Lease = { id: string; model: string; start: WorkerStart };
 
+/** Whether a run's history says a worker created on this choice ran another model than the one approved. */
+function modelDiffers(db: Db, run: string, { id, model }: Choice): boolean {
+  return !!db
+    .prepare(`SELECT 1 FROM team_run_events WHERE run=? AND action='${WORKER_MODEL}' AND json_extract(detail,'$.same')=0
+      AND json_extract(detail,'$.provider') IS ? AND json_extract(detail,'$.model') IS ? LIMIT 1`)
+    .get(run, id, model);
+}
+
+/** A run's creations as a grant's two bounds count them: those that hold a place now, and all that ever started. */
+function creations(db: Db, run: string, except = ""): { open: number; started: number } {
+  const count = db
+    .prepare(`SELECT count(*) total,count(*) FILTER(WHERE state IN ${open}) active
+      FROM team_worker_requests WHERE run=? AND action='create' AND state NOT IN ('refused','cancelled','reserved') AND id<>?`)
+    .get(run, except) as { total: number; active: number };
+  return { open: Number(count.active), started: Number(count.total) };
+}
+
+/** One delegation that stands, as the readiness check reads it (src/team-overnight.ts). Ids and numbers only. */
+export interface WorkerDelegation {
+  grant: string;
+  task: string;
+  /** When it ends by itself. */
+  expires: number;
+  simultaneous: number;
+  total: number;
+  /** The run's creations against those two bounds: how many hold a place now, and how many ever started. */
+  open: number;
+  started: number;
+  /** How many choices it names, and how many sessions the owner listed for it. */
+  choices: number;
+  reuse: number;
+  /**
+   * Its choices nothing is created on any more: `retired` after a restart found it no longer what the owner reviewed
+   * (with the recorded word for why), or `model-differs` where a worker of the run ran another model than approved.
+   */
+  refused: Array<{ id: string; model: string; reason: string }>;
+}
+
+/**
+ * A run's worker delegations that stand at a time: not revoked and not past their end, each with what is left of its
+ * bounds and the choices that were refused. Null for a run that can have none: only a workstream's run in a project
+ * whose workstreams run independently can (TeamWorkers.scope). SELECTs only: it ends nothing that ran out and reads
+ * no model, as the owner's own view does on its way. Whether the engine holds a grant's choices after a restart is
+ * decided at its leader's next call and is not said here.
+ */
+export function workerDelegations(db: Db, run: string, now: number): WorkerDelegation[] | null {
+  const r = db.prepare("SELECT project, leader_scope FROM team_runs WHERE id=?").get(run) as { project: string; leader_scope: string } | undefined;
+  if (!r || !r.leader_scope || executionMode(db, r.project) !== "workstreams") return null;
+  const grants = db
+    .prepare(
+      "SELECT id, task, expires, simultaneous, total, reuse, choices, pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>? ORDER BY expires, id",
+    )
+    .all(run, now) as unknown as Grant[];
+  const count = creations(db, run);
+  return grants.map((g) => {
+    const choices = JSON.parse(g.choices) as Choice[];
+    const pins = JSON.parse(g.pins) as Pin[];
+    return {
+      grant: g.id,
+      task: g.task,
+      expires: Number(g.expires),
+      simultaneous: Number(g.simultaneous),
+      total: Number(g.total),
+      ...count,
+      choices: choices.length,
+      reuse: (JSON.parse(g.reuse) as string[]).length,
+      refused: choices.flatMap((c) => {
+        const retired = pins.find(same(c))?.retired;
+        return modelDiffers(db, run, c) ? [{ ...c, reason: "model-differs" }] : retired ? [{ ...c, reason: retired }] : [];
+      }),
+    };
+  });
+}
+
 export class TeamWorkers {
   private readonly db: Db;
   private readonly deps: Dependencies;
@@ -151,11 +225,8 @@ export class TeamWorkers {
   }
 
   /** Whether the run's history says a worker created on this choice ran another model than the one approved. */
-  private differs(run: string, { id, model }: Choice): boolean {
-    return !!this.db
-      .prepare(`SELECT 1 FROM team_run_events WHERE run=? AND action='${WORKER_MODEL}' AND json_extract(detail,'$.same')=0
-      AND json_extract(detail,'$.provider') IS ? AND json_extract(detail,'$.model') IS ? LIMIT 1`)
-      .get(run, id, model);
+  private differs(run: string, choice: Choice): boolean {
+    return modelDiffers(this.db, run, choice);
   }
 
   /**
@@ -355,11 +426,7 @@ export class TeamWorkers {
 
   /** The run's creations against a grant's two bounds: what a leader that raises or lowers its number of workers has left. */
   private limits(run: string, grant: Pick<Grant, "simultaneous" | "total">, except = "") {
-    const count = this.db
-      .prepare(`SELECT count(*) total,count(*) FILTER(WHERE state IN ${open}) active
-      FROM team_worker_requests WHERE run=? AND action='create' AND state NOT IN ('refused','cancelled','reserved') AND id<>?`)
-      .get(run, except) as { total: number; active: number };
-    return { simultaneous: grant.simultaneous, total: grant.total, open: Number(count.active), started: Number(count.total) };
+    return { simultaneous: grant.simultaneous, total: grant.total, ...creations(this.db, run, except) };
   }
 
   listed() {
