@@ -10,6 +10,8 @@ export interface SearchResult {
   group: string;
 }
 
+const accessTerms = "access rules trust security permissions";
+
 // Public navigation metadata only. The active editor decides what is available on arrival.
 const rows: [SettingsSection, string, string, string][] = [
   ["usage", "usage-allowance", "Allowances", "plan limits reset times resets quota remaining percentage five hour 5 hour weekly subscription"],
@@ -23,16 +25,16 @@ const rows: [SettingsSection, string, string, string][] = [
   ["notifications", "set-strip-limits", "Plan limits", "waiting strip"],
   ["notifications", "set-shortcut", "Keyboard shortcut", "hotkey shortcuts"],
   ["agents", "integration-catalog", "Add integration", "catalog apps hide remove shortcuts preview available added Gemini API"],
-  ["messaging", "access-rules", "Access rules", "trust security provider permissions"],
+  ["messaging", "access-rules", "Access rules", accessTerms],
   ["messaging", "ms-enabled", "Agent messaging", "communication permission enabled"],
-  ["messaging", "ms-first-contact", "First contact", "approval"],
+  ["messaging", "ms-first-contact", "First contact", "require approval"],
   ["messaging", "ms-consent", "Project exceptions", "first contact consent"],
   ["messaging", "ms-open-projects", "Projects and directions", "project access messaging permissions"],
   ["messaging", "ms-open-pairs", "Session pairs", "approved messaging"],
   ["messaging", "ms-open-access", "Agent access", "registration revocations"],
   ["messaging", "ms-open-tools", "Agent tools", "relay mcp"],
-  ["messaging", "ms-open-limits", "Communication limits", "message size approvals timeout exchange budget"],
-  ["messaging", "ms-open-data", "Data and privacy", "retention purge reset"],
+  ["messaging", "ms-open-limits", "Communication limits", "messaging message size approvals timeout exchange budget"],
+  ["messaging", "ms-open-data", "Data and privacy", "retention purge reset and cleanup"],
   ["knowledge", "knowledge-enrollment", "Project enrollment", "enrolled withdraw project memory knowledge"],
   ["knowledge", "memory-sessions", "Shared Memory", "sessions permissions access"],
   ["knowledge", "memory-records", "Memory records", "retained evidence revisions observations"],
@@ -41,6 +43,14 @@ const rows: [SettingsSection, string, string, string][] = [
   ["usage", "usage-budget", "Budgets", "spending budget reservations reserved pending"],
   ["billing", "billing-providers", "Provider rules", "spending controls provider managed overrides"],
 ];
+
+// Match complete shortcuts so “provider rules” cannot combine words from unrelated Access rows.
+const shortcuts = new Map([
+  ["provider shortcuts", "access rules"],
+  ["approval routing and agent trust", "access rules"],
+  ["agent trust", "access rules"],
+  ["spending limits and billing rules", "spending controls"],
+]);
 
 const aliases = [
   ["anthropic", "claude"],
@@ -56,7 +66,8 @@ export function searchSettings(query: string, suspended = false): SearchResult[]
   const results: SearchResult[] = [];
   const scope = aliases.find(([name]) => (" " + phrase + " ").includes(" " + name + " "));
   const provider = scope?.[1];
-  const terms = scope?.[0] === "anthropic" && phrase === "anthropic" ? "api" : scope ? (" " + phrase + " ").replace(" " + scope[0] + " ", " ").trim() : phrase;
+  const text = scope ? (" " + phrase + " ").replace(" " + scope[0] + " ", " ").trim() : phrase;
+  const terms = phrase === "anthropic" ? "api" : (shortcuts.get(text) ?? text);
   // CLI history and billing are distinct from native Build. Never send CLI searches to Build.
   if (provider === "grok" && /\b(cli|bot)\b/.test(terms)) return [];
   const words = terms.split(" ");
@@ -101,8 +112,21 @@ export function searchSettings(query: string, suspended = false): SearchResult[]
     }
     return results;
   }
+  if (
+    provider === "claude" &&
+    (words.includes("agent") || words.includes("api") || scope?.[0] === "anthropic") &&
+    matches("agent api usage report costs spending history tokens")
+  ) {
+    if (words.some((w) => ["usage", "report", "costs", "history", "tokens"].includes(w))) {
+      add("usage", "Claude Agent usage", undefined, "claude-agent", "Anthropic API");
+      return results;
+    }
+  }
   // An API alias names its own setup. It must not accidentally select the native client's budget.
-  const api = words.includes("api") || scope?.[0] === "anthropic" || (provider === "claude" && words.includes("agent"));
+  const api =
+    words.includes("api") ||
+    scope?.[0] === "anthropic" ||
+    (provider === "claude" && words.includes("agent") && matches("agent budget budgets billing spending controls"));
   if (provider === "claude" && api && /budget|billing|spending/.test(terms) && matches("agent api billing spending controls provider rules budgets")) {
     add("billing", "Claude Agent spending controls", "budget-claude-agent", provider, "Anthropic API · Provider rule");
     return results;
@@ -120,7 +144,7 @@ export function searchSettings(query: string, suspended = false): SearchResult[]
     add("billing", "Spending controls", "budget-" + provider, provider);
     return results;
   }
-  if (provider && matches("access rules trust security permissions")) {
+  if (provider && matches(accessTerms)) {
     add("messaging", "Access rules", "access-rules", provider);
   }
   if (!provider) {

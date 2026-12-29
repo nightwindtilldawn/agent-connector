@@ -16,7 +16,7 @@ const browsers = "browser browsers sign out sign-out signout paired devices revo
 export const normalize = (query: string) =>
   query
     .toLowerCase()
-    .replace(/[&‐‑–—-]+/g, " ")
+    .replace(/[&,‐‑–—-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
