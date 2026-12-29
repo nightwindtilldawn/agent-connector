@@ -98,6 +98,12 @@ test("no progress: other words, a criterion turned not applicable, evidence nobo
   // Evidence that isn't cited for the finding's criterion, and the same evidence in another place.
   none(round("v2", [1], { evidence: ["file", "another"], cites: { 0: [1] } }), "evidence cited for another criterion");
   none(round("v2", [1], { evidence: ["another", "file"], cites: { 0: [1], 1: [1] } }), "the same evidence in another position");
+  // Two items the proposal gave all along, cited the other way round: the open finding's criterion now cites one it
+  // didn't before, and nothing is new. The hold two such rounds bring isn't put off.
+  const two = { evidence: ["first", "second"], cites: { 0: [0], 1: [1] } };
+  const swapped = [round("v1", [1], two), round("v2", [1], two), round("v3", [1], { ...two, cites: { 0: [1], 1: [0] } })];
+  assert.deepEqual(progressOf(swapped), [true, false, false], "citations swapped between criteria");
+  assert.equal(withoutProgress(swapped), 2);
   // A change request with no blocking finding says nothing of what was open. It closes nothing, so what was open is
   // still open afterwards: the next verdict that names the same finding closed nothing either.
   const empty = [first, round("v2", []), round("v3", [1])];

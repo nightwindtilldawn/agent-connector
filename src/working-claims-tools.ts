@@ -362,7 +362,10 @@ export function workingStateTools(
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
           // And when earlier review rounds of a task are shown, to its reviewer or to the session that holds or is offered it.
-          ...(view.tasks.some((t) => t.earlierReviews || t.review?.history) && { historyNote: REVIEW_HISTORY_NOTE }),
+          // And with a ruling on a verdict of the holder's own pending proposal: the same note says what a ruling is.
+          ...(view.tasks.some(
+            (t) => t.earlierReviews || t.review?.history || (t.claim && "proposal" in t.claim && t.claim.proposal?.verdicts.some((v) => v.ruling)),
+          ) && { historyNote: REVIEW_HISTORY_NOTE }),
           // And when a task came to the caller from another session by its run's leader's handoff.
           ...(view.tasks.some((t) => t.handoff) && { handoffNote: HANDOFF_NOTE }),
           ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),

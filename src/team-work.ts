@@ -46,7 +46,17 @@ import { lateWrites } from "./team-handoffs.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
-import { type LeaderRounds, lastHeldReview, leadersRound, openArbitration, progressOf, roundOf, standingHold, withoutProgress } from "./team-review-rounds.ts";
+import {
+  dismissedWhole,
+  type LeaderRounds,
+  lastHeldReview,
+  leadersRound,
+  openArbitration,
+  progressOf,
+  roundOf,
+  standingHold,
+  withoutProgress,
+} from "./team-review-rounds.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
 import { latestWords } from "./team-updates.ts";
@@ -1643,7 +1653,10 @@ export class TeamWork {
    * the task for the leader: nobody is asked for another round of the same (src/team-owes.ts), and the leader is told
    * as of any task nobody goes on with.
    */
-  private roundGiven(t: TeamTask, v: ReviewRow, settings: ProjectWorkSettings, at: number) {
+  private roundGiven(t: TeamTask, v: ReviewRow, settings: ProjectWorkSettings, given: number) {
+    // The moment of this decision, read now: the verdict's own time was taken before its transaction began, and a
+    // policy that ran out while the verdict was being written allows nothing. Never earlier than the verdict.
+    const at = Math.max(given, this.host.clock());
     const allowed = this.host.leaderRounds?.(t.run, at);
     if (!allowed?.standing || leadersRound(this.db, v.id)) return;
     const rounds = this.rounds(t, v.claim, settings);
@@ -1718,9 +1731,12 @@ export class TeamWork {
       session: r.session,
       files: [],
     });
+    // A verdict an arbiter dismissed whole is no first of two: the next change request on its claim begins again.
+    const dismissed = dismissedWhole(this.db, task);
     const twice = this.counting(task, settings).flatMap((r) => {
       const before = last.get(r.claim);
-      last.set(r.claim, r);
+      if (dismissed.has(r.id)) last.delete(r.claim);
+      else last.set(r.claim, r);
       // The second was the leader's to manage only where that was decided when it was given, under the policy as it
       // stood right then, and kept by its id (roundGiven). Nothing is worked out here: without that record it is the
       // owner's, as it always was.

@@ -85,7 +85,7 @@ import {
 } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { type HandoffReading, handedOver } from "./team-handoffs.ts";
-import { type ReviewHistory, reviewHistory } from "./team-review-history.ts";
+import { type ReviewHistory, reviewHistory, rulingOn, type VerdictRuling } from "./team-review-history.ts";
 import {
   beginWait,
   type ChecksSeen,
@@ -349,7 +349,8 @@ interface OwnProposal {
   id: string;
   revision: number;
   underReview?: true;
-  verdicts: Array<Review & { at: string }>;
+  /** Each as it was given. `ruling`: what an arbiter ruled of its blocking findings since, where one did. */
+  verdicts: Array<Review & { at: string; ruling?: VerdictRuling }>;
 }
 
 /**
@@ -5346,7 +5347,7 @@ export class WorkClaims {
     if (!p) return {};
     const verdicts = this.reviews.verdicts(p.id).flatMap((v) => {
       const review = storedReview(v.review);
-      return review ? [{ ...review, at: iso(v.verdict_at as number) }] : [];
+      return review ? [{ ...review, at: iso(v.verdict_at as number), ...rulingOn(this.db, v.task, v.id) }] : [];
     });
     // A holder can see that work is in progress without learning the reviewer's identity or review id.
     return { proposal: { id: p.id, revision: p.revision, ...(this.reviews.activeOn(p.id) && { underReview: true as const }), verdicts } };

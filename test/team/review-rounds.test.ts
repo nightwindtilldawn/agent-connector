@@ -10,7 +10,7 @@ import { roleTemplates } from "../../src/working-roles.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { SECOND, verdicts } from "./checks.ts";
 import { type Harness, ROUTED, rehearse, STEADY } from "./harness.ts";
-import { leader, reviewer, workFile } from "./scripts.ts";
+import { leader, reviewer, worker, workFile } from "./scripts.ts";
 import { finish, GOAL, setUpTeam, shown, type Team, teamPlan } from "./team.ts";
 
 const THIRD = "eeeeeeee-0000-4000-8000-000000000005";
@@ -50,6 +50,8 @@ interface Insists {
   insists: boolean;
   /** It sends task b back without naming any finding. */
   silent?: boolean;
+  /** It sends task b back for every criterion, each a finding of its own. */
+  every?: boolean;
   /** Runs inside its turn, right before it gives its n-th verdict on task b. */
   before?: (n: number) => Promise<unknown>;
 }
@@ -74,7 +76,7 @@ function insisting(state: Insists): Script {
       const text = turn.read(workFile(task.id)) ?? "";
       const missing = task.acceptance.map((_: unknown, i: number) => i).filter((i: number) => !text.includes(`- [x] ${i}: `));
       const b = String(task.id).endsWith("-b");
-      const blocking = b ? [task.acceptance.length - 1] : missing;
+      const blocking = !b ? missing : state.every ? task.acceptance.map((_: unknown, i: number) => i) : [task.acceptance.length - 1];
       if (b) await state.before?.(++given);
       await turn.call("review_task", {
         review: took,
@@ -456,6 +458,117 @@ test("Review rounds, a ruling that upholds: it is binding, the worker is asked f
     assert.equal(b.status, "open");
   }));
 
+test("Review rounds, a ruling that dismisses one finding and upholds another: the worker and the next reviewer read what was ruled of each, on the verdict as it was given", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false, worker: { sloppyFirst: [] } });
+    const state: Insists = { insists: true, every: true };
+    const reviews = insisting(state);
+    h.agents.script(team.reviewer, reviews);
+    const leads = leader({ plan: (goal) => teamPlan(goal, team) });
+    const idle: Script = async () => {};
+    const works = worker({ sloppyFirst: [] });
+    const arbiter = await another(h, team, THIRD, "Arbiter", idle, [ARBITER]);
+    await begin(h, team, ALLOWED);
+    await wait(h, 25);
+    assert.deepEqual(holds(h), ["held"]);
+    const held = heldB(h);
+    const disputed = h.parts.db
+      .prepare("SELECT r.review FROM team_review_holds h JOIN work_reviews r ON r.id = h.review WHERE h.id = ?")
+      .get(held?.hold ?? "") as {
+      review: string;
+    };
+    const given = JSON.parse(disputed.review).findings as Array<{ blocking: boolean }>;
+    assert.ok(given.length >= 2 && given.every((f) => f.blocking), "the verdict the task is held by names several blocking findings");
+    // The worker does nothing for now: what it is shown is read before it answers anything.
+    h.agents.script(team.worker, idle);
+    const [asked] = await asks(h, team.leader, leads, [step(h, team, "arbitrate", { arbiter })]);
+    const EVIDENCE = "The file has this line, checked.";
+    const ruling = given.map((_, finding) => (finding === 0 ? { finding, ruling: "dismissed", evidence: EVIDENCE } : { finding, ruling: "upheld" }));
+    const [ruled] = await asks(h, arbiter, idle, [
+      ["team_run", { action: "rule", arbitration: asked.result.arbitration, findings: ruling, summary: "One stands." }],
+    ]);
+    assert.deepEqual([ruled.result.upheld, ruled.result.dismissed, ruled.result.next], [given.length - 1, 1, "changes"]);
+    const expected = {
+      findings: given.map((_, finding) => ({ finding, ruling: finding === 0 ? "dismissed" : "upheld", evidence: finding === 0 ? EVIDENCE : null })),
+      summary: "One stands.",
+    };
+    const ruledOf = (v: any) => v?.ruling && { findings: v.ruling.findings, summary: v.ruling.summary };
+
+    // The worker, on the proposal the verdict was given on: the verdict as the reviewer gave it, every finding still
+    // blocking in it, and beside it what was ruled of each. Nobody is named.
+    const [mine] = await asks(h, team.worker, idle, [["list_tasks", {}]]);
+    const own = (mine.result.tasks as any[]).find((t) => t.id === held?.task)?.claim?.proposal?.verdicts.at(-1);
+    assert.deepEqual([own?.findings.map((f: any) => f.blocking), ruledOf(own)], [given.map(() => true), expected], JSON.stringify(mine.result.tasks));
+    assert.equal(typeof mine.result.historyNote, "string");
+    const text = JSON.stringify(mine.result);
+    assert.equal(
+      [arbiter, team.reviewer, THIRD].some((id) => text.includes(id)),
+      false,
+      "no session is named to the worker",
+    );
+
+    // The worker goes on and proposes again. The round is then an earlier one, to the worker and to whoever reviews
+    // next, and the ruling is still on exactly that verdict and on no other.
+    state.insists = false;
+    h.agents.script(team.reviewer, idle);
+    h.agents.script(team.worker, works);
+    // The wake-up the ruling sent it came while it did nothing. The owner's own message gives it its turn.
+    await h.owner.say(team.worker, "Please go on with it.");
+    await wait(h, 4);
+    const [again] = await asks(h, team.worker, idle, [["list_tasks", {}]]);
+    const earlier = ((again.result.tasks as any[]).find((t) => t.id === held?.task)?.earlierReviews?.rounds ?? []) as any[];
+    assert.deepEqual(earlier.filter((r) => r.ruling).map(ruledOf), [expected], JSON.stringify(again.result.tasks));
+    assert.deepEqual(earlier.at(-1)?.ruling && ruledOf(earlier.at(-1)), expected);
+    const [next] = await asks(h, team.reviewer, idle, [["list_tasks", {}]]);
+    const history = ((next.result.tasks as any[]).find((t) => t.id === held?.task)?.review?.history?.rounds ?? []) as any[];
+    assert.deepEqual(history.filter((r) => r.ruling).map(ruledOf), [expected], JSON.stringify(next.result.tasks));
+    assert.equal(JSON.stringify(next.result).includes(arbiter), false, "the arbiter is not named to the reviewer");
+  }));
+
+test("Review rounds, a verdict dismissed whole is no first of two for the owner's rule either: one change request after it waits for nobody, a second in a row does", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false, worker: { sloppyFirst: [] } });
+    const state: Insists = { insists: true };
+    const reviews = insisting(state);
+    h.agents.script(team.reviewer, reviews);
+    const leads = leader({ plan: (goal) => teamPlan(goal, team) });
+    const idle: Script = async () => {};
+    const works = worker({ sloppyFirst: [] });
+    const arbiter = await another(h, team, THIRD, "Arbiter", idle, [ARBITER]);
+    const run = await begin(h, team, ALLOWED);
+    await wait(h, 25);
+    assert.deepEqual([sentBack(h), holds(h)], [4, ["held"]]);
+    // Nobody acts by itself from here: each step below is the one the rehearsal gives a turn for.
+    h.agents.script(team.worker, idle);
+    h.agents.script(team.reviewer, idle);
+    const [asked] = await asks(h, team.leader, leads, [step(h, team, "arbitrate", { arbiter })]);
+    const [ruled] = await asks(h, arbiter, idle, [
+      [
+        "team_run",
+        { action: "rule", arbitration: asked.result.arbitration, findings: [{ finding: 0, ruling: "dismissed", evidence: "The work has the line." }] },
+      ],
+    ]);
+    assert.deepEqual([ruled.result.dismissed, ruled.result.next], [1, "review-again"]);
+    // The owner ends the leader's part in review rounds before the reviewer acts again: from here the rule is the
+    // owner's own, two change requests in a row.
+    const { policy } = await h.owner.autonomy(run.id);
+    assert.ok(policy);
+    await h.owner.setAutonomy(run.id, policy.revision, { minutes: null, reviewRounds: 0 });
+    // The reviewer gives one change request on the same proposal. The one before it was dismissed whole: this is a
+    // first, and the worker is asked for the change as after any first.
+    h.agents.script(team.reviewer, reviews);
+    await h.owner.say(team.reviewer, "Please review it again.");
+    await wait(h, 3);
+    let b = (await shown(h, team)).work("b");
+    assert.deepEqual([sentBack(h), b.needsOwner, holds(h)], [5, [], ["ruled:arbitration"]]);
+    // A second in a row is the owner's, as it always was.
+    h.agents.script(team.worker, works);
+    await h.owner.say(team.worker, "Please go on with it.");
+    await wait(h, 6);
+    b = (await shown(h, team)).work("b");
+    assert.deepEqual([sentBack(h), b.needsOwner], [6, ["disagreement"]]);
+  }));
+
 test("Review rounds, escalation while an arbiter is asked: the request ends with it, and the arbiter rules nothing afterwards", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false, worker: { sloppyFirst: [] } });
@@ -578,6 +691,33 @@ staysTheOwners(
     assert.deepEqual([view.why, view.policy?.withdrawnAt, (view.policy?.until ?? 0) > Date.now()], ["acts-used", null, true]);
     await wait(h, 5);
     assert.deepEqual([sentBack(h), (await shown(h, team)).work("b").needsOwner], [2, ["disagreement"]]);
+  },
+);
+
+staysTheOwners(
+  "Review rounds, the policy runs out while the second change request is being written: it is decided at that moment, and waits for the owner",
+  ALLOWED,
+  async (h, run) => {
+    // Five minutes from here, and the verdict's call begins a second before they end. The ledger then takes two seconds
+    // over the verdict itself, as a write that had to wait would: the time the call took at its start is the past.
+    await h.owner.setAutonomy(run, 1, { minutes: 5, reviewRounds: 2 });
+    const until = (await h.owner.autonomy(run)).policy?.until ?? 0;
+    h.advance(until - 1000 - Date.now());
+    let slow = true;
+    h.parts.db.function("verdict_takes_long", () => {
+      if (slow) h.advance(2000);
+      slow = false;
+      return 0;
+    });
+    h.parts.db.exec("CREATE TEMP TRIGGER slow_verdict BEFORE UPDATE OF verdict_seq ON work_reviews BEGIN SELECT verdict_takes_long(); END");
+  },
+  async (h, run, team) => {
+    const view = await h.owner.autonomy(run);
+    assert.deepEqual([view.policy?.revision, (view.policy?.until ?? 0) <= Date.now()], [2, true]);
+    // The one round on record is the first, under the first revision. Nothing was decided under the one that ran out.
+    assert.equal(count(h, "SELECT count(*) AS n FROM team_review_rounds WHERE policy = 2"), 0);
+    await wait(h, 5);
+    assert.deepEqual([sentBack(h), (await shown(h, team)).work("b").needsOwner, holds(h)], [2, ["disagreement"], []]);
   },
 );
 
