@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Confirm } from "./settingsParts.tsx";
-import { Button, Notice, SettingsGroup } from "./ui/index.ts";
+import { RefreshButton, Button, Notice, SettingsGroup } from "./ui/index.ts";
 import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
@@ -16,6 +16,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [retrying, retry] = useState(false);
   const [version, setVersion] = useState(0);
   const [intake, setIntake] = useState<{ id: string; name: string; enrollment: string }>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
@@ -24,10 +25,12 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
       changes,
       () => api.knowledgeEnrollment(),
       (v) => {
+        retry(false);
         setView(v);
         setLoadError("");
       },
       (failure) => {
+        retry(false);
         if (!isTransientReadError(failure)) setView(null);
         setLoadError("Project enrollment could not be loaded.");
       },
@@ -162,9 +165,15 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
           <Notice
             tone="danger"
             actions={
-              <Button disabled={busy} onClick={() => setVersion((v) => v + 1)}>
-                Refresh
-              </Button>
+              <RefreshButton
+                label="Refresh project enrollment"
+                disabled={busy}
+                busy={retrying}
+                onClick={() => {
+                  retry(true);
+                  setVersion((v) => v + 1);
+                }}
+              />
             }
           >
             {loadError || error}

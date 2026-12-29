@@ -27,6 +27,7 @@ import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { BillingPreview } from "./ApiRoute.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
+import { useReleaseClock } from "./useReleaseClock.ts";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
@@ -474,7 +475,7 @@ export function SettingsDialog({
                 </div>
               </div>
               <SettingsHeaderSlot.Provider value={headerSlot}>
-                <div className="management-content" key={revision}>
+                <div className="management-content ui-framed-groups" key={revision}>
                   {(section === "general" || section === "notifications") && (
                     <div className="manage-stack">
                       <SettingsGroup id="main-general" title="General">
@@ -1003,6 +1004,7 @@ function Agents({
     {
       id: "claude",
       title: "Claude Code",
+      connection: "Native · Reply plugin " + claudePlugin[1].toLowerCase(),
       content: (
         <AgentCard
           agent="claude"
@@ -1014,17 +1016,21 @@ function Agents({
               <StatusItem tone={claudePlugin[0]} label="Reply plugin" value={claudePlugin[1]} />
             </>
           }
-          status={"Reply plugin · " + claudePlugin[1]}
+          setup={claudePlugin[0] === "off"}
           hook={{ agent: "claude", status: claude, onChange: setHooks }}
-          can={["Sessions and usage", "Permission requests, questions and plans", "Replies (with the reply plugin)"]}
           details={
             <>
               <p>Approval requests come through a hook in Claude Code's settings. Off, Claude Code asks only in its terminal.</p>
-              {claude?.settings && <CopyField label="Settings file" value={claude.settings} />}
+
               <p>
                 Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
               </p>
-              {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
+              {(claude?.settings || integrations) && (
+                <Disclosure summary="Advanced">
+                  {claude?.settings && <CopyField label="Settings file" value={claude.settings} />}
+                  {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
+                </Disclosure>
+              )}
             </>
           }
         />
@@ -1043,6 +1049,7 @@ function Agents({
     {
       id: "codex",
       title: "Codex",
+      connection: "Native · Approval hook " + hookState(codex)[1].toLowerCase(),
       content: (
         <AgentCard
           agent="codex"
@@ -1050,9 +1057,8 @@ function Agents({
           warn={hookState(codex)[0] === "warning" || codexTrust?.[0] === "warning"}
           states={
             <>
-              {hookState(codex)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(codex)[1]} />}
+              <StatusItem tone={hookState(codex)[0]} label="Approval hook" value={hookState(codex)[1]} />
               {codexTrust && <StatusItem tone={codexTrust[0]} label="Hook trust in Codex" value={codexTrust[1]} />}
-              <StatusItem tone="success" label="Questions and replies" value="Always on" />
             </>
           }
           notice={
@@ -1063,9 +1069,7 @@ function Agents({
               </>
             ) : undefined
           }
-          status={"Approval hook · " + hookState(codex)[1]}
           hook={{ agent: "codex", status: codex, onChange: setHooks }}
-          can={["Sessions and usage", "Permission requests (app and CLI)", "Questions", "Replies"]}
           details={
             <>
               <p>
@@ -1073,8 +1077,12 @@ function Agents({
                 <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose
                 approvals go to another reviewer is never held here.
               </p>
-              {codex?.settings && <CopyField label="Hooks file" value={codex.settings} />}
-              <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
+              {codex?.settings && (
+                <Disclosure summary="Advanced">
+                  <CopyField label="Hooks file" value={codex.settings} />
+                </Disclosure>
+              )}
+              <p>Questions and replies need no separate hook setup.</p>
             </>
           }
         />
@@ -1083,6 +1091,7 @@ function Agents({
     {
       id: "grok",
       title: "Grok Build",
+      connection: grokRelease ? "Native · " + (grokRelease.selected ? "Selected" : "Setup required") : "History only",
       content: grokRelease ? (
         <NativeReleasePicker
           agent="grok"
@@ -1108,7 +1117,6 @@ function Agents({
           name="Grok Build"
           status="History only"
           states={<StatusItem tone="success" label="Grok CLI and Grok Bot" value="Read automatically" />}
-          can={["Sessions and usage (read-only)"]}
           details={launchers.some(grok) ? launchers.filter(grok).map(launch) : undefined}
         />
       ),
@@ -1116,15 +1124,15 @@ function Agents({
     {
       id: "deepseek",
       title: "DeepSeek",
+      connection: "CLI · " + dsh[1],
       content: (
         <AgentCard
           agent="deepseek"
           name="DeepSeek"
-          status={"Plugin · " + dsh[1]}
+          setup={dsh[0] === "off"}
           warn={dsh[0] === "warning"}
           states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
           approvalsNote="A running plugin can show questions and permission requests. Replies are disabled in every billing mode."
-          can={["Sessions and balance", "Permission requests and questions (plugin)"]}
           details={
             <>
               <p>
@@ -1132,13 +1140,13 @@ function Agents({
                 Check the marked entry and file permissions before reinstalling a missing or different plugin.
               </p>
               {integrations && (
-                <>
+                <Disclosure summary="Advanced">
                   <p>
                     Connector build {integrations.deepseekPlugin.expected ?? "unknown"} · Configured build {integrations.deepseekPlugin.configured ?? "unknown"}
                   </p>
                   <CopyField label="Install command" value={integrations.deepseekPlugin.install} />
                   <CopyField label="Patch file" value={integrations.deepseekPlugin.file} />
-                </>
+                </Disclosure>
               )}
             </>
           }
@@ -1148,6 +1156,7 @@ function Agents({
     {
       id: "antigravity",
       title: "Antigravity",
+      connection: anti ? "Native · " + (anti.selected ? "Selected" : "Setup required") : "Desktop history only",
       content: anti ? (
         <NativeReleasePicker
           agent="antigravity"
@@ -1171,6 +1180,7 @@ function Agents({
     {
       id: "muse",
       title: "Muse",
+      connection: museList ? "Native · " + (museList.selected ? "Selected" : "Setup required") : "Launcher unavailable",
       content: museList ? (
         <NativeReleasePicker
           agent="muse"
@@ -1219,19 +1229,6 @@ function Agents({
       )}
     </AgentWorkspace>
   );
-}
-
-/** Retire an expired choice even if a background read fails or the engine is silent. */
-function useReleaseClock(deadlines: number[]) {
-  const [tick, refresh] = useState(0);
-  const now = Date.now();
-  const next = Math.min(...deadlines.filter((at) => Number.isSafeInteger(at) && at > now));
-  useEffect(() => {
-    if (!Number.isFinite(next)) return;
-    const timer = setTimeout(() => refresh(tick + 1), Math.min(2_147_483_647, Math.max(0, next - Date.now())));
-    return () => clearTimeout(timer);
-  }, [next, tick]);
-  return now;
 }
 
 function NativeReleasePicker({
@@ -1482,19 +1479,25 @@ function NativeReleasePicker({
           <CardHelp>Trust and billing each require separate approval. Selecting a model doesn’t open a session.</CardHelp>
           {chosen && (
             <>
-              <CopyField label="Account" value={chosen.account} />
-              <CopyField label="Workspace" value={chosen.workspace} />
-              <CopyField label="Model ID" value={chosen.model} />
-              <CopyField label={"Installation · " + chosen.version} value={chosen.installation} />
-              <CopyField label="Build" value={chosen.build} />
+              <CopyField label="Reviewed setup account" value={chosen.account} />
+              <Disclosure summary="Advanced">
+                <CopyField label="Workspace" value={chosen.workspace} />
+                <CopyField label="Model ID" value={chosen.model} />
+                <CopyField label={"Installation · " + chosen.version} value={chosen.installation} />
+                <CopyField label="Build" value={chosen.build} />
+              </Disclosure>
               <CardHelp>{ready(chosen) ? "Reviewed until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}</CardHelp>
             </>
           )}
           {!available && !guided && (
-            <CardHelp>
-              Awaiting independent qualification. Verify the installation, model, sign-in and workspace together in{" "}
-              <code>{releases.catalog ?? "native-releases.json"}</code>, then restart.
-            </CardHelp>
+            <>
+              <CardHelp>Awaiting independent qualification of the installation, model, sign-in and workspace.</CardHelp>
+              <Disclosure summary="Advanced">
+                <CardHelp>
+                  Verify them together in <code>{releases.catalog ?? "native-releases.json"}</code>, then restart.
+                </CardHelp>
+              </Disclosure>
+            </>
           )}
           {startup && !guided && !teamReady && <CardHelp>Team needs a separate review. See Setup instructions.</CardHelp>}
           {children}
@@ -2146,24 +2149,24 @@ function LauncherCard({
 function AgentCard({
   agent,
   name,
-  status,
+  status = "Connection unverified",
+  setup,
   states,
   warn,
   notice,
   hook,
   approvalsNote,
-  can,
   details,
 }: {
   agent: string;
   name: string;
-  status: string;
+  status?: string;
+  setup?: boolean;
   states: ReactNode;
   warn?: boolean;
   notice?: ReactNode;
   hook?: { agent: "claude" | "codex"; status?: HookStatus; onChange: (h: Hooks) => void };
   approvalsNote?: string;
-  can: string[];
   details?: ReactNode;
 }) {
   const [draft, setDraft] = useState<{ base: string; enabled: boolean }>();
@@ -2194,11 +2197,11 @@ function AgentCard({
       agent={agent}
       title={name}
       status={status}
+      setup={setup || warn}
       warn={warn}
+      connection={<StatusList>{states}</StatusList>}
       details={
         <>
-          <StatusList>{states}</StatusList>
-          <CardHelp>{can.join(" · ")}</CardHelp>
           <CardHelp>Approval requests may appear here and in the agent. The first answer counts. Agent Connector never approves anything itself.</CardHelp>
           {details}
         </>

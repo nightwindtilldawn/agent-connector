@@ -4,14 +4,14 @@ import { AGENTS, api } from "./api.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { Period, SourceReport, UsageCard, UsageContext } from "./AgentUsage.tsx";
 import { LimitsPanel, type usePlanLimits } from "./Limits.tsx";
-import { amount, aggregate, usageEdges } from "./agent-usage.ts";
+import { aggregate, usageEdges } from "./agent-usage.ts";
 import { usageSources, integrationForSource, isBuildRelease } from "./usage-sources.ts";
 import { describeRule, dollars } from "./billing-draft.ts";
 import { useUsage } from "./usageRead.ts";
 import { costText } from "./UsageAccount.tsx";
 import { SettingsLinks, Jump } from "./SettingsLinks.tsx";
 import { UsageChart, type Metric } from "./UsageChart.tsx";
-import { Button, CardHelp, Notice, Segmented, Spinner } from "./ui/index.ts";
+import { Button, RefreshButton, CardHelp, Notice, Segmented, Spinner } from "./ui/index.ts";
 import "./usage-workspace.css";
 
 export type Limits = ReturnType<typeof usePlanLimits>;
@@ -37,9 +37,7 @@ function Budgets({ changes }: { changes: EventTarget }) {
     <>
       <div className="usage-heading">
         <h2>Budgeted spending{value && " · " + value.month}</h2>
-        <Button size="sm" busy={loading} onClick={() => request?.()}>
-          Refresh
-        </Button>
+        <RefreshButton label="Refresh budgets" busy={loading} onClick={() => request?.()} />
       </div>
       {failure && <Notice tone="warning">Budget read failed.{updatedAt && " Last read " + new Date(updatedAt).toLocaleString()}</Notice>}
       {value && (
@@ -166,17 +164,15 @@ function Activity({
           )}
         </h2>
         {!source && <Period />}
-        <Button
-          size="sm"
+        <RefreshButton
+          label="Refresh usage"
           busy={loading}
           onClick={() => {
             request?.();
             limits.reread();
             tick((v) => v + 1);
           }}
-        >
-          Refresh
-        </Button>
+        />
       </div>
       {source ? (
         <Detail key={source} source={source} refresh={refresh} />
@@ -185,26 +181,17 @@ function Activity({
           {failure && <Notice tone="warning">Usage read failed.{current && updatedAt && " Last read " + new Date(updatedAt).toLocaleString()}</Notice>}
           {usage && (
             <>
-              <div className="usage-totals">
-                <div>
-                  <small>Reported tokens</small>
-                  <strong>{amount(total?.tokens)}</strong>
-                </div>
-                <div>
-                  <small>Requests</small>
-                  <strong>{amount(total?.requests)}</strong>
-                </div>
-                <div>
-                  <small>Additional charges</small>
-                  <strong>{costText(usage.charges)}</strong>
-                </div>
-              </div>
-              {total && (
-                <div className="usage-content">
+              <div className="usage-content">
+                <div className="usage-heading usage-totals">
                   <h3>{days === 1 ? "Hourly" : "Daily"} tokens</h3>
-                  <UsageChart metric={metric} pick={pick} rows={usage.models} total={total} edges={current?.edges ?? []} hourly={days === 1} exact={false} />
+                  <span>
+                    Additional charges <strong>{costText(usage.charges)}</strong>
+                  </span>
                 </div>
-              )}
+                {total && (
+                  <UsageChart metric={metric} pick={pick} rows={usage.models} total={total} edges={current?.edges ?? []} hourly={days === 1} exact={false} />
+                )}
+              </div>
               <CardHelp>
                 {!total && "No token activity recorded in this period. "}Only reported activity is included. Other costs may appear on your bill.
               </CardHelp>

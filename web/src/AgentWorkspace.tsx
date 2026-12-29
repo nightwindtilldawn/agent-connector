@@ -1,7 +1,10 @@
-import { IntegrationCatalog } from "./IntegrationCatalog.tsx";
+import { IntegrationDetails } from "./IntegrationDetails.tsx";
+import { useReleaseClock } from "./useReleaseClock.ts";
+import { nextRecheck } from "./registry-view.ts";
+import { IntegrationCatalog, type CatalogEntry } from "./IntegrationCatalog.tsx";
 import { readIntegrations, saveIntegrations } from "./integration-list.ts";
 import { ApiSetupLink } from "./ApiSetupLink.tsx";
-import { ApiAgentCard } from "./ApiRoute.tsx";
+import { ApiAgentRow } from "./ApiRoute.tsx";
 import { apiProviders } from "../../src/api-routes/provider-catalog.ts";
 import { showsClient } from "./settings-clients.ts";
 import { createPortal } from "react-dom";
@@ -17,10 +20,10 @@ import { UsageSummary } from "./UsageSummary.tsx";
 import { UsageContext } from "./AgentUsage.tsx";
 import { sourceForIntegration } from "./usage-sources.ts";
 import { usageEdges } from "./agent-usage.ts";
-import { Actions, Picker, Button, Dialog, Disclosure, IconButton, InfoIcon, StatusDot, CardHelp, SettingsGroup, SettingRow } from "./ui/index.ts";
+import { Actions, Picker, Button, Dialog, IconButton, InfoIcon, StatusDot, CardHelp, SettingsGroup, SettingRow } from "./ui/index.ts";
 import "./agent-workspace.css";
 
-const AccountContext = createContext<RegistryView | undefined>(undefined);
+const AccountContext = createContext<{ registry?: RegistryView; now: number }>({ now: 0 });
 const Pending = createContext(new Set<string>());
 export function useAgentDraft(agent: string, dirty: boolean) {
   const pending = useContext(Pending);
@@ -41,7 +44,7 @@ export function AgentWorkspace({
 }: {
   guard: RefObject<((next: () => void) => void) | null>;
   refreshing: boolean;
-  panes: { id: string; title: string; preview?: boolean; content: ReactNode }[];
+  panes: (CatalogEntry & { content: ReactNode })[];
   children?: ReactNode;
 }) {
   const { provider: active, select, days, setDays } = useContext(SettingsLinks);
@@ -67,8 +70,11 @@ export function AgentWorkspace({
   }
   const [quotaFailed, failQuota] = useState(false);
   const [reading, setReading] = useState<{ usage?: AgentUsage; edges: number[]; failed?: boolean; days?: number; loading?: boolean }>({ edges: [] });
-  const [registry, setRegistry] = useState<RegistryView>(),
+  // A late plan can wrap the banner. Restore Back focus and scroll only once
+  // the first account read settles (null on failure, undefined while pending).
+  const [registry, setRegistry] = useState<RegistryView | null>(),
     [quotas, setQuotas] = useState<QuotaReading[]>();
+  const now = useReleaseClock(registry ? [nextRecheck(registry, Date.now())] : []);
   const [pending] = useState(() => new Set<string>());
   const [leave, ask] = useState<() => void>();
   useImperativeHandle(
@@ -115,14 +121,14 @@ export function AgentWorkspace({
         if (!s.aborted) setRegistry(r);
       },
       () => {
-        if (!s.aborted) setRegistry(undefined);
+        if (!s.aborted) setRegistry(null);
       },
     );
     return () => c.abort();
   }, [refreshing]);
   return (
     <Pending.Provider value={pending}>
-      <AccountContext.Provider value={registry}>
+      <AccountContext.Provider value={{ registry: registry ?? undefined, now }}>
         <UsageContext.Provider
           value={{
             ...(reading.days === days ? reading : { edges: [] }),
@@ -134,7 +140,7 @@ export function AgentWorkspace({
           }}
         >
           <div
-            aria-busy={refreshing || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
+            aria-busy={refreshing || registry === undefined || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
             className={"agent-workspace" + (panes.length > 6 || long ? " agent-many" : "")}
           >
             <div className="integration-switch">
@@ -253,7 +259,9 @@ export function AgentPage({
   agent,
   title,
   status,
+  connection,
   connected,
+  setup,
   warn,
   fields,
   usageCard,
@@ -265,7 +273,9 @@ export function AgentPage({
   agent: string;
   title: string;
   status: string;
+  connection?: ReactNode;
   connected?: boolean;
+  setup?: boolean;
   warn?: boolean;
   fields?: ReactNode;
   /** For routes that account through a dedicated ledger, separate from imported session usage. */
@@ -275,14 +285,17 @@ export function AgentPage({
   details: ReactNode;
   footer?: ReactNode;
 }) {
+  const [detailsOpen, showDetails] = useState(false);
   const [sessionSlot, setSessionSlot] = useState<HTMLDivElement | null>(null);
-  const registry = useContext(AccountContext);
-  const accounts = registry?.accounts.filter((a) => a.agent === agent) ?? [];
+  const { registry, now } = useContext(AccountContext);
+  // The registry's "grok" quota reader describes CLI, never the selected Build setup.
+  // Build shows its own reviewed account in the launch controls.
+  const accounts = agent === "grok" ? [] : (registry?.accounts.filter((a) => a.agent === agent) ?? []);
   const plan =
-    agent !== "grok" && accounts.length === 1 && !accounts[0].readError
-      ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved")?.value
+    accounts.length === 1 && !accounts[0].readError
+      ? accounts[0].facts.find((f) => f.field === "plan" && f.status === "resolved" && (f.recheckAt === undefined || f.recheckAt > now))?.value
       : undefined;
-  const installations = registry?.clients?.installations.filter((i) => showsClient(agent, i.harness)) ?? [];
+  const installations = registry?.clients?.installations.filter((i) => showsClient(agent === "grok" ? "grok-unified" : agent, i.harness)) ?? [];
   const profile = profileFor(agent);
 
   const { go } = useContext(SettingsLinks);
@@ -298,9 +311,14 @@ export function AgentPage({
           <span>
             <StatusDot tone={warn ? "warning" : connected ? "success" : "neutral"} />
             {status}
-            {plan && <span className="agent-plan">{plan} plan</span>}
+            {plan && <span className="agent-plan">· {plan}</span>}
           </span>
         </div>
+        {setup && (
+          <Button size="sm" aria-haspopup="dialog" aria-expanded={detailsOpen} onClick={() => showDetails(true)}>
+            Finish setup
+          </Button>
+        )}
       </div>
       <div className="agent-body management-grid">
         <div className="manage-stack">
@@ -310,16 +328,16 @@ export function AgentPage({
               <>
                 <SettingRow
                   id={agent + "-model"}
-                  label="Model"
+                  label="Default model"
                   help={profile.unavailable ? "No approved launcher" : agent === "claude" || agent === "codex" ? "For new sessions" : "Managed by the client"}
                 >
-                  <span>{profile.unavailable ? "Unavailable" : agent === "claude" || agent === "codex" ? "Choose in New session" : "Client default"}</span>
+                  <span>{profile.unavailable ? "Unavailable" : agent === "claude" || agent === "codex" ? "Ask each time" : "Client default"}</span>
                 </SettingRow>
                 <SettingRow
                   id={agent + "-sessions"}
                   label={
                     <span className="ui-topic">
-                      Session type <SessionInfo />
+                      Supported sessions <SessionInfo />
                     </span>
                   }
                 >
@@ -328,23 +346,21 @@ export function AgentPage({
               </>
             )}
             {children}
-            <Disclosure className="agent-details" summary="Integration details" chevron="end">
-              {accounts.map((a) => (
-                <CardHelp key={a.label ?? a.agent}>
-                  {a.label ?? "Account"} · {a.readError ?? a.facts.find((f) => f.field === "plan")?.status ?? "Plan unknown"}
-                </CardHelp>
-              ))}
-              {installations.map((i) => (
-                <CardHelp key={i.slot}>
-                  {i.displayHarness ?? i.harness} · {i.version} · {i.state}
-                </CardHelp>
-              ))}
+            <IntegrationDetails
+              open={detailsOpen}
+              show={showDetails}
+              title={title}
+              status={connection ?? status}
+              accounts={accounts}
+              installations={installations}
+              now={now}
+            >
               <SessionSlot.Provider value={sessionSlot}>{details}</SessionSlot.Provider>
-            </Disclosure>
+            </IntegrationDetails>
           </SettingsGroup>
           {(agent === "claude" || apiProviders.some((p) => p.agent === agent)) && (
             <SettingsGroup id={agent + "-api"} title="API connection">
-              {agent === "claude" ? <ApiAgentCard /> : <ApiSetupLink agent={agent} />}
+              {agent === "claude" ? <ApiAgentRow /> : <ApiSetupLink agent={agent} />}
               <Jump to="billing" mark="wallet" label="Spending controls" agent={agent} />
             </SettingsGroup>
           )}

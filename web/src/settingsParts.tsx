@@ -6,7 +6,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AGENTS, type Session } from "./api.ts";
 import { CopyButton } from "./markdown.tsx";
-import { Badge, Disclosure, IconButton, Identity, RefreshIcon, SettingsGroup } from "./ui/index.ts";
+import { Badge, Disclosure, RefreshButton, Identity, SettingsGroup } from "./ui/index.ts";
 
 /** Where a page's header controls go: the Settings dialog's header, right before Close. Settings provides it. */
 export const SettingsHeaderSlot = createContext<HTMLElement | null>(null);
@@ -45,11 +45,9 @@ export function PageRefresh({
   const [announce, setAnnounce] = useState("");
   return (
     <SettingsHeaderActions>
-      <IconButton
+      <RefreshButton
         label={label}
-        icon={<RefreshIcon />}
         busy={busy}
-        spinIcon
         disabled={disabled && !busy}
         onClick={async () => {
           setAnnounce("");
