@@ -87,12 +87,27 @@ const TRUST = `UPDATE main.knowledge_trust AS t SET revision = revision + 1 WHER
  * (src/team-workers.ts). After going back it was given for a ledger that isn't there any more: it ends here, by the
  * ledger's own rule for a revoked one, which cancels what never reached a client and holds the place of every start
  * that may have. The owner delegates again.
+ *
+ * A place is held for the owner to look at in the run's own view. Where the run began after the checkpoint it isn't
+ * there any more, and nobody could look: such a start would take one of the installation's working-session places
+ * for good, and its session could be given nothing else. So what is still held for a run that is gone is released
+ * here, after the delegations ended. The request stays as its receipt, and its history gets the line.
  */
 export function endPolicies(db: DatabaseSync, tables: ReadonlySet<string>, clock: number, add: Add): void {
   for (const table of ["team_autonomy", "team_coordination"])
     if (tables.has(table)) add(table, db.prepare(`UPDATE main.${table} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
   if (tables.has("team_worker_grants"))
     add("team_worker_grants", db.prepare("UPDATE main.team_worker_grants SET revoked = max(?, created) WHERE revoked IS NULL").run(clock).changes);
+  if (tables.has("team_worker_requests"))
+    add(
+      "team_worker_requests",
+      db
+        .prepare(
+          `UPDATE main.team_worker_requests SET state = 'released', updated = max(?, updated)
+            WHERE state IN ('requested', 'waiting', 'assigned', 'quarantined') AND run NOT IN (SELECT id FROM main.team_runs)`,
+        )
+        .run(clock).changes,
+    );
 }
 /**
  * What a record that stays needs of rows that go, written down with it before they are gone. `with`: the table of that

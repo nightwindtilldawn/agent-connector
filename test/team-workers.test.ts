@@ -13,6 +13,7 @@ import { LaunchRefusal, NativeStarts } from "../src/native-start.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { TeamWorkers } from "../src/team-workers.ts";
 import { command, ownerCommand, type WorkerAction, type WorkerPolicy } from "../src/team-worker-api.ts";
+import { openingWorkers } from "../src/team-worker-schema.ts";
 import { workerTool } from "../src/team-worker-tools.ts";
 import { WorkClaims, type AgentCaller } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
@@ -1283,8 +1284,8 @@ test("the model a created worker ran is read from its records once, and after a 
 
 // ---- Going back to a checkpoint, the owner's two acceptances, listed sessions only, and offers made before a restart ----
 
-/** Puts a checkpoint back as src/deployment does, while nothing runs, and starts an engine on what that left. */
-async function goBack(dir: string, checkpoint: string) {
+/** Puts a checkpoint back as src/deployment does, while nothing runs. Says where the ledger it left is. */
+async function putBack(dir: string, checkpoint: string) {
   const ledger = join(dir, LEDGER);
   const now = join(dir, "now.db");
   await copyLedger(ledger, now);
@@ -1297,7 +1298,12 @@ async function goBack(dir: string, checkpoint: string) {
   const db = openDb(ledger);
   bringBack(db, dir);
   db.close();
-  const s = await setup(false, [], ledger);
+  return ledger;
+}
+
+/** The same, and starts an engine on what that left. */
+async function goBack(dir: string, checkpoint: string) {
+  const s = await setup(false, [], await putBack(dir, checkpoint));
   // Team is paused after a restoration, until the owner goes on.
   s.runs.resumeAll();
   return s;
@@ -1376,6 +1382,60 @@ test("going back to a checkpoint is no restart: every delegation is over, and wh
     assert.equal((await r.start(wider)).code, "worker-limit", given);
     assert.equal(r.status.launches, 1, given);
     r.db.close();
+  }
+});
+
+test("going back to before a run began holds no place for it: what was started for a run that isn't there is released, and stays as its receipt", async (t) => {
+  for (const acknowledged of [true, false]) {
+    const how = acknowledged ? "a started session" : "a start whose answer never came";
+    const dir = tempDir(t, "ac-worker-restoration-");
+    const ledger = join(dir, LEDGER);
+    // The checkpoint is of a ledger with nothing in it: the run, the delegation and the start all came after it.
+    openDb(ledger).close();
+    const checkpoint = join(dir, "checkpoint.db");
+    await copyLedger(ledger, checkpoint);
+    const s = await setup(false, [], ledger);
+    const run = s.scope.run;
+    const bounds = { minutes: 60, simultaneous: 1, total: 1 };
+    const grant = await s.grant(bounds);
+    if (acknowledged) assert.equal((await s.start(grant, { request: "one" })).state, "waiting", how);
+    else {
+      const asked = Promise.withResolvers<void>();
+      s.status.open = () => {
+        asked.resolve();
+        return new Promise<string>(() => {});
+      };
+      void s.start(grant, { request: "one" });
+      await asked.promise;
+    }
+    const first = s.db.prepare("SELECT id, state FROM team_worker_requests WHERE run=? AND action='create'").get(run) as { id: string; state: string };
+    assert.equal(first.state, acknowledged ? "waiting" : "opening", how);
+    assert.equal(openingWorkers(s.db), acknowledged ? 0 : 1, how);
+    s.db.close();
+
+    // Read from the ledger the restoration left. (This file's engine would make its one task again under the id the
+    // kept history already has, which no real project does.)
+    const db = openDb(await putBack(dir, checkpoint));
+    assert.deepEqual(db.prepare("SELECT 1 FROM team_runs WHERE id=?").all(run), [], `${how}: the run it was for isn't there`);
+    // The delegation is over and on record, and so is the request: released, with the session it had if it had one.
+    assert.ok((db.prepare("SELECT revoked FROM team_worker_grants WHERE id=?").get(grant) as { revoked: number | null }).revoked !== null, how);
+    assert.deepEqual(
+      { ...db.prepare("SELECT state, session FROM team_worker_requests WHERE id=?").get(first.id) },
+      { state: "released", session: acknowledged ? "sample:fresh" : null },
+      how,
+    );
+    assert.deepEqual(
+      db
+        .prepare("SELECT state FROM team_worker_history WHERE request=? ORDER BY seq")
+        .all(first.id)
+        .map((h) => h.state),
+      acknowledged ? ["reserved", "opening", "waiting", "quarantined", "released"] : ["reserved", "opening", "quarantined", "released"],
+      how,
+    );
+    // No working-session place of the installation is taken by it, and its session is held by nothing.
+    assert.equal(openingWorkers(db), 0, how);
+    assert.deepEqual(db.prepare("SELECT 1 FROM team_worker_requests WHERE action='create' AND state<>'released'").all(), [], how);
+    db.close();
   }
 });
 

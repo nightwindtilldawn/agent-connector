@@ -104,6 +104,7 @@ Putting an earlier ledger back ([development coordination](development-coordinat
 - **Every delegation that stood is over**, whether the checkpoint knew it or it was given since, and whatever is left of its time. It stays on record. No engine that starts afterwards takes it up, and the owner delegates again.
 - **What was started stays started.** Every request a leader made and every start under a delegation stay as they are now, also those made after the checkpoint: a session that was started outside is there whatever the ledger says. So the run's count of starts doesn't begin again under a new delegation, and the same request sent again is answered by its receipt and starts nothing.
 - A start that waited holds its place until the owner has looked, as when a delegation is revoked at any other time. What never reached a client is cancelled. Offers made under a delegation end with it.
+- **A run that began after the checkpoint isn't there any more**, so nobody could look at what was held for it. That is released: it takes no working-session place and holds no session. The request stays on record as its receipt, with "released" in its history.
 - Going back to a version from before this one keeps the same records. What was written down to compare with has no place there and waits beside the ledger, as other records of that kind do. It comes back with its delegation, which is over.
 
 ### A model confirmed after the first turn
