@@ -17,7 +17,9 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
 - **`held`**: runs that go no further until the owner acts. A run is listed as `paused`, or as `turn-limit` when it is
   running, every turn of its limit is used, and it hasn't ended.
 - **`forOwner`**: tasks that aren't done and are marked or listed for the owner, each with the reasons the Team page
-  shows.
+  shows. Also, in the owner's report only, each task a run's leader asked to adopt that stays where it is, with why
+  ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)). It is no run's task, so its `key` is
+  `not adopted`.
 - **`runs`**: every run that was open at any time in the stretch, newest first, at most 20 (`moreRuns` counts the rest).
   For each: its workstream (none for a project's run), the goal as it was written and whose words it is (`goalBy`:
   `owner`, or `delegated` where the project's coordinator started the run under its authority), its state and why it ended, who

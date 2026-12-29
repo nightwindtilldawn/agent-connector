@@ -37,6 +37,7 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `graceMinutes` | How long a session must have been gone before another is named | 1 to 60, default 10 |
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
 | `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
+| `adoption` | The leader may bring a task that is already under way into the run, as it is, one at a time. A disputed task stays where it is and waits for the owner ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)) | Off unless set |
 
 Every field is off when it is left out. A policy with only `minutes` allows nothing.
 
@@ -271,7 +272,7 @@ it is absent until a pass has looked.
 - It grants no access to memory, files or tools.
 - It opens and creates no session. It designates no session the owner didn't name in the policy, unless the policy
   says a session that knows the run's work may lead.
-- It completes no task and approves no plan.
+- It completes no task and approves no plan. A task the leader adopted is completed by the owner.
 - It does nothing for a run without a policy.
 
 ## The leader's tool
@@ -279,8 +280,11 @@ it is absent until a pass has looked.
 `team_run` is offered only while some run has a policy. It needs a corroborated identity. Its action `status` reads
 and changes nothing: the turns used, the limit, the turns left, and what the policy allows until when. Its other
 actions are for review rounds the leader manages and for an arbiter, and do nothing unless the run's policy says
-`reviewRounds` ([Review rounds](team-review-rounds.md)). Any other action, and any argument an action doesn't
-take, is refused as invalid.
+`reviewRounds` ([Review rounds](team-review-rounds.md)). `discover` reads what is under way outside the run in the
+part of the project the leader leads, and changes nothing. `adopt` brings one such task into the run, only where the
+policy says `adoption` ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)). `status` says under
+`allowance.adoption` whether it does. Any other action, and any argument an action doesn't take, is refused as
+invalid.
 
 A run at its limit wakes nobody. A leader that sees the turns left won't cover the work left says so in its report,
 which the owner reads. It gets a turn whenever a plan is decided and whenever a task is done, which is when it looks.
@@ -330,6 +334,10 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   unticked.
 - **A handoff that waits.** While the leader is gone and nobody leads in its place, the section says who is gone,
   since when, and for each session passed over what it lacks.
+- **Adoption by the leader.** The form has one more box, "Let the leader adopt work that is already under way", off
+  unless ticked, and what is allowed reads back as a line of its own. The section lists what the leader adopted, with
+  who, when and under which revision, and under one notice the tasks it asked for that stay where they are, each with
+  why. A waiting task has no button: the owner adopts it by their own act, or leaves it.
 - **Naming a leader.** In the Leader dialog, a session about to be named that couldn't lead now is said with what
   it lacks and who could instead. The button stays the owner's: the reading refuses nothing.
 - **Changing one thing changes nothing else.** The form shows everything the policy says, both of its limits
