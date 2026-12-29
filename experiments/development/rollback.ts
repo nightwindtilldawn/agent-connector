@@ -1356,15 +1356,39 @@ async function loss(scope: { after(fn: () => void): void }) {
   const truth = new Map<string, [number, number, number]>();
   const revived: string[] = [];
   let carriedOver = 0;
+  // A record that stays can say something of a role or a claim that goes. Then it is put right, and in two forms only: a
+  // session is in no run any more, and which one it was in is still told, and a project with runs beside each other has one
+  // more generation. No other change of what stays is accepted.
+  const right = new Set<string>();
+  const restored = new DatabaseSync(join(file("restored"), LEDGER), { readOnly: true });
+  const projects = new Set<unknown>(
+    restored
+      .prepare("SELECT project FROM team_parallel")
+      .all()
+      .map((r) => r.project),
+  );
+  const part = restored.prepare("SELECT 1 FROM team_participants WHERE session = ? AND run = ?");
+  const generations = new Set<unknown>();
+  const rightly = (table: string, before: string | undefined, after: string) => {
+    if (table === "team_target_events" && before === undefined) {
+      const { project, scope, cause } = JSON.parse(after) as Record<string, unknown>;
+      return scope === null && cause === "restoration" && projects.has(project) && !generations.has(project) && !!generations.add(project);
+    }
+    if (table !== "team_membership" || before === undefined) return false;
+    const m = JSON.parse(before) as { session: string; run: string | null; epoch: number };
+    return m.run !== null && !part.get(m.session, m.run) && after === JSON.stringify({ ...m, previous: m.run, run: null, epoch: m.epoch + 1 });
+  };
   for (const [table, rows] of now) {
     const l = truth.get(kindOf(table).what) ?? [0, 0, 0];
     truth.set(kindOf(table).what, l);
     const [was, is] = [then.get(table)!, to.get(table)!];
+    if (ruleOf(table) === "stays")
+      for (const [key, row] of is) if (row !== rows.get(key) && rightly(table, rows.get(key), row)) right.add(`${table} ${key}`);
     if (table !== "team_pause") {
       for (const [key, row] of rows)
         if (!is.has(key)) l[0]++;
-        else if (is.get(key) !== row) l[1]++;
-      for (const key of is.keys()) if (!rows.has(key)) l[2]++;
+        else if (is.get(key) !== row && !right.has(`${table} ${key}`)) l[1]++;
+      for (const key of is.keys()) if (!rows.has(key) && !right.has(`${table} ${key}`)) l[2]++;
     }
     const rule = ruleOf(table);
     if (rule === "as then") {
@@ -1377,19 +1401,21 @@ async function loss(scope: { after(fn: () => void): void }) {
         if (was.get(key) !== row) carriedOver++;
         continue;
       }
+      if (right.has(`${table} ${key}`)) continue;
       revived.push(`${table} ${key}`);
     }
     if (rule === "stays") for (const key of rows.keys()) if (!is.has(key)) revived.push(`${table} ${key} is missing`);
   }
-  const right = said.length === [...truth.values()].filter((l) => l.some(Boolean)).length && said.every((l) => same(truth.get(l.what), [l.added, l.changed, l.removed]));
+  restored.close();
+  const named = said.length === [...truth.values()].filter((l) => l.some(Boolean)).length && said.every((l) => same(truth.get(l.what), [l.added, l.changed, l.removed]));
   const size = (name: string) => round(readFileSync(file(name)).length / 1e6);
   return {
     results: {
       ...{ tables: now.size, tablesWithRows: Object.values(filled).filter(Boolean).length, rows: [...now.values()].reduce((n, t) => n + t.size, 0), megabytes: size("now.db") },
-      ...{ did, said, carriedOver, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
+      ...{ did, said, carriedOver, putRight: right.size, checkpointMs: round(made.ms, 0), previewMs: round(preview.ms, 0), longestPauseMs: preview.longestPauseMs },
     },
     verdicts: [
-      { what: "the preview names every row that would be lost, by kind and no other, as a comparison of its own counts them", held: right, measured: Object.fromEntries(truth) },
+      { what: "the preview names every row that would be lost, by kind and no other, as a comparison of its own counts them", held: named, measured: Object.fromEntries(truth) },
       { what: "no permission, approval or delivery comes back in a state that is over, and content is the checkpoint's", held: !revived.length, measured: revived.slice(0, 5) },
       { what: "it was tried on a ledger like the real one", held: size("now.db") > 100 && Object.values(filled).filter(Boolean).length > 100, measured: [size("now.db"), Object.values(filled).filter(Boolean).length] },
     ],
