@@ -128,7 +128,10 @@ module.exports = async ({w,run,wait,shot,sleep,label})=>{
       await snap("verified");
       key("Escape");await wait("document.activeElement==="+q(trigger));
       await click('.agent-nav [data-agent=grok]');
-      await click('[data-profile=grok] .details-open');
+      const detailButton='[data-profile=grok] .details-open';
+      await hover(detailButton,"build-hover");
+      assert.ok(await run("Math.abs("+q(detailButton)+".closest('.ui-group-body').getBoundingClientRect().bottom-"+q(detailButton)+".getBoundingClientRect().bottom)<2"));
+      await click(detailButton);
       await wait(shown+".includes('Reviewed setup account')");
       assert.doesNotMatch(await run(shown),/synthetic-cli-only|CLI-only plan|Account access|Verified capabilities/);
       await snap("build-account");
