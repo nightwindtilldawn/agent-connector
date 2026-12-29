@@ -1,5 +1,5 @@
-// One project, several independently led runs. The overview is read-only. Selecting a row opens the regular
-// room for that workstream, where the engine's target, plan, conversation and actions are read together.
+// One project, several independently led runs. The overview is read-only: one list, a row a workstream. Selecting a
+// row opens the regular room for that workstream, where the engine's target, plan, conversation and actions are read together.
 import { type ReactNode, useEffect, useState } from "react";
 import type { ScopeSummary } from "../../src/api-types.ts";
 import { api } from "./api.ts";
@@ -9,7 +9,7 @@ import { PlanTasks } from "./TeamPlan.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import { room } from "./team-window.ts";
 import { confirmSends, NameOf, PressButton, pressSends, type Shared } from "./TeamParts.tsx";
-import { Actions, Badge, Card, Confirm, Dialog, EmptyState, FieldMessage, Notice, ProgressBar } from "./ui/index.ts";
+import { Actions, Badge, Card, Confirm, Dialog, Disclosure, EmptyState, FieldMessage, ListRow, Notice, ProgressBar } from "./ui/index.ts";
 
 export function UnresolvedDeliveries({ openSession, ...shared }: Shared & { openSession: (session: string) => void }) {
   const { data, control, outcome } = shared;
@@ -76,85 +76,7 @@ export function AllWorkstreams({
         )}
         <UnresolvedDeliveries {...shared} openSession={openSession} />
         {rows.length === 0 && <EmptyState>Create a workstream to choose its leader and start a run.</EmptyState>}
-        <div className="team-streams">
-          {rows.map(({ scope, run, tasks }) => {
-            const name = streamName(data, scope);
-            const leader = data.execution?.targets.find((t) => t.scope === scope)?.session;
-            const active = run && run.state !== "ended";
-            const left = run ? Math.max(0, run.turnLimit - run.turnsUsed) : 0;
-            const progress = runProgress(run, tasks);
-            const status = !run
-              ? "No run"
-              : !active
-                ? "Ended"
-                : run.state === "paused" || data.pausedAll
-                  ? "Paused"
-                  : !leader
-                    ? "Needs a leader"
-                    : !left
-                      ? "At limit"
-                      : progress.blocked
-                        ? "Blocked"
-                        : progress.exceptions
-                          ? "Needs you"
-                          : run.latestPlan?.state === "proposed"
-                            ? "Plan waiting"
-                            : "Running";
-            return (
-              <Card key={scope} title={name} status={<Badge tone={!active ? "neutral" : status === "Running" ? "success" : "warning"}>{status}</Badge>}>
-                <div className="team-stream-body">
-                  <p>{leader ? <NameOf data={data} session={leader} before="Leader · " /> : "No leader"}</p>
-                  {run && (
-                    <>
-                      <p title={run.goal}>{goalOf(run.goal)}</p>
-                      <p className="team-meta">
-                        {run.latestPlan ? `Plan ${run.latestPlan.revision} · ${PLAN_STATE[run.latestPlan.state]}` : "No plan"} ·{" "}
-                        {active ? `${left} of ${run.turnLimit} turns left` : `${run.turnsUsed} of ${run.turnLimit} turns used`}
-                      </p>
-                      {progress.total > 0 && (
-                        <>
-                          <ProgressBar value={progress.done} max={progress.total} label={`${name} tasks completed`} />
-                          <p className="team-meta">{progress.note}</p>
-                          {progress.aside > 0 &&
-                            tasks.map((t) => {
-                              const label = setAsideLabel(t);
-                              return (
-                                label && (
-                                  <p key={t.id}>
-                                    “{t.title}” · {label}
-                                  </p>
-                                )
-                              );
-                            })}
-                          {progress.open.map((t) => {
-                            const worker = t.holder ?? t.agent;
-                            return (
-                              <div key={t.id}>
-                                <p>{t.title}</p>
-                                <p className="team-meta">
-                                  {worker ? sessionName(data, worker) : "Unassigned"}
-                                  {t.reviewer && ` · Review by ${sessionName(data, t.reviewer)}`}
-                                </p>
-                                {(t.blocker || t.column === "blocked") && <FieldMessage tone="warning">Blocked{t.blocker && ` · ${t.blocker}`}</FieldMessage>}
-                              </div>
-                            );
-                          })}
-                        </>
-                      )}
-                      {active && run.planBlocked && <FieldMessage tone="warning">{run.planBlocked.message}</FieldMessage>}
-                      {active && run.planStalled && <FieldMessage tone="warning">The leader has not proposed a plan.</FieldMessage>}
-                    </>
-                  )}
-                </div>
-                <Actions>
-                  <PressButton size="sm" subject={scope} aria-label={`Open ${name}`} onPress={() => open(scope)}>
-                    Open workstream
-                  </PressButton>
-                </Actions>
-              </Card>
-            );
-          })}
-        </div>
+        {rows.length > 0 && <StreamList data={data} rows={rows} open={open} />}
         {data.conversation.some((e) => e.kind === "update") && (
           <section className="ui-stack" aria-label="Outside runs">
             <h3>Outside runs</h3>
@@ -172,6 +94,147 @@ export function AllWorkstreams({
         {after}
       </section>
     </div>
+  );
+}
+
+/**
+ * The project's workstreams as one list: a row each, which opens the workstream wherever it is pressed. The row says
+ * who leads it and how its run stands, then what the run is for; at its end is the run's state in a word and how many
+ * of its tasks are done. What stops a workstream stays in view under its row, and its tasks are a press away.
+ */
+function StreamList({ data, rows, open }: { data: TeamPageData; rows: NonNullable<TeamPageData["streams"]>; open: (scope: string) => void }) {
+  const listed = rows.map((row) => ({ ...row, progress: runProgress(row.run, row.tasks) }));
+  // Where any of them has tasks, each keeps the place of the count: the states stand in one line down the list.
+  const counted = listed.some((row) => row.run && row.progress.total > 0);
+  return (
+    <Card title="Project summary" label="Workstreams">
+      <ul className="team-streams">
+        {listed.map(({ scope, run, tasks, progress }) => {
+          const name = streamName(data, scope);
+          const leader = data.execution?.targets.find((t) => t.scope === scope)?.session;
+          const active = run && run.state !== "ended";
+          const left = run ? Math.max(0, run.turnLimit - run.turnsUsed) : 0;
+          const status = !run
+            ? "No run"
+            : !active
+              ? "Ended"
+              : run.state === "paused" || data.pausedAll
+                ? "Paused"
+                : !leader
+                  ? "Needs a leader"
+                  : !left
+                    ? "At limit"
+                    : progress.blocked
+                      ? "Blocked"
+                      : progress.exceptions
+                        ? "Needs you"
+                        : run.latestPlan?.state === "proposed"
+                          ? "Plan waiting"
+                          : "Running";
+          // A workstream without a run has no tasks of one to show.
+          const has = run ? progress : null;
+          const stuck = has?.open.filter((t) => t.blocker || t.column === "blocked") ?? [];
+          const stopped = !!(active && (run.planBlocked || run.planStalled));
+          const tasksListed = !!has && (has.open.length > 0 || has.aside > 0);
+          const stands =
+            run &&
+            [
+              run.latestPlan ? `Plan ${run.latestPlan.revision} · ${PLAN_STATE[run.latestPlan.state]}` : "No plan",
+              active ? `${left} of ${run.turnLimit} turns left` : `${run.turnsUsed} of ${run.turnLimit} turns used`,
+              // The count at the row's end says how many are done. The note is said where it says more than that.
+              has?.total && has.note !== `${has.done} of ${has.total} done` ? has.note : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+          return (
+            <li key={scope} className="team-stream">
+              <ListRow
+                label={<span>{name}</span>}
+                title={`Open ${name}`}
+                onSelect={() => open(scope)}
+                help={
+                  <>
+                    <span className="team-stream-line">
+                      {leader ? <NameOf data={data} session={leader} before="Leader · " /> : "No leader"}
+                      {stands && ` · ${stands}`}
+                    </span>
+                    {run && (
+                      <span className="team-stream-line" title={run.goal}>
+                        {goalOf(run.goal)}
+                      </span>
+                    )}
+                  </>
+                }
+                end={
+                  <>
+                    <Badge tone={!active ? "neutral" : status === "Running" ? "success" : "warning"}>{status}</Badge>
+                    {counted && (
+                      <span className="team-stream-progress">
+                        {has && has.total > 0 && (
+                          <>
+                            <span>
+                              {has.done}/{has.total}
+                            </span>
+                            <span className="team-stream-bar">
+                              <ProgressBar value={has.done} max={has.total} label={`${name} tasks completed`} />
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </>
+                }
+              />
+              {(stuck.length > 0 || stopped || tasksListed) && (
+                <div className="team-stream-more">
+                  {stuck.map((t) => (
+                    <FieldMessage key={t.id} tone="warning">
+                      “{t.title}” · Blocked{t.blocker && ` · ${t.blocker}`}
+                    </FieldMessage>
+                  ))}
+                  {active && run.planBlocked && <FieldMessage tone="warning">{run.planBlocked.message}</FieldMessage>}
+                  {active && run.planStalled && <FieldMessage tone="warning">The leader has not proposed a plan.</FieldMessage>}
+                  {tasksListed && (
+                    <Disclosure
+                      summary="Tasks"
+                      meta={[progress.open.length ? `${progress.open.length} open` : "", progress.aside ? `${progress.aside} set aside` : ""]
+                        .filter(Boolean)
+                        .join(", ")}
+                    >
+                      <ul className="team-stream-tasks">
+                        {progress.aside > 0 &&
+                          tasks.map((t) => {
+                            const label = setAsideLabel(t);
+                            return (
+                              label && (
+                                <li key={t.id}>
+                                  “{t.title}” · {label}
+                                </li>
+                              )
+                            );
+                          })}
+                        {progress.open.map((t) => {
+                          const worker = t.holder ?? t.agent;
+                          return (
+                            <li key={t.id}>
+                              <span>“{t.title}”</span>
+                              <span className="team-meta">
+                                {worker ? sessionName(data, worker) : "Unassigned"}
+                                {t.reviewer && ` · Review by ${sessionName(data, t.reviewer)}`}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </Disclosure>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
   );
 }
 

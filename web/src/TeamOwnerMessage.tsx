@@ -9,6 +9,7 @@ import { FoldedMarkdown } from "./markdown.tsx";
 import { deliveryOf, elapsed } from "./team-activity.ts";
 import { useNow } from "./team-clock.ts";
 import type { TeamPageData } from "./team-contract.ts";
+import { receiptOf } from "./team-receipt.ts";
 import { type Again, type FeedItem, type Fresh, SENT_STATE, sendAgain, type SentMessage, sentNote, undelivered } from "./team-room.ts";
 import { ReceiptDialog } from "./TeamActivity.tsx";
 import { PressButton, PressIcon } from "./TeamParts.tsx";
@@ -55,8 +56,12 @@ export interface MessageActions {
    */
   again?: (message: SentMessage, drawn: Again) => void;
   takeBack?: (message: SentMessage) => void;
-  /** Whether the conversation a message was written in can be shown, so that it can be taken back there. */
-  canEdit?: (message: SentMessage) => boolean;
+  /**
+   * Why a message's words can't be put into a draft now, or null where they can: the conversation it was written in
+   * can't be shown any more, or a draft for another recipient waits where it would be edited (web/src/team-place.ts).
+   * "Edit it" is offered only where it is null, and the reason is said in its place.
+   */
+  editWhy?: (message: SentMessage) => string | null;
   /** Takes a message of unknown outcome out of the feed: the owner saw that it arrived. */
   dismiss?: (message: SentMessage) => void;
   /** Opens the own conversation of whoever a message was written to. */
@@ -74,7 +79,7 @@ export function OwnerMessage({
   named,
   again,
   takeBack,
-  canEdit = () => true,
+  editWhy = () => null,
   dismiss,
   openSession,
   asGoal,
@@ -93,6 +98,8 @@ export function OwnerMessage({
   const stands = sent && deliveryOf(data, sent, newest, i.id);
   // Where sending it again would go, said on the button; or why it isn't offered.
   const resend = sent && failed ? sendAgain(data, sent, fresh) : null;
+  // Why its words can't go back into a draft now. They stay here until they can.
+  const noEdit = sent && failed && takeBack ? editWhy(sent) : null;
   // What a press on it, and the question it may ask first, are about: the message that would go out, whole,
   // in the project and the run that are shown. Either acts only while that is what it was when it began.
   const resendOn =
@@ -149,7 +156,14 @@ export function OwnerMessage({
                 )}
               </Fact>
             )}
-            <Fact name="Workstream">{i.stream ? streamName(data, i.stream) : "None. It was written to the whole team's conversation."}</Fact>
+            <Fact name="Workstream">
+              {sent
+                ? // Where it went, by the record of it: one written to a session as itself went into no workstream's conversation.
+                  receiptOf(sent, (id) => streamName(data, id)).where
+                : i.stream
+                  ? streamName(data, i.stream)
+                  : "None. It was written to the whole team's conversation."}
+            </Fact>
             {sent && !failed && (
               <Fact name="Delivery">
                 {stands ? stands.text : "Delivered."}
@@ -186,9 +200,7 @@ export function OwnerMessage({
         </FieldMessage>
       )}
       {resend && resend.session === null && <FieldMessage tone="info">{resend.why}</FieldMessage>}
-      {sent && failed && takeBack && !canEdit(sent) && (
-        <FieldMessage tone="info">Its workstream isn't in this project any more, so it can't be edited there. Its words stay here.</FieldMessage>
-      )}
+      {noEdit !== null && <FieldMessage tone="info">{noEdit}</FieldMessage>}
       {sent && failed && (again || takeBack) && (
         <Actions align="end">
           {again &&
@@ -214,7 +226,7 @@ export function OwnerMessage({
               It arrived: remove this
             </PressButton>
           )}
-          {takeBack && canEdit(sent) && (
+          {takeBack && noEdit === null && (
             <PressButton size="sm" variant="quiet" subject={pressOn(data, ["back", sent.id, sent.text])} onPress={() => takeBack(sent)}>
               Edit it
             </PressButton>

@@ -3,7 +3,17 @@
 // was. Read from what the page has: nothing here asks the engine.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { address, addressOptions, findOptions, type KeptAddress, keptAfterChoice, optionLine, type TeamView, viewKey } from "../web/src/team-address.ts";
+import {
+  address,
+  addressOptions,
+  findOptions,
+  type KeptAddress,
+  keptAfterChoice,
+  keptFor,
+  optionLine,
+  type TeamView,
+  viewKey,
+} from "../web/src/team-address.ts";
 import type { TeamPageData } from "../web/src/team-contract.ts";
 import { againAs, outgoing, outgoingAs, roster, sendAgain, sendOn } from "../web/src/team-room.ts";
 import { teamSample } from "../web/src/team-sample.ts";
@@ -32,7 +42,15 @@ test("each view has a recipient of its own: the leader for the team, the session
   const all = at(run, { kind: "all" });
   assert.deepEqual([all.to.session, all.why, all.to.direct, all.to.blocked, all.to.held], [LEAD, "own", undefined, null, null]);
   assert.deepEqual(all.to.leading, { project: run.project, run: "run-sample", designation: run.leader!.designation });
-  assert.deepEqual(outgoing(all.to, " Go ahead. "), { from: "Team chat", session: LEAD, text: "Go ahead.", leading: all.to.leading });
+  // What goes with it for the record only: from where it was sent, and the recipient's part and place as the row named them.
+  assert.deepEqual(outgoing(all.to, " Go ahead. "), {
+    from: "Team chat",
+    role: "Leader",
+    place: "Whole project",
+    session: LEAD,
+    text: "Go ahead.",
+    leading: all.to.leading,
+  });
   assert.deepEqual([all.option?.role, all.option?.as], ["Leader", "leading"]);
   assert.equal(all.options.length, 4, "from the whole team every session is offered");
 
@@ -128,16 +146,29 @@ test("a draft is for whoever it was begun for: when another session leads, nothi
   assert.equal(at(back, { kind: "all" }, keptAfterChoice(own, leads, true)).to.held?.choose, true);
 
   // The same session was replaced and appointed again: it leads under another designation, and the draft is not for
-  // it as it leads now until the owner says so. A run that begins or ends under one designation changes nothing.
+  // it as it leads now until the owner says so.
+  const changedWhy = { why: "The run or the leader's appointment changed. Confirm the recipient again.", retry: false, choose: true };
   const again = { ...run, leader: { ...run.leader!, designation: "designation-again" } };
   const reappointed = at(again, { kind: "all" }, kept ?? undefined);
-  assert.deepEqual(
-    [reappointed.to.session, reappointed.to.held],
-    [LEAD, { why: "The run or the leader's appointment changed. Confirm the recipient again.", retry: false, choose: true }],
-  );
+  assert.deepEqual([reappointed.to.session, reappointed.to.held], [LEAD, changedWhy]);
   assert.equal(outgoing(reappointed.to, "Merge it."), null);
+  // A run that ends, or begins, under one designation changes nothing for a draft: the same session leads, and the
+  // draft goes out as what stands when it is sent, in that run or outside one.
   const ended = { ...run, run: { ...run.run!, state: "ended" as const } };
-  assert.equal(at(ended, { kind: "all" }, kept ?? undefined).to.held, null);
+  const afterRun = at(ended, { kind: "all" }, kept ?? undefined);
+  assert.deepEqual([afterRun.to.session, afterRun.to.held], [LEAD, null]);
+  assert.equal(outgoing(afterRun.to, "Merge it.")?.leading.run, null, "sent outside a run, as the leader stands now");
+  const next = { ...run, run: { ...run.run!, id: "run-next" } };
+  const inNext = at(next, { kind: "all" }, kept ?? undefined);
+  assert.equal(inNext.to.held, null);
+  assert.equal(outgoing(inNext.to, "Merge it.")?.leading.run, "run-next", "sent in the run that is open now");
+  // With nothing typed nothing is held, whatever changed: the view follows its leader.
+  for (const data of [ended, next, again]) assert.equal(at(data, { kind: "all" }, keptFor("", kept ?? undefined)).to.held, null, "nothing typed, nothing held");
+  assert.equal(
+    at(again, { kind: "all" }, keptAfterChoice(at(again, { kind: "all" }).auto, at(again, { kind: "all" }).option!, true)).to.held,
+    null,
+    "confirmed",
+  );
 });
 
 test("a session whose roles changed, or that closed, is no longer the recipient the owner chose: the draft stays and nothing is sent", () => {
@@ -195,10 +226,14 @@ test("each view keeps a draft of its own, and two sessions of one name are told 
     { kind: "group", stream: "w1", group: "w1", agent: "claude", sessions: [DOCS] },
     { kind: "session", stream: "w1", session: AUTH },
     { kind: "session", stream: "w1", session: MOBILE },
-    { kind: "session", stream: null, session: AUTH },
+    { kind: "group", stream: null, group: "none", agent: "codex", sessions: [AUTH] },
   ];
   assert.equal(new Set(views.map((v) => viewKey(p, v))).size, views.length);
   assert.notEqual(viewKey(p, views[0]), viewKey("project-2", views[0]));
+  // A session has one draft, and so has an agent's row in a group, whatever workstream was open when it was picked:
+  // nothing typed for a session is kept in a second place, out of sight.
+  assert.equal(viewKey(p, { kind: "session", stream: null, session: AUTH }), viewKey(p, views[5]));
+  assert.equal(viewKey(p, { kind: "group", stream: "w2", group: "w1", agent: "codex", sessions: [] }), viewKey(p, views[3]));
   // The team's and a workstream's are where they always were, so nothing typed before is lost.
   assert.deepEqual([viewKey(p, views[0]), viewKey(p, views[1])], [messageKey(p, null), messageKey(p, "w1")]);
 

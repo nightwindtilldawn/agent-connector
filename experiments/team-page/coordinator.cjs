@@ -213,7 +213,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await click(button("Pause this project", TURNS));
   await wait(says("Other projects go on.", `${TURNS} .ui-confirm`), "what a project pause covers");
   await shot("coordinator-pause-light-1440x900");
-  await click(button("Pause workstreams", `${TURNS} .ui-confirm`));
+  await click(button("Pause this project", `${TURNS} .ui-confirm`));
   await wait(button("Resume this project", TURNS), "the project is paused");
   const paused = await runs(streams);
   same(paused.runs.map((r) => r.state), ["paused", "paused", "paused"], "A project pause");
@@ -222,7 +222,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, fits, c
   await type(composer, "Hold the release notes until the tax fixture is in.", "a message to the coordinator");
   check(await sendable(), "A paused project couldn't be written to");
   await click(button("Resume this project", TURNS));
-  await click(button("Resume workstreams", `${TURNS} .ui-confirm`));
+  await click(button("Resume this project", `${TURNS} .ui-confirm`));
   await wait(button("Pause this project", TURNS), "the project goes on");
   same((await runs(streams)).runs.map((r) => r.state), ["running", "running", "running"], "A project resume");
 

@@ -81,7 +81,8 @@ export function ReceiptDialog({
           </Fact>
           <Fact name="Agent">{known?.agentName ?? "Not listed in this project now"}</Fact>
           <Fact name="Written to">{receipt.as}</Fact>
-          <Fact name="Workstream">{m.stream ? streamName(data, m.stream) : "None"}</Fact>
+          {receipt.part && <Fact name="Named then as">{receipt.part}</Fact>}
+          <Fact name="Workstream">{receipt.where}</Fact>
           <Fact name="Sent">
             <time dateTime={new Date(m.at).toISOString()}>{when(m.at)}</time>
             {m.from ? ` · from ${m.from}` : ""}

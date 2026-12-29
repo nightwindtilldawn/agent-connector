@@ -5,7 +5,7 @@
 # It reads one JSON request a line from standard input and writes one JSON answer a line. Every request names the
 # window (hwnd). A press is made only where that window is what is under the point, and keys are sent only while it is
 # the foreground window: otherwise nothing is injected and the answer says why. Nothing here reads or changes any
-# other window.
+# other window, and the screen is read only where this window is all that shows there.
 $ErrorActionPreference = "Stop"
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
 using System;
@@ -80,13 +80,31 @@ public static class Desk {
     foreach (char c in text) { Send(Key(0, c, UNICODE), Key(0, c, UNICODE | KEYUP)); Thread.Sleep(12); }
   }
   /** One key by its virtual-key code, with Shift held where asked. */
-  public static void Press(int vk, bool shift) {
+  public static void Press(int vk, bool shift, bool ctrl) {
+    if (ctrl) Send(Key(0x11, 0, 0));
     if (shift) Send(Key(0x10, 0, 0));
     Send(Key((ushort)vk, 0, 0), Key((ushort)vk, 0, KEYUP));
     if (shift) Send(Key(0x10, 0, KEYUP));
+    if (ctrl) Send(Key(0x11, 0, KEYUP));
   }
-  /** The window as the screen shows it, Windows' own controls included. */
+  [StructLayout(LayoutKind.Sequential)] public struct LASTINPUT { public uint size; public uint time; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUT info);
+  /** How long ago anything was last pressed or moved on this desktop, in milliseconds. */
+  public static long Idle() {
+    LASTINPUT info = new LASTINPUT(); info.size = (uint)Marshal.SizeOf(typeof(LASTINPUT));
+    GetLastInputInfo(ref info);
+    return (long)unchecked((uint)Environment.TickCount - info.time);
+  }
+  /** Whether all of the window shows: its middle and a point inside each corner are its own. */
+  public static bool Shown(IntPtr h) {
+    RECT r; GetWindowRect(h, out r);
+    int[] xs = { r.L + 24, (r.L + r.R) / 2, r.R - 24 }, ys = { r.T + 24, (r.T + r.B) / 2, r.B - 24 };
+    foreach (int x in xs) foreach (int y in ys) if (!Over(h, x, y)) return false;
+    return true;
+  }
+  /** The window as the screen shows it, Windows' own controls included. Never a picture of another window. */
   public static void Shot(IntPtr h, string file) {
+    if (!Shown(h)) throw new Exception("Another window covers this one.");
     RECT r; GetWindowRect(h, out r);
     int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
     int l = Math.Max(r.L, vx), t = Math.Max(r.T, vy), w = Math.Min(r.R, vx + vw) - l, hh = Math.Min(r.B, vy + vh) - t;
@@ -137,8 +155,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
       "key" {
         if (-not [Desk]::Front($h)) { $answer = @{ ok = $false; why = "The window isn't the one that takes the keys now." } }
-        else { [Desk]::Press([int]$r.vk, [bool]$r.shift) }
+        else { [Desk]::Press([int]$r.vk, [bool]$r.shift, [bool]$r.ctrl) }
       }
+      "free" { $answer.idle = [Desk]::Idle(); $answer.shown = [Desk]::Shown($h) }
       "front" { $answer.front = [Desk]::Front($h) }
       "rect" { $answer.rect = [Desk]::Rect($h) }
       "shot" { [Desk]::Shot($h, [string]$r.file) }

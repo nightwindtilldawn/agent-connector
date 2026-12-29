@@ -313,7 +313,9 @@ test("B6: a message whose answer was lost may have been sent: it is never called
     status: async () => ({ state: "waiting" as const }),
     now: () => data.conversation.at(-1)!.at + 1000,
   });
-  assert.equal(await lost.send("p1", written(LEAD, "Merge it when the checks pass.")), false);
+  // Written as the page writes to this leader: in the run that is open, under its designation. It is sent again only as that.
+  const leading = { project: data.project, run: data.run!.id, designation: data.leader!.designation };
+  assert.equal(await lost.send("p1", { ...written(LEAD, "Merge it when the checks pass."), leading }), false);
   const [message] = lost.read("p1");
   assert.deepEqual([message.state, message.reason, taken.length], ["unknown", LOST_ANSWER, 1]);
   assert.doesNotMatch(sentNote(message), /Not sent/);
@@ -347,10 +349,10 @@ test("B6: a message whose answer was lost may have been sent: it is never called
     reply: () => Promise.reject(Object.assign(new Error("The session is closed."), { status: 409 })),
     status: async () => ({ state: "waiting" as const }),
   });
-  await refusing.send("p1", written(LEAD, "Hello"));
+  await refusing.send("p1", { ...written(LEAD, "Hello"), leading });
   const [refused] = refusing.read("p1");
   assert.deepEqual([refused.state, sentNote(refused)], ["failed", "Not sent: The session is closed."]);
-  assert.equal((sendAgain(data, refused) as { confirm?: string | null }).confirm, null);
+  assert.deepEqual([sendAgain(data, refused).session, (sendAgain(data, refused) as { confirm?: string | null }).confirm], [LEAD, null]);
   // An engine that fails while it handles the request may have sent it: that is no refusal.
   const broken = sentStore({
     storage: memory(),

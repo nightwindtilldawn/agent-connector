@@ -303,6 +303,11 @@ function Fields() {
         label={`Example short message to ${reviewer}`}
         placeholder={`Message ${reviewer}…`}
         to={to}
+        tools={
+          <UI.Button size="sm" variant="quiet" onClick={() => setDenseNote(denseNote || "Please check the local example.")}>
+            Use a prompt
+          </UI.Button>
+        }
         onSend={() => setDenseNote("")}
       />
     </>

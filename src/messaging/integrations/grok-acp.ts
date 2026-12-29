@@ -910,6 +910,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     ...(relay ? { identity: relay.identity, tools: connectorTools } : {}),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),
+      // By what `eligibility` reads, which waits for nothing here (src/team-recipient.ts).
+      openNow: (id) => (matches(id) ? { workspace: info.workspace } : false),
       list: () => (live() ? [{ ...info }] : []),
     },
     delivery,

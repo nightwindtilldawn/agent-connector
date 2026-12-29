@@ -31,7 +31,8 @@ import { sentStore } from "./team-sent.ts";
 import { room } from "./team-window.ts";
 import { arriveAt } from "./team-jump.ts";
 import { PressButton, SessionName } from "./TeamParts.tsx";
-import { Avatar, Composer, Dialog, EmptyState, ListRow, Menu, Notice, TextField } from "./ui/index.ts";
+import { shortIds } from "./short-ids.ts";
+import { Avatar, Badge, Composer, Dialog, EmptyState, ListIcon, ListRow, Menu, Notice, TextField } from "./ui/index.ts";
 
 const kept = (): Storage | undefined => {
   try {
@@ -134,7 +135,9 @@ function RecipientPicker({
   const [query, setQuery] = useState("");
   const offered = options.filter((o) => o.unavailable === null);
   const found = findOptions(offered, query);
-  const shown = found.slice(0, PICK_SHOWN);
+  // Before anything is searched for, the session the message goes to now is the first row: it is in view as the list opens.
+  const listed = query.trim() ? found : [...found.filter((o) => o.session === current), ...found.filter((o) => o.session !== current)];
+  const shown = listed.slice(0, PICK_SHOWN);
   return (
     <Dialog
       open={open}
@@ -238,8 +241,12 @@ export function TeamComposer({
   const [picking, setPicking] = useState(false);
   const { option } = addressed;
   const parts = to.session === null ? null : sessionParts(data, to.session);
-  // The page picked it among several: said with it, so a message never goes to a session the owner didn't see named.
-  const line = option ? `${optionLine(option)}${addressed.why === "suggested" ? " · Suggested" : ""}` : to.session === null ? "No automatic recipient" : "";
+  // Its role and its place. Where the page picked it among several that is said beside them, in a mark that is never
+  // cut: a message never goes to a session the owner didn't see named.
+  const line = option ? optionLine(option) : to.session === null ? "No automatic recipient" : "";
+  const suggested = option !== null && option !== undefined && addressed.why === "suggested";
+  // The start of the session's own id is always in the row: two sessions can read the same, and this one can't.
+  const mark = parts === null || to.session === null ? null : (parts.mark ?? shortIds([to.session])(to.session));
   const pick = to.held?.choose === true || (to.session === null && to.blocked === null);
   const submit = async () => {
     // What goes out is what this drawing shows, which is what the press began with (`sendOn`): who leads, in which
@@ -256,7 +263,8 @@ export function TeamComposer({
     <>
       <RecipientPicker
         open={picking}
-        scope={to.from ?? "Team"}
+        // What is offered is what the line over the list names: inside a workstream, every session of that workstream.
+        scope={to.stream ? streamName(data, to.stream) : (to.from ?? "Team")}
         options={addressed.options}
         current={to.session}
         why={to.held?.choose ? to.held.why : null}
@@ -297,12 +305,13 @@ export function TeamComposer({
               {parts === null || to.session === null ? (
                 <b>{to.blocked ? "Nobody" : "Choose one session"}</b>
               ) : (
-                <>
+                <span className="team-to-who">
                   <Avatar size="sm" agent={option?.agent ?? agentOfSession(data, to.session)} />
-                  <SessionName label={parts.label} mark={parts.mark} />
-                </>
+                  <SessionName label={parts.label} mark={mark} />
+                </span>
               )}
               {line && <span className="team-to-line">{line}</span>}
+              {suggested && <Badge>Suggested</Badge>}
             </span>
             <PressButton
               size="sm"
@@ -338,7 +347,11 @@ export function TeamComposer({
               arriveAt(field.current);
             }}
           >
-            Quick prompts
+            {/* In a room that is short and narrow the words give their place to the recipient: the list stands for them. */}
+            <span className="team-prompts-mark" aria-hidden="true">
+              <ListIcon />
+            </span>
+            <span className="team-prompts-word">Quick prompts</span>
           </Menu>
         }
         status={

@@ -26,6 +26,48 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       return performance.now() - began;
     })()`);
+  /**
+   * Who the message goes to can be told from its twin before Send is pressed: the start of its id is drawn whole in
+   * the row over the field, under nothing and over nothing, with "Change" beside it, and the button that sends is
+   * whole and under nothing.
+   */
+  const named = async (where, id) => {
+    const found = await run(`(() => {
+      const row = document.querySelector(${JSON.stringify(TO)});
+      const mark = row?.querySelector(".team-name-mark");
+      const send = document.querySelector(".team-compose .ui-composer-acts > :last-child");
+      if (!row || !mark || !send) return { missing: true };
+      const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+      const inside = (a, b) => a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
+      const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const m = box(mark);
+      // Every box that cuts what is in it, from the id up to the row.
+      const cut = [];
+      for (let el = mark; el && el !== row.parentElement; el = el.parentElement)
+        if (getComputedStyle(el).overflowX !== "visible" && !inside(m, box(el))) cut.push(el.className || el.tagName);
+      const others = [...row.querySelectorAll(".team-name-label, .team-to-line, .ui-badge, button, .ui-avatar")].filter((el) => !el.contains(mark) && !mark.contains(el));
+      const over = others.filter((el) => meet(m, box(el))).map((el) => el.className || el.tagName);
+      const at = (r) => document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+      const s = box(send);
+      return {
+        text: mark.textContent,
+        cut,
+        over,
+        seen: mark.contains(at(m)) || at(m) === mark,
+        under: (() => { const el = at(m); return el ? (el.className || el.tagName) + " " + JSON.stringify(m) : "nothing " + JSON.stringify(m); })(),
+        change: [...row.parentElement.querySelectorAll("button")].some((b) => b.textContent.trim() === "Change" && b.getBoundingClientRect().width > 0 && inside(box(b), { left: 0, top: 0, right: innerWidth, bottom: innerHeight })),
+        send: inside(s, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }) && (send.contains(at(s)) || at(s) === send),
+      };
+    })()`);
+    check(!found.missing, `${where}: no recipient row with an id and a button that sends`);
+    if (found.missing) return;
+    check(found.text.includes(id.slice(0, 4)), `${where}: the row names ${found.text}, not the session ${id.slice(0, 8)}`);
+    check(found.cut.length === 0, `${where}: the recipient's id is cut by ${found.cut.join(", ")}`);
+    check(found.over.length === 0, `${where}: the recipient's id is drawn over ${found.over.join(", ")}`);
+    check(found.seen, `${where}: something is drawn over the recipient's id (${found.under})`);
+    check(found.change, `${where}: "Change" isn't whole beside the recipient`);
+    check(found.send, `${where}: the button that sends is cut or under something`);
+  };
   const send = async (text, what) => {
     await type(composer, text, what);
     await click(button("Send", ".team-compose"), `Send, ${what}`);
@@ -161,9 +203,33 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
       await shot(`large-group-${theme}-1440x900${factor === 1 ? "" : `-${factor * 100}`}`);
     }
     await zoom(1);
+    // One of two sessions with the same long name is who the message goes to. At the app's smallest window, and at
+    // what that is at 150 and at 200 percent, its id still tells it from the other before Send is pressed.
+    await click(button("Change", ".team-compose"), "Change, for the twin");
+    await wait(PICK, "the picker's search");
+    await type(`document.getElementById(${PICK}.htmlFor)`, idOf(twins[1]).slice(0, 8), "the twin's id, in the picker");
+    await wait(`document.querySelectorAll("dialog[open] .team-pick .ui-list-row-main").length === 1`, "the one session the id finds");
+    await click(`document.querySelector("dialog[open] .team-pick .ui-list-row-main")`, "the twin");
+    await wait(`!document.querySelector("dialog[open]") && ${says(idOf(twins[1]).slice(0, 4), TO)}`, "the composer writing to the twin");
+    await type(composer, "For the second of the two.", "a draft for the twin");
+    for (const short of [
+      [720, 481],
+      [480, 321],
+      // The smallest window at 200 percent.
+      [360, 241],
+    ]) {
+      await size(short);
+      await sleep(200);
+      await run(`document.querySelector(".team-compose").scrollIntoView({ block: "nearest" })`);
+      await sleep(100);
+      await named(`large-group-${theme}-${short.join("x")}`, idOf(twins[1]));
+      await shot(`large-twin-${theme}-${short.join("x")}`);
+    }
+    await type(composer, "", "the draft, cleared");
     await size([390, 800]);
     await sleep(200);
     await fits(`large-group-${theme}-narrow`);
+    await named(`large-group-${theme}-narrow`, idOf(twins[1]));
     await shot(`large-group-${theme}-390x800`);
     await click(labelled("Show workstreams and agents", ".team"), "the column, in a narrow window");
     await wait(`document.querySelector(".team[data-rail=open]")`, "the column opened over the conversation");
@@ -174,5 +240,6 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
     await shot(`large-nav-${theme}-390x800`);
     await size(wide);
     await sleep(200);
+    await named(`large-group-${theme}, wide`, idOf(twins[1]));
   }
 };

@@ -4,16 +4,21 @@
 // (`TeamRuns.messagesTo`, `leadingRefusal` in src/team-runs.ts). It only narrows what is delivered: without the field
 // the route does what it always did, and with it nothing is delivered that wasn't before.
 //
+// Who leads is the ledger's. Whether that session can still be written to is not: a message for a leader is also held
+// to its session as the engine reads it on arrival (`TeamRecipients.holdNow`, src/team-recipient.ts), there and at
+// the channel's last step.
+//
 // A real engine with Team on a private in-memory ledger takes the requests (test/team-page-world.ts). What reached a
 // session is read from that session's own conversation.
 import "./team/homes.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
+import { TeamRecipients } from "../src/team-recipient.ts";
 import * as teamRuns from "../src/team-runs.ts";
 import { type Player, ROLE, teamWorld } from "./team-page-world.ts";
 import { freePort, serveWorkbench, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -45,12 +50,18 @@ async function engine(name: string, options: { team?: boolean } = {}) {
       .filter((line) => line.type === "user")
       .map((line) => String(line.message.content));
   return {
+    dir,
     world,
     reached,
     project: world.project,
     key: world.keyOf,
     /** One message to a session, with the room's condition or without it. */
     write: (p: Player, text: string, leading?: unknown) => post(replyTo(world.keyOf(p)), leading === undefined ? { text } : { text, leading }),
+    /** How one delivery stands, by the route the page asks. */
+    status: async (p: Player, id: string) => {
+      const answer = await fetch(`http://127.0.0.1:${port}${replyTo(world.keyOf(p))}/${id}`, wb({ headers: { origin: `http://127.0.0.1:${port}` } }));
+      return (await answer.json()) as { state?: string; reason?: string };
+    },
     post,
   };
 }
@@ -121,6 +132,64 @@ test("a leader that was replaced and appointed again in the same run is not who 
     e.world.runs.stop(run.id);
     assert.equal((await e.write("lead", "What is left?", { project: e.project, run: null, designation: again })).status, 200);
     assert.deepEqual(refused(await e.write("lead", "What is left?", { project: e.project, run: null, designation: first })), [409, "not-leading"]);
+  } finally {
+    await e.world.stop();
+  }
+});
+
+test("a message for the leader that waits for its turn is for the session as it was: one that left the project's folder, closed, or is on a channel registered anew gets nothing", async () => {
+  const e = await engine("held");
+  try {
+    const designation = (await e.world.claims.designate(e.project, e.key("auth"), ROLE.lead)).designation;
+    const written = { project: e.project, run: null, designation };
+    const other = join(e.dir, "another-app");
+    mkdirSync(other);
+    /** One message taken while the leader is in a turn, what happens meanwhile, and how the message stands when its turn comes. */
+    const queuedThen = async (what: string, change: () => unknown) => {
+      e.world.holdsReplies("auth", true);
+      const queued = await e.write("auth", `Queued before: ${what}.`, written);
+      assert.equal(queued.status, 200, what);
+      await change();
+      e.world.holdsReplies("auth", false);
+      return e.status("auth", queued.body.id!);
+    };
+    // Nothing changed: it is delivered when its turn comes.
+    assert.equal((await queuedThen("nothing", () => {})).state, "started");
+    assert.deepEqual(e.reached("auth"), ["Queued before: nothing."]);
+
+    // By the ledger it leads the project all along, under the same designation. What the ledger doesn't say:
+    // Its agent lists it in a folder outside the project.
+    const moved = await queuedThen("it moved", () => e.world.moves("auth", other));
+    assert.deepEqual([moved.state, moved.reason], ["refused", "That session isn't open in this project now. Nothing was sent. Choose a recipient again."]);
+    assert.deepEqual(e.world.runs.leaderNow(e.project), { run: null, session: e.key("auth"), designation }, "the ledger names it as before");
+    assert.deepEqual(refused(await e.write("auth", "Written after it moved.", written)), [409, "recipient-gone"]);
+    e.world.moves("auth", null);
+    // It closed.
+    assert.equal((await queuedThen("it closed", () => e.world.close("auth"))).state, "refused");
+    assert.deepEqual(refused(await e.write("auth", "Written after it closed.", written)), [409, "recipient-gone"]);
+    e.world.open("auth");
+    // The project's folder can't be verified.
+    const unverified = await queuedThen("the folder can't be verified", () => e.world.rootIs(null));
+    assert.deepEqual(
+      [unverified.state, unverified.reason],
+      ["refused", "Agent Connector can't verify this project's folder now. Nothing was sent. Confirm the recipient again."],
+    );
+    assert.deepEqual(refused(await e.write("auth", "Written while it can't be verified.", written)), [409, "recipient-unknown"]);
+    e.world.rootIs("example-root");
+    // Its agent's channel left and was registered again under the same id.
+    const anew = await queuedThen("the channel was registered anew", () => e.world.registersAnew("codex"));
+    assert.deepEqual(
+      [anew.state, anew.reason],
+      ["refused", "That session's part in this project changed since you chose it. Nothing was sent. Confirm the recipient again."],
+    );
+    // The owner takes the role away: refused as it always was, by the ledger.
+    const revoked = await queuedThen("it was removed", () => e.world.claims.removeDesignation(designation));
+    assert.deepEqual([revoked.state, revoked.reason], ["refused", "That session no longer leads this project's team. Nothing was sent."]);
+    assert.deepEqual(
+      (["lead", "auth", "mobile", "docs"] as const).map(e.reached),
+      [[], ["Queued before: nothing."], [], []],
+      "none of the others reached it, or anybody",
+    );
   } finally {
     await e.world.stop();
   }
@@ -250,12 +319,15 @@ test("without the field the route does what it always did: any session that take
         body: { error: "This agent does not have a connected reply channel." },
       });
     }
-    // A closed session's client refuses in its own words, as before; the condition is met, and says nothing.
+    // A closed session's client refuses in its own words, as before. Written to as the leader, the engine says so
+    // first: by the ledger it leads, and it is no session that can be written to.
     e.world.close("docs");
-    const closed = await e.write("docs", "Hello?", here);
+    const closed = await e.write("docs", "Hello?");
     assert.deepEqual([closed.status, closed.body.code], [409, undefined]);
     assert.match(closed.body.error ?? "", /isn't open/);
-    assert.deepEqual(await e.write("docs", "Hello?"), closed);
+    const asLeader = await e.write("docs", "Hello?", here);
+    assert.deepEqual(refused(asLeader), [409, "recipient-gone"]);
+    assert.equal(asLeader.body.error, "That session isn't open in this project now. Nothing was sent. Choose a recipient again.");
   } finally {
     await e.world.stop();
   }
@@ -313,7 +385,7 @@ const STATEMENT = "I confirm that this session is idle.";
  * An engine with one desktop-only agent whose replies need the owner's exact statement on the same request, as the
  * Antigravity Desktop probe's do (src/antigravity-probe.ts), and a Team that says `leader` leads the one project.
  */
-async function desktop(t: { after: (fn: () => Promise<void>) => void }, leader: string) {
+async function desktop(t: { after: (fn: () => Promise<void>) => void }, leader: string, reads = true) {
   const dir = mkdtempSync(join(root, "desktop-"));
   const db = openDb(":memory:");
   const sent: Array<{ session: string; text: string; attestation: string | undefined; owner: boolean }> = [];
@@ -332,7 +404,18 @@ async function desktop(t: { after: (fn: () => Promise<void>) => void }, leader: 
     },
   };
   const runs = { messagesTo: (project: string) => (project === "p1" ? { run: null, session: leader } : null) } as unknown as teamRuns.TeamRuns;
-  const { server, base } = await serveWorkbench({ db, dataDir: dir, integrations: new Integrations().register(integration), teamRuns: runs });
+  const integrations = new Integrations().register(integration);
+  // Its two sessions are open in the one project, whose folder is verified: what a message for a leader is held to as well.
+  const teamRecipients = new TeamRecipients(db, {
+    projectOf: () => "p1",
+    access: () => true,
+    listed: async () => ["one", "two"].map((sessionId) => ({ agent: "desk", sessionId, workspace: dir, title: null })),
+    openNow: () => ({ workspace: dir }),
+    registration: (agent) => integrations.registration(agent),
+    identity: () => "example-root",
+    placement: () => null,
+  });
+  const { server, base } = await serveWorkbench({ db, dataDir: dir, integrations, teamRuns: runs, ...(reads && { teamRecipients }) });
   t.after(async () => {
     server.closeAllConnections();
     await new Promise<void>((done) => server.close(() => done()));
@@ -374,4 +457,16 @@ test("the desktop owner's confirmation is asked exactly as before, and the room'
   // The same session without the condition is written to as itself, as before.
   assert.deepEqual(await d.write("two", { text: "Hello.", attestation: STATEMENT }), { status: 200, body: { id: "reply-3" } });
   assert.equal(d.sent.length, 3);
+});
+
+test("an engine that can't read who a session is sends nothing for a leader on the ledger's word alone", async (t) => {
+  const d = await desktop(t, "desk:one", false);
+  const outside = { project: "p1", run: null };
+  // The ledger's answers come first, as they were.
+  assert.deepEqual(refused(await d.write("two", { text: "As the leader.", attestation: STATEMENT, leading: outside })), [409, "not-leading"]);
+  const answer = await d.write("one", { text: "As the leader.", attestation: STATEMENT, leading: outside });
+  assert.deepEqual(answer, { status: 409, body: { error: "This engine can't check who a message is for. Nothing was sent.", code: "recipient-gone" } });
+  assert.equal(d.sent.length, 0);
+  // Written to as itself, it is, as before.
+  assert.deepEqual(await d.write("one", { text: "Hello.", attestation: STATEMENT }), { status: 200, body: { id: "reply-1" } });
 });

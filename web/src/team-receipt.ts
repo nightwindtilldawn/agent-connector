@@ -18,6 +18,13 @@ export interface Receipt {
   state: string;
   /** As what its session was written to: the leader of something, or itself. */
   as: string;
+  /**
+   * The workstream whose conversation it went into, or that it went into none: one written to a session as itself
+   * goes into that session's own conversation, with no thread code, from whatever workstream the owner looked at.
+   */
+  where: string;
+  /** The recipient's part and place as the row over the field named them when it was sent, or null where that wasn't kept. */
+  part: string | null;
   /** The delivery's id as the engine gave it, or null where the engine took none. */
   delivery: string | null;
 }
@@ -39,6 +46,12 @@ export function receiptOf(m: SentMessage, stream: (id: string) => string): Recei
     ...REACH[m.state],
     state: SENT_STATE[m.state],
     as: m.direct ? "This session, as itself" : m.target ? `${leader}, in the run open then` : leader,
+    where: m.direct
+      ? `None. It went into the session's own conversation${m.stream ? `, sent from ${stream(m.stream)}` : ""}.`
+      : m.stream
+        ? stream(m.stream)
+        : "None. It was written to the whole team's conversation.",
+    part: m.role ? [m.role, m.place].filter(Boolean).join(" · ") : null,
     delivery: m.id.startsWith("local:") ? null : m.id,
   };
 }
