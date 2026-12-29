@@ -42,6 +42,7 @@ import { type BesideKnows, type BesideWhen, type Judged, judgedBeside, type Othe
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
+import { lateWrites } from "./team-handoffs.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
@@ -2142,6 +2143,11 @@ export class TeamWork {
       if (missing) missing.key += `|${untold}`;
       else find(`untold:${session}|${untold}`, "unassessed", "no-record", session);
     }
+    // A session a handoff took the task from that changed the task's files after it (src/team-handoffs.ts): nobody
+    // holds those changes. None for a task no handoff moved.
+    const late = lateWrites(this.db, task);
+    for (const w of late.waits) waitFor(w.what, w.session);
+    for (const w of late.writes) find(w.key, "unassessed", "shared-folder", w.session, w.files);
     // A log is named before a folder that wasn't looked at: with one unread, no look is the last word anyway.
     const wait = waits.has("folder") && waits.has("history") ? "history" : ([...waits.keys()][0] ?? null);
     return { wait, waits, findings: [...findings.values()], holds: windows, turns: [...turns] };

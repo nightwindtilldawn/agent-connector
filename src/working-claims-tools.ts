@@ -16,6 +16,7 @@ import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
 import { WAIT_KINDS, WAIT_LIMITS } from "./team-waits.ts";
+import { HANDOFF_NOTE } from "./team-handoffs.ts";
 import { REVIEW_HISTORY_NOTE } from "./team-review-history.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
@@ -362,6 +363,8 @@ export function workingStateTools(
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
           // And when earlier review rounds of a task are shown, to its reviewer or to the session that holds or is offered it.
           ...(view.tasks.some((t) => t.earlierReviews || t.review?.history) && { historyNote: REVIEW_HISTORY_NOTE }),
+          // And when a task came to the caller from another session by its run's leader's handoff.
+          ...(view.tasks.some((t) => t.handoff) && { handoffNote: HANDOFF_NOTE }),
           ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),

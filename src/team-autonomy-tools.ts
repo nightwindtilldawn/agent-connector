@@ -10,6 +10,7 @@ import { ADOPTION_ACTIONS, adoptionCommand, type TeamAdoption } from "./team-ado
 import { attentionCommand, type TeamAttention } from "./team-attention.ts";
 import { leaderCommand, type TeamAutonomy } from "./team-autonomy.ts";
 import { COORDINATION_LIMITS } from "./team-coordination.ts";
+import { HANDOFF_ACTIONS, handoffCommand, type TeamHandoffs } from "./team-handoffs.ts";
 import { type HeadlessSessions, SESSION_ACTIONS, sessionCall, sessionCommand } from "./team-headless.ts";
 import { ROUNDS_ACTIONS, ROUNDS_LIMITS, type ReviewRounds, roundsCommand } from "./team-review-rounds.ts";
 import { callerOf } from "./working-claims-tools.ts";
@@ -28,10 +29,14 @@ export interface TeamRunParts {
    * (src/team-overnight.ts, `leadersPart`). A read of the one run the caller was just found to lead.
    */
   unattended?: (run: string) => Promise<Record<string, unknown> | null>;
+  /** Handing a task to another session (src/team-handoffs.ts). Its actions are named only by an engine that carries them. */
+  handoffs?: TeamHandoffs;
 }
 
-export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoption, sessions, unattended }: TeamRunParts = {}): AgentTool {
+export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoption, sessions, unattended, handoffs }: TeamRunParts = {}): AgentTool {
   const text = { type: "string", maxLength: 128 };
+  // Not built in: an engine that isn't told the behaviour is qualified shows a client the tool exactly as it was.
+  const moves = handoffs?.qualified ? handoffs : undefined;
   return {
     name: TEAM_RUN_TOOL,
     description:
@@ -47,6 +52,9 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
         : "") +
       (unattended
         ? " status also says under `unattended` what would stop the run if nobody were there, as far as you can do something about it: a reading of that moment, which allows nothing."
+        : "") +
+      (moves
+        ? " Where status says `allowance.reassignments`, reassign (task, from: the session the task names, claim: its claim id where it holds one, to: a session of `allowance.reassignments.to`, reason, request: an id of your own) hands one of your run's tasks to another session the owner listed. Leave a task with a worker that is progressing: a handoff costs the work in hand and a new start. It is refused, and nothing changes, while its worker is in a turn, waits on something in the background or has a proposal waiting for its review, and for a session that reviewed the task or held it before. handoffs lists those made and how many are left."
         : ""),
     requiredTrust: "corroborated",
     listed: () => autonomy.offered() || !!attention?.offered() || !!sessions?.()?.delegated(),
@@ -61,6 +69,7 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
             ...(attention ? ["ask-coordinator", "withdraw-request"] : []),
             ...(adoption ? ADOPTION_ACTIONS : []),
             ...(sessions ? SESSION_ACTIONS : []),
+            ...(moves ? HANDOFF_ACTIONS : []),
           ],
         },
         run: text,
@@ -96,6 +105,7 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
         words: { type: "string", maxLength: COORDINATION_LIMITS.words },
         request: { type: "string", maxLength: COORDINATION_LIMITS.request },
         asked: { type: "string", maxLength: 200 },
+        ...(moves && { from: { type: "string", maxLength: 170 }, to: { type: "string", maxLength: 170 }, claim: text }),
       },
       required: ["action"],
       additionalProperties: false,
@@ -106,7 +116,8 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
       const asks = attention ? attentionCommand.safeParse(call.args) : undefined;
       const adopts = adoption ? adoptionCommand.safeParse(call.args) : undefined;
       const session = sessions ? sessionCommand.safeParse(call.args) : undefined;
-      if (!status.success && !step?.success && !asks?.success && !adopts?.success && !session?.success)
+      const move = moves ? handoffCommand.safeParse(call.args) : undefined;
+      if (!status.success && !step?.success && !asks?.success && !adopts?.success && !session?.success && !move?.success)
         return { ok: false, code: "invalid", refused: "Name the action and what it needs: for a run, the run and your leader designation." };
       const caller = callerOf(call);
       const current = caller.current;
@@ -128,6 +139,7 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
         if (!part) return { ok: false, code: "worker-unavailable", refused: "This engine starts no sessions for a run's leader." };
         return sessionCall(part, caller, session.data);
       }
+      if (moves && move?.success) return moves.call(caller, move.data);
       return attention!.asks(caller, asks!.data!);
     },
   };

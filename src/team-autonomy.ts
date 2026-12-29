@@ -43,6 +43,7 @@ import {
   REVIEWER_RULES,
   type ReviewerRule,
   SUCCESSION_RULES,
+  type TaskHandoff,
   type TeamTaskView,
   type TeamWake,
   type WorkstreamHandoff,
@@ -51,6 +52,8 @@ import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
 import { adoptionsOf } from "./team-adoption.ts";
+import { handoffsUsed } from "./team-handoffs.ts";
+import { HANDOFF_LIMITS } from "./team-handoffs-schema.ts";
 import type { HeadlessSessions } from "./team-headless.ts";
 import { bars, type LeadTarget, type TeamLeadership } from "./team-leadership.ts";
 import type { TeamRuns } from "./team-runs.ts";
@@ -72,6 +75,8 @@ export const AUTONOMY_LIMITS = {
   acts: { max: 200, default: 40 },
   /** Review rounds in a row without progress before a task is held for its leader, where the owner turned that on (0 is off). */
   reviewRounds: { min: 2, max: 5, default: 2 },
+  /** Handoffs a run's leader may make under one revision, where this engine carries them at all (src/team-handoffs.ts). 0 is off. */
+  reassignments: { max: HANDOFF_LIMITS.max },
 } as const;
 
 // What the owner's page reads is in the shared contract (src/api-types.ts), which the page can import.
@@ -120,6 +125,11 @@ const written = z.strictObject({
   reviewRounds: z.union([z.literal(0), z.number().int().min(AUTONOMY_LIMITS.reviewRounds.min).max(AUTONOMY_LIMITS.reviewRounds.max)]).default(0),
   /** Off unless the owner says so: a policy written without it lets no leader adopt a task (src/team-adoption.ts). */
   adoption: z.boolean().default(false),
+  /**
+   * Off unless the owner says a number, and refused above 0 by every engine that isn't told the behaviour is
+   * qualified (TeamAutonomyDeps.qualified): how many handoffs the run's leader may make (docs/team-reassignment.md).
+   */
+  reassignments: z.number().int().min(0).max(AUTONOMY_LIMITS.reassignments.max).default(0),
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
 /** A policy given with the goal, for a run that doesn't exist yet: it has no earlier end to keep. */
@@ -145,6 +155,8 @@ interface PolicyRow {
   acts_max: number;
   review_rounds: number;
   adopts: number;
+  /** Not there in a ledger from before the version that added it: such a policy says nothing of handoffs. */
+  reassignments?: number;
   withdrawn_at: number | null;
 }
 
@@ -163,6 +175,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   actsMax: Number(r.acts_max),
   reviewRounds: Number(r.review_rounds),
   adoption: Number(r.adopts) === 1,
+  ...(Number(r.reassignments ?? 0) > 0 && { reassignments: Number(r.reassignments) }),
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
@@ -193,6 +206,14 @@ export interface TeamAutonomyDeps {
   provider?: (agent: string) => string;
   /** Whether an agent's client is offered the review tool now. Without it, nobody is passed over for that. */
   reviews?: (agent: string) => boolean;
+  /**
+   * What is built and not yet independently reviewed, and so is carried only by an engine that is told so
+   * (ComposeOptions.qualified). `reassignment`: a policy may say `reassignments` above 0. Without it such a policy is
+   * refused, and one a ledger holds all the same allows no handoff (src/team-handoffs.ts).
+   */
+  qualified?: { reassignment?: boolean };
+  /** Each handoff a run's leader made, for the owner's view (TeamHandoffs.of). Without it the view names none. */
+  reassigned?: (run: string) => TaskHandoff[];
   onChange?: () => void;
   clock?: () => number;
 }
@@ -210,17 +231,22 @@ const agentOf = (s: string) => s.slice(0, s.indexOf(":"));
 export function autonomyFor(view: AutonomyView, visible: (session: string) => boolean): AutonomyView {
   const hidden = (v: unknown): v is string => typeof v === "string" && v.includes(":") && !visible(v);
   const waits = view.handoff ? [view.handoff.leader, ...view.handoff.passedOver.map((p) => p.session)] : [];
+  const moved = (view.reassignments ?? []).flatMap((m) => [m.by, m.from, m.to]);
   const unseen = [
     ...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []),
     ...view.acts.flatMap((a) => Object.values(a.detail)),
     ...waits,
     ...(view.adoptions ?? []).map((a) => a.session),
+    ...moved,
   ].some(hidden);
   if (!unseen) return view;
   // A handoff that waits for a leader this reader isn't told of is not told either. One it is told of names no such session.
-  const { handoff, ...rest } = view;
+  const { handoff, reassignments, ...rest } = view;
+  const told = (s: string | null) => (hidden(s) ? null : s);
   return {
     ...rest,
+    // A leader's reason is an agent's words and could name anybody: a reader that isn't told of every session isn't given it.
+    ...(reassignments && { reassignments: reassignments.map((m) => ({ ...m, by: told(m.by), from: told(m.from), to: told(m.to), reason: null })) }),
     policy: view.policy && { ...view.policy, workers: view.policy.workers.filter(visible), standby: view.policy.standby.filter(visible) },
     acts: view.acts.map((a) => ({ ...a, detail: Object.fromEntries(Object.entries(a.detail).map(([k, v]) => [k, hidden(v) ? null : v])) })),
     ...(handoff && visible(handoff.leader) && { handoff: { ...handoff, passedOver: handoff.passedOver.filter((p) => visible(p.session)) } }),
@@ -418,6 +444,7 @@ export class TeamAutonomy {
     // What a handoff of a workstream's run would give and end, for the owner to allow or not: its leader's role now.
     const lead = led?.leader && led.state !== "ended" ? this.deps.claims.scopedLead(led.leader) : null;
     const adoptions = adoptionsOf(this.db, run);
+    const moved = this.deps.reassigned?.(run) ?? [];
     return {
       run,
       policy: row ? policyOf(row) : null,
@@ -428,6 +455,7 @@ export class TeamAutonomy {
       ...(handoff && led?.leaderSession === handoff.leader && { handoff }),
       ...(lead && { scoped: { workstream: lead.scope, role: lead.role, label: lead.label, actions: lead.actions } }),
       ...(adoptions.length > 0 && { adoptions }),
+      ...(moved.length > 0 && { reassignments: moved }),
     };
   }
 
@@ -490,6 +518,10 @@ export class TeamAutonomy {
   private write(run: { id: string }, revision: number, command: Omit<Written, "minutes">, now: number, until: number) {
     if (new Set(command.workers).size !== command.workers.length || new Set(command.standby).size !== command.standby.length)
       return refuse("invalid", "Name each session once.");
+    // Handing a task away from a worker that is there is built and not yet independently reviewed (ADR 0011, decision
+    // 5). An engine that isn't told it is qualified writes no policy that says it, whoever asks.
+    if (command.reassignments > 0 && !this.deps.qualified?.reassignment)
+      return refuse("not-qualified", "Handing tasks to other sessions isn't available in this Agent Connector yet. Nothing was written.");
     // That a workstream's run may be handed on is said for the role its leader holds as this is written, and kept
     // with the actions that role has now: what the owner allowed is what stood in front of them, and no more.
     let handoff: WorkstreamHandoff | null = null;
@@ -500,10 +532,13 @@ export class TeamAutonomy {
       if (lead.role !== command.workstreamHandoff.role) return refuse("stale", "The run's leader changed since the page showed it. Read it again.");
       handoff = { role: lead.role, actions: lead.actions, endOpen: command.workstreamHandoff.endOpen };
     }
+    // Said only where it is said: a policy without the term is written as it always was. A revision is fixed from the
+    // statement that writes it, so the term is part of that statement.
+    const more = command.reassignments > 0 ? { column: ", reassignments", mark: ", ?", value: [command.reassignments] } : { column: "", mark: "", value: [] };
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds, adopts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds, adopts${more.column})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${more.mark})`,
       )
       .run(
         run.id,
@@ -520,6 +555,7 @@ export class TeamAutonomy {
         command.actsMax,
         command.reviewRounds,
         command.adoption ? 1 : 0,
+        ...more.value,
       );
   }
 
@@ -553,6 +589,15 @@ export class TeamAutonomy {
             reviewRounds: policy.reviewRounds,
             // Whether this leader may adopt a task that is already under way in the run's part of the project.
             adoption: policy.adoption,
+            // Only where the owner allowed handoffs and this engine carries them: how many, and how many are left.
+            ...(policy.reassignments &&
+              this.deps.qualified?.reassignment && {
+                reassignments: {
+                  max: policy.reassignments,
+                  left: Math.max(0, policy.reassignments - handoffsUsed(this.db, run.id, policy.revision)),
+                  to: policy.workers,
+                },
+              }),
           },
         };
       });
