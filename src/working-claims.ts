@@ -4685,6 +4685,14 @@ export class WorkClaims {
       throw new ClaimError("request-cap", `This session already has ${pending} claim requests waiting for the owner, the most it may.`);
   }
 
+  /**
+   * Whether a claim a session makes by itself in this project waits for the owner as a request, however far the session
+   * is trusted. A plan's own offer isn't such a claim: a designated leader's offer is (docs/team-workers.md).
+   */
+  claimsAsk(project: string): boolean {
+    return !this.claimsAtOnce(this.settings(project), "verified");
+  }
+
   /** Whether a claim takes effect at once, or waits for the owner as a request. */
   private claimsAtOnce(settings: ProjectWorkSettings, trust: TrustLevel): boolean {
     return settings.mode === "allow" && meetsTrust(trust, "corroborated");

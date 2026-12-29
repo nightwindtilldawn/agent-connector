@@ -2648,7 +2648,7 @@ export const OVERNIGHT_SCHEMA = "team-overnight/1";
  */
 export const OVERNIGHT_WHEN = ["now", "at", "if", "unknown", "holds"] as const;
 export type OvernightWhen = (typeof OVERNIGHT_WHEN)[number];
-export const OVERNIGHT_PARTS = ["run", "policy", "turns", "leader", "tasks", "reviews", "workers", "waits", "sessions", "coordinator"] as const;
+export const OVERNIGHT_PARTS = ["run", "policy", "turns", "leading", "tasks", "reviews", "workers", "waits", "sessions", "coordination"] as const;
 export type OvernightPart = (typeof OVERNIGHT_PARTS)[number];
 export interface OvernightLine {
   /** The condition, as a code: the same cause has the same code every time. */

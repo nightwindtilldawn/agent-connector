@@ -100,13 +100,14 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     const used = (await shown(h, team)).run.turnsUsed;
     assert.equal(lineOf(c, "turns-run-out")?.says, `${40 - used} of 40 turns are left. When they are used the run stops: nobody but you raises its limit.`);
 
-    // The owner gives a third session a reviewer's role and the arbiter's: both lines are gone, and nothing else moved.
+    // The owner gives a third session a reviewer's role and the arbiter's: both lines are gone. In their place is what
+    // is true of any arbiter: nothing gives it a turn. Nothing else moved.
     await another(h, team, THIRD, "Third", ["reviewer", ARBITER]);
     c = await check(h, run.id);
-    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept"]);
+    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept", "arbiter-own-turn"]);
     // And lets a gone worker's claim be ended.
     await h.owner.setAutonomy(run.id, 1, { minutes: 600, workers: [standby], reviewers: "any", standby: [standby], reviewRounds: 2, endGoneClaims: true });
-    assert.deepEqual(ids(await check(h, run.id), "if"), ["turns-run-out", "policy-steps"]);
+    assert.deepEqual(ids(await check(h, run.id), "if"), ["turns-run-out", "policy-steps", "arbiter-own-turn"]);
 
     // Paused: said first, and no longer once the owner resumed it.
     await h.owner.pauseRun(run.id);
@@ -119,7 +120,7 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     h.agents.close(standby);
     await h.tick();
     c = await check(h, run.id);
-    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "succession-nobody", "worker-no-replacement"]);
+    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "succession-nobody", "worker-no-replacement", "arbiter-own-turn"]);
     assert.equal(lineOf(c, "succession-ready"), undefined);
 
     // The policy withdrawn: nothing is done without asking, which is one line, and none of what a policy would find.

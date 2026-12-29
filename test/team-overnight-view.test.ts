@@ -35,11 +35,11 @@ test("Unattended check on the page: what stops the run now, what comes at a time
     check(
       [
         line("now", "run-paused"),
-        line("now", "leader-gone", { part: "leader", session: "a:lead" }),
+        line("now", "leader-gone", { part: "leading", session: "a:lead" }),
         line("at", "policy-ends", { part: "policy", at: AT + 3_600_000, keys: ["a", "b"] }),
         line("if", "workers-off", { part: "tasks" }),
         line("unknown", "session-unknown", { part: "sessions", session: "a:work", keys: ["a"] }),
-        line("holds", "succession-ready", { part: "leader", session: "a:standby" }),
+        line("holds", "succession-ready", { part: "leading", session: "a:standby" }),
       ],
       "no",
     ),
@@ -85,7 +85,7 @@ test("Unattended check on the page: the state is said in words, and every time a
       assert.ok(row && row.label.length > 2 && row.value.length > 2 && !/undefined/.test(`${row.label}${row.value}`), `${when} ${part}`);
     }
   // A session the reader isn't told of comes without a name, and the line is there all the same.
-  assert.equal(overnightRows(check([line("now", "leader-gone", { part: "leader" })], "no"), name, time).critical[0]!.label, "Leader");
+  assert.equal(overnightRows(check([line("now", "leader-gone", { part: "leading" })], "no"), name, time).critical[0]!.label, "Leader");
 });
 
 test("Unattended check on the page: the panel is made of the shared components, reads through the one client call and writes nothing", () => {

@@ -49,6 +49,8 @@ export interface OvernightDeps {
   arbiters: (run: string, task: string) => string[];
   /** A run's worker delegations that stand, or null for a run that can have none (workerDelegations). */
   delegations: (run: string, now: number) => WorkerDelegation[] | null;
+  /** Whether a session's own claim in the project waits for the owner as a request (WorkClaims.claimsAsk). */
+  claimsAsk: (project: string) => boolean;
   /** A run's open background waits (runWaits). */
   waits: (run: string, now: number) => Array<Wait & { overdue: boolean }>;
   /** The project's development settings a wait on CI goes by (DevelopmentProjects.of), or null where that part isn't there. */
@@ -217,13 +219,13 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       )
       .get(session)!;
   const unattended = policy ? await deps.autonomy.unattended(run.id) : null;
-  if (!run.leaderSession) line("leader", "now", "leader-none", "Nobody leads this run.", "Name a leader for it.");
+  if (!run.leaderSession) line("leading", "now", "leader-none", "Nobody leads this run.", "Name a leader for it.");
   else {
     const there = await presence(run.leaderSession);
     if (there === "gone")
-      line("leader", "now", "leader-gone", "The run's leader isn't there now.", "Open its session, or name another leader.", { session: run.leaderSession });
+      line("leading", "now", "leader-gone", "The run's leader isn't there now.", "Open its session, or name another leader.", { session: run.leaderSession });
     else if (there === "unknown")
-      line("leader", "unknown", "leader-unknown", "Whether the run's leader is there couldn't be determined.", "Look at its session before you leave.", {
+      line("leading", "unknown", "leader-unknown", "Whether the run's leader is there couldn't be determined.", "Look at its session before you leave.", {
         session: run.leaderSession,
       });
   }
@@ -232,7 +234,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     const IF_GONE = "If the leader goes away, the run waits for you";
     if (s.off === "nobody-named")
       line(
-        "leader",
+        "leading",
         "if",
         "succession-off",
         `${IF_GONE}: the policy names no standby and doesn't let a session that knows the work take over.`,
@@ -240,7 +242,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       );
     else if (s.off === "workstream-word")
       line(
-        "leader",
+        "leading",
         "if",
         "succession-workstream",
         `${IF_GONE}: this is a workstream's run, and the policy doesn't say it may be handed on.`,
@@ -248,7 +250,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       );
     else if (s.held)
       line(
-        "leader",
+        "leading",
         "if",
         "succession-held",
         s.held === "role-changed"
@@ -266,7 +268,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       const why = lacking ? ` ${lacking.lacks.map((r) => r.says).join(" ")}` : "";
       if (next)
         line(
-          "leader",
+          "leading",
           "holds",
           "succession-ready",
           `If the leader goes away, the run would pass to ${next.listed ? "a standby you listed" : "a session that knows its work"}, which meets every requirement of leading it today.`,
@@ -275,7 +277,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
         );
       else if (untold)
         line(
-          "leader",
+          "leading",
           "unknown",
           "succession-unknown",
           `Whether anybody could take over if the leader goes away couldn't be determined${untold.presence === "unknown" ? ": whether the session that would be tried is there can't be told." : `.${why}`}`,
@@ -284,7 +286,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
         );
       else
         line(
-          "leader",
+          "leading",
           "if",
           "succession-nobody",
           s.candidates.length
@@ -370,6 +372,16 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     } else {
       const reviewed = (unattended?.tasks ?? []).filter((t) => t.reviewer);
       const none = reviewed.filter((t) => !deps.arbiters(run.id, t.task).length).map((t) => t.key);
+      // Nothing gives an arbiter a turn (docs/team-review-rounds.md, "Limits"): said wherever one could be asked.
+      if (reviewed.length > none.length)
+        line(
+          "reviews",
+          "if",
+          "arbiter-own-turn",
+          "If a review is held and the leader asks an arbiter, the ruling waits for the arbiter's own next turn: nothing wakes an arbiter. A request nobody rules on in its time comes back to the leader.",
+          "Give the arbiter a turn when a review waits for its ruling, or decide the task yourself.",
+          { keys: reviewed.filter((t) => !none.includes(t.key)).map((t) => t.key) },
+        );
       if (none.length)
         line(
           "reviews",
@@ -411,6 +423,35 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   for (const d of delegations ?? []) {
     const keys = keyOf.has(d.task) ? { keys: [keyOf.get(d.task)!] } : {};
     const room = Math.max(0, d.total - d.started);
+    // A delegation is the leader's it was given to (docs/team-workers.md): it doesn't pass to a leader that succeeds it.
+    if (!d.current) {
+      line(
+        "workers",
+        "now",
+        "delegation-earlier-leader",
+        "A worker delegation was given to a leader that leads the run no more. The leader of now can take no worker under it.",
+        "Give the delegation again on the run's Workers panel, to the leader of now.",
+        { leader: true, ...keys },
+      );
+      continue;
+    }
+    line(
+      "workers",
+      "if",
+      "delegation-leaders",
+      "If another session takes over as the leader, the worker delegation doesn't pass to it, and an offer the leader of now made under it that the worker hasn't taken ends.",
+      "Give the delegation again to the new leader.",
+      { leader: true, ...keys },
+    );
+    if (deps.claimsAsk(run.project))
+      line(
+        "workers",
+        "if",
+        "delegation-asks",
+        "A worker the leader takes under the delegation asks you for its task: the project has every session's own claim wait for you.",
+        "Approve the request when it comes, or let trusted sessions claim without asking in the project's settings.",
+        { leader: true, ...keys },
+      );
     if (policy && d.expires < policy.until)
       line(
         "workers",
@@ -491,14 +532,14 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
 
   // ---- the sessions that have a part ----
   const parts = new Map<string, { worker: string[]; reviewer: string[] }>();
-  const part = (session: string | null | undefined, as: "worker" | "reviewer", key: string) => {
+  const part = (session: string | null | undefined, reviews: boolean, key: string) => {
     if (!session) return;
     const p = parts.get(session) ?? parts.set(session, { worker: [], reviewer: [] }).get(session)!;
-    p[as].push(key);
+    (reviews ? p.reviewer : p.worker).push(key);
   };
   for (const t of open) {
-    part(t.claim?.state === "active" ? t.claim.session : t.reservedFor, "worker", t.key);
-    part(t.reviewer, "reviewer", t.key);
+    part(t.claim?.state === "active" ? t.claim.session : t.reservedFor, false, t.key);
+    part(t.reviewer, true, t.key);
   }
   const covered = new Map((unattended?.tasks ?? []).map((t) => [t.key, t]));
   for (const [session, p] of parts) {
@@ -593,7 +634,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     const mine = coordination.escalations.filter((e) => e.state === "open" && (e.run === run.id || e.run === null));
     for (const e of mine)
       line(
-        "coordinator",
+        "coordination",
         "now",
         e.kind === "turns" ? "coordinator-asks-turns" : "coordinator-asks-decision",
         e.kind === "turns"
@@ -604,7 +645,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     const waiting = (deps.asking?.(run.id).requests ?? []).filter((q) => q.state === "open");
     if (waiting.length)
       line(
-        "coordinator",
+        "coordination",
         covers && authority?.powers.attention ? "if" : "now",
         "coordinator-request",
         `${plural(waiting.length, "request")} of the run's leader ${waiting.length === 1 ? "waits" : "wait"} for the project's coordinator (${[...new Set(waiting.map((q) => q.kind))].join(", ")})${
@@ -619,7 +660,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       );
     if (authority && covers && policy && authority.until < policy.until)
       line(
-        "coordinator",
+        "coordination",
         "at",
         "coordinator-ends",
         "The coordinator's authority ends before this run's policy does. After that nobody answers its leader's requests or moves turns to it.",

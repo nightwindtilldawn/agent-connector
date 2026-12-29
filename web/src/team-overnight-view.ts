@@ -20,13 +20,13 @@ const PART: Record<OvernightPart, string> = {
   run: "Run",
   policy: "Policy",
   turns: "Turns",
-  leader: "Leader",
+  leading: "Leader",
   tasks: "Tasks",
   reviews: "Reviews",
   workers: "Workers",
   waits: "Waits",
   sessions: "Session",
-  coordinator: "Coordinator",
+  coordination: "Coordinator",
 };
 const TONE: Record<OvernightLine["when"], OvernightTone> = { now: "danger", at: "info", if: "warning", unknown: "warning", holds: "neutral" };
 

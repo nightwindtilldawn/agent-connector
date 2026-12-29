@@ -136,6 +136,12 @@ Done without asking, under your policy:
   its leader asks the tool for more in two ways and is refused, the run stops at 6 of 6 and is listed under `held`.
   After the owner raises its limit it finishes.
 
+## Before the night
+
+[The unattended check](team-overnight.md) is the report's counterpart for the evening: what would stop a run if
+nobody were there. A cause both name has one text, from the same functions in `src/team-report.ts`: a run that is
+held, a task that waits for the owner, and what a policy allows.
+
 ## Limits
 
 - The Team page shows the report's text for the last 12 hours, from a run that hasn't ended. With no open run the

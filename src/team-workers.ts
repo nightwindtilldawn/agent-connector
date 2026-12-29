@@ -122,6 +122,8 @@ export interface WorkerDelegation {
   /** How many choices it names, and how many sessions the owner listed for it. */
   choices: number;
   reuse: number;
+  /** Whether it was given to the leader the run has now. One given to an earlier leader can't be used by this one. */
+  current: boolean;
   /**
    * Its choices nothing is created on any more: `retired` after a restart found it no longer what the owner reviewed
    * (with the recorded word for why), or `model-differs` where a worker of the run ran another model than approved.
@@ -137,11 +139,13 @@ export interface WorkerDelegation {
  * decided at its leader's next call and is not said here.
  */
 export function workerDelegations(db: Db, run: string, now: number): WorkerDelegation[] | null {
-  const r = db.prepare("SELECT project, leader_scope FROM team_runs WHERE id=?").get(run) as { project: string; leader_scope: string } | undefined;
+  const r = db.prepare("SELECT project, leader, leader_scope FROM team_runs WHERE id=?").get(run) as
+    | { project: string; leader: string | null; leader_scope: string }
+    | undefined;
   if (!r || !r.leader_scope || executionMode(db, r.project) !== "workstreams") return null;
   const grants = db
     .prepare(
-      "SELECT id, task, expires, simultaneous, total, reuse, choices, pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>? ORDER BY expires, id",
+      "SELECT id, task, leader, expires, simultaneous, total, reuse, choices, pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>? ORDER BY expires, id",
     )
     .all(run, now) as unknown as Grant[];
   const count = creations(db, run);
@@ -157,6 +161,7 @@ export function workerDelegations(db: Db, run: string, now: number): WorkerDeleg
       ...count,
       choices: choices.length,
       reuse: (JSON.parse(g.reuse) as string[]).length,
+      current: g.leader === r.leader,
       refused: choices.flatMap((c) => {
         const retired = pins.find(same(c))?.retired;
         return modelDiffers(db, run, c) ? [{ ...c, reason: "model-differs" }] : retired ? [{ ...c, reason: retired }] : [];

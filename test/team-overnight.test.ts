@@ -15,6 +15,7 @@ import type {
   TeamWake,
 } from "../src/api-types.ts";
 import type { Unattended } from "../src/team-autonomy.ts";
+import type { WorkerDelegation } from "../src/team-workers.ts";
 import { leadersPart, type OvernightDeps, type OvernightFor, overnightText, teamOvernight } from "../src/team-overnight.ts";
 
 const NOW = Date.UTC(2026, 11, 29, 22, 0, 0);
@@ -63,6 +64,7 @@ interface World {
   arbitrations: Record<string, { lapsesAt: number }>;
   arbiters: string[];
   delegations: ReturnType<OvernightDeps["delegations"]>;
+  claimsAsk: boolean;
   waits: ReturnType<OvernightDeps["waits"]>;
   development: ReturnType<OvernightDeps["development"]>;
   wakes: TeamWake[];
@@ -117,6 +119,7 @@ const world = (): World => ({
   arbitrations: {},
   arbiters: [ARBITER],
   delegations: null,
+  claimsAsk: false,
   waits: [],
   development: { mode: "coordinate", wake: true, github: true },
   wakes: [],
@@ -136,6 +139,7 @@ const depsOf = (w: World): OvernightDeps => ({
   arbitration: (t) => w.arbitrations[t] ?? null,
   arbiters: () => w.arbiters,
   delegations: () => w.delegations,
+  claimsAsk: () => w.claimsAsk,
   waits: () => w.waits,
   development: () => w.development,
   wakes: () => w.wakes,
@@ -195,13 +199,38 @@ const coordinated = (more: Partial<CoordinationView> = {}, until = NOW + 9 * HOU
     requests: [],
     ...more,
   }) as unknown as CoordinationView;
+/** A worker delegation for task a that outlasts the policy, given to the run's leader of now, with room for two creations. */
+const delegation = (more: Partial<WorkerDelegation> = {}): WorkerDelegation => ({
+  grant: "g",
+  task: "t-a",
+  expires: NOW + 9 * HOUR,
+  simultaneous: 1,
+  total: 2,
+  open: 0,
+  started: 0,
+  choices: 1,
+  reuse: 0,
+  current: true,
+  refused: [],
+  ...more,
+});
 const inWorkstream = (w: World) => {
   w.workstream = { id: "ws", name: "Search" };
 };
 
 test("Unattended check: a run that nothing stops says so, with the policy's end as the first thing that comes and what was looked at kept apart", async () => {
   const check = await read();
-  assert.deepEqual(ids(check), ["at:policy-ends", "if:turns-run-out", "if:policy-steps", "holds:succession-ready", "holds:ci-by-result"]);
+  assert.deepEqual(ids(check), [
+    "at:policy-ends",
+    "if:turns-run-out",
+    "if:policy-steps",
+    "if:arbiter-own-turn",
+    "holds:succession-ready",
+    "holds:ci-by-result",
+  ]);
+  // Nothing gives an arbiter a turn: said wherever one could be asked, and not where there is none to ask.
+  assert.deepEqual(lineOf(check, "arbiter-own-turn")?.keys, ["a"]);
+  assert.equal(lineOf(await read((w) => void (w.arbiters = [])), "arbiter-own-turn"), undefined);
   assert.deepEqual([check.goesOn, check.first?.id, check.window, check.open], ["yes", "policy-ends", NOW + 8 * HOUR, 1]);
   // Only what is known is said: the end, what is open and what is left. Nothing estimates how long the work takes.
   assert.deepEqual([lineOf(check, "policy-ends")?.at, lineOf(check, "policy-ends")?.keys], [NOW + 8 * HOUR, ["a"]]);
@@ -274,40 +303,22 @@ const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = 
   ["no independent arbiter", (w) => void (w.arbiters = []), "if:arbiter-none"],
   ["a review that is held", (w) => void (w.holds["t-a"] = { rounds: 2, state: "held" }), "if:review-held"],
   ["no worker delegation where one could be given", (w) => void (w.delegations = []), "if:delegation-none"],
-  [
-    "a delegation that ends before the policy",
-    (w) =>
-      void (w.delegations = [
-        { grant: "g", task: "t-a", expires: NOW + 2 * HOUR, simultaneous: 1, total: 2, open: 0, started: 0, choices: 1, reuse: 0, refused: [] },
-      ]),
-    "at:delegation-ends",
-  ],
-  [
-    "a delegation whose creations are used",
-    (w) =>
-      void (w.delegations = [
-        { grant: "g", task: "t-a", expires: NOW + 9 * HOUR, simultaneous: 1, total: 2, open: 0, started: 2, choices: 1, reuse: 0, refused: [] },
-      ]),
-    "if:delegation-used",
-  ],
+  ["a delegation that ends before the policy", (w) => void (w.delegations = [delegation({ expires: NOW + 2 * HOUR })]), "at:delegation-ends"],
+  ["a delegation whose creations are used", (w) => void (w.delegations = [delegation({ started: 2 })]), "if:delegation-used"],
   [
     "a model choice that was refused",
-    (w) =>
-      void (w.delegations = [
-        {
-          grant: "g",
-          task: "t-a",
-          expires: NOW + 9 * HOUR,
-          simultaneous: 1,
-          total: 2,
-          open: 0,
-          started: 0,
-          choices: 1,
-          reuse: 0,
-          refused: [{ id: "x", model: "m", reason: "model-differs" }],
-        },
-      ]),
+    (w) => void (w.delegations = [delegation({ refused: [{ id: "x", model: "m", reason: "model-differs" }] })]),
     "if:delegation-choice-refused",
+  ],
+  ["a delegation, which is its leader's alone", (w) => void (w.delegations = [delegation()]), "if:delegation-leaders"],
+  ["a delegation given to an earlier leader", (w) => void (w.delegations = [delegation({ current: false })]), "now:delegation-earlier-leader"],
+  [
+    "a delegation in a project whose claims wait for the owner",
+    (w) => {
+      w.delegations = [delegation()];
+      w.claimsAsk = true;
+    },
+    "if:delegation-asks",
   ],
   [
     "an overdue wait",
@@ -450,7 +461,7 @@ test("Unattended check: the lines are in the order they would stop the run: what
     w.run = { ...w.run, state: "paused" };
     w.tasks = [task("a", { needsOwner: ["blocked"] as never }), task("b")];
     w.coordination = coordinated({}, NOW + 3 * HOUR);
-    w.delegations = [{ grant: "g", task: "t-b", expires: NOW + 2 * HOUR, simultaneous: 1, total: 2, open: 0, started: 0, choices: 1, reuse: 0, refused: [] }];
+    w.delegations = [delegation({ task: "t-b", expires: NOW + 2 * HOUR })];
     w.presence[SEES] = "unknown";
     w.arbiters = [];
   });
@@ -470,12 +481,7 @@ test("Unattended check: the lines are in the order they would stop the run: what
   );
   assert.deepEqual([check.goesOn, check.first?.id], ["no", "run-paused"]);
   // Without anything that holds now, the first is the first by the clock.
-  const later = await read(
-    (w) =>
-      void (w.delegations = [
-        { grant: "g", task: "t-a", expires: NOW + 2 * HOUR, simultaneous: 1, total: 2, open: 0, started: 0, choices: 1, reuse: 0, refused: [] },
-      ]),
-  );
+  const later = await read((w) => void (w.delegations = [delegation({ expires: NOW + 2 * HOUR })]));
   assert.deepEqual([later.goesOn, later.first?.id, later.first?.at], ["yes", "delegation-ends", NOW + 2 * HOUR]);
 });
 
@@ -503,7 +509,7 @@ test("Unattended check: what a reader has no answer for is said as not determine
   // A run with no policy says so once: what a policy would find for each task is nothing anybody read.
   const none = await read(noPolicy("none", false));
   assert.deepEqual(
-    none.lines.filter((l) => l.part === "tasks" || l.part === "reviews" || l.part === "leader"),
+    none.lines.filter((l) => l.part === "tasks" || l.part === "reviews" || l.part === "leading"),
     [],
   );
   assert.equal(none.window, null);
