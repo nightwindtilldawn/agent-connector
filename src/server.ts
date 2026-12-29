@@ -1517,14 +1517,21 @@ export function startServer({
             )
               return json(res, 403, { error: "This request requires the exact desktop owner confirmation." });
           }
-          // Read once here, where an integration can be asked, and again without waiting at the channel's last step.
-          const held = !direct
-            ? null
-            : teamRecipients
-              ? await teamRecipients.hold(recipient, key)
-              : { refusal: { status: 409 as const, code: "recipient-gone", error: "This engine can't check who a message is for. Nothing was sent." } };
+          // Who leads is the ledger's, and is asked before anything is read of the session: its answers are as they were.
+          const notLeading = conditional ? leadingRefusal(teamRuns, leading, key) : null;
+          if (notLeading) return json(res, notLeading.status, { error: notLeading.error, code: notLeading.code });
+          // Read once here, where an integration can be asked, and again without waiting at the channel's last step. A
+          // message for a leader is held to its session as well: the ledger doesn't say whether the session that leads
+          // is still open in the project, in a folder that is verified, on the channel the message was taken for.
+          const held =
+            !direct && !conditional
+              ? null
+              : teamRecipients
+                ? await (direct ? teamRecipients.hold(recipient, key) : teamRecipients.holdNow((leading as { project: string }).project, key))
+                : { refusal: { status: 409 as const, code: "recipient-gone", error: "This engine can't check who a message is for. Nothing was sent." } };
           if (held && "refusal" in held) return json(res, held.refusal.status, { error: held.refusal.error, code: held.refusal.code });
-          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error : held ? () => held.check()?.error : undefined;
+          const sameSession = held ? () => held.check()?.error : undefined;
+          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error ?? sameSession?.() : sameSession;
           const ownerCurrent =
             desktopOwner && desktopSession(key)
               ? (sessionId: string) => {
@@ -1535,7 +1542,8 @@ export function startServer({
                 }
               : undefined;
           if (ownerCurrent && statement) Object.assign(ownerCurrent, { attestation: statement });
-          // Repeated after billing and at the channel's last reversible step. This never grants desktop consent.
+          // Asked again after the wait for the session's reading. Repeated after billing and at the channel's last
+          // reversible step. This never grants desktop consent.
           const notLeader = conditional ? leadingRefusal(teamRuns, leading, key) : null;
           if (notLeader) return json(res, notLeader.status, { error: notLeader.error, code: notLeader.code });
           if (beforePrompt && workClaims && leading && typeof leading === "object" && Object.hasOwn(leading, "epoch")) {

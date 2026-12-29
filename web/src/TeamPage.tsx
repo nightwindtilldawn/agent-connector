@@ -12,13 +12,14 @@ import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { FoldedMarkdown, Markdown, MarkdownLine } from "./markdown.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { onFolded, onGrew } from "./rich/grew.ts";
-import { address, type KeptAddress, keptAfterChoice, type TeamView, viewKey } from "./team-address.ts";
+import { address, type KeptAddress, keptAfterChoice, keptAfterTyping, keptFor, viewKey } from "./team-address.ts";
 import { composeTeam, standingVerdict, type TeamContext, withOwn } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { alreadyAsked, type GoalFrom, goalFrom, keptAfter, keptBeside } from "./team-activity.ts";
 import { Development } from "./Development.tsx";
 import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { organizes } from "./team-organized.ts";
+import { heardIn, holdsWords, looking, placeFor, putBack } from "./team-place.ts";
 import {
   againAs,
   changeRoom,
@@ -134,7 +135,7 @@ import {
   whyYours,
   workOf,
 } from "./team-view.ts";
-import { messageKey, unsaved, usedDraft } from "./team-unsaved.ts";
+import { messageKey, recipientKey, unsaved, usedDraft } from "./team-unsaved.ts";
 import { ReportedChecks, ReportView } from "./ReportView.tsx";
 import { verificationLines } from "./report-view.ts";
 import { TeamComposer, useSent } from "./TeamComposer.tsx";
@@ -186,6 +187,8 @@ import {
   CardHelp,
   Checkbox,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  CloseIcon,
   Confirm,
   Dialog,
   Disclosure,
@@ -616,14 +619,39 @@ export function TeamPage({
   useLayoutEffect(() => {
     side.current?.style.setProperty("width", beside ? `${sideWidth}px` : "");
   });
+  // A panel is over the conversation only while the window is too narrow to have it beside. One that was open when
+  // the window grew stands beside the conversation, and nothing is left over the page.
+  const drawn = drawer === "rail" && !parts.includes("streams") ? "rail" : drawer === "side" && !beside ? "side" : null;
   useEffect(() => {
-    if (!drawer) return;
+    if (drawer && !drawn) setDrawer(null);
+  }, [drawer, drawn]);
+  useEffect(() => {
+    if (!drawn) return;
     const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrawer(null);
+      // Escape closes what is on top. A dialog or a menu opened from the panel closes by it, and the panel stays.
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open], [role=menu]")) return;
+      setDrawer(null);
     };
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
-  }, [drawer]);
+  }, [drawn]);
+  // The focus goes into a panel that opens over the conversation, which is out of reach behind it meanwhile, and
+  // back to the button that opened it when it closes. A choice made in the panel has already put the focus where it leads.
+  const wasDrawn = useRef<typeof drawn>(null);
+  useEffect(() => {
+    const room = side.current?.closest(".team");
+    const was = wasDrawn.current;
+    wasDrawn.current = drawn;
+    if (drawn) return arriveAt(room?.querySelector<HTMLElement>(`.team-${drawn} [aria-label="Close"]`));
+    if (!was) return;
+    const left = document.activeElement;
+    if (left && left !== document.body && !left.closest(".team-rail, .team-side")) return;
+    arriveAt(
+      room?.querySelector<HTMLElement>(
+        was === "rail" ? '.team-main-head [aria-label="Show workstreams and agents"]' : '.team-main-head [aria-label^="Show the overview"]',
+      ),
+    );
+  }, [drawn]);
 
   const sample = load?.state === "sample";
   const data = !load
@@ -648,30 +676,20 @@ export function TeamPage({
   const activeScope = data ? shown : place.stream;
   const loadedScope = independent ? load.answers.scope : shown;
   const changing = independent && loadedScope !== shown;
-  const only = team?.sessions.some((s) => s.session === place.session) ? place.session : null;
-  // One agent's sessions together, where no single session is picked and that agent has a session here.
-  const provider = only === null && place.agent && team?.sessions.some((s) => s.agent === place.agent) ? place.agent : null;
-  // Its sessions in the group its row was pressed in: an agent's sessions listed in another group are another row's.
-  const providerGroup = provider === null ? null : (team?.groups.find((g) => g.id === place.group) ?? null);
-  // An agent's row is one group's. Where that group or the agent's row in it is no longer there, it has no sessions:
-  // never every session of that agent in the project.
-  const among = provider === null ? null : (providerGroup?.providers.find((p) => p.agent === provider)?.sessions.map((s) => s.session) ?? []);
+  // What the owner looks at: all of it, a workstream, one agent's sessions in a group, or one session
+  // (web/src/team-place.ts). Each has a draft of its own and a recipient of its own (web/src/team-address.ts), kept
+  // while the owner is somewhere else. A session or an agent's row that is no longer listed keeps its view while it
+  // holds words of the owner's: they are never shown under another recipient.
+  const { view, only, provider, among } = looking(team, place, shown, (of) => holdsWords(here, of, unsaved.get));
+  // All workstreams together, where nothing is picked in it: a session or an agent's row in no workstream has its own
+  // conversation.
+  const summary = overview && view.kind === "all";
   const seen = seenIn(place, shown);
   const [opened, setOpened] = useState({ stream: shown, seen });
   if (opened.stream !== shown) setOpened({ stream: shown, seen });
   const seenAtOpen = opened.stream === shown ? opened.seen : seen;
-  // What the owner looks at: all of it, a workstream, one agent's sessions in a group, or one session. Each has a draft
-  // of its own and a recipient of its own (web/src/team-address.ts), kept while the owner is somewhere else.
-  const view: TeamView =
-    only !== null
-      ? { kind: "session", stream: shown, session: only }
-      : provider !== null && providerGroup
-        ? { kind: "group", stream: shown, group: providerGroup.id, agent: provider, sessions: among ?? [] }
-        : shown !== null
-          ? { kind: "stream", stream: shown }
-          : { kind: "all" };
   const [draft = "", writeDraft] = useUnsaved<string>(viewKey(here, view));
-  const [keptTo, remember] = useUnsaved<KeptAddress>(`to:${viewKey(here, view)}`);
+  const [keptTo, remember] = useUnsaved<KeptAddress>(recipientKey(viewKey(here, view)));
   // The sessions whose own conversation is read for what is shown: the one picked, the agent's in the group picked,
   // or, where all workstreams are shown, the project's coordinator.
   const coordinating = overview ? (data?.coordinator?.session ?? null) : null;
@@ -864,8 +882,9 @@ export function TeamPage({
   const asking = deciding("organization");
   const placing = deciding("organize");
   const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
-  const setPlace = (next: Pick<RoomPlace, "stream" | "session" | "agent" | "group">) => {
-    if (independent && next.session) next.stream = team.sessions.find((s) => s.session === next.session)?.place.workstream ?? shown;
+  const setPlace = (picked: Pick<RoomPlace, "stream" | "session" | "agent" | "group">) => {
+    // A session is shown in its own workstream, and one in none as itself, whatever workstream was open.
+    const next = placeFor(team, independent, picked);
     if (independent && next.stream !== shown) {
       setTab("talk");
       setOpenTaskId(null);
@@ -951,22 +970,22 @@ export function TeamPage({
   const readingOwn = load.state === "ready" && picked.some((s) => own?.[s] === undefined);
   // All workstreams: the coordinator's conversation, and what the owner wrote from here to whoever they chose.
   const coordinator = data.coordinator?.session ?? null;
-  const items = overview
+  // A session or an agent's row picked there has its own conversation, as in a workstream.
+  const items = summary
     ? feed(talk, { stream: null, session: coordinator ?? "", also: sent.map((m) => m.session), text: "" }, sent, seenAtOpen)
     : feed(talk, { stream: shown, session: only, agent: provider, among, text: search ?? "" }, sent, seenAtOpen);
   // When each session was last heard of in what is shown: the page's one suggestion among an agent's sessions goes by it.
-  const heard = new Map<string, number>();
-  for (const i of items) {
-    const session = i.kind === "said" || i.kind === "background" ? i.session : i.kind === "update" ? i.entry.session : null;
-    if (session) heard.set(session, Math.max(heard.get(session) ?? 0, i.at));
-  }
-  const addressedAt = (state: Fresh) => address(data, team, view, keptTo, state, agentName, (session) => heard.get(session) ?? 0);
+  const heard = heardIn(items);
+  // Who the draft is held to: who it was begun for, or nobody where nothing says. With nothing typed, only a session
+  // the owner chose for the view (`keptFor`).
+  const addressedAt = (state: Fresh) => address(data, team, view, keptFor(draft, keptTo), state, agentName, heard);
   const addressed = addressedAt(fresh);
   const { to } = addressed;
   const setDraft = (text: string | undefined) => {
-    // A draft is for whoever it was begun for. With nothing typed, the view's own recipient stands again, unless the owner chose one.
-    if (text && !draft && !keptTo && addressed.auto) remember(addressed.auto);
-    if (!text && keptTo && !keptTo.chosen) remember(undefined);
+    // A draft is for whoever it was begun for, or for nobody where nobody could be written to then. With nothing
+    // typed, the view's own recipient stands again, unless the owner chose one.
+    const next = keptAfterTyping(keptTo, draft, text, addressed.auto);
+    if (next !== keptTo) remember(next);
     writeDraft(text);
   };
   const end = feedEnd(items);
@@ -980,7 +999,10 @@ export function TeamPage({
           ? streamName(data, shown)
           : null;
   const title = overview
-    ? "All Workstreams"
+    ? // A session or an agent's row in no workstream is named, as it is in a workstream.
+      summary
+      ? "All Workstreams"
+      : (filteredBy ?? "All Workstreams")
     : tab === "talk" && (only !== null || provider !== null) && filteredBy !== null
       ? filteredBy
       : independent
@@ -1047,6 +1069,9 @@ export function TeamPage({
     ) : null;
   // All workstreams shows its conversation or its activity: a plan or tasks left open in a workstream aren't its own.
   const overTab: Tab = tab === "activity" ? "activity" : "talk";
+  // The conversation of what is shown is drawn: a workstream's or the team's, or that of a session or an agent's row,
+  // also of one in no workstream that was picked from all workstreams. Not the summary of all of them.
+  const ownTalk = overview ? !summary && overTab === "talk" : tab === "talk";
   const activity = <TeamActivity data={data} view={view} sent={sent} names={namesOf(data)} openSession={sample ? undefined : openSession} />;
   const conversation = (
     <Conversation
@@ -1073,29 +1098,27 @@ export function TeamPage({
         mail.send(go);
       }}
       dismiss={(m) => mail.dismiss(m.id)}
-      canEdit={(m) => canOpen(m.stream ?? null)}
+      editWhy={(m) => {
+        const back = putBack(here, m, unsaved.get, canOpen);
+        return "why" in back ? back.why : null;
+      }}
       takeBack={(m) => {
-        // Editing a failed thread send from All must restore it to that thread's draft. Where that can't be
-        // shown, the record stays: it has the only copy of the words.
-        const stream = m.stream ?? null;
-        if (!canOpen(stream)) return;
+        // Its words go back to who they were written for, and nowhere else (`putBack`): into that session's own view,
+        // or the view of what its leader leads, held to the recipient as the message named it. What is typed in the
+        // view the owner looks at, and who that is for, is left as it is. Where the words can't go, the record stays:
+        // it has the only copy of them.
+        const back = putBack(here, m, unsaved.get, canOpen);
+        if ("why" in back) return;
+        if (back.key === viewKey(here, view)) {
+          remember(back.to);
+          writeDraft(back.text);
+        } else {
+          unsaved.set(recipientKey(back.key), back.to);
+          unsaved.set(back.key, back.text);
+          setPlace(back.place);
+        }
+        // Only now that its words are in a draft is the message itself taken out of the record.
         mail.dismiss(m.id);
-        // One written to a session as itself comes back to what is shown, still for that session: it is never
-        // put where it would go to a leader instead. Whether that session is still what it was is asked again.
-        if (m.direct) {
-          remember({ session: m.session, id: `D:${m.direct.stamp}`, chosen: true });
-          writeDraft(draft.trim() ? `${draft.trimEnd()}\n${m.text}` : m.text);
-          arriveAt(field.current);
-          return;
-        }
-        const key = messageKey(here, stream);
-        const previous = unsaved.get(key) as string | undefined;
-        const next = previous?.trim() ? `${previous.trimEnd()}\n${m.text}` : m.text;
-        if (stream === shown && (view.kind === "stream" || view.kind === "all")) setDraft(next);
-        else {
-          unsaved.set(key, next);
-          setPlace({ stream, session: null });
-        }
         arriveAt(field.current);
       }}
     />
@@ -1112,8 +1135,8 @@ export function TeamPage({
       data-rail={railInline ? "inline" : drawer === "rail" ? "open" : "closed"}
       data-side={sideInline ? (prefs.side ? "inline" : "hidden") : drawer === "side" ? "open" : "closed"}
     >
-      {drawer && (
-        <PressButton className="team-scrim" variant="quiet" aria-label="Close the panel" subject="scrim" onPress={() => setDrawer(null)}>
+      {drawn && (
+        <PressButton className="team-scrim" variant="quiet" aria-label="Close the panel" tabIndex={-1} subject="scrim" onPress={() => setDrawer(null)}>
           {""}
         </PressButton>
       )}
@@ -1129,6 +1152,8 @@ export function TeamPage({
         openSession={sample ? undefined : openSession}
         onNewStream={createWorkstream && !sample ? () => setSheet("new-stream") : undefined}
         onRead={() => setSheet("read")}
+        onClose={drawn === "rail" ? () => setDrawer(null) : undefined}
+        coordinator={data.coordinator?.session ?? null}
         organize={
           !sample &&
           typeof settings?.organize === "string" && (
@@ -1138,7 +1163,7 @@ export function TeamPage({
           )
         }
       />
-      <main className="team-main">
+      <main className="team-main" inert={drawn !== null}>
         <header className="team-main-head">
           {!railInline && (
             <PressIcon
@@ -1175,7 +1200,8 @@ export function TeamPage({
                 <Menu
                   label="Leader"
                   align="end"
-                  variant={data.leader ? "secondary" : "primary"}
+                  // The one thing to do where nobody leads. Not in one session's or one agent's view: who leads isn't what is looked at there.
+                  variant={data.leader || only !== null || provider !== null ? "secondary" : "primary"}
                   icon={<LeaderIcon />}
                   className="team-leader-menu"
                   disabled={shared.control("choose-leader").disabled}
@@ -1316,7 +1342,7 @@ export function TeamPage({
               {making.why} What you typed is still in the form.
             </Notice>
           )}
-          {!overview && tab === "talk" && (search !== null || filteredBy !== null) && (
+          {ownTalk && (search !== null || filteredBy !== null) && (
             <div className="team-filter">
               {search !== null && (
                 <TextField
@@ -1330,32 +1356,34 @@ export function TeamPage({
               )}
               {filteredBy !== null && (
                 <p className="team-meta">
-                  {only !== null
-                    ? `${filteredBy}'s own conversation, with what it sent the team.`
-                    : provider !== null
-                      ? `${among?.length === 1 ? "1 session" : `${among?.length ?? 0} separate sessions`}, in the order things happened. Each line is under the session it is from.${short ? "" : " One session receives your message."}`
-                      : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
-                  {/* Back to what it is part of: its workstream, or everything. */}
+                  {/* Back to what it is part of, its workstream or everything: first in the line, where the way back is looked for. */}
                   {independent && shown !== null && (only !== null || provider !== null) ? (
-                    <PressButton size="sm" variant="quiet" subject="back" onPress={() => setPlace({ stream: shown, session: null })}>
+                    <PressButton size="sm" variant="quiet" icon={<ChevronLeftIcon />} subject="back" onPress={() => setPlace({ stream: shown, session: null })}>
                       {streamName(data, shown)}
                     </PressButton>
                   ) : (
-                    <PressButton size="sm" variant="quiet" subject="all" onPress={() => setPlace({ stream: null, session: null })}>
+                    <PressButton size="sm" variant="quiet" icon={<ChevronLeftIcon />} subject="all" onPress={() => setPlace({ stream: null, session: null })}>
                       {independent ? "All workstreams" : "Show everything"}
                     </PressButton>
                   )}
+                  <span>
+                    {only !== null
+                      ? `${filteredBy}'s own conversation, with what it sent the team.`
+                      : provider !== null
+                        ? `${among?.length === 1 ? "1 session" : `${among?.length ?? 0} separate sessions`}, in the order things happened. Each line is under the session it is from.${short ? "" : " One session receives your message."}`
+                        : `Messages and updates for ${filteredBy}.${short ? "" : " The leader receives a thread code with your message."}`}
+                  </span>
                 </p>
               )}
             </div>
           )}
-          {!overview && tab === "talk" && ownNotes}
+          {ownTalk && ownNotes}
         </div>
         {overview && overTab === "activity" ? (
           <div className="team-scroll-wrap">
             <div className="team-scroll team-scroll--page">{activity}</div>
           </div>
-        ) : overview ? (
+        ) : summary ? (
           <AllWorkstreams
             {...shared}
             openSession={openSession}
@@ -1369,7 +1397,7 @@ export function TeamPage({
               )
             }
           />
-        ) : tab === "talk" ? (
+        ) : ownTalk ? (
           <Scroller
             short={short}
             key={JSON.stringify([shown, only, provider])}
@@ -1424,7 +1452,7 @@ export function TeamPage({
             to={to}
             toNow={() => addressedAt(fresh === "stale" ? fresh : room.fresh()).to}
             addressed={addressed}
-            onChoose={(chosen) => remember(keptAfterChoice(addressed.auto, chosen, draft !== ""))}
+            onChoose={(chosen) => remember(keptAfterChoice(addressed.auto, chosen, draft !== "", view.kind === "group"))}
             sent={sent}
             send={mail.send}
             draft={draft}
@@ -1469,6 +1497,8 @@ export function TeamPage({
             {/* Its scope is in its name: a run's own pause and a project's stand under it, each named for what it covers. */}
             {data.pausedAll ? "Resume all projects" : "Pause all projects"}
           </PressButton>
+          {/* Over the conversation the panel covers the button that opened it: it has its own way out, where a panel's is looked for. */}
+          {drawn === "side" && <PressIcon label="Close" icon={<CloseIcon />} subject="side-close" onPress={() => setDrawer(null)} />}
         </div>
         {shared.outcome("pause-all")}
         {/* Pause all is said at the top of every view (PausedNotice.tsx). A sample's isn't the app's, so it is said here. */}

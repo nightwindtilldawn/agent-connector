@@ -1,5 +1,5 @@
 // Run with capture.mjs --only room --room workstreams. All requests go to the private, synthetic engine.
-module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,button,labelled,field,says,row,item,radio,composer,sleep,THEMES}) => {
+module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,button,field,says,row,item,radio,composer,sleep,THEMES}) => {
   const wide=[1440,900];
   // The one composer names its recipient. With no coordinator, all workstreams have nobody until the owner picks one.
   const nobody=()=>run(says("Choose one session",".team-compose"));
@@ -11,8 +11,10 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
     await wait(says("All Workstreams",".team-main h1"),"All Workstreams overview");
     check(await nobody(), "All workstreams must not choose a recipient by itself");
   };
+  // A workstream's row in the list of all of them: the row is the button, and it is called by the workstream's name.
+  const stream=(name)=>`[...document.querySelectorAll(".team-main .team-streams .ui-list-row-main")].find((b)=>b.querySelector(".ui-list-row-label")?.textContent.trim()===${JSON.stringify(name)})`;
   const enter=async(name)=>{
-    await click(labelled("Open "+name));
+    await click(stream(name));
     await wait(says(name,".team-main h1"),name);
     await wait(composer,"workstream composer");
   };
@@ -31,7 +33,9 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   await room();
   await click(button("Enable independent workstreams"));
   await click(button("Enable independent workstreams",".ui-confirm"));
-  await wait(labelled("Open Checkout"),"the three workstreams");
+  await wait(stream("Checkout"),"the three workstreams");
+  check((await run(`document.querySelectorAll(".team-main .team-streams > .team-stream").length`))===3,"All workstreams isn't one row for each of the three");
+  check((await run(`${stream("Checkout")}.title`))==="Open Checkout","A workstream's row doesn't say that it opens it");
   await enter("Checkout");
   await wait(says("Docs and reviews",".team-leader-menu"),"the original workstream leader");
   await type(composer,"Check this address.","draft");
@@ -138,13 +142,13 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
         ? new Promise((resolve)=>{ window.releasePlan=()=>resolve(real(url,init)); }) : real(url,init)
     }
   })()`);
-  await click(labelled("Open Help pages"));
+  await click(stream("Help pages"));
   await wait("typeof window.releasePlan==='function'","delayed plan read");
   check(!(await run(composer)),"The old recipient was left available while switching");
   await click(button("All workstreams"));
   await run("window.releasePlan()");
   await wait("window.scopeReads >= 2","read after the stale plan response");
-  await wait(labelled("Open Help pages"),"return to All after a delayed switch");
+  await wait(stream("Help pages"),"return to All after a delayed switch");
   check(await nobody(),"The delayed response restored a recipient");
   // Keep the binding fixed to exercise the UI guard independently of the engine's own consent checks.
   // No grant reaches the private engine. Its real worker view supplies the approved checkout task.

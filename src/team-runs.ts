@@ -339,6 +339,10 @@ export interface LeadingRefusal {
  * (`leaderNow`). A designation is never used again, so a leader that was replaced and appointed again, in the same
  * run, is not who a message written before was for (docs/adr/0012-project-coordinator-and-team-conversation.md, "At
  * delivery"). The Team page always names it.
+ *
+ * This is the ledger's answer only: who leads. Whether that session is still open in the project, in a folder that is
+ * verified, on the channel the message was taken for, the ledger doesn't say. The reply route asks that beside this,
+ * on arrival and at the channel's last step (`TeamRecipients.holdNow`, src/team-recipient.ts).
  */
 export function leadingRefusal(
   runs: (Pick<TeamRuns, "messagesTo"> & Partial<Pick<TeamRuns, "matchesTarget" | "leaderNow">>) | undefined,

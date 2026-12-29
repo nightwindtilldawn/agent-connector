@@ -3,9 +3,10 @@
 // the owner would press, and checks what the room promises: no room while Team is off, a composer that is
 // always there, a leader chosen from the header, filters over the one conversation, a feed that keeps its place while
 // lines arrive, and columns that never push the page wider than its window.
-const { app, BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, ipcMain, screen, session } = require("electron");
 const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const OUT = process.env.TEAM_PREVIEW_OUT;
 const SIZES = [
@@ -20,7 +21,8 @@ const ALL = ["run", "no-leader", "no-run", "paused", "ended", "leader-closed", "
 const STATES = process.env.TEAM_PREVIEW_STATES ? process.env.TEAM_PREVIEW_STATES.split(",") : ALL;
 
 app.setPath("userData", process.env.TEAM_PREVIEW_PROFILE);
-app.disableHardwareAcceleration();
+// The desktop rehearsal's window is drawn as the app draws its own.
+if (process.env.TEAM_PREVIEW_ROOM !== "desktop") app.disableHardwareAcceleration();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const waiting = new Map();
@@ -46,8 +48,36 @@ app
       if (bearer) details.requestHeaders.Authorization = `Bearer ${bearer}`;
       callback({ requestHeaders: details.requestHeaders });
     });
-    const w = new BrowserWindow({ show: false, width: 1440, height: 900, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false } });
-    w.webContents.setFrameRate(30);
+    // The desktop rehearsal (desktop.cjs) is the one that is shown: its window is made as the app makes its own
+    // (app/main.mjs createWindow), so that the title bar, Windows' controls over the page and the region that moves
+    // the window are the real ones. Every other room is drawn off screen.
+    const DESKTOP = process.env.TEAM_PREVIEW_ROOM === "desktop";
+    const titlebar = DESKTOP ? await import(pathToFileURL(join(__dirname, "../../app/titlebar.mjs")).href) : null;
+    const w = DESKTOP
+      ? new BrowserWindow({
+          title: "Agent Connector",
+          width: 1400,
+          height: 900,
+          minWidth: 720,
+          minHeight: 480,
+          show: false,
+          ...titlebar.titleBarOptions("light"),
+          autoHideMenuBar: false,
+          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true, backgroundThrottling: false, preload: join(__dirname, "../../app/workbench-preload.cjs") },
+        })
+      : new BrowserWindow({ show: false, width: 1440, height: 900, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false } });
+    if (DESKTOP) {
+      w.setMenuBarVisibility(false);
+      // The page says which theme it shows, and the controls take the top bar's colours, as in the app.
+      ipcMain.on("theme:set", (_event, value) => {
+        const theme = titlebar.themeName(value);
+        if (!theme || w.isDestroyed()) return;
+        const options = titlebar.titleBarOptions(theme);
+        w.setTitleBarOverlay(options.titleBarOverlay);
+        w.setBackgroundColor(options.backgroundColor);
+      });
+      ipcMain.handle("shortcut:get", () => ({ accelerator: null }));
+    } else w.webContents.setFrameRate(30);
     const run = (code) =>
       w.webContents.executeJavaScript(code).catch((e) => {
         throw Error(`${e.message}\n  in: ${code.slice(0, 200)}`);
@@ -270,6 +300,17 @@ app
     // The project coordinator: appointed, given authority, acting, asked of the owner, and removed (coordinator.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "coordinator") {
       await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES });
+      return done();
+    }
+    // The app's own kind of window on the desktop, asked of Windows and pressed with the real pointer (desktop.cjs).
+    if (DESKTOP) {
+      const desk = await require("./desktop-native.cjs")({ w, screen, run, sleep });
+      try {
+        await open({ web: "this", replies: true });
+        await require("./desktop.cjs")({ ask, room, run, wait, check, sleep, w, screen, desk, type, enter, button, labelled, says, row, radio, composer, OUT, THEMES });
+      } finally {
+        desk.end();
+      }
       return done();
     }
     // Forty workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
@@ -1106,7 +1147,10 @@ app
     await wait(`document.querySelector(".team").dataset.state === "ended" && !${says("Reading the team again…", ".team-compose")}`, "the run ended under the open question");
     await sleep(700);
     check(!(await run(`Boolean(${asks("Send it again")})`)), "The question about sending a message again stayed open when its run ended, to be confirmed outside it");
-    check(await run(`${asked}.textContent.includes("What you were asked about changed meanwhile")`), "A question that closed because the run ended doesn't say so");
+    // The message was written in that run. With the run over it isn't offered again at all, and says why: the owner
+    // takes its words back and picks who they are for.
+    check(await run(`${asked}.textContent.includes("The run changed since you wrote this")`), "A question that closed because the run ended doesn't say so");
+    check(!(await run(`Boolean(${asks("Send again to")})`)), "A message written in a run is offered again after that run ended");
     check((await posts("/reply")).length === replied, "A message was sent again while its question closed");
     await toEnd();
     await both("real-send-again-run-ended");
@@ -1163,7 +1207,8 @@ app
     await wait(settings, "Settings");
     await sleep(400);
     check(!(await run(`Boolean(document.querySelector("dialog[open]"))`)), "Open Messaging settings left the Start a run dialog open, over Settings");
-    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-selected") === "true"`), "Settings didn't open on Messaging");
+    // Settings' sections are a navigation since Architecture C: the one that is open is the current page.
+    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-current") === "page"`), "Settings didn't open on Messaging");
     check(await run(`Boolean(document.activeElement?.closest(".settings"))`), "Settings opened from Start a run didn't take the keyboard");
     check(
       await run(`(() => { const tab = document.querySelector("#settings-tab-messaging"); document.body.focus(); tab?.focus(); return document.activeElement === tab; })()`),

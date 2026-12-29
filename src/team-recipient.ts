@@ -7,8 +7,12 @@
 // as its folder is verified now, placed where it is placed, with these roles, taking part in this run or in none.
 // The message is delivered only while the engine reads the same again: when the request arrives, and at the reply
 // channel's last reversible step. Not knowing is not the same: where the session can't be read then and what was
-// read on arrival is old, nothing is sent. It only narrows: whoever may send the message may send it without the
-// condition, and a condition that holds gives nothing more. A message is never sent to another session in its place.
+// read on arrival is old, or the project's folder can't be verified, nothing is sent. It only narrows: whoever may
+// send the message may send it without the condition, and a condition that holds gives nothing more. A message is
+// never sent to another session in its place.
+//
+// A message for a leader is held the same way beside its own condition (`holdNow`): the ledger says who leads, and
+// only this reading says whether that session is still open in the project, on the channel the message was taken for.
 //
 // What the engine can't see is the adapter's: a client that puts another conversation behind the same session id
 // with nothing to observe, after the last check (docs/adr/0012-project-coordinator-and-team-conversation.md).
@@ -72,6 +76,11 @@ const UNKNOWN: RecipientRefusal = {
   code: "recipient-unknown",
   error: "Agent Connector can't tell whether that session is still open. Nothing was sent. Confirm the recipient again.",
 };
+const UNVERIFIED: RecipientRefusal = {
+  status: 409,
+  code: "recipient-unknown",
+  error: "Agent Connector can't verify this project's folder now. Nothing was sent. Confirm the recipient again.",
+};
 const INVALID: RecipientRefusal = {
   status: 400,
   code: "invalid",
@@ -103,16 +112,30 @@ export class TeamRecipients {
   }
 
   /**
-   * What a message to this session names. Null where the session can't be written to as one of this project's now:
-   * its folder is in another project or in none, or its access is revoked.
+   * What a message to this session names, or why there is nothing to name. The session can't be written to as one of
+   * this project's now: its folder is in another project or in none, its access is revoked, or no channel serves it.
+   * Or the project's folder can't be verified: an identity nobody knows is not the same identity on two readings, so
+   * no stamp is made over one and none is matched.
    */
-  private facts(project: string, session: string, workspace: string | null): { roles: RecipientRole[]; stamp: string } | null {
+  private facts(project: string, session: string, workspace: string | null): { roles: RecipientRole[]; stamp: string } | RecipientRefusal {
     const named = SESSION.exec(session);
-    if (!named || this.deps.projectOf(workspace) !== project) return null;
+    if (!named || this.deps.projectOf(workspace) !== project) return GONE;
     const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace, evidence: [], trust: "routing" };
-    if (!this.deps.access(principal, named[1])) return null;
+    if (!this.deps.access(principal, named[1])) return GONE;
+    return this.stamped(project, session);
+  }
+
+  /**
+   * The stamp of a session in a project, from what can be read at once, without asking where the session is open: its
+   * channel's registration, the project's verified folder, its place, its roles and the run it takes part in.
+   */
+  private stamped(project: string, session: string): { roles: RecipientRole[]; stamp: string } | RecipientRefusal {
+    const named = SESSION.exec(session);
+    if (!named) return GONE;
     const channel = this.deps.registration(named[1]);
-    if (channel === null) return null;
+    if (channel === null) return GONE;
+    const identity = this.deps.identity(project);
+    if (identity === null) return UNVERIFIED;
     const roles = this.roles(project, session);
     const stamp = createHash("sha256")
       .update(
@@ -121,7 +144,7 @@ export class TeamRecipients {
           session,
           channel,
           project,
-          this.deps.identity(project),
+          identity,
           this.deps.placement(session),
           roles.map((r) => r.designation).sort(),
           this.participation(session),
@@ -146,7 +169,7 @@ export class TeamRecipients {
       const session = `${s.agent}:${s.sessionId}`;
       if (seen.has(session) || !visible(session)) continue;
       const facts = this.facts(project, session, s.workspace);
-      if (!facts) continue;
+      if ("code" in facts) continue;
       seen.add(session);
       out.push({ session, agent: s.agent, title: s.title, ...facts });
     }
@@ -171,24 +194,56 @@ export class TeamRecipients {
       !/^[0-9a-f]{64}$/.test(stamp)
     )
       return { refusal: INVALID };
+    return this.held(project, session, stamp);
+  }
+
+  /**
+   * The same hold for a message that names its recipient as a leader (`leading`, src/team-runs.ts). The ledger says
+   * who leads, and not whether that session is still open in the project, in a folder that is verified, on the channel
+   * the message was accepted for. Such a message carries no stamp, so it is held to the session as the engine reads it
+   * when the message arrives: refused there where the session couldn't be written to as itself, and at the last step
+   * where it is no longer what it was then. "When it arrives" is this call, before anything is waited for: the caller
+   * chose the channel and asked the ledger who leads in the same step, and what changes while the sessions are listed
+   * is a change, not what the message is held to.
+   */
+  holdNow(project: string, session: string): Promise<{ refusal: RecipientRefusal } | { check: () => RecipientRefusal | null }> {
+    return this.held(project, session);
+  }
+
+  /** `stamp`: what the message named, or undefined to take what is read of the session now. */
+  private async held(project: string, session: string, stamp?: string): Promise<{ refusal: RecipientRefusal } | { check: () => RecipientRefusal | null }> {
+    const clock = this.deps.clock ?? Date.now;
+    // What a listing says of a session is as old as the asking for it: an answer that was long in coming, from this
+    // session's source or behind another's, is that old when it is used.
+    const askedAt = clock();
+    // A message that names no stamp is held to what is read of its session here, before the listing is waited for.
+    // A listing can be long in coming, behind any integration's: a channel registered anew or a folder verified as
+    // another in that time must not become what the message is held to.
+    let pinned = stamp;
+    if (pinned === undefined) {
+      const before = this.stamped(project, session);
+      if ("code" in before) return { refusal: before };
+      pinned = before.stamp;
+    }
     const now = (await this.deps.listed()).find((s) => `${s.agent}:${s.sessionId}` === session);
     if (!now) return { refusal: GONE };
-    const check = (workspace: string | null): RecipientRefusal | null => {
+    /** The session's stamp as it is read in this folder, or why the message isn't for it: `as` is the stamp it has to be. */
+    const read = (workspace: string | null, as: string): RecipientRefusal | string => {
       const facts = this.facts(project, session, workspace);
-      return !facts ? GONE : facts.stamp !== stamp ? CHANGED : null;
+      return "code" in facts ? facts : facts.stamp !== as ? CHANGED : facts.stamp;
     };
-    const first = check(now.workspace);
-    if (first) return { refusal: first };
-    const clock = this.deps.clock ?? Date.now;
-    const listedAt = clock();
-    return {
-      check: () => {
-        const open = this.deps.openNow(session);
-        if (open === false) return GONE;
-        // A message can wait in a queue for its turn. What was listed when it arrived stands in only while it is new.
-        if (open === undefined && clock() - listedAt > LISTING_STANDS_MS) return UNKNOWN;
-        return check(open === undefined ? now.workspace : open.workspace);
-      },
+    const first = read(now.workspace, pinned);
+    if (typeof first !== "string") return { refusal: first };
+    const check = (): RecipientRefusal | null => {
+      const open = this.deps.openNow(session);
+      if (open === false) return GONE;
+      // A message can wait in a queue for its turn. What was listed when it arrived stands in only while it is new.
+      if (open === undefined && clock() - askedAt > LISTING_STANDS_MS) return UNKNOWN;
+      const again = read(open === undefined ? now.workspace : open.workspace, first);
+      return typeof again === "string" ? null : again;
     };
+    // Asked once as the message is accepted too, so that it isn't accepted on a listing that was never new.
+    const late = check();
+    return late ? { refusal: late } : { check };
   }
 }

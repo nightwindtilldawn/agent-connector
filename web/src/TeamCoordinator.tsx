@@ -217,7 +217,6 @@ export function ProjectTurns(shared: Shared) {
             <Confirm
               size="sm"
               label={running ? "Pause this project" : "Resume this project"}
-              confirmLabel={running ? "Pause workstreams" : "Resume workstreams"}
               question={
                 running
                   ? `Pause every running workstream of this project: ${runs.map((r) => r.name).join(", ")}. Agent work pauses and no running turn is cut. Other projects go on. You can still write to any session.`
@@ -372,7 +371,8 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
         <Identity
           agent={sessionOf(data, who.session)?.agent ?? who.session.split(":")[0]}
           title={sessionName(data, who.session)}
-          meta={`${who.label} · Whole project`}
+          // What it may decide is the badge's to say: the role's own name ("… with authority") beside "No authority" reads as both.
+          meta="Coordinator · Whole project"
         />
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>

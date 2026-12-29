@@ -147,7 +147,9 @@ test("a press can't cross threads, and a failed send is retried in its original 
     changed = { ...dest, stream: b };
   assert.notEqual(sendOn(dest, "go"), sendOn(changed, "go"));
   assert.equal(outgoingAs(dest, changed, "go"), null);
-  const m = { ...outgoingAs(dest, dest, "go")!, id: "m", at: 1, state: "failed" as const };
+  // As the page's own record keeps it (web/src/team-sent.ts): a workstream's leader by the whole target.
+  const { leading, ...out } = outgoingAs(dest, dest, "go")!;
+  const m: SentMessage = { ...out, ...("epoch" in leading ? { target: leading } : { leading }), id: "m", at: 1, state: "failed" };
   const again = sendAgain(data, m);
   assert.equal(againAs(again, again, m)?.stream, a);
   assert.equal(feed(data, filter(a), [m]).length, 1);

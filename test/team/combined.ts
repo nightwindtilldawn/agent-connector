@@ -605,7 +605,8 @@ try {
     await p.space(sendButton, "down");
     const before = (await posts("/reply")).length;
     // The agents do the rest. The reviewer sends one task back, and the worker does it again.
-    await p.until(`${row("Checkout")}?.innerText.includes("3 of 3 done")`, "all three tasks are done in the left column", 240);
+    // The workstream's row is one line: its count is at the line's end, beside the button that is the row.
+    await p.until(`${row("Checkout")}?.closest(".ui-list-row").innerText.includes("3/3")`, "all three tasks are done in the left column", 240);
     const [run] = await owner.runs(project);
     assert.deepEqual([run.state, run.reason], ["ended", "completed"], "the run ended by itself");
     await p.until(has("3 of 3", ".team-side"), "the overview counts them too");
@@ -685,7 +686,18 @@ try {
         "no session got it",
       );
       await p.press(button("Edit it", ".team-line--owner"), "Edit it");
-      await p.until(`${composer}.value === ${q(text)} && ${canSend}`, "it is back in the composer");
+      // The words come back as what they were written for: a leader that leads no more. They are held until the owner
+      // says who gets them now, and nothing is sent to the new leader by itself.
+      await p.until(`${composer}.value === ${q(text)} && !(${canSend})`, "it is back in the composer, and held");
+      await p.until(has("Confirm the recipient again.", ".team-compose"), "the composer asks who gets it now");
+      await p.shot("5-held");
+      await p.press(button("Change", ".team-compose"), "Change");
+      await p.until(has("Your draft is saved.", "dialog[open]"), "the picker, which says that the draft is kept");
+      await p.press(
+        `[...document.querySelectorAll("dialog[open] .team-pick .ui-list-row-main")].find((b) => b.textContent.includes("Lead the shop"))`,
+        "the one who leads now, in the picker",
+      );
+      await p.until(`${composer}.value === ${q(text)} && ${canSend}`, "the recipient confirmed, with the words as they were");
       await p.run(enter);
       await p.until(line("The first leader here.", text), "the answer of the one who leads");
       assert.deepEqual(
@@ -693,7 +705,7 @@ try {
         [lead],
         "it went to the one who leads alone",
       );
-      return "a message written while another window changed the leader reached nobody. The page said so, and the owner sent it to the new leader.";
+      return "a message written while another window changed the leader reached nobody. The page said so, held the words until the owner confirmed the recipient, and the owner sent them to the new leader.";
     },
     ", in another window",
   );

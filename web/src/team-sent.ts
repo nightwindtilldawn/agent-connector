@@ -144,7 +144,7 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async send(project, { session, text, leading, stream, direct, from }) {
+    async send(project, { session, text, leading, stream, direct, from, role, place }) {
       const local = `local:${now()}:${mine}:${++made}`;
       inFlight.add(local);
       apply(project, {
@@ -154,7 +154,11 @@ export function sentStore(deps: SentStoreDeps): SentStore {
         text,
         stream,
         from,
-        ...(direct ? { direct } : { target: "epoch" in leading ? leading : undefined }),
+        role,
+        place,
+        // What the message says of itself, whole, in the one form it goes out with: sending it again and editing it are
+        // held to this, and never to what stands when that is asked.
+        ...(direct ? { direct } : "epoch" in leading ? { target: leading } : { leading }),
         at: now(),
       });
       // An answer that doesn't come is no reason to hold the composer for ever. The request stays out: if its answer

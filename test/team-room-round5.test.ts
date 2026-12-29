@@ -23,7 +23,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { TeamAction, TeamPageData } from "../web/src/team-contract.ts";
-import { feed, NO_FILTER, readRoom, readSent, recipient, type SentMessage, withPlace } from "../web/src/team-room.ts";
+import { feed, type Leading, NO_FILTER, readRoom, readSent, recipient, type SentMessage, withPlace } from "../web/src/team-room.ts";
 import { teamSample } from "../web/src/team-sample.ts";
 import { sentStore } from "../web/src/team-sent.ts";
 import { confirmStep, RESTING } from "../web/src/ui/confirm-state.ts";
@@ -144,15 +144,23 @@ test("B1, the review's steps: Send is held in a run, the run ends, begins or is 
   assert.deepEqual(sent, []);
 });
 
-/** The sample's run with one message of the owner's in the feed that didn't go through. */
-const failedMessage = (state: SentMessage["state"]): SentMessage => ({
+/**
+ * The sample's run with one message of the owner's in the feed that didn't go through. `written`: the room it was
+ * written in. The record of it keeps what it said of itself then (the run that was open or none, and the leader's
+ * designation), and it is sent again only as that.
+ */
+const failedMessage = (state: SentMessage["state"], written: TeamPageData = inRun): SentMessage => ({
   id: "local:1:w:1",
   session: LEAD,
   text: "Merge it when the checks pass.",
   at: inRun.conversation.at(-1)!.at + 1000,
   state,
   reason: "The session is closed.",
+  ...said(recipient(written).leading),
 });
+/** As the page's own record keeps it (web/src/team-sent.ts): a workstream's leader by the whole target, a project's by run and designation. */
+const said = (leading: Leading) => ("epoch" in leading ? { target: leading } : { leading });
+/** The feed with that message, and the buttons of it that send the message again: by itself, or by the question it asks first. */
 async function conversation(data: TeamPageData, m: SentMessage, again: (...told: unknown[]) => void) {
   const { html, buttons } = await draw("/src/TeamPage.tsx", "Conversation", {
     data,
@@ -163,9 +171,12 @@ async function conversation(data: TeamPageData, m: SentMessage, again: (...told:
     takeBack() {},
     dismiss() {},
   });
+  return { html, resend: buttons.filter((b) => /again/.test(b.subject as string)), edits: buttons.filter((b) => /"back"/.test(b.subject as string)) };
+}
+/** As it is drawn in the room the message was written in: one button names where it goes again. */
+async function offered(data: TeamPageData, m: SentMessage, again: (...told: unknown[]) => void) {
+  const { html, resend } = await conversation(data, m, again);
   assert.match(html, /Send again to Claude Code · Lead the login work/);
-  // The one button of the feed that sends the message again: by itself, or by the question it asks first.
-  const resend = buttons.filter((b) => /again/.test(b.subject as string));
   assert.equal(resend.length, 1, "Send again");
   return resend[0];
 }
@@ -176,25 +187,34 @@ test("B1, the review's steps: “Send again” held over such a change sends not
   for (const [what, before, since] of CHANGES) {
     for (const by of BY) {
       told.length = 0;
-      const failed = failedMessage("failed");
-      const press = down(await conversation(before, failed, again), by);
-      assert.equal(await up(press, await conversation(since, failed, again), by), false, `${what}, ${by}`);
-      assert.deepEqual(told, [], `${what} under a held ${by}: a message was sent again in another run than the button was pressed in`);
-      // A whole press on what is drawn now sends it again, and says what the button that was pressed had drawn.
+      const failed = failedMessage("failed", before);
+      const drawn = await offered(before, failed, again);
+      const press = down(drawn, by);
+      // The run ended, began or was replaced under the press. What is drawn now offers nothing to release it on: the
+      // message was written in another run than the one that stands, so it isn't sent again from here at all. It
+      // says why, and the owner can edit it and pick the recipient.
       const now = await conversation(since, failed, again);
-      assert.equal(await up(down(now, by), now, by), true);
+      assert.deepEqual([now.resend.length, now.edits.length], [0, 1], `${what}: no button sends it again, and it can be edited`);
+      assert.doesNotMatch(now.html, /Send again to/, what);
+      assert.match(now.html, /The run changed since you wrote this\. Edit the message and confirm the recipient before sending\./, what);
+      assert.deepEqual(told, [], `${what} under a held ${by}: a message was sent again in another run than the button was pressed in`);
+      // Without the change, a whole press sends it again, and says what the button that was pressed had drawn.
+      assert.equal(await up(press, await offered(before, failed, again), by), true);
       assert.equal(told.length, 1);
       assert.equal(told[0][0], failed);
     }
-    // It may have arrived, so the button asks first. The question is open when the run changes: it closes, says
-    // that it did, and nothing is confirmed. (web/src/ui/Confirm.tsx tells its state what it is about at every drawing.)
-    const unknown = failedMessage("unknown");
-    const asked = confirmStep(RESTING, { type: "ask", subject: (await conversation(before, unknown, again)).subject });
+    // It may have arrived, so the button asks first. The question is open when the run changes: the button it
+    // belongs to is gone with it, and nothing is left to confirm.
+    const unknown = failedMessage("unknown", before);
+    const asked = confirmStep(RESTING, { type: "ask", subject: (await offered(before, unknown, again)).subject });
     assert.equal(asked.asking, true);
-    const still = confirmStep(asked, { type: "about", subject: (await conversation(before, unknown, again)).subject });
+    const still = confirmStep(asked, { type: "about", subject: (await offered(before, unknown, again)).subject });
     assert.equal(still.asking, true, "the same room drawn again leaves the question open");
-    const moved = confirmStep(asked, { type: "about", subject: (await conversation(since, unknown, again)).subject });
-    assert.deepEqual([moved.asking, moved.moved], [false, true], `${what}: the question about sending it again stayed open, to be confirmed in another run`);
+    assert.equal(
+      (await conversation(since, unknown, again)).resend.length,
+      0,
+      `${what}: the question about sending it again stayed, to be confirmed in another run`,
+    );
   }
 });
 

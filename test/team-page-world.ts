@@ -392,10 +392,21 @@ export function teamWorld(
   // Who a message from the Team page is for (src/team-recipient.ts), by the same listing the claims read.
   /** Whether a session's own source can say at once that it is open: where it can't, the listing a message was held by counts. */
   let tellsAtOnce = true;
+  /** A listing that is held back after its rows were collected (`listsSlowly`). */
+  let slowListing: { arrived: () => void; go: Promise<void> } | null = null;
   const recipients = new TeamRecipients(db, {
     projectOf,
     access: (p, integration) => access.check(p, integration).ok,
-    listed: async () => players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folderOf(p), title: titles[p][1] })),
+    listed: async () => {
+      const rows = players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folderOf(p), title: titles[p][1] }));
+      // A slow source: the rows are collected, and the answer is long in coming.
+      const slow = slowListing;
+      if (slow) {
+        slow.arrived();
+        await slow.go;
+      }
+      return rows;
+    },
     openNow: (session) => {
       const p = players.find((x) => keyOf(x) === session);
       return !tellsAtOnce ? undefined : !p || closed.has(p) ? false : { workspace: folderOf(p) };
@@ -580,6 +591,22 @@ export function teamWorld(
     tellsAtOnce: (on: boolean) => void (tellsAtOnce = on),
     /** The project's folder is verified as another now (null: it can't be verified). */
     rootIs: (identity: string | null) => void (rootIdentity = identity),
+    /**
+     * The next listing of sessions collects its rows and then waits, as behind a slow integration. `arrived` settles
+     * once a listing waits, and `release` lets it answer and makes listings prompt again.
+     */
+    listsSlowly() {
+      const go = Promise.withResolvers<void>();
+      const arrived = Promise.withResolvers<void>();
+      slowListing = { arrived: arrived.resolve, go: go.promise };
+      return {
+        arrived: arrived.promise,
+        release() {
+          slowListing = null;
+          go.resolve();
+        },
+      };
+    },
     /** An agent's channel left and was registered again under the same id. */
     registersAnew: (agent: string) => void registeredAnew.set(agent, (registeredAnew.get(agent) ?? 0) + 1),
     /** This much time goes by for the messages held to a recipient. */

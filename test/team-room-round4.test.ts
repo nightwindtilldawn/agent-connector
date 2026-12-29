@@ -354,7 +354,8 @@ test("a message says as what its session is written to: the leader of the open r
     data = (await page.read())!;
     const inRun = { project: w.world.project, run: data.run!.id, designation };
     assert.deepEqual([recipient(data).leading, outgoing(recipient(data), " Go ahead ")], [inRun, { session: lead, text: "Go ahead", leading: inRun }]);
-    assert.deepEqual(sendAgain(data, { session: lead }), {
+    // One that didn't go through goes again as it was written: in this run, to the session as it leads now.
+    assert.deepEqual(sendAgain(data, { session: lead, leading: inRun }), {
       session: lead,
       label: "Send again to Claude Code · Lead the login work",
       confirm: null,
@@ -371,11 +372,20 @@ test("a message says as what its session is written to: the leader of the open r
     assert.deepEqual([refused.state, sentNote(refused)], ["failed", "Not sent: The run this was written in is no longer open. Nothing was sent."]);
     assert.deepEqual(w.reached("lead"), ["Go ahead"]);
     assert.equal(w.room.fresh(), "reading");
-    // Read again, the run has ended and the same session leads the project: the message can be sent again, as that.
+    // Read again, the run has ended and the same session leads the project. The record has what the message was
+    // written with, the run that was open then: it is not sent again from here as something else. "Send again"
+    // offers nothing, says why, and makes no request.
     data = (await page.read())!;
     assert.deepEqual([data.run?.state, recipient(data).leading], ["ended", { project: w.world.project, run: null, designation }]);
+    assert.deepEqual(refused.leading, inRun);
+    const asked = w.replies().length;
     const again = await page.again(refused);
-    assert.ok(again && again.session === lead);
+    assert.ok(again && again.session === null && /^The run changed since you wrote this\. Edit the message and confirm the recipient/.test(again.why));
+    assert.equal(w.replies().length, asked, "nothing was asked of the engine");
+    assert.deepEqual(w.reached("lead"), ["Go ahead"]);
+    assert.equal(w.sent.read(w.world.project).at(-1)?.id, refused.id, "and the message stays, with its words");
+    // The owner writes it to the leader as it stands now: that is a new message, outside a run.
+    assert.equal(await page.enter("And the tests?"), true);
     assert.deepEqual(w.replies().at(-1), [replyTo(lead), { text: "And the tests?", leading: { project: w.world.project, run: null, designation } }]);
     assert.deepEqual(w.reached("lead"), ["Go ahead", "And the tests?"]);
   } finally {

@@ -895,7 +895,8 @@ let code = 0;
 try {
   const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : args.only === "setup" ? "setup.cjs" : "window.cjs")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
-    windowsHide: true,
+    // The desktop rehearsal shows its window: it is pressed with the real pointer.
+    windowsHide: args.room !== "desktop",
     env: {
       ...process.env,
       TEAM_PREVIEW_PROFILE: join(dir, "profile"),
@@ -919,7 +920,8 @@ try {
       child.send({ id, error: String(error?.stack ?? error) });
     }
   });
-  const killed = setTimeout(() => child.kill(), 540_000);
+  // The desktop rehearsal presses at a person's pace through several window sizes.
+  const killed = setTimeout(() => child.kill(), args.room === "desktop" ? 1_800_000 : 540_000);
   code = await new Promise((r) => child.on("close", r));
   clearTimeout(killed);
   if (code !== 0) throw Error(`The preview window failed (${code}).`);
