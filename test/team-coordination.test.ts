@@ -396,6 +396,60 @@ test("the cap on acts and the authority's time end it by themselves, and removin
   assert.throws(() => w.db.prepare("DELETE FROM team_coordination_acts").run(), /is kept/);
 });
 
+test("revoking the coordinator's session, or its whole integration, while an authority stands ends the authority with the designation: nothing is decided afterwards and restoring access gives nothing back", async () => {
+  for (const subject of [{ kind: "session", agent: "alpha", sessionId: "coord" } as const, { kind: "integration", integration: "alpha" } as const]) {
+    const { w, a, b, c } = await three({ turns: {} });
+    const move = (seen = w.runs.turnsRevision(w.project)) => w.act("move-turns", { from: a.run.id, to: b.run.id, turns: 2, seen: { turns: seen } });
+    assert.equal((await move()).ok, true, "the authority stands and is used");
+    const stood = w.coordination.view(w.project);
+    assert.deepEqual([stood.stands, stood.coordinator?.session], [true, "alpha:coord"]);
+    const before = {
+      limits: limits(w, a, b, c),
+      total: w.runs.turnsAuthorized(w.project),
+      turns: w.runs.turnsRevision(w.project),
+      acts: w.count("SELECT count(*) AS n FROM team_coordination_acts WHERE project = ?", w.project),
+    };
+    const states = () => [a, b, c].map((x) => [w.runs.run(x.run.id)!.state, w.runs.run(x.run.id)!.leader]);
+    const runs = states();
+
+    w.access.revoke(subject, "the owner revoked it", w.time.now);
+
+    // The designation ended in the revocation's own statement, and the authority that named it ended with it.
+    const view = w.coordination.view(w.project);
+    assert.deepEqual([view.coordinator, view.stands, view.why], [null, false, "designation-ended"]);
+    assert.equal(
+      w.count("SELECT count(*) AS n FROM team_coordination WHERE project = ? AND withdrawn_at IS NULL", w.project),
+      0,
+      "no authority is left open in storage",
+    );
+    // Every act is refused, with what the coordinator read before and with a fresh reading, and nothing moved.
+    assert.equal(refusedAs(await move(before.turns)), "not-coordinating");
+    assert.equal(refusedAs(await move()), "not-coordinating");
+    assert.equal(refusedAs(await w.act("escalate", { decision: "Carry on without me?" })), "not-coordinating");
+    assert.deepEqual(limits(w, a, b, c), before.limits);
+    assert.deepEqual([w.runs.turnsAuthorized(w.project), w.runs.turnsRevision(w.project)], [before.total, before.turns]);
+    assert.equal(w.count("SELECT count(*) AS n FROM team_coordination_acts WHERE project = ?", w.project), before.acts, "a refused act records no act");
+    // No run ended or paused for it. Revoking the one session leaves every workstream with its own leader. Revoking
+    // the integration also ends the leaders that are its sessions, as a revocation does, and nobody else's.
+    const ofIntegration = (x: { run: { id: string } }) => subject.kind === "integration" && x !== c;
+    assert.deepEqual(
+      states(),
+      [a, b, c].map((x, i) => (ofIntegration(x) ? ["running", null] : runs[i])),
+    );
+
+    // Restored access revives neither the designation nor the authority.
+    w.access.restore(subject);
+    assert.equal(refusedAs(await move()), "not-coordinating");
+    assert.equal(w.coordination.view(w.project).coordinator, null);
+    // Appointed again, the session is a new designation: the old authority doesn't name it, and only a new one from the owner does.
+    await w.appoint();
+    assert.equal(refusedAs(await move()), "no-authority");
+    w.grant([a.scope, b.scope, c.scope], { turns: {} });
+    assert.equal((await move()).ok, true);
+    assert.equal(w.runs.turnsAuthorized(w.project), before.total);
+  }
+});
+
 test("a leader is named only inside the terms: a listed session, the exact leaders the coordinator read, and no open work ended without the owner's word", async () => {
   const { w, a, b } = await three();
   const at = () => w.target(a.scope);

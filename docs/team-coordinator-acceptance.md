@@ -126,7 +126,7 @@ The page works out the recipient in `web/src/team-address.ts`, and which view an
 | # | Experiment | Evidence | Status |
 |---|---|---|---|
 | 1 | Multiple concurrent workstreams with separate leaders and budgets | CO1, CO16, PL1, TR3, WK12, `workstreams`, `coordinator` | Held by test and rehearsal |
-| 2 | Coordinator appointment, replacement, removal and revocation | CO2, CO8, CO17, WR1, `coordinator` | Partly |
+| 2 | Coordinator appointment, replacement, removal and revocation | CO2, CO8, CO17, CO26, WR1, `coordinator` | Held by test and rehearsal |
 | 3 | Concurrent resource transfers and insufficient remaining allowance | CO4, CO5, CV7, CV8, `coordinator` | Held by test and rehearsal |
 | 4 | Coordinator conflicts of interest and unauthorized actions | CO2, CO7, CO9, CO10, CO22, CO23, CO24, CO25, TC1 | Held by test |
 | 5 | Multiple similarly named sessions from the same provider | RR7, RC3, AD6, TV1, PR10, `large` | Held by test and rehearsal |
@@ -138,7 +138,7 @@ The page works out the recipient in `web/src/team-address.ts`, and which view an
 | 11 | Large projects with hundreds of sessions and many workstreams | CO16, NV3, PR12, `large` | Held by test and rehearsal |
 | 12 | Regression coverage for existing Team and messaging workflows | RL7, WK1, PL2, PL3, RM3, RM8, TT2, `combined`, `real`, `threads`, `short`, `writing`, `conversation`, `feedback` | Held by test and rehearsal |
 
-- **Experiment 2.** Appointing, appointing again with the role that may direct, withdrawing, removing and a new coordinator that starts with nothing are held (CO2, CO8, CO17). Revoking a session or its integration ends its designations in general (WR1). No test revokes the coordinator's own session while an authority stands and reads the authority.
+- **Experiment 2.** Appointing, appointing again with the role that may direct, withdrawing, removing and a new coordinator that starts with nothing are held (CO2, CO8, CO17). Revoking a session or its integration ends its designations in general (WR1). Revoking the coordinator's own session, or its whole integration, while an authority stands ends the authority with it: every later act is refused, no turn moves, and restored access gives nothing back until the owner appoints and writes an authority again (CO26).
 - **Experiment 3.** Two requests are decided from one reading, one after the other in one process. The second is refused as stale. Requests that arrive in parallel over HTTP are not played.
 - **Experiment 11.** The engine is exercised with 24 workstreams (CO16). The page is exercised with 40 workstreams and 604 sessions (`large`).
 - **Experiment 12.** The Team and messaging test files from before this change were kept, and the rehearsals from before it follow the new navigation and the held draft. The keys here are examples of each area, not the whole of it.
@@ -246,6 +246,7 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CO23 | `test/team-coordination.test.ts` | "who has or had a role for a workstream can't approve its plan, also before any run of it was led" |
 | CO24 | `test/team-coordination.test.ts` | "a past role for a workstream bars approving its plan for good: housekeeping removes the old designation, and not that fact" |
 | CO25 | `test/team-coordination.test.ts` | "the owner's routes: only the desktop app writes an authority, a browser reads, withdraws and moves turns by version" |
+| CO26 | `test/team-coordination.test.ts` | "revoking the coordinator's session, or its whole integration, while an authority stands ends the authority with the designation: nothing is decided afterwards and restoring access gives nothing back" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |
 | CV2 | `test/team-coordinator-view.test.ts` | "what the form sends is what the engine takes, and the view it answers reads back as the form" |
 | CV3 | `test/team-coordinator-view.test.ts` | "a form that can't be saved says what is missing, and sends nothing" |
