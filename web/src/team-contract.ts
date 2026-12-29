@@ -12,6 +12,7 @@ import type {
   Board,
   BoardColumn,
   CompletionReport,
+  CoordinationView,
   DesignationCandidate,
   LiveState,
   NeedsOwnerReason,
@@ -62,6 +63,8 @@ export interface TeamExecution {
 /** GET /api/v1/working-state/runs?project=…&scoped=1 */
 export interface TeamRunsAnswer {
   execution?: TeamExecution;
+  /** What the project's open runs may use together, and the version of that. An earlier engine doesn't say. */
+  turns?: { revision: number; authorized: number };
   /** Pause all, for the whole app. */
   pausedAll: { paused: boolean; at: number };
   /** The agents whose sessions aren't given the tool that proposes a plan, by id. An earlier engine doesn't say. */
@@ -198,7 +201,16 @@ export interface TeamAnswers {
   unlisted: ListedSession[];
   /** For each session that led the shown run, and the one that leads now: the newest part of its own conversation, or null when it can't be read. */
   talks: Record<string, LeaderTalk | null>;
+  /** The sessions a message can be written to now, each with the engine's stamp for it; null from an engine without them. */
+  recipients?: TeamRecipient[] | null;
+  /** The own conversation of each session the owner picked to look at (`TeamAsks.own`), or null when it can't be read. */
+  own?: Record<string, LeaderTalk | null>;
+  /** The project's coordinator and its authority, where workstreams run independently; null from an engine without it. */
+  coordination?: CoordinationView | null;
 }
+
+/** One session the owner could write to from the Team page, as the engine lists it now (src/team-recipient.ts). */
+export type TeamRecipient = import("../../src/api-types.ts").TeamRecipient;
 
 // ---- what the page can ask to change ----
 
@@ -209,7 +221,12 @@ export type TeamRunChange =
   /** `autonomy`: what the run may do without asking, given with the goal as one decision (docs/team-autonomy.md). */
   | { action: "start"; project: string; goal: string; leader: string; turnLimit: number; scope?: string; epoch?: number; autonomy?: Record<string, unknown> }
   | { action: "pause" | "resume" | "stop"; run: string }
-  | { action: "limit"; run: string; turnLimit: number }
+  /** `seen`: the limit the dialog was opened over and the project's turns version then. The engine refuses when either moved. */
+  | { action: "limit"; run: string; turnLimit: number; seen?: { limit: number; revision: number } }
+  /** Unused turns from one run of the project to another. The project's total stays what it was. */
+  | { action: "move-turns"; project: string; from: string; to: string; turns: number; revision: number }
+  /** Every open run of one project, as the page listed them. */
+  | { action: "pause-project" | "resume-project"; project: string; runs: string[] }
   /** The leader is named by its designation's id. */
   | { action: "set-leader"; run: string; leader: string; epoch?: number }
   | { action: "approve-task"; task: string; revision: number }
@@ -229,8 +246,21 @@ export type TeamPlanChange =
   /** Only what the owner changed: the engine leaves a field that isn't named as it is. */
   | { action: "describe-workstream"; workstream: string; purpose?: string; hideFromAgents?: boolean };
 
+/**
+ * The owner's changes to a project's coordination (POST /api/v1/working-state/coordination). `grant` is the desktop
+ * app's alone, as the engine says. `remove` ends the coordinator's designation by the route every role is ended by:
+ * its authority ends with it, and no run changes.
+ */
+export type TeamCoordinationChange =
+  | { action: "grant"; project: string; authority: Record<string, unknown> }
+  | { action: "withdraw"; project: string; expected: number }
+  /** `seen`: for a request for turns, the run's limit and the turns version the page showed. */
+  | { action: "decide"; project: string; escalation: string; decision: "accept" | "decline" | "close"; seen?: { limit: number; revision: number } }
+  | { action: "remove"; designation: string };
+
 export type TeamAction =
   | { to: "runs"; change: TeamRunChange }
+  | { to: "coordination"; change: TeamCoordinationChange }
   | { to: "plans"; change: TeamPlanChange }
   /** The one thing to do with a wake-up: stop waiting for an uncertain one. */
   | { to: "wakes"; change: { action: "dismiss"; wake: string } }
@@ -387,20 +417,27 @@ export type UpdateReport = { task: ReportedTask } & ({ progress: ProgressReport 
 
 /** One line of the one conversation with the leader, oldest first. */
 export type TeamEntry =
-  /** What the engine knows the owner wrote: the run's goal. */
-  | { kind: "owner"; id: string; at: number; text: string }
+  /**
+   * A run's goal. The engine knows who wrote it: the owner, or with `delegated` the project's coordinator under its
+   * authority (the session where the coordinator's own record of starting the run is still listed, else null).
+   * A delegated goal is an agent's words and is never drawn as the owner's.
+   */
+  | { kind: "owner"; id: string; at: number; text: string; delegated?: { session: string | null } }
   /**
    * What else was written to the leader in its own conversation. A client's log can hold another agent's message in the
    * same shape as the owner's typing, and the engine keeps no record of who sent it: so it names no author.
    */
-  | { kind: "to-leader"; workstream?: string; id: string; at: number; text: string; session?: string }
-  /** The leader's own words. Agent-reported. */
-  | { kind: "leader-said"; workstream?: string; id: string; at: number; session: string; text: string }
+  | { kind: "to-leader"; workstream?: string; id: string; at: number; text: string; session?: string; own?: true }
+  /**
+   * The leader's own words. Agent-reported. `own`, here and above: the line is from the own conversation of a session
+   * the owner picked to look at, whatever its part: it is that session's, and says nothing of who led.
+   */
+  | { kind: "leader-said"; workstream?: string; id: string; at: number; session: string; text: string; own?: true }
   /**
    * The leader's own client told it how something it ran in the background went. Nobody wrote it: `event` is what the
    * client's record says of it, by that record's own marker, and `text` the record's words, unchanged.
    */
-  | { kind: "background"; workstream?: undefined; id: string; at: number; session: string; event: BackgroundEvent; text: string }
+  | { kind: "background"; workstream?: undefined; id: string; at: number; session: string; event: BackgroundEvent; text: string; own?: true }
   /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with; `report` the whole of it. Agent-reported. */
   | {
       kind: "update";
@@ -465,6 +502,8 @@ export interface EarlierRun {
 
 export interface TeamPageData {
   execution?: TeamExecution;
+  /** What the project's open runs may use together, and the version of that, as the engine answered it. */
+  turnsTotal?: TeamRunsAnswer["turns"];
   /** Rows are present only in independent mode. No target on the overview or when the workstream is unavailable. */
   streams?: Array<{ scope: string; run: TeamRunsAnswer["runs"][number] | null; tasks: TeamTask[]; attention: string[] }>;
   target?: TeamTarget;
@@ -495,9 +534,18 @@ export interface TeamPageData {
   /** The agents whose sessions can't lead a run that needs a plan, since their client isn't given the tool that proposes one. None from an engine that doesn't say. */
   planless: string[];
   /** The role that leads a team run, and the one that reviews, as the engine offers them now; null when it offers none. */
-  roles: { lead: TeamRole | null; review: TeamRole | null };
+  roles: { lead: TeamRole | null; review: TeamRole | null /** The role of a coordinator that can be given authority. */; direct?: TeamRole | null };
   /** Sessions the engine places in this project now, each also in `sessions`; null when they couldn't be read. */
   candidates: string[] | null;
+  /**
+   * The sessions a message can be written to as themselves now, each with the engine's stamp for it
+   * (docs/team-conversation.md). Null or left out where the engine doesn't say: then only a leader is written to.
+   */
+  recipients?: TeamRecipient[] | null;
+  /** The session the owner appointed to coordinate the project's workstreams, or null (docs/team-coordinator.md). */
+  coordinator?: { session: string; designation: string } | null;
+  /** What the engine answered of the coordinator's authority, acts and requests; null or left out where it doesn't say. */
+  coordination?: CoordinationView | null;
   /** Every session with a live role in this project, listed by its agent now or not. */
   holders: string[];
   /** Each live role in this project: who holds it, what it is called, and the workstream it is for (null: the whole project). Left out by data from before the Team room. */

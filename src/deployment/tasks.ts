@@ -155,7 +155,8 @@ function putBack(db: DatabaseSync, how: string, task: string, session: string): 
   }
 }
 
-function keepForOwner(db: DatabaseSync, task: string): number | bigint {
+/** Leaves the completion of a run's task to the owner. */
+export function keepForOwner(db: DatabaseSync, task: string): number | bigint {
   const row = db.prepare("SELECT needs_owner FROM main.team_run_tasks WHERE task = ?").get(task);
   const marks = JSON.parse(String(row?.needs_owner ?? "[]")) as string[];
   if (!row || marks.includes("owner")) return 0;

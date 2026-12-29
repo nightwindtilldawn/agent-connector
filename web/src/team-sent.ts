@@ -11,6 +11,7 @@
 import { threadMessage } from "./team-thread.ts";
 import {
   changeSent,
+  type Direct,
   followed,
   type Leading,
   LOST_ANSWER,
@@ -34,9 +35,10 @@ export interface SentStoreDeps {
    * The app's own delivery (api.reply) and its word on one (api.replyStatus). A request the engine answered with a
    * refusal rejects with that answer's `status` (400 to 499): only then is it known that nothing was sent. A status
    * that isn't known is refused with `status: 404`. `leading` goes with every message: as what the session is written
-   * to, which the engine holds the message to.
+   * to, which the engine holds the message to. With `direct` the session is written to as itself: that goes to the
+   * engine in place of `leading`, never beside it.
    */
-  reply: (session: string, text: string, leading: Leading) => Promise<{ id: string }>;
+  reply: (session: string, text: string, leading: Leading, direct?: Direct) => Promise<{ id: string }>;
   /**
    * Told when the engine refused a message because its session doesn't lead as the room said (`NOT_LEADING`): what
    * the room shows is behind, and has to be read again before anything else is sent by it.
@@ -142,16 +144,32 @@ export function sentStore(deps: SentStoreDeps): SentStore {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async send(project, { session, text, leading, stream }) {
+    async send(project, { session, text, leading, stream, direct, from, role, place }) {
       const local = `local:${now()}:${mine}:${++made}`;
       inFlight.add(local);
-      apply(project, { type: "send", local, session, text, stream, target: "epoch" in leading ? leading : undefined, at: now() });
+      apply(project, {
+        type: "send",
+        local,
+        session,
+        text,
+        stream,
+        from,
+        role,
+        place,
+        // What the message says of itself, whole, in the one form it goes out with: sending it again and editing it are
+        // held to this, and never to what stands when that is asked.
+        ...(direct ? { direct } : "epoch" in leading ? { target: leading } : { leading }),
+        at: now(),
+      });
       // An answer that doesn't come is no reason to hold the composer for ever. The request stays out: if its answer
       // comes after all, the message gets it.
       const enough = after(deps.patience ?? SEND_PATIENCE, () => apply(project, { type: "unanswered", local, reason: SLOW_ANSWER }));
       try {
-        const message = stream ? await threadMessage(stream, text) : text;
-        const id = (await deps.reply(session, message, leading))?.id;
+        // A thread code says to a leader which workstream a message is about. A session written to as itself gets the
+        // owner's words and nothing else, and the engine holds the message to the session the owner chose.
+        const id = direct
+          ? (await deps.reply(session, text, leading, direct))?.id
+          : (await deps.reply(session, stream ? await threadMessage(stream, text) : text, leading))?.id;
         // Taken, by the engine's own answer. Without the delivery's id nothing more can be asked about it.
         if (typeof id === "string" && id) apply(project, { type: "accepted", local, id });
         else apply(project, { type: "unanswered", local, reason: UNREAD_ANSWER });

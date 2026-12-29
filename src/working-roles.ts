@@ -53,6 +53,11 @@ const ACTIONS: readonly DesignatedAction[] = [
   // every run's records hold, so it needs an identity the engine derived itself. It grants nothing in any run: no
   // offer, no plan, no view of a task's work.
   { id: "coordinate", requiredTrust: "corroborated", team: true },
+  // Act for the owner across the project's workstreams (docs/adr/0012-project-coordinator-and-team-conversation.md).
+  // The action by itself allows nothing: each act also needs an authority the owner wrote that stands, names this
+  // exact designation and grants the power the act uses (src/team-coordination.ts). It changes what other sessions
+  // do, so it needs an identity the engine derived itself.
+  { id: "direct", requiredTrust: "corroborated", team: true },
 ];
 
 const ROLES: readonly RoleTemplate[] = [
@@ -96,6 +101,19 @@ const ROLES: readonly RoleTemplate[] = [
     summary:
       "Can read one report across the project's team runs: each workstream's state, what waits, and where they touch. It leads no run, plans nothing, offers nothing and approves nothing. A project has at most one.",
     actions: ["coordinate"],
+    exclusive: true,
+  },
+  // The coordinator with authority (docs/adr/0012-project-coordinator-and-team-conversation.md). A recorded role
+  // never changes, so authority is a role of its own beside the one above. Both grant "coordinate", an exclusive
+  // action, so designating either replaces the other: still one coordinator a project. What it may decide is never
+  // this role's to say: the owner writes that, term by term, in an authority that names the designation.
+  {
+    schema: ROLE_SCHEMA,
+    id: "coordinator-2",
+    label: "Project coordinator with authority",
+    summary:
+      "Can read one report across the project's team runs, and decide what you allow it in writing: nothing until you do, and nothing outside those terms. It can't raise the project's turns, lead a workstream whose plan it approved, or approve anything for itself. A project has at most one.",
+    actions: ["coordinate", "direct"],
     exclusive: true,
   },
 ];

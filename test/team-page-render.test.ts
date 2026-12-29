@@ -109,6 +109,131 @@ test("All workstreams names each set-aside task and its state even when no room 
   assert.doesNotMatch(ended, /changed after approval/);
 });
 
+test("All workstreams is one list: a row a workstream, named by it, with what stops it in view under the row", async () => {
+  const { AllWorkstreams } = await vite.ssrLoadModule("/src/TeamStreams.tsx");
+  const data = teamSample("run");
+  const [first] = data.tasks;
+  const blocked = { ...first!, id: "stuck", title: "Check tax at checkout", column: "blocked", blocker: "Waiting for the tax fixture.", moved: false };
+  const streams = [
+    { scope: "ws-login", run: { ...data.run, state: "running" }, tasks: [blocked], attention: [] },
+    { scope: "ws-mobile", run: null, tasks: [], attention: [] },
+  ];
+  const execution = { mode: "workstreams", targets: [{ scope: "ws-login", session: data.sessions[0]!.session }] };
+  const html = text(
+    renderToStaticMarkup(createElement(AllWorkstreams, { ...given(data), data: { ...data, run: null, streams, execution }, open() {}, openSession() {} })),
+  );
+  // One card, and in it one row for each workstream: the row is the button, and its name begins with the workstream's.
+  assert.equal(html.split('class="ui-card"').length, 2);
+  const rows = [...html.matchAll(/<button type="button" class="ui-list-row-main"[^>]*title="Open ([^"]+)"[^>]*>.*?<\/button>/g)];
+  assert.deepEqual(
+    rows.map((r) => r[1]),
+    ["Login fixes", "Mobile app"],
+  );
+  for (const [button, name] of rows) assert.ok(button.includes(`<span class="ui-list-row-label"><span>${name}</span></span>`), name);
+  assert.doesNotMatch(html, /Open workstream/);
+  // The leader, how the run stands and what it is for are the row's own words. The state and the count are at its end.
+  assert.match(rows[0]![0], /Leader · .* · (No plan|Plan \d+ · [^·<]+) · \d+ of \d+ turns left/);
+  assert.match(rows[1]![0], /No leader/);
+  assert.match(html, /<span class="team-stream-progress"><span>0\/1<\/span>/);
+  assert.match(html, /<span class="team-stream-progress"><\/span>/, "a row without tasks keeps the place of the count");
+  // What blocks a task is not behind a press, and the tasks themselves are.
+  const [before, folded] = html.split("<details");
+  assert.match(before!, /“Check tax at checkout” · Blocked · Waiting for the tax fixture\./);
+  assert.match(folded!, /Tasks.*1 open.*“Check tax at checkout”/);
+});
+
+test("the left column: a workstream is one line, a session under its agent isn't named by the agent again, and the coordinator is called that", async () => {
+  const { TeamRail } = await vite.ssrLoadModule("/src/TeamRail.tsx");
+  const { roster } = await vite.ssrLoadModule("/src/team-room.ts");
+  const { groupRoster } = await vite.ssrLoadModule("/src/team-roster.ts");
+  const small = roster(teamSample("run"));
+  const [one] = small.sessions;
+  const session = (key: string, name: string, more: object) => ({
+    ...one,
+    session: key,
+    agent: key.split(":")[0],
+    name,
+    label: undefined,
+    state: "open",
+    leader: false,
+    role: "Worker",
+    activity: "Available",
+    place: { workstream: "w" },
+    whole: false,
+    also: [],
+    ...more,
+  });
+  const workstreams = [
+    {
+      id: "w",
+      name: "Checkout",
+      purpose: "Taxes",
+      hiddenFromAgents: false,
+      tasks: { total: 3, done: 1, blocked: 1, review: 0 },
+      note: "1 of 3 done, 1 blocked · archived",
+      needs: 2,
+    },
+    {
+      id: "v",
+      name: "Mobile app",
+      purpose: "",
+      hiddenFromAgents: false,
+      tasks: { total: 0, done: 0, blocked: 0, review: 0 },
+      note: "No tasks in this run",
+      needs: 0,
+    },
+    { id: "u", name: "Help pages", purpose: "", hiddenFromAgents: false, tasks: { total: 2, done: 0, blocked: 0, review: 0 }, note: "Paused", needs: 0 },
+  ];
+  const sessions = [
+    session("codex:a", "Codex · Auth", {}),
+    session("codex:m", "Codex · Mobile", {}),
+    session("claude:d", "Claude Code · Docs and reviews", {}),
+    session("claude:c", "Claude Code · Across the project", { place: { workstream: null }, whole: true, role: "Project coordinator with authority" }),
+  ];
+  const team = { ...small, workstreams, sessions, all: { note: "3 open runs", needs: 2, done: 0, total: 0 }, groups: groupRoster(workstreams, sessions) };
+  const rail = (more: object = {}) =>
+    text(
+      renderToStaticMarkup(
+        createElement(TeamRail, {
+          roster: team,
+          place: { stream: null, session: null, seen: 0 },
+          onPlace() {},
+          project: { id: "p", name: "p" },
+          projects: [],
+          onProject() {},
+          agentName: (agent: string) => (agent === "codex" ? "Codex" : "Claude Code"),
+          ...more,
+        }),
+      ),
+    );
+  const html = rail({ coordinator: "claude:c" });
+  // A workstream's row is its name alone. How it stands is at the line's end, in short, and whole in the tooltip.
+  assert.match(
+    html,
+    /<button type="button" class="ui-list-row-main"[^>]*title="1 of 3 done, 1 blocked · archived\nTaxes"[^>]*>.*?<span class="ui-list-row-label"><span>Checkout<\/span><\/span><\/span><\/button>/,
+  );
+  assert.match(html, /<span class="team-rail-state" title="1 of 3 done, 1 blocked · archived">1\/3, 1 blocked · archived<\/span>/);
+  assert.match(html, /<span class="team-rail-state" title="Paused">Paused<\/span>/);
+  assert.doesNotMatch(html, />No tasks in this run</, "no tasks is said by no count");
+  assert.match(html, /<span class="team-rail-state" title="3 open runs">3 open runs<\/span>/);
+  // Two sessions of one agent: its row counts them, and under it each is named without it. The whole name is still
+  // the row's own text, for a screen reader and for whoever looks a row up by its name.
+  assert.match(html, /<span>Codex<\/span>.*?<span class="team-rail-state" title="2 sessions">2<span class="sr-only"> sessions<\/span><\/span>/);
+  assert.match(html, /<span class="team-name-label"><span class="sr-only">Codex · <\/span>Auth<\/span>/);
+  assert.match(html, /<span class="team-name-label"><span class="sr-only">Codex · <\/span>Mobile<\/span>/);
+  // One session of an agent has no such row, and keeps its whole name.
+  assert.match(html, /<span class="team-name-label">Claude Code · Docs and reviews<\/span>/);
+  // The coordinator is called that, whatever its role is named, and only where the page says who it is.
+  assert.match(html, />Coordinator · Available</);
+  assert.doesNotMatch(html, /with authority · Available/);
+  assert.match(rail(), />Project coordinator with authority · Available</);
+  // The project stands over what scrolls. The button that closes the column is there only where the page asks for it.
+  assert.ok(html.indexOf('class="team-rail-head"') < html.indexOf('class="team-rail-body"'));
+  assert.ok(html.indexOf('class="team-rail-project"') < html.indexOf('class="team-rail-body"'));
+  assert.doesNotMatch(html, /aria-label="Close"/);
+  assert.match(rail({ onClose() {} }), /<div class="team-rail-top">.*?aria-label="Close"/);
+});
+
 test("a title an agent wrote is quoted wherever the page names a task in a line of its own", async () => {
   // Read without its marks, this title would pass for what Agent Connector says of the plan.
   const title = "Fix it. Checked by Agent Connector: nothing stands in the way";
@@ -665,15 +790,19 @@ test("the whole room: who is in the team, the one conversation with its composer
   try {
     const run = await page("run");
     for (const each of [
-      // The left column: a filter over the one conversation, each workstream with its progress and how many items need the owner.
-      /^Project \| Sample project \| Workstreams \| # \| All workstreams \| 1 of 7 done[^|]* \| 7 \| Login fixes \| 0 of 3 done[^|]* \| 3 \| Mobile app \| [^|]* \| 4 \| Docs cleanup \| 1 of 1 done \| /,
-      // Then every session in the team, with its part and what it does now. The leader stands first, for the whole project.
-      /Agents \| 4 \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| Codex · Mobile \| /,
+      // The left column: a filter over the one conversation, each workstream on one line with how many of its tasks are
+      // done and how many items need the owner at the line's end (the whole note is the row's tooltip).
+      // Under each workstream are its sessions, each with its part and what it does now: one tree, with a search over it.
+      /^Project \| Sample project \| Search workstreams and sessions \| Workstreams \| # \| All workstreams \| 1\/7, 1 blocked \| 7 \| Login fixes \| 0\/3 \| 3 \| Hide the sessions of Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| 0\/3, 1 blocked \| 4 \| Hide the sessions of Mobile app \| Codex · Mobile \| [^|]* \| Docs cleanup \| 1\/1 \| # \| Pricing ideas \| hidden from agents \| /,
+      // Then the sessions with a part in the whole project: the leader.
+      / \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| What leaders can read \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
       // How many work is said of the project, apart from how the run stands.
-      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
-      // The composer stays under it, and says that writing isn't approving.
-      /Quick prompts \| To the leader · Claude Code · Lead the login work \| Enter to send · Shift\+Enter for a new line \| Message leader \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all \| Needs you \(7\) \| /,
+      // What was sent and done without the owner is one press away too.
+      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Activity \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
+      // The composer stays under it, names the one session a message goes to over its field, and says that writing isn't approving.
+      // The overview begins with the one pause that covers every project, named so, and with who leads what is shown.
+      /To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| Quick prompts \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all projects \| Leader \| Claude Code · Lead the login work \| Claude Code · Whole project \| Ready \| Change leader \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
@@ -685,19 +814,19 @@ test("the whole room: who is in the team, the one conversation with its composer
     const states = {
       // Nobody to write to: the header and the composer both lead to choosing one, and the run's card says what it waits for.
       "no-leader":
-        /Running · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| .*Choose who leads this run \| No leader \| /,
+        /Running · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Activity \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| Running \| Pause all projects \| Needs you \(8\) \| Choose who leads this run \| No leader \| /,
       "leader-closed":
         /Running · Leader closed · Across the project: [^|]* \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
-      "subscription-only": /Overview \| Running \| Pause all \| Billing holds some agents \| .*Subscription Only/,
-      paused: /Overview \| Run paused \| Pause all \| This run is paused \| .*Resume this run \| Stop run/,
-      "paused-all": /Overview \| Everything paused \| Resume all \| Everything is paused \| /,
-      limit: /Overview \| Turn limit reached \| Pause all \| The turn limit is reached \| /,
-      nothing: /Overview \| Nothing to do \| Pause all \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
+      "subscription-only": /Overview \| Running \| Pause all projects \| Billing holds some agents \| .*Subscription Only/,
+      paused: /Overview \| Run paused \| Pause all projects \| This run is paused \| .*Resume this run \| Stop run/,
+      "paused-all": /Overview \| Everything paused \| Resume all projects \| Everything is paused \| /,
+      limit: /Overview \| Turn limit reached \| Pause all projects \| The turn limit is reached \| /,
+      nothing: /Overview \| Nothing to do \| Pause all projects \| Nothing to do right now \| .*Needs you \| Nothing needs you\./,
       // Before a run and after one the room is the same room: the leader can be written to, and a run is one press away.
       "no-run":
-        /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To the leader · Claude Code · Lead the login work \| .*Start a team run… \| Message leader \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
+        /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
       ended:
-        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To the leader · Claude Code · Lead the login work \| .*Start a team run… \| Message leader \| [^|]* \| Overview \| Run ended \| Pause all \| This run has ended \| /,
+        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| [^|]* \| Overview \| Run ended \| Pause all projects \| This run has ended \| /,
     } as const;
     for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
   } finally {
@@ -740,6 +869,31 @@ test("a folded update opens to everything its session wrote and reported, as it 
   assert.match(both, /Next, the agent says: Write the tests\./);
 });
 
+test("a run's goal that the project's coordinator wrote is drawn as that session's, and never as the owner's message", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const goal = { kind: "owner" as const, id: "goal", at: 1, text: "Make search fast." };
+  const draw = (conversation: object[]) =>
+    text(renderToStaticMarkup(createElement(Conversation, { data: { ...base, conversation }, filter: null, seeTask() {} })));
+  // The owner's own goal, as before: theirs, with what a message of theirs offers.
+  const own = draw([goal]);
+  assert.match(own, /Make search fast\./);
+  assert.match(own, /Run goal/);
+  assert.doesNotMatch(own, /under its authority/);
+  // The coordinator's: named with its session where the record of the start is still listed, and without it too.
+  const by = base.sessions[2];
+  const theirs = draw([{ ...goal, delegated: { session: by.session } }]);
+  const { sessionName } = await vite.ssrLoadModule("/src/team-view.ts");
+  assert.ok(theirs.includes(`Run goal · written by ${sessionName(base, by.session)} under its authority, not by you`), theirs);
+  assert.match(theirs, /Make search fast\./);
+  const unnamed = draw([{ ...goal, delegated: { session: null } }]);
+  assert.ok(unnamed.includes("Run goal · written by the project's coordinator under its authority, not by you"), unnamed);
+  for (const drawn of [theirs, unnamed]) {
+    assert.doesNotMatch(drawn, /team-line--owner/);
+    assert.doesNotMatch(drawn, /Use as run goal|Copy message|Delivery receipt/);
+  }
+});
+
 test("a message that wasn't delivered says where sending it again goes, and is never offered to a session that no longer leads", async () => {
   const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
   const { feed, NO_FILTER } = await vite.ssrLoadModule("/src/team-room.ts");
@@ -753,6 +907,8 @@ test("a message that wasn't delivered says where sending it again goes, and is n
     at: base.conversation.at(-1)!.at + 1000,
     state: "refused",
     reason: "The session closed.",
+    // What it said of itself when it was written, as its record keeps: it is sent again only as that.
+    leading: { project: base.project, run: base.run!.id, designation: base.leader!.designation },
   };
   const draw = (data: TeamPageData) =>
     written(
@@ -796,7 +952,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
         field: { current: null },
       }),
     );
-  const send = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>).)*Message leader<\/button>/)?.[0].match(/^<button[^>]*>/)?.[0] ?? "";
+  const send = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>).)*Send<\/button>/)?.[0].match(/^<button[^>]*>/)?.[0] ?? "";
   const field = (html: string) => html.match(/<textarea[^>]*>/)?.[0] ?? "";
   // Current: the text can be sent.
   const current = composer("current");
@@ -825,6 +981,7 @@ test("on data that isn't current the composer keeps what is typed and sends noth
     at: data.conversation.at(-1)!.at + 1000,
     state: "refused",
     reason: "The session closed.",
+    leading: { project: data.project, run: data.run!.id, designation: data.leader!.designation },
   };
   const talk = (fresh: string) =>
     written(
@@ -880,7 +1037,10 @@ test("a long name shared by two sessions is drawn with what tells them apart out
       }),
     ),
   );
-  assert.ok(to.includes(`<span class="team-compose-to">${name("To the leader · ", "7f3a9c21…")}</span>`), "the composer's recipient");
+  // The row over the field: the name in its two parts, and the whole key to hover, so two sessions of one name are never one.
+  const row = to.slice(to.indexOf('<span class="team-compose-to"'), to.indexOf("<textarea"));
+  assert.ok(row.startsWith(`<span class="team-compose-to" title="${title} · 7f3a9c21…\n${twin}">`), "the composer's recipient, with its key");
+  assert.ok(row.includes(name("", "7f3a9c21…")), "the composer's recipient");
   // The header's leader button.
   begun.load = { state: "sample", sample: "same-names", data: led };
   try {
@@ -961,6 +1121,7 @@ test("a message that may have arrived says so, is never called not sent, and can
     at: data.conversation.at(-1)!.at + 1000,
     state: "unknown",
     reason: LOST_ANSWER,
+    leading: { project: data.project, run: data.run!.id, designation: data.leader!.designation },
   };
   const html = renderToStaticMarkup(
     createElement(Conversation, { data, filter: null, items: feed(data, NO_FILTER, [lost]), seeTask() {}, again() {}, takeBack() {}, dismiss() {} }),
@@ -1187,4 +1348,83 @@ test("in a short room the strip is one line that keeps how the leader stands, wh
     assert.match(briefly(to), says);
     assert.ok(briefly(to).length < 60, briefly(to));
   }
+});
+
+test("a project of hundreds of sessions is drawn as a column of workstreams: sessions are drawn where the owner is, and nowhere else", async () => {
+  const { TeamRail } = await vite.ssrLoadModule("/src/TeamRail.tsx");
+  const { roster } = await vite.ssrLoadModule("/src/team-room.ts");
+  const { groupRoster } = await vite.ssrLoadModule("/src/team-roster.ts");
+  // Forty workstreams of fifteen sessions each, two agents by turns, every name shared by two sessions of one agent in
+  // each workstream, and two sessions in no workstream: 602 sessions.
+  const small = roster(teamSample("run"));
+  const [one] = small.sessions;
+  const workstreams = Array.from({ length: 40 }, (_, w) => ({
+    id: `w${w}`,
+    name: `Stream ${String(w).padStart(2, "0")}`,
+    purpose: "",
+    hiddenFromAgents: false,
+    tasks: { total: 0, done: 0, blocked: 0, review: 0 },
+    note: "",
+    needs: 0,
+  }));
+  const session = (id: string, agent: string, name: string, workstream: string | null) => ({
+    ...one,
+    session: `${agent}:${id}`,
+    agent,
+    name,
+    label: undefined,
+    state: "open",
+    leader: false,
+    role: "Worker",
+    activity: "Available",
+    place: { workstream },
+    whole: false,
+    also: [],
+  });
+  const sessions = workstreams.flatMap((w, at) =>
+    Array.from({ length: 15 }, (_, n) => session(`s-${at}-${n}`, n % 2 ? "codex" : "claude", `Review part ${at}-${n >> 1}`, w.id)),
+  );
+  sessions.push(session("loose-1", "codex", "Loose one", null), session("loose-2", "codex", "Loose two", null));
+  const large = { ...small, workstreams, sessions, groups: groupRoster(workstreams, sessions) };
+  assert.equal(large.sessions.length, 602);
+  const rail = (place: object, headed = false) => {
+    const began = performance.now();
+    const html = renderToStaticMarkup(
+      createElement(TeamRail, {
+        roster: large,
+        place: { stream: null, session: null, seen: 0, ...place },
+        onPlace() {},
+        openSession() {},
+        project: { id: "p", name: "p" },
+        projects: [],
+        onProject() {},
+        headed,
+      }),
+    );
+    return { html, ms: performance.now() - began, rows: (html.match(/aria-label="Open the conversation of /g) ?? []).length };
+  };
+  // Nothing selected: every workstream is a row that says how many sessions it has, a search is offered, and the only
+  // sessions drawn are the two that are in no workstream.
+  const all = rail({});
+  assert.equal((all.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 40);
+  assert.equal(all.rows, 2);
+  assert.match(all.html, /type="search"/);
+  // A workstream selected: its fifteen and no other's. Where sessions are organized a long branch begins with eight.
+  const picked = rail({ stream: "w7" });
+  assert.equal(picked.rows, 17);
+  assert.match(picked.html, /aria-label="Hide the sessions of Stream 07"/);
+  assert.equal((picked.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 39);
+  const headed = rail({ stream: "w7" }, true);
+  assert.equal(headed.rows, 10);
+  assert.match(text(headed.html), /Show 7 more/);
+  // A session selected: its workstream is the one that is open, and the session is the row that is marked.
+  const within = rail({ session: "codex:s-31-5" });
+  assert.equal(within.rows, 17);
+  assert.match(within.html, /aria-label="Hide the sessions of Stream 31"/);
+  assert.equal((within.html.match(/aria-pressed="true"/g) ?? []).length, 1);
+  // Its size doesn't grow with the project's sessions: the folded column is a fraction of all of it drawn open.
+  const open = (sessions.length * (picked.html.length - all.html.length)) / 15;
+  assert.ok(all.html.length < open / 8, `${all.html.length} of ${Math.round(open)}`);
+  // Told, not asserted: how long the column takes to draw here.
+  console.log(`602 sessions in 40 workstreams: folded ${all.ms.toFixed(1)} ms, one open ${picked.ms.toFixed(1)} ms, ${all.html.length} characters folded.`);
 });

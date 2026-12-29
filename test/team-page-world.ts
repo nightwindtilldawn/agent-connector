@@ -26,6 +26,8 @@ import { Requests } from "../src/requests.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
 import { TeamAutonomy } from "../src/team-autonomy.ts";
+import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
+import { TeamRecipients } from "../src/team-recipient.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { type ReportFor, teamReport } from "../src/team-report.ts";
 import { TeamRuns } from "../src/team-runs.ts";
@@ -43,6 +45,8 @@ export const ROLE = {
   lead: holding("propose"),
   review: holding("review"),
   earlierLead: roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id,
+  /** The coordinator that can be given authority (ADR 0012). */
+  directs: holding("direct"),
 };
 
 export const planTask = (key: string, title: string, more: Partial<PlanTask> = {}): PlanTask => ({
@@ -100,6 +104,13 @@ export function teamWorld(
   }
   /** Sessions whose agent doesn't list them now, and whose log has gone quiet: they show as closed. */
   const closed = new Set<Player>();
+  /** Sessions whose agent lists them in another folder than the project's now. */
+  const elsewhere = new Map<Player, string>();
+  const folderOf = (p: Player) => elsewhere.get(p) ?? folder;
+  /** The project folder's identity as it is verified now, how often an agent's channel was registered anew, and time gone by for a held message. */
+  let rootIdentity: string | null = "example-root";
+  const registeredAnew = new Map<string, number>();
+  let heldFor = 0;
 
   // Each agent declares the working-state tools, as the real integrations do: the plan's card reads that.
   const declares = { identity: {} as AgentIntegration["identity"], tools: WORKING_STATE_TOOLS };
@@ -118,7 +129,9 @@ export function teamWorld(
   const repliesRefused = new Map<string, Player>();
   /** The sessions whose client holds what the owner writes until their turn ends, and each reply it holds. */
   const holdsReplies = new Set<Player>();
-  const repliesHeld = new Map<string, { to: Player; text: string }>();
+  const repliesHeld = new Map<string, { to: Player; text: string; beforePrompt?: () => string | undefined }>();
+  /** Why a reply the engine took never reached its session, where the delivery's own last look stopped it. */
+  const repliesStopped = new Map<string, string>();
   /** What a session's agent says it does, where a test sets it: else it is told from how recent its log is. */
   const does = new Map<Player, "running" | "idle">();
   let said = 0;
@@ -130,7 +143,7 @@ export function teamWorld(
     by === "owner" ? write(p, "user", text, at) : write(p, "assistant", [{ type: "text", text }], at);
   const integration = (id: string, name: string): AgentIntegration => {
     const mine = (sessionId: string) => players.find((p) => p === sessionId && titles[p][0] === id);
-    const info = (p: Player) => ({ agent: id, sessionId: p, title: titles[p][1], workspace: folder });
+    const info = (p: Player) => ({ agent: id, sessionId: p, title: titles[p][1], workspace: folderOf(p) });
     const delivery: Delivery = {
       get nativeBlocked() {
         return refused.get(id);
@@ -168,7 +181,7 @@ export function teamWorld(
       // write it there. Nothing answers it.
       ...(server.replies && {
         replies: {
-          send: (session: string, text: string) => {
+          send: (session: string, text: string, _billing?: unknown, _owner?: unknown, beforePrompt?: () => string | undefined) => {
             const p = mine(session);
             if (!p || closed.has(p)) return { error: `That ${name} session isn't open.` };
             const reply = `reply-${written.size + repliesRefused.size + repliesHeld.size + 1}`;
@@ -179,9 +192,12 @@ export function teamWorld(
             }
             // It is in a turn: its client holds the reply, and nothing is in the conversation yet.
             if (holdsReplies.has(p)) {
-              repliesHeld.set(reply, { to: p, text });
+              repliesHeld.set(reply, { to: p, text, beforePrompt });
               return { id: reply };
             }
+            // The last look, as a real channel asks it just before the prompt is handed over.
+            const stopped = beforePrompt?.();
+            if (stopped) return { error: stopped };
             written.set(reply, p);
             say(p, "owner", text);
             changed();
@@ -189,7 +205,7 @@ export function teamWorld(
           },
           status: (session: string, reply: string) =>
             repliesRefused.get(reply) === mine(session)
-              ? { id: reply, state: "refused" as const, reason: "The client refused it." }
+              ? { id: reply, state: "refused" as const, reason: repliesStopped.get(reply) ?? "The client refused it." }
               : repliesHeld.has(reply) && repliesHeld.get(reply)?.to === mine(session)
                 ? { id: reply, state: "taken" as const }
                 : written.get(reply) === mine(session)
@@ -327,11 +343,11 @@ export function teamWorld(
     projectNow: (folder) => projects.onlyProject(folder),
     sessionNow,
     sessionsListed: async () =>
-      players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folder, title: titles[p][1] })),
+      players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folderOf(p), title: titles[p][1] })),
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // Every session here is a top-level one of its own.
     related: () => "none",
-    scopeIdentity: () => "example-root",
+    scopeIdentity: () => rootIdentity,
     scopeProject: projectOf,
     team: runs,
     plans,
@@ -373,7 +389,47 @@ export function teamWorld(
       hours,
       reader,
     );
-  const tools = new Map(workingStateTools(claims).map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
+  // Who a message from the Team page is for (src/team-recipient.ts), by the same listing the claims read.
+  /** Whether a session's own source can say at once that it is open: where it can't, the listing a message was held by counts. */
+  let tellsAtOnce = true;
+  /** A listing that is held back after its rows were collected (`listsSlowly`). */
+  let slowListing: { arrived: () => void; go: Promise<void> } | null = null;
+  const recipients = new TeamRecipients(db, {
+    projectOf,
+    access: (p, integration) => access.check(p, integration).ok,
+    listed: async () => {
+      const rows = players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folderOf(p), title: titles[p][1] }));
+      // A slow source: the rows are collected, and the answer is long in coming.
+      const slow = slowListing;
+      if (slow) {
+        slow.arrived();
+        await slow.go;
+      }
+      return rows;
+    },
+    openNow: (session) => {
+      const p = players.find((x) => keyOf(x) === session);
+      return !tellsAtOnce ? undefined : !p || closed.has(p) ? false : { workspace: folderOf(p) };
+    },
+    registration: (agent) => {
+      const now = integrations.registration(agent);
+      return now === null ? null : `${now}${registeredAnew.get(agent) ?? ""}`;
+    },
+    identity: () => rootIdentity,
+    placement: (session) => streams.placementMark(session),
+    clock: () => Date.now() + heldFor,
+  });
+  // The project coordinator's authority (ADR 0012), joined as src/compose.ts joins it.
+  const coordination = new TeamCoordination(db, {
+    claims,
+    runs,
+    plans,
+    state,
+    workstreams: streams,
+    identity: () => rootIdentity,
+    onChange: () => engine.emit("change"),
+  });
+  const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination)].map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
   for (const tool of tools.values()) registry.register(tool);
   const requests = new Requests();
   let n = 0;
@@ -388,6 +444,8 @@ export function teamWorld(
       idempotencyKey: `world-${++n}`,
       meta: undefined,
       grantExpiresAt: 0,
+      // The coordinator's tool decides only on a call whose transport and grant are live, as the relay says they are.
+      ...(name === COORDINATE_TOOL && { transportCurrent: () => true, sessionExpiresAt: () => Date.now() + 60_000 }),
     } as unknown as Parameters<typeof tool.run>[0])) as Answer;
     if (answer.ok === false) throw new Error(`${name} by ${p}: ${JSON.stringify(answer)}`);
     // What the engine does next by itself, after the answer.
@@ -405,7 +463,9 @@ export function teamWorld(
     workingState: state,
     workClaims: claims,
     workstreams: streams,
-    ...(server.team === false ? {} : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report }),
+    ...(server.team === false
+      ? {}
+      : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report, teamRecipients: recipients, teamCoordination: coordination }),
     messaging: {
       policy,
       grants: new Grants(),
@@ -429,6 +489,7 @@ export function teamWorld(
     plans,
     streams,
     state,
+    coordination,
     requests,
     http,
     project,
@@ -459,6 +520,13 @@ export function teamWorld(
       holdsReplies.delete(p);
       for (const [reply, held] of [...repliesHeld].filter(([, h]) => h.to === p)) {
         repliesHeld.delete(reply);
+        // A held reply is looked at once more when its turn comes, as a real channel does: one that no longer holds reaches nobody.
+        const stopped = held.beforePrompt?.();
+        if (stopped) {
+          repliesRefused.set(reply, p);
+          repliesStopped.set(reply, stopped);
+          continue;
+        }
         written.set(reply, p);
         say(p, "owner", held.text);
       }
@@ -511,6 +579,38 @@ export function teamWorld(
       for (let n = run.turnsUsed + 1; n <= used; n++) turn.run(`turn-${run.id}-${n}`, run.id, folder, Date.now(), Date.now());
       changed();
     },
+    recipients,
+    access,
+    /** The session's agent lists it in another folder now (null: in the project's again). */
+    moves(p: Player, to: string | null) {
+      if (to === null) elsewhere.delete(p);
+      else elsewhere.set(p, to);
+      changed();
+    },
+    /** Whether a session's own source says at once that it is open, or only its listing does. */
+    tellsAtOnce: (on: boolean) => void (tellsAtOnce = on),
+    /** The project's folder is verified as another now (null: it can't be verified). */
+    rootIs: (identity: string | null) => void (rootIdentity = identity),
+    /**
+     * The next listing of sessions collects its rows and then waits, as behind a slow integration. `arrived` settles
+     * once a listing waits, and `release` lets it answer and makes listings prompt again.
+     */
+    listsSlowly() {
+      const go = Promise.withResolvers<void>();
+      const arrived = Promise.withResolvers<void>();
+      slowListing = { arrived: arrived.resolve, go: go.promise };
+      return {
+        arrived: arrived.promise,
+        release() {
+          slowListing = null;
+          go.resolve();
+        },
+      };
+    },
+    /** An agent's channel left and was registered again under the same id. */
+    registersAnew: (agent: string) => void registeredAnew.set(agent, (registeredAnew.get(agent) ?? 0) + 1),
+    /** This much time goes by for the messages held to a recipient. */
+    heldFor: (ms: number) => void (heldFor += ms),
     /** The session closes: its agent no longer lists it. */
     close(p: Player) {
       closed.add(p);
@@ -553,6 +653,30 @@ export function teamWorld(
       const { token } = claims.previewScope({ project, kind: "grant", scope: workstream, role, session: keyOf(p) });
       return ((await claims.applyScope(token)) as unknown as { designation: string }).designation;
     },
+    /**
+     * Many more sessions, each given a part in one workstream: a project as large as the page must hold. They are two
+     * agents' by turns, and every title is shared by two sessions of one agent in its workstream, so that only their
+     * ids tell them apart. Their ids are as an agent makes them: nothing in one says where it belongs.
+     */
+    async crowd(workstreams: string[], each: number, role: string): Promise<string[]> {
+      const keys: string[] = [];
+      for (const [at, workstream] of workstreams.entries())
+        for (let n = 0; n < each; n++) {
+          // Letters only where it differs, so that a search for a number finds a workstream or a title and no id.
+          const code = [...(at * each + n).toString(6).padStart(4, "0")].map((d) => "abcdef"[Number(d)]).join("");
+          const p = `fa${code}ce-4c0d-4e55-9a00-${code}${code}${code}` as Player;
+          titles[p] = [n % 2 ? "codex" : "claude", `Review part ${n >> 2}`, "corroborated"];
+          players.push(p);
+          writeFileSync(log(p), "");
+          insert.run(keyOf(p), titles[p][0], p, folder, log(p), titles[p][1], Date.now() - 3_600_000, Date.now());
+          await this.scoped(p, role, workstream);
+          keys.push(keyOf(p));
+        }
+      changed();
+      return keys;
+    },
+    /** The sessions the owner's replies reached, in the order they were written. */
+    reached: () => [...written.values()].map(keyOf),
     async unscoped(designation: string, workstream: string) {
       await claims.applyScope(claims.previewScope({ project, kind: "remove", scope: workstream, designation }).token);
     },

@@ -348,7 +348,7 @@ export function workingStateTools(
           ),
           counts: view.counts,
           tasks: view.tasks,
-          // Only for the session that leads this project's run: the owner's goal and what its plan may name.
+          // Only for the session that leads this project's run: the run's goal, whose words it is, and what its plan may name.
           ...(view.run && { run: view.run }),
           // For the session that leads a run, and only when it is shown something: every other caller's answer is as it was.
           ...(view.tasks.some((t) => t.overseen) && { overseeNote: OVERSEEN_IS_DATA }),

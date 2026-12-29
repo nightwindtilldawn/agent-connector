@@ -76,6 +76,7 @@ function fieldsForCoordinator(report: TeamReport): Record<string, unknown> {
       run: r.run,
       workstream: r.workstream,
       goal: r.goal,
+      goalBy: r.goalBy,
       state: r.state,
       reason: r.reason,
       startedAt: r.startedAt,

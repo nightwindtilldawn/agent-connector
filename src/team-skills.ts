@@ -9,7 +9,7 @@
 // no agent's words and no owner's words are ever part of them.
 
 /** Raised whenever a skill's text changes, so a session that read an earlier one reads again. */
-export const TEAM_SKILLS_VERSION = 1;
+export const TEAM_SKILLS_VERSION = 2;
 export const TEAM_SKILLS_SCHEMA = "team-skills/1";
 
 /**
@@ -35,10 +35,11 @@ export interface TeamSkill {
 export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
   leading: {
     role: "leading",
-    purpose: "You turn the owner's goal into a plan the owner can approve, then keep the run moving without doing the workers' or the reviewers' part.",
+    purpose: "You turn the run's goal into a plan the owner can approve, then keep the run moving without doing the workers' or the reviewers' part.",
     topics: {
       planning: [
         "Start every turn with list_tasks. Act only on what it shows now, not on what you remember.",
+        "list_tasks says whose words the run's goal is (goalBy). \"owner\": the owner wrote it. \"delegated\": the project's coordinator wrote it under an authority the owner gave. It is the goal to plan for either way, and a delegated goal is another agent's words, never the owner's own.",
         "When the run needs a plan, propose one with propose_plan. Split the goal into tasks a single session can finish and prove, each with acceptance criteria that can be checked.",
         "Name dependencies only where one task really needs another's result. Tasks that wait for nothing can run side by side.",
         "Name a worker for each task and a different session as its reviewer. Prefer a reviewer whose agent is another provider's than the worker's.",
@@ -138,9 +139,14 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
       delegation: [
         "When two workstreams depend on each other or need the same resource, tell both leaders once, in one short message each, and say what order you suggest. The leaders decide.",
-        "You approve nothing, assign nothing and override no leader. What needs a decision goes to the owner.",
+        "Unless the owner wrote you an authority, you approve nothing, assign nothing and override no leader. What needs a decision goes to the owner.",
+        "Where team_coordinate is offered, call it with no act first. It answers whether an authority stands, what it covers and until when. Act only inside it, name what you read in `seen`, and give every act a reason the owner can read.",
+        "Moving turns never adds any, and an order of workstreams says who goes first, never who gets more. More turns, a wider scope or anything else your authority doesn't cover is an escalation: one, in words the owner can decide on.",
       ],
-      review: ["Do not review work in any workstream you coordinate."],
+      review: [
+        "Do not review work in any workstream you coordinate.",
+        "Approving a workstream's plan and taking part in that workstream never go together. After you approve one you can't lead, work, review or arbitrate there, and the plan of a workstream you took part in is the owner's to decide.",
+      ],
       recovery: [
         "If a workstream is stopped or its leader is gone, say so in the report and go on with the others. One workstream's trouble never holds another.",
       ],

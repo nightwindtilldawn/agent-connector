@@ -1,13 +1,20 @@
 // Run with capture.mjs --only room --room workstreams. All requests go to the private, synthetic engine.
-module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,button,labelled,field,says,row,item,radio,composer,sleep,THEMES}) => {
+module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,button,field,says,row,item,radio,composer,sleep,THEMES}) => {
   const wide=[1440,900];
+  // The one composer names its recipient. With no coordinator, all workstreams have nobody until the owner picks one.
+  const nobody=()=>run(says("Choose one session",".team-compose"));
+  // The Send button keeps the keyboard when it can't send: it says so with aria-disabled, and a press sends nothing.
+  const sendable=()=>run(`(()=>{const b=${button("Send",".team-compose")};return Boolean(b)&&b.getAttribute("aria-disabled")!=="true"})()`);
+  const pick=(name)=>`[...document.querySelectorAll("dialog[open] .team-pick .ui-list-row-main")].find((b)=>b.textContent.includes(${JSON.stringify(name)}))`;
   const all=async()=>{
     await click(row("All workstreams"));
     await wait(says("All Workstreams",".team-main h1"),"All Workstreams overview");
-    check(!(await run(composer)), "All workstreams must not choose a recipient");
+    check(await nobody(), "All workstreams must not choose a recipient by itself");
   };
+  // A workstream's row in the list of all of them: the row is the button, and it is called by the workstream's name.
+  const stream=(name)=>`[...document.querySelectorAll(".team-main .team-streams .ui-list-row-main")].find((b)=>b.querySelector(".ui-list-row-label")?.textContent.trim()===${JSON.stringify(name)})`;
   const enter=async(name)=>{
-    await click(labelled("Open "+name));
+    await click(stream(name));
     await wait(says(name,".team-main h1"),name);
     await wait(composer,"workstream composer");
   };
@@ -26,7 +33,9 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   await room();
   await click(button("Enable independent workstreams"));
   await click(button("Enable independent workstreams",".ui-confirm"));
-  await wait(labelled("Open Checkout"),"the three workstreams");
+  await wait(stream("Checkout"),"the three workstreams");
+  check((await run(`document.querySelectorAll(".team-main .team-streams > .team-stream").length`))===3,"All workstreams isn't one row for each of the three");
+  check((await run(`${stream("Checkout")}.title`))==="Open Checkout","A workstream's row doesn't say that it opens it");
   await enter("Checkout");
   await wait(says("Docs and reviews",".team-leader-menu"),"the original workstream leader");
   await type(composer,"Check this address.","draft");
@@ -35,14 +44,29 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   await wait(says("Docs and reviews","dialog[open]"),"preview of affected designation");
   await shot("workstreams-leader-review-light-1440x900");
   await click(button("Appoint leader","dialog[open]"));
-  await wait(button("Use this recipient"),"handover holds the draft");
+  await wait(says("Leader changed. Confirm the recipient again.",".team-compose"),"handover holds the draft");
   await wait(says("Mobile",".team-leader-menu"),"new workstream leader");
+  check((await run(`${composer}.value`))==="Check this address.","The handover lost the draft");
+  check(await run(says("Docs and reviews",".team-compose-to")),"The held draft was moved to the new leader by itself");
+  check(!(await sendable()),"A draft for the earlier leader could be sent");
+  // A press on it anyway sends nothing.
+  await run(`(()=>{const original=window.fetch; window.early=0;window.fetch=(input,init={})=>{if(String(input).endsWith("/reply"))window.early++;return original(input,init)}})()`);
+  await run(`${button("Send",".team-compose")}.click()`);
+  await sleep(300);
+  check((await run("window.early"))===0,"A press on Send delivered a held draft");
   await all();
   await enter("Mobile app");
   check((await run(`${composer}.value`))==="","A draft escaped its workstream");
   await all();
   await enter("Checkout");
-  await click(button("Use this recipient"));
+  await wait(says("Leader changed. Confirm the recipient again.",".team-compose"),"the held draft is still held on return");
+  await click(button("Change",".team-compose"));
+  await wait(says("Your draft is saved.","dialog[open]"),"the picker says why and that the draft is kept");
+  await shot("workstreams-recipient-again-light-1440x900");
+  await click(pick("Mobile"));
+  await wait(says("Mobile",".team-compose-to"),"the recipient the owner confirmed");
+  check((await run(`${composer}.value`))==="Check this address.","Choosing the recipient lost the draft");
+  check(await sendable(),"A confirmed recipient could not be sent to");
   await type(composer,"","clear the held draft");
   await click(button("Start a team run…",".team-compose"));
   await type(field("Goal","dialog[open]"),"Verify checkout taxes.","goal");
@@ -70,7 +94,7 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   await enter("Mobile app");
   await run(`(()=>{const original=window.fetch; window.posts=[];window.fetch=(input,init={})=>{if(String(input).endsWith("/reply"))window.posts.push(JSON.parse(init.body));return original(input,init)}})()`);
   await type(composer,"Tell me what is ready.","message for mobile");
-  await click(button("Message leader",".team-compose"));
+  await click(button("Send",".team-compose"));
   await wait("window.posts.length===1","a single delivery");
   check((await run("JSON.stringify(window.posts[0].leading)"))===JSON.stringify(targets[1]),"The reply lost its exact scoped target");
   await click(button("Pause this run",".team-side"));
@@ -118,14 +142,14 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
         ? new Promise((resolve)=>{ window.releasePlan=()=>resolve(real(url,init)); }) : real(url,init)
     }
   })()`);
-  await click(labelled("Open Help pages"));
+  await click(stream("Help pages"));
   await wait("typeof window.releasePlan==='function'","delayed plan read");
   check(!(await run(composer)),"The old recipient was left available while switching");
   await click(button("All workstreams"));
   await run("window.releasePlan()");
   await wait("window.scopeReads >= 2","read after the stale plan response");
-  await wait(labelled("Open Help pages"),"return to All after a delayed switch");
-  check(!(await run(composer)),"The delayed response restored a recipient");
+  await wait(stream("Help pages"),"return to All after a delayed switch");
+  check(await nobody(),"The delayed response restored a recipient");
   // Keep the binding fixed to exercise the UI guard independently of the engine's own consent checks.
   // No grant reaches the private engine. Its real worker view supplies the approved checkout task.
   await room();
@@ -155,6 +179,8 @@ module.exports = async ({ask,open,room,run,wait,check,shot,size,fits,click,type,
   const box=(label)=>`[...document.querySelectorAll(".team-side label")].find((el)=>el.textContent.includes(${JSON.stringify(label)}))?.querySelector("input")`;
   const offer=box("Offer to Spare worker");
   const authorize=button("Authorize this task",".team-side");
+  // One panel of each kind beside the run, however often the page was read again.
+  check((await run(`[...document.querySelectorAll(".team-side summary")].filter((el)=>el.textContent.includes("Worker delegation")).length`))===1,"The worker panel is drawn more than once");
   await click(workers);
   await wait(task,"approved task");
   await type(task,await run(`${task}.options[1].value`),"checkout task");
