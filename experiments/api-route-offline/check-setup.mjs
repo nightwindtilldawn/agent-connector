@@ -60,12 +60,35 @@ app.whenReady().then(async () => {
 
   let result = 1;
   try {
+    // An Admin key must never outlive its scope or its saved account.
+    async function reportDraft() {
+      await run("document.querySelector('details').open=true");
+      await type(4,"wrkspc_Example");
+      await type(5,"sk-ant-admin-sample-only");
+      await type(4,"wrkspc_Changed");
+      assert.equal(await run("document.querySelector('[name=reporting-key]').value"),"");
+      await type(5,"sk-ant-admin-sample-only");
+    }
     await open("claude-agent");
     await type(0,"sk-ant-synthetic-private-1234");
     await type(1,"1.00");
     await type(2,"0.25");
     await click("Save key and limits");
     await until("document.body.innerText.includes('Saved on this computer')");
+    await reportDraft();
+    await type(0,"sk-ant-synthetic-rotated1234");
+    await click("Replace key and save");
+    await until("document.body.innerText.includes('Saved on this computer')");
+    assert.equal(await run("document.querySelectorAll('input')[4].value+document.querySelectorAll('input')[5].value"),"");
+    await reportDraft();
+    await click("Remove key");
+    await until("document.body.innerText.includes('Remove this key')");
+    await click("Remove key");
+    await until("document.body.innerText.includes('Key removed')");
+    await type(0,"sk-ant-synthetic-new-1234");
+    await click("Save key and limits");
+    await until("document.body.innerText.includes('Saved on this computer')");
+    assert.equal(await run("document.querySelectorAll('input')[4].value+document.querySelectorAll('input')[5].value"),"");
     await snap("claude-setup");
     await open("claude-agent","dark",true);
     await click("Open Claude chat");
@@ -76,6 +99,9 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('button[aria-label="Send"]').click()`);
     await until("document.body.innerText.includes('Allow once')");
     await snap("claude-tool");
+    const approval=await run("window.privateApiSetup.claude(null)");
+    assert.equal(approval.claude.estimatedMicros, approval.claude.lastMeasurement.micros);
+    assert.ok(approval.claude.estimatedMicros>0&&approval.claude.reservedCents>0);
     await click("Allow once");
     await until("document.body.innerText.includes('Delivery is planned for Friday.')&&document.body.innerText.includes('Provisional')");
     await snap("claude-desktop");
@@ -148,6 +174,8 @@ app.whenReady().then(async () => {
         await open(provider);
         await click("Open GPT chat");
         await until("document.body.innerText.includes('Offline GPT follow-up')");
+        win.webContents.setZoomFactor(1.25);
+        await snap("gpt-reopen-zoom");
         assert.equal(await run("document.querySelectorAll('select')[1].options.length"), 1);
         console.log("Passed GPT desktop rehearsal with saved synthetic key, paid-command isolation, metering and history.");
       }

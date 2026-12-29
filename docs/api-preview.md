@@ -1,6 +1,6 @@
 # Four-provider desktop preview
 
-Open Settings → Usage & Billing → API keys and spending. Pick OpenAI, DeepSeek, Grok or Gemini, then **Open offline chat**. No key is needed. A new unconfigured profile uses a simulated $1 month, $0.25 prompt and 99% stop. Configured limits are copied on opening. Saving a key never enables billing. Close the window to return to settings.
+For supervised GPT and Claude use the [private API conversation guide](api-workbench.md). For local previews open Settings → Spending controls → API budgets. Pick OpenAI, DeepSeek, Grok or Gemini, then **Open offline chat**. No key is needed. A new unconfigured profile uses a simulated $1 month, $0.25 prompt and 99% stop. Configured limits are copied on opening. Saving a key never enables billing. Close the window to return to settings.
 
 Try a message, follow up, switch models, then select the original conversation. A model change creates a conversation. Sessions share one provider budget, including after restart. Removing a key preserves the saved limits, including zero. Older profiles without a record of their initial settings keep their existing limits. Text and simulated accounting stay on the local Windows account in a private provider directory under AgentConnector-Offline-Preview-v1. This is separate from the setup vault, Claude trial and main database. Use test content. A single process holds the writer lock.
 

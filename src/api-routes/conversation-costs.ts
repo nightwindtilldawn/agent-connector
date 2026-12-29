@@ -291,6 +291,17 @@ export function conversationCosts(options: Options) {
       FROM billing_gateway_prompts g JOIN billing_tasks t ON t.id=g.task
       WHERE t.provider=? AND g.scope=? AND t.month=? AND g.completed IS NOT NULL`)
       .get(provider, scope, state.month)!;
+    // A complete tool call may already be metered while its parent prompt
+    // waits for a decision. Display it once, without reducing the reservation.
+    const pending =
+      provider === "claude-agent"
+        ? db
+            .prepare(`SELECT SUM(u.micros) AS amount FROM billing_gateway_usage u
+      JOIN billing_tasks t ON t.id=u.task JOIN billing_gateway_prompts g ON g.task=u.task
+      JOIN billing_request_holds h ON h.task=u.task AND h.attempt=u.attempt
+      WHERE t.provider=? AND g.scope=? AND t.month=? AND g.completed IS NULL AND g.disputed=0 AND h.state='reported'`)
+            .get(provider, scope, state.month)
+        : undefined;
     const statement = db
       .prepare("SELECT reported,through,revision FROM billing_current_statements WHERE provider=? AND scope=? AND month=?")
       .get(provider, scope, state.month);
@@ -299,7 +310,7 @@ export function conversationCosts(options: Options) {
     const includedCents = evidence?.included == null ? null : Number(evidence.included);
     const paidCents = evidence?.paid == null ? null : Number(evidence.paid);
     return {
-      estimatedMicros: Number(costs.micros),
+      estimatedMicros: Number(costs.micros) + Number(pending?.amount ?? 0),
       reportedCents,
       includedCents,
       paidCents,

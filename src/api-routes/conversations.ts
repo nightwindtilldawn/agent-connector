@@ -425,7 +425,7 @@ function runtime(opts: Omit<Options, "store" | "read"> & { store: Pick<Accounts,
     const state = view();
     if (state.blocked || active || (input.action === "continue" && !state.conversation!.canContinue)) throw refuse();
     const prompt = input.action === "prompt" ? input.text : continuation;
-    if (!validPrompt(prompt)) throw refuse();
+    if (!validPrompt(prompt) || (access && /(?:sk-|xai-|AIza)[a-zA-Z0-9_-]{12,}/.test(prompt))) throw refuse();
     const plan = planned(state.turns, prompt, allowance());
     if (!plan) throw refuse();
 
@@ -439,7 +439,7 @@ function runtime(opts: Omit<Options, "store" | "read"> & { store: Pick<Accounts,
     const { plan, prompt } = quote(input);
     const c = plan.conversation;
     const nonce = randomUUID();
-    pending = { nonce, input, until: Date.now() + 120000, fingerprint: JSON.stringify([plan, policy().revision]) };
+    pending = { nonce, input, until: Date.now() + 120000, fingerprint: JSON.stringify([plan, policy().revision, costs.view().budgetCents]) };
     return {
       nonce,
       prompt,
@@ -448,7 +448,7 @@ function runtime(opts: Omit<Options, "store" | "read"> & { store: Pick<Accounts,
       history: c.history.length / 2,
       max: c.maxTokens,
       tools: c.tools,
-      reservedCents: Math.min(access.limits.taskCents, access.limits.monthlyCents - costs.view().budgetCents),
+      reservedCents: access.limits.taskCents,
       ceiling: c.budgetCents * (c.tools ? 2 : 1),
       stopCents: costs.view().stopCents,
     };
@@ -460,7 +460,7 @@ function runtime(opts: Omit<Options, "store" | "read"> & { store: Pick<Accounts,
       !request ||
       request.nonce !== nonce ||
       Date.now() >= request.until ||
-      request.fingerprint !== JSON.stringify([quote(request.input).plan, policy().revision])
+      request.fingerprint !== JSON.stringify([quote(request.input).plan, policy().revision, costs.view().budgetCents])
     )
       throw refuse();
     apply(request.input, true);

@@ -43,7 +43,7 @@ export function IntegrationCatalog({
       e.title,
       e.id,
       e.connection ?? "",
-      e.preview ? "preview" : e.id === "claude" ? "Anthropic API preview" : "",
+      e.preview || (e.id === "claude" && !window.agentConnector?.openApiSetup) ? "preview" : "",
       ...apiProviders.filter((p) => p.agent === e.id).flatMap((p) => [apiLabel(p), p.name + " API"]),
     ]
       .join(" ")
@@ -104,11 +104,7 @@ export function IntegrationCatalog({
                   <strong>{title}</strong>
                   <small>
                     {!known ? "Unavailable" : (connection ?? (preview ? "Preview" : "Native client"))}
-                    {api
-                      ? " · " + apiLabel(api) + " " + (window.agentConnector?.openApiSetup ? "setup" : "unavailable")
-                      : id === "claude"
-                        ? " · Anthropic API preview"
-                        : null}
+                    {api ? " · " + apiLabel(api) + " " + (window.agentConnector?.openApiSetup ? "setup" : "unavailable") : null}
                   </small>
                 </div>
                 <Actions>

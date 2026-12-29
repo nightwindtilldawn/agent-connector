@@ -243,8 +243,10 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
                     <>
                       <h2>Message Claude Agent</h2>
                       <CardHelp>
-                        Recent exchanges are included. Each paid prompt needs confirmation. Only the private notes.txt scratchpad is available with your
-                        permission.
+                        {c.supervised.rehearsal
+                          ? "Local responses and simulated charges."
+                          : "Recent exchanges are included. Each paid prompt needs confirmation."}{" "}
+                        Only the private notes.txt scratchpad is available with your permission.
                       </CardHelp>
                     </>
                   ) : (
@@ -292,7 +294,9 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
               {approval && status === "approval" && (
                 <div tabIndex={-1} ref={approvalBox}>
                   <Notice title="Allow this tool once?" tone="warning">
-                    {c.supervised && <CardHelp>Allowing this operation sends its result to Anthropic. An edit changes your private notes.</CardHelp>}
+                    {c.supervised && !c.supervised.rehearsal && (
+                      <CardHelp>Allowing this operation sends its result to Anthropic. An edit changes your private notes.</CardHelp>
+                    )}
                     <div className="claude-tool-request">{approval.description}</div>
                     <CardHelp>Expires at {new Date(approval.expires).toLocaleTimeString()}</CardHelp>
                   </Notice>
@@ -371,7 +375,8 @@ export function ClaudeConversation({ view, session, conversation: c, back, setti
                     <FieldMessage>Use up to 8,000 characters without keys or hidden control characters.</FieldMessage>
                   ) : (
                     <span>
-                      {draft.length.toLocaleString("en-US")} / 8,000 · {c.supervised ? "Confirmation required" : "Offline only · No live spending"}
+                      {draft.length.toLocaleString("en-US")} / 8,000 ·{" "}
+                      {c.supervised && !c.supervised.rehearsal ? "Confirmation required" : "Offline only · No live spending"}
                     </span>
                   )
                 }

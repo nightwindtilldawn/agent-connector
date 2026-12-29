@@ -14,6 +14,7 @@ export function ApiPreview({ initial }: { initial: PreviewView }) {
   const [text, edit] = useState("");
   const [error, fail] = useState("");
   const [busy, working] = useState(false);
+  const following = useRef(true);
   const log = useRef<HTMLDivElement>(null);
   const pending = useRef<Promise<unknown> | null>(null);
   const profile = apiProviders.find((p) => p.id === state.provider)!;
@@ -49,8 +50,12 @@ export function ApiPreview({ initial }: { initial: PreviewView }) {
     };
   }, [running, busy]);
   useEffect(() => {
-    if (log.current && id && revision) log.current.scrollTop = log.current.scrollHeight;
-  }, [id, revision]);
+    following.current = true;
+  }, [id, turns.length]);
+  const tail = turns.at(-1)?.text;
+  useEffect(() => {
+    if (log.current && following.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [id, revision, tail]);
   async function send(input: WithoutRevision<PreviewCommand>) {
     if (busy) return;
     working(true);
@@ -112,7 +117,16 @@ export function ApiPreview({ initial }: { initial: PreviewView }) {
           </Select>
         </div>
         {turns.length > 0 && (
-          <div ref={log} className="api-preview-log" role="log" aria-label="Conversation history">
+          <div
+            ref={log}
+            onScroll={(e) => {
+              const node = e.currentTarget;
+              following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 40;
+            }}
+            className="api-preview-log"
+            role="log"
+            aria-label="Conversation history"
+          >
             {turns.map(({ prompt, text, measurement: m, status }, index) => (
               <CardSection key={id + index + prompt.length}>
                 <div>
@@ -121,6 +135,9 @@ export function ApiPreview({ initial }: { initial: PreviewView }) {
                 <div>
                   <strong>{profile.name}</strong>
                   {text ? <Markdown text={text} /> : status}
+                  {text && ["failed", "cancelled", "partial"].includes(status) && (
+                    <Badge tone="warning">{status === "partial" ? "Partial reply" : status === "failed" ? "Failed" : "Cancelled"}</Badge>
+                  )}
                 </div>
                 {m && (
                   <CardHelp>

@@ -228,7 +228,7 @@ export function NewSession({
               Claude Agent · API
             </Button>
           </Actions>
-          <CardHelp>Open or resume a private API conversation. Project files and subscription sign-ins stay separate.</CardHelp>
+          <CardHelp>Open or resume a private API conversation. The project settings below apply only to native sessions.</CardHelp>
         </CardSection>
       )}
       <Select label="Project" name="project" value={project} disabled={submitted.current} help={project} onChange={(e) => refresh(e.target.value)}>
@@ -256,9 +256,11 @@ export function NewSession({
                   {x.name}
                 </option>
               ))}
-              <option disabled value={claudeAgent.id}>
-                {claudeAgent.name} · API (live requests off)
-              </option>
+              {!apiChat && (
+                <option disabled value={claudeAgent.id}>
+                  {claudeAgent.name} · API (live requests off)
+                </option>
+              )}
             </Select>
           )}
           {(!preview.options.length || option?.disabled) && (
@@ -280,7 +282,12 @@ export function NewSession({
                 </>
               }
             >
-              <span role="status">{option?.disabled || `No native provider is available. Live API requests for ${claudeAgent.name} are off.`}</span>
+              <span role="status">
+                {option?.disabled ||
+                  (apiChat
+                    ? "No native provider is available. Use an API conversation above."
+                    : `No native provider is available. Live API requests for ${claudeAgent.name} are off.`)}
+              </span>
               <br />
               Returning from Settings checks this project again.
             </EmptyState>

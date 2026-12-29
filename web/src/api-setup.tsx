@@ -101,7 +101,14 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
   const [busy, working] = useState(false);
   const [chat, openChat] = useState<PreviewView>();
   const [project, setProject] = useState("");
-  const admin = useRef<HTMLInputElement | null>(null);
+  const reportingFields = useRef<HTMLDivElement | null>(null);
+  const takeAdmin = () => {
+    const field = reportingFields.current?.querySelector<HTMLInputElement>('input[type="password"]');
+    if (!field) return;
+    const value = field.value.trim();
+    field.value = "";
+    return value;
+  };
   const [message, notify] = useState<{ error?: boolean; text: string }>();
   const key = useRef<HTMLInputElement | null>(null);
   const [entered, filled] = useState(false);
@@ -115,6 +122,10 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
   const locked = busy || invalid || !valid || (!entered && (!saved || !changed));
   async function submit(remove = false) {
     if (busy || (!remove && locked)) return;
+    if (remove || entered) {
+      takeAdmin();
+      setProject("");
+    }
     const value = key.current?.value.trim();
     if (key.current) key.current.value = "";
     filled(false);
@@ -143,8 +154,7 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
   async function previewChat(supervised = false) {
     working(true);
     try {
-      const reporting = admin.current?.value.trim();
-      if (admin.current) admin.current.value = "";
+      const reporting = takeAdmin();
       if (
         supervised &&
         ((project && !(claude ? /^wrkspc_[A-Za-z0-9]{1,96}$/ : /^proj_[A-Za-z0-9_-]{1,100}$/).test(project.trim())) ||
@@ -197,31 +207,27 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
         Each paid send needs your confirmation. Your message and recent exchanges go to {profile.name}.{" "}
         {claude && "Opening chat checks model access with Anthropic. Tools need separate permission."} Changing the key starts a separate history.
       </CardHelp>
-      <Disclosure summary={claude ? "Workspace and cost reporting (optional)" : "Project and cost reporting (optional)"}>
-        <CardSection>
-          <TextField
-            label={claude ? "Dedicated workspace ID" : "Dedicated project ID"}
-            placeholder={claude ? "wrkspc_…" : "proj_…"}
-            value={project}
-            disabled={busy}
-            onChange={(e) => setProject(e.currentTarget.value)}
-          />
-          <TextField
-            label={profile.name + " Admin API key"}
-            type="password"
-            disabled={busy}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => {
-              admin.current = e.currentTarget;
-            }}
-          />
-          <CardHelp>
-            Use a dedicated {claude ? "workspace" : "project"} with no other activity. With both fields, we check closed {claude ? "hours" : "days"} now and
-            every five hours while chat is open. The Admin key stays in memory for this window. Reuse the same ID to reopen its chats.
-          </CardHelp>
-        </CardSection>
-      </Disclosure>
+      <div ref={reportingFields}>
+        <Disclosure summary={claude ? "Workspace and cost reporting (optional)" : "Project and cost reporting (optional)"}>
+          <CardSection>
+            <TextField
+              label={claude ? "Dedicated workspace ID" : "Dedicated project ID"}
+              placeholder={claude ? "wrkspc_…" : "proj_…"}
+              value={project}
+              disabled={busy}
+              onChange={(e) => {
+                takeAdmin();
+                setProject(e.currentTarget.value);
+              }}
+            />
+            <TextField label={profile.name + " Admin API key"} type="password" disabled={busy} autoComplete="off" spellCheck={false} name="reporting-key" />
+            <CardHelp>
+              Use a dedicated {claude ? "workspace" : "project"} with no other activity. With both fields, we check closed {claude ? "hours" : "days"} now and
+              every five hours while chat is open. The Admin key stays in memory for this window. Reuse the same ID to reopen its chats.
+            </CardHelp>
+          </CardSection>
+        </Disclosure>
+      </div>
       <Actions>
         <Button disabled={busy || entered || changed || !view.taskCents} onClick={() => previewChat(true)}>
           {claude ? "Open Claude chat" : "Open GPT chat"}

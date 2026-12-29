@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, linkSync, unlinkSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
-import { offlineConversations } from "../experiments/api-route-offline/conversation-host.ts";
+import { supervisedConversations } from "../src/api-routes/conversations.ts";
+import { offlineConversations, rehearsalRequest } from "../experiments/api-route-offline/conversation-host.ts";
 import { model, fileCall, handleFile } from "../src/api-routes/claude-messages.ts";
 import { conversationProject } from "../src/api-routes/conversation-project.ts";
 import { openDb } from "../src/db.ts";
@@ -54,7 +55,7 @@ function directory(t: TestContext) {
   return root;
 }
 type Runtime = ReturnType<typeof offlineConversations>;
-async function done(r: Runtime, afterDecision = false) {
+async function done(r: Pick<Runtime, "view">, afterDecision = false) {
   for (let i = 0; i < 300; i++) {
     const view = r.view();
     if (view.status !== "running" && !(afterDecision && view.status === "approval")) return view;
@@ -140,6 +141,7 @@ for (const action of ["cancel", "pause"])
       const v = await done(r);
       assert.equal(v.status, "approval");
       assert.ok(v.reservedCents > 0);
+      assert.equal(v.estimatedMicros, v.lastMeasurement?.micros);
       r.change({ action, revision: v.revision });
       await r.close();
       assert.equal(r.count(), 1);
@@ -147,6 +149,7 @@ for (const action of ["cancel", "pause"])
       assert.equal(r.view().status, "cancelled");
       assert.equal(r.view().ownerPaused, action === "pause");
       assert.equal(r.view().lastMeasurement?.provisional, true);
+      assert.equal(r.view().estimatedMicros, v.estimatedMicros);
       assert.equal(r.view().reservedCents, 0);
       assert.equal(r.count(), 0);
     } finally {
@@ -228,4 +231,79 @@ test("file access is pinned to approved files, contents and a single decision", 
   writeFileSync(join(root, "else.txt"), "other");
   linkSync(join(root, "else.txt"), path);
   assert.throws(swapped);
+});
+
+test("supervised Claude binds one confirmation to the model, history, lease and limits", async (t) => {
+  const dir = directory(t);
+  const file = join(dir, "private.sqlite");
+  const db = openDb(file);
+  const project = conversationProject(dir, []);
+  const account = { provider: "claude-agent", id: "wrkspc_demo", enabled: false, revision: "one", reporting: false, label: "Claude Agent" };
+  let live = true,
+    sends = 0;
+  const access: Parameters<typeof supervisedConversations>[0]["access"] = {
+    account,
+    limits: { monthlyCents: 25, taskCents: 25, stopPercent: 99 },
+    rehearsal: true,
+    project: account.id,
+    store: {
+      current: (a) => live && a === account,
+      close() {},
+      withKey(a, purpose, use) {
+        assert.equal(a, account);
+        assert.equal(purpose, "inference");
+        return use("sk-ant-synthetic-12345678");
+      },
+    },
+  };
+  const setup = {
+    db,
+    client,
+    project,
+    access,
+    async stream(request: Request) {
+      assert.equal(request.headers.get("anthropic-workspace-id"), account.id);
+      if (request.method === "POST") sends++;
+      return rehearsalRequest(request);
+    },
+  };
+  await assert.rejects(supervisedConversations({ ...setup, stream: async () => Response.json({ id: "other", type: "model" }) }));
+  let c = await supervisedConversations(setup);
+  try {
+    const input = { action: "prompt", text: "A short test", revision: c.view().revision };
+    assert.throws(() => c.change(input));
+    const declined = c.prepare(input);
+    c.dismiss();
+    assert.throws(() => c.confirm(declined.nonce));
+    const lost = c.prepare(input);
+    live = false;
+    assert.throws(() => c.confirm(lost.nonce));
+    live = true;
+    assert.equal(sends, 0);
+    assert.equal(c.view().reservedCents, 0);
+    const quote = c.prepare(input);
+    assert.equal(quote.reservedCents, 25);
+    assert.equal(quote.model, model);
+    c.confirm(quote.nonce);
+    assert.throws(() => c.confirm(quote.nonce));
+    const end = await done(c);
+    assert.equal(end.status, "completed");
+    assert.equal(end.reservedCents, 0);
+    assert.equal(end.budgetCents, 1);
+    assert.equal(sends, 1);
+    const next = c.prepare({ ...input, revision: end.revision });
+    assert.equal(next.history, 1);
+    assert.equal(next.reservedCents, 25);
+    c.change({ action: "pause", revision: end.revision });
+    assert.throws(() => c.confirm(next.nonce));
+    await c.close();
+    c = await supervisedConversations(setup);
+    assert.equal(c.view().turns.length, 1);
+    assert.equal(c.view().ownerPaused, true);
+    assert.throws(() => c.prepare({ ...input, revision: c.view().revision }));
+    assert.equal(sends, 1);
+  } finally {
+    await c.close();
+    db.close();
+  }
 });
