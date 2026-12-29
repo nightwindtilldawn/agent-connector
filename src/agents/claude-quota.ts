@@ -15,6 +15,7 @@ import { clampPercent, findExecutable, startJsonProcess, type JsonProcess, type 
 
 const FRESH_MS = 60_000;
 const KEPT_MS = 30 * 86_400_000;
+// Legacy named fields only. A typed scoped limit can name any model.
 const FAMILIES = ["opus", "sonnet", "haiku", "fable", "mythos"];
 
 /** Claude Code's global settings: in CLAUDE_CONFIG_DIR when set, else the home folder. */
@@ -59,7 +60,10 @@ export function claudeWindows(limits: any): QuotaWindow[] | null {
     const known = FAMILIES.find((f) => name.split(/[^a-z0-9]+/).includes(f));
     const w = window(entry, "percent");
     if (!name || !w) continue;
-    if (known || model.display_name) families.set(known ?? name, w);
+    const key = known ?? name;
+    // Multiple versions in one family can have separate allowances. Never
+    // replace a restrictive reading with a later, less restrictive one.
+    if ((known || model.display_name) && !families.has(key)) families.set(key, w);
     else unnamed.push([name, w]);
   }
   // A model given only by an id this code doesn't know keeps a window of its own: it may share another's words, and
@@ -70,7 +74,8 @@ export function claudeWindows(limits: any): QuotaWindow[] | null {
     families.set(key, w);
   }
   const out: QuotaWindow[] = [];
-  if (session) out.push({ id: "session", name: "Current session", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
+  if (session)
+    out.push({ id: "session", name: "Current session · 5h", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
   if (week) out.push({ id: "weekly", name: "Weekly · All models", short: "Week", usedPercent: week.percent, resetAt: week.reset, windowSeconds: 7 * 86400 });
   for (const [f, w] of [...families].sort(([a], [b]) => a.localeCompare(b))) {
     out.push({ id: `weekly-${f}`, name: `Weekly · ${capital(f)}`, short: capital(f), usedPercent: w.percent, resetAt: w.reset, windowSeconds: 7 * 86400 });

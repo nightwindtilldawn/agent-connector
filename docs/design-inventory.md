@@ -56,7 +56,7 @@ Picker | AgentUsage.tsx, AgentWorkspace.tsx, GrokModelPicker.tsx, NativeSetup.ts
 PinIcon | —
 PlayIcon | —
 PlusIcon | ClaudeConversation.tsx, ScopeControls.tsx, TeamRail.tsx, Workstreams.tsx
-ProgressBar | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, Limits.tsx, TeamPage.tsx, TeamStreams.tsx, TeamTurns.tsx, UsageSummary.tsx
+ProgressBar | ApiRoute.tsx, ClaudeConversation.tsx, ClaudeSession.tsx, Limits.tsx, TeamPage.tsx, TeamStreams.tsx, TeamTurns.tsx
 ProgressRing | TeamRail.tsx
 RadioChoices | GroupingCards.tsx, PolicyRow.tsx
 RefreshIcon | GroupingPreview.tsx, settingsParts.tsx

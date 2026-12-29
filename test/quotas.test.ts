@@ -216,6 +216,21 @@ test("Codex's app-server windows, the codex bucket first", () => {
   assert.equal(windows[0].resetAt, 1800000000 * 1000);
 });
 
+test("Model limits with shared names stay distinct and durations are never rounded to a familiar plan", () => {
+  const scoped = (name: string, percent: number) => ({ kind: "weekly_scoped", scope: { model: { display_name: name } }, percent });
+  const result = claudeWindows({ ...RATE_LIMITS, limits: [scoped("Claude Fable 5", 100), scoped("Claude Fable 6", 1), scoped("Future", 20)] })!;
+  assert.equal(new Set(result.map((w) => w.id)).size, result.length);
+  assert.deepEqual(
+    result.map((w) => w.usedPercent).sort((a, b) => a - b),
+    [1, 1, 5, 12.5, 20, 100],
+  );
+  const { windows } = codexWindows({ rateLimits: { primary: { usedPercent: 42, windowDurationMins: 305 }, secondary: { usedPercent: null } } });
+  assert.deepEqual(
+    windows.map((w) => w.name),
+    ["305-minute limit"],
+  );
+});
+
 test("Codex limits of a length or a kind not seen before are named from what Codex reports", () => {
   const { windows } = codexWindows({
     rateLimitsByLimitId: {

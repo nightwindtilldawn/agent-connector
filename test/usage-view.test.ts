@@ -8,12 +8,47 @@ import { breakdown, dayStart, periodsFor, type Stats, type StatsSnapshot } from 
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
 after(() => vite.close());
-const { costText } = await vite.ssrLoadModule("/src/UsageAccount.tsx");
+const { UsageSummary } = await vite.ssrLoadModule("/src/UsageSummary.tsx");
+const { UsageContext } = await vite.ssrLoadModule("/src/AgentUsage.tsx");
+const { AccountSummary, costText } = await vite.ssrLoadModule("/src/UsageAccount.tsx");
 const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
 const { StatsPage, StatsReport, UsageTable } = await vite.ssrLoadModule("/src/Stats.tsx");
 const { ApiReadError } = await vite.ssrLoadModule("/src/api.ts");
 const { ComparisonError, periodName } = await vite.ssrLoadModule("/src/statsModel.ts");
 const checked = new Date(2026, 11, 26, 9, 30).getTime();
+
+test("Integration and Usage show every returned window, with per-window dates and stale handling", () => {
+  const at = Date.now() + 8_000_000;
+  const windows = [
+    { id: "other", name: "A new window", usedPercent: 12, resetAt: at },
+    { id: "family", name: "Model with no reset", usedPercent: 100, resetAt: null },
+    { id: "expired", name: "Expired", usedPercent: 9, resetAt: Date.now() - 10 },
+    { id: "product:cli", name: "CLI", usedPercent: 41 },
+  ];
+  for (const agent of ["codex", "claude", "antigravity", "future-provider"]) {
+    const quotas = [
+      { agent, windows, observedAt: Date.now(), source: "offline" },
+      { agent: "other", windows: [{ id: "weekly", name: "Foreign", usedPercent: 28 }] },
+    ];
+    const summary = (quotaFailed = false) =>
+      renderToStaticMarkup(createElement(UsageContext.Provider, { value: { quotas, quotaFailed, days: 7 } }, createElement(UsageSummary, { agent })));
+    for (const html of [summary(), renderToStaticMarkup(createElement(AccountSummary, { charges: [], build: false, quotas: quotas.slice(0, 1) }))]) {
+      for (const text of [
+        "A new window",
+        "88% remaining",
+        new Date(at).toLocaleString(),
+        "Model with no reset",
+        "0% remaining",
+        "Reset time unknown",
+        "9% used at last reading",
+        "41% of shared credits",
+      ])
+        assert.ok(html.includes(text), text);
+      assert.doesNotMatch(html, /Foreign|91% remaining|59% remaining/);
+    }
+    assert.doesNotMatch(summary(true), /% remaining/);
+  }
+});
 
 test("Both overview and detail distinguish withheld receipts, confirmed zero and pending charges", () => {
   for (const detail of [true, false]) {

@@ -106,6 +106,10 @@ app
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_ALLOWANCES) {
+      await require("./allowances.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_USAGE) {
       await require("./usage.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);

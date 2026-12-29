@@ -15,8 +15,7 @@ import { clampPercent, startJsonProcess, type QuotaReader, type QuotaReading, ty
 function period(minutes: unknown): { short: string; name: string } | null {
   const m = Number(minutes);
   if (!Number.isFinite(m) || m <= 0) return null;
-  if (Math.abs(m - 300) < 30) return { short: "5h", name: "5-hour limit" };
-  if (Math.abs(m - 10080) < 600) return { short: "Week", name: "Weekly limit" };
+  if (m === 7 * 1440) return { short: "Week", name: "Weekly limit" };
   if (m % 1440 === 0) return { short: `${m / 1440}d`, name: `${m / 1440}-day limit` };
   if (m % 60 === 0) return { short: `${m / 60}h`, name: `${m / 60}-hour limit` };
   return { short: `${m}m`, name: `${m}-minute limit` };
@@ -42,7 +41,7 @@ export function codexWindows(limits: any): { windows: QuotaWindow[]; plan?: stri
     const label = id === "codex" ? "" : String(bucket?.limitName ?? id);
     for (const slot of ["primary", "secondary"] as const) {
       const w = bucket?.[slot];
-      const used = Number(w?.usedPercent);
+      const used = w?.usedPercent;
       if (!w || !Number.isFinite(used)) continue;
       const p = period(w.windowDurationMins) ?? {
         short: slot === "primary" ? "Usage" : "Secondary",

@@ -1,4 +1,5 @@
 // Plan limits: how much of each agent's usage windows is spent and when they reset.
+import { useEffect, useState } from "react";
 import { limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow } from "./api.ts";
@@ -27,11 +28,31 @@ export function usePlanLimits(changes: EventTarget) {
   return { rings, quotas, reread: () => request?.(), updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
 }
 
-function Bar({ w }: { w: QuotaWindow }) {
+// A reset invalidates this window only. Never extrapolate a fresh allowance
+// or trigger a provider read as time passes.
+export function LimitRows({ windows, compact = false, stale = false }: { windows: QuotaWindow[]; compact?: boolean; stale?: boolean }) {
+  const [, update] = useState(0);
+  const now = Date.now();
+  const next = Math.min(...windows.map((w) => (w.resetAt != null && w.resetAt > now ? w.resetAt : Infinity)));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => update((n) => n + 1), Math.min(2147483647, Math.max(0, next - Date.now() + 1)));
+    return () => clearTimeout(timer);
+  });
+  return windows.map((w) => <Bar key={w.id} w={w} compact={compact} stale={stale} />);
+}
+
+function Bar({ w, compact, stale }: { w: QuotaWindow; compact: boolean; stale: boolean }) {
+  const reset = w.resetAt != null && Number.isFinite(new Date(w.resetAt).getTime()) ? new Date(w.resetAt) : null;
+  const date = reset?.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const used = Math.min(100, Math.max(0, w.usedPercent));
-  const expired = w.resetAt != null && w.resetAt <= Date.now();
+  const expired = reset && reset.getTime() <= Date.now();
   const contribution = w.id.startsWith("product:");
-  const label = `${percentText(used)} ${contribution ? "of shared credits" : "used"}${expired ? " at last reading" : ""}`;
+  const remaining = !contribution && !expired && !stale;
+  const showLeft = compact && remaining;
+  const label = showLeft
+    ? percentText(remainingOf(w)) + " remaining"
+    : `${percentText(used)} ${contribution ? "of shared credits" : "used"}${expired || stale ? " at last reading" : ""}`;
   const level = contribution ? "low" : limitLevel(used);
   return (
     <div className="limit">
@@ -40,15 +61,15 @@ function Bar({ w }: { w: QuotaWindow }) {
         <strong>{label}</strong>
       </div>
       <ProgressBar
-        label={`${w.name}, ${contribution ? "share of credits" : "used"}`}
-        value={used}
+        label={`${w.name}, ${contribution ? "share of credits" : showLeft ? "remaining" : "used"}`}
+        value={showLeft ? remainingOf(w) : used}
         max={100}
         tone={level === "high" ? "danger" : level === "mid" ? "warning" : "info"}
       />
-      {!contribution && !expired && <span className="limit-reset">{percentText(remainingOf(w))} remaining</span>}
-      {w.resetAt != null ? (
-        <div className="limit-reset" title={new Date(w.resetAt).toLocaleString()}>
-          {expired ? "Stale · Reset " + new Date(w.resetAt).toLocaleString() : "Resets " + resetsIn(w.resetAt)}
+      {remaining && !compact && <span className="limit-reset">{percentText(remainingOf(w))} remaining</span>}
+      {reset ? (
+        <div className="limit-reset" title={reset.toLocaleString() + (expired ? "" : " · " + resetsIn(reset.getTime()))}>
+          {expired ? "Stale · Reset " + reset.toLocaleString() : "Resets " + date}
         </div>
       ) : (
         !contribution && <span className="limit-reset">Reset time unknown</span>
@@ -119,9 +140,7 @@ export function LimitsPanel({
             <strong>{quotaName(q.agent)}</strong>
             {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
           </div>
-          {q.windows.map((w) => (
-            <Bar key={w.id} w={w} />
-          ))}
+          <LimitRows windows={q.windows} stale={!!q.error} />
           {!!q.balances?.length && <small className="muted">Balance</small>}
           {shownBalances(q).map((b) => (
             <div key={b.id} className="limit-head balance">
