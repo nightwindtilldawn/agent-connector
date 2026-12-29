@@ -2022,7 +2022,7 @@ export interface LeaderItem {
    * What the leader may do, which the engine would let it do now: send that session a message, offer the task to one, or
    * nothing. The owner is shown all but a blocker that the leader still has to answer.
    */
-  next: "message-session" | "offer-task" | "owner-decides";
+  next: "message-session" | "offer-task" | "owner-decides" | "review-rounds";
 }
 
 /**
@@ -2309,6 +2309,12 @@ export interface AutonomyPolicy {
   endGoneClaims: boolean;
   graceMs: number;
   actsMax: number;
+  /**
+   * Review rounds the run's leader manages (docs/team-review-rounds.md). 0: off, so two change requests in a row wait
+   * for the owner as they always did. 2 to 5: they don't, and after that many rounds in a row without measurable
+   * progress the task is held for the leader, who may then ask an independent arbiter.
+   */
+  reviewRounds: number;
   withdrawnAt: number | null;
 }
 

@@ -100,6 +100,7 @@ import {
   type TeamWorkHost,
   type TurnLogs,
 } from "./team-work.ts";
+import type { LeaderRounds } from "./team-review-rounds.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { executionError, executionMode, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -269,6 +270,11 @@ export interface ClaimDeps {
     ownCalls?: (session: string, turnAt: number, endAt: number) => string;
     /** Whether an agent's sessions are given a tool, by the dispatcher's own check: a task isn't offered to one that couldn't accept. */
     offered?: (agent: string, tool: string) => unknown;
+    /**
+     * What a run's policy says of review rounds its leader manages, as the policy actually stands
+     * (TeamAutonomy.leaderRounds). Without it no leader manages any: two change requests in a row wait for the owner.
+     */
+    leaderRounds?: (run: string, now: number) => LeaderRounds;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
     reply?: (agent: string, session: string, id: string) => string | undefined;
     /**
@@ -820,6 +826,7 @@ export class WorkClaims {
       actorOf: (caller) => this.actorOf(caller),
       related: deps.related,
       named: (task) => this.team.named(task),
+      held: (task) => this.team.heldWithoutProgress(task),
     });
     const host: TeamWorkHost = {
       db,
@@ -850,6 +857,7 @@ export class WorkClaims {
         this.confirmWithin(this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposal) as ProposalRow, evidence, actor, reason, at);
       },
       offered: deps.teamWork?.offered,
+      leaderRounds: deps.teamWork?.leaderRounds,
       sessionNow: deps.sessionNow,
       foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
       folderBlocker: deps.teamWork?.folders?.blockerOf && ((folder) => deps.teamWork?.folders?.blockerOf?.(folder)),
@@ -3700,6 +3708,27 @@ export class WorkClaims {
       this.settleDue(at);
       return this.team.offerAgain(task, held, at);
     });
+  }
+
+  // ---- review rounds a run's leader manages (src/team-review-rounds.ts): what its steps need, in its own transaction ----
+
+  /**
+   * Whether a session is as separate from everyone who ever held a task as the project requires of a reviewer
+   * (WorkReviews.separate): null when it is. An arbiter's binding judgment is held to the same rule.
+   */
+  separation(session: { session: string; integration: string }, task: string, project: string) {
+    return this.reviews.separate(session, task, this.settings(project).reviewSeparation);
+  }
+
+  /** A task's acceptance criteria at a revision, as the ledger recorded them, or null. */
+  acceptanceAt(task: string, revision: number): string[] | null {
+    return this.criteriaAt(task, revision);
+  }
+
+  /** A step out of a hold was recorded by the session that made the call: what follows from it for the task (TeamWork.roundsStepped). */
+  reviewRoundsStep(task: string, step: Parameters<TeamWork["roundsStepped"]>[1], caller: AgentCaller, at: number): void {
+    if (!this.db.isTransaction) throw new Error("reviewRoundsStep is called inside the step's own transaction.");
+    this.team.roundsStepped(task, step, this.actorOf(caller), at);
   }
 
   /** The owner clears one reason a run's task needs them for, as the page showed it (`mark`). With none left a review may complete it again. */

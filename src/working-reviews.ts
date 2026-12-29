@@ -275,6 +275,11 @@ export interface ReviewHost {
    * verdicts while these rules hold, and every verdict does from the moment they don't.
    */
   named?: (task: string) => { reviewer: string | null; byRule?: boolean; cutoff: number | null } | null;
+  /**
+   * Team (src/team-review-rounds.ts): whether a run's task is held after review rounds without measurable progress.
+   * No review of it is taken until its leader, an arbiter or the owner has ended that.
+   */
+  held?: (task: string) => boolean;
 }
 
 type Reviewer = { session: string; integration: string };
@@ -569,6 +574,7 @@ export class WorkReviews {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
     if (!p || p.revision !== task.revision) return null;
     if (this.separate(reviewer, task.id, this.host.settings(project).reviewSeparation) !== null) return null;
+    if (this.host.held?.(task.id)) return null;
     const active = this.activeOn(p.id);
     const mine = active?.session === reviewer.session && active.integration === reviewer.integration;
     return { proposal: p, ...(active && (mine ? { mine: active } : { underReview: true as const })) };
@@ -638,6 +644,12 @@ export class WorkReviews {
     if (!this.mayReview(me.session, task.id)) throw noProposal();
     h.checkScope(task.id, grant.id, caller.integration);
     this.requireSeparate(me, task.id, settings.reviewSeparation);
+    // Said only to a session that could review it: another round of the same isn't begun while the task is held.
+    if (h.held?.(task.id))
+      throw new ClaimError(
+        "review-held",
+        "This task is held after review rounds without measurable progress. No review of it is taken until its run's leader, an arbiter or the owner has ended that.",
+      );
     const active = this.activeOn(p.id);
     // Its own review of this proposal, asked for again: the one it has, unchanged.
     if (active?.session === me.session && active.integration === me.integration)

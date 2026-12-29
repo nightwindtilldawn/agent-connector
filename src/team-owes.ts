@@ -12,6 +12,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { actedOn, waitsOnBlocker } from "./team-blockers.ts";
 import { needsPlan } from "./team-plans.ts";
+import { standingHold } from "./team-review-rounds.ts";
 import { BACKGROUND_WAIT, openWait } from "./team-waits.ts";
 import { ownersStep, type Stall, teamTask, type TeamWorkHost } from "./team-work.ts";
 
@@ -51,8 +52,9 @@ export type Asked = Pick<Owed, "reason" | "record" | "session" | "run" | "task">
 
 /**
  * What each session has to do in a run now: in the whole run, on one task, or with `null` for the run itself. A task
- * whose next step is the owner's, or that isn't at the revision the owner approved, asks nothing of a session. One the
- * owner will complete does: its work and its review are still to be done.
+ * whose next step is the owner's, or that isn't at the revision the owner approved, asks nothing of a session. Nor
+ * does one held after review rounds without progress. One the owner will complete does: its work and its review are
+ * still to be done.
  *
  * In a task's own order: accept the offer; then, for whoever holds it, propose its completion; then, for the reviewer
  * it names, one verdict on the proposal, given since the owner last changed the reviewer. Changes are asked for by the
@@ -87,6 +89,9 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
   for (const { task: id } of tasks) {
     const t = teamTask(db, id);
     if (t?.run !== run || !t.approved || ownersStep(t) || host.task(id)?.status !== "open") continue;
+    // Held after review rounds without progress: nobody is asked for another round of the same until its leader, an
+    // arbiter or the owner has ended that (src/team-review-rounds.ts).
+    if (standingHold(db, id)) continue;
     const offer = db
       .prepare(`SELECT o.id,o.session FROM work_offers o WHERE o.task=? AND o.state='pending' AND
       (o.maker='plan' OR (EXISTS(SELECT 1 FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission AND g.revoked IS NULL

@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
+import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
@@ -3470,6 +3471,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 55,
     description: "Team: what a worker grant's choices are compared with after a restart, and no creation on a choice that ran another model",
     up: teamWorkerRecoverySchema,
+  },
+  {
+    version: 56,
+    description: "Team: review rounds a run's leader manages, the hold after rounds without measurable progress, and what an independent arbiter ruled",
+    makes: ["team_review_rounds", "team_review_holds", "team_arbitrations"],
+    up(db) {
+      teamReviewRoundsSchema(db);
+    },
   },
 ];
 

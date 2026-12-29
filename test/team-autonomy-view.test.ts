@@ -35,6 +35,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   endGoneClaims: true,
   graceMs: 600_000,
   actsMax: 40,
+  reviewRounds: 0,
   withdrawnAt: null,
   ...more,
 });
@@ -61,14 +62,21 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
     "A worker that is gone can be replaced by: CODEX:SPARE. Its claim is ended first.",
     "Reviewers appointed without asking: a reviewer from another provider where there is one.",
     "If the leader is gone, the run waits for you.",
+    "Two change requests in a row wait for you.",
     "A session counts as gone after 10 minutes. At most 40 steps are taken without asking.",
   ]);
+  // Review rounds the leader manages are said with the owner's number, and with what follows it.
+  assert.equal(
+    autonomyAllows(policy({ reviewRounds: 3 }), name)[3],
+    "The leader manages review rounds. After 3 in a row without progress a task is held, and the leader may ask an arbiter.",
+  );
   assert.deepEqual(
     autonomyAllows(policy({ workers: [], reviewers: "off", standby: ["claude:b"], endGoneClaims: false, graceMs: 3_600_000, actsMax: 1 }), name),
     [
       "A worker that is gone isn't replaced.",
       "Reviewers appointed without asking: nobody: a task without a reviewer waits for you.",
       "If the leader is gone, leading passes to: CLAUDE:B.",
+      "Two change requests in a row wait for you.",
       "A session counts as gone after 60 minutes. At most 1 steps are taken without asking.",
     ],
   );
@@ -144,7 +152,7 @@ test("what was done is listed newest first, in Agent Connector's own words, and 
 });
 
 test("the form opens on what stands, and asks for one write the engine's own limits allow", () => {
-  const nothing = { hours: "10", reviewers: "off", workers: [], standby: [], endGoneClaims: false, grace: "10", acts: "40" };
+  const nothing = { hours: "10", reviewers: "off", workers: [], standby: [], endGoneClaims: false, grace: "10", acts: "40", leaderRounds: false, rounds: "2" };
   assert.deepEqual(draftOf(null, 0), nothing);
   // What stands is what the form shows, with both of its limits. Its hours are empty: the end it has is kept.
   assert.deepEqual(draftOf(policy(), 7.5 * HOUR), {
@@ -155,7 +163,18 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     endGoneClaims: true,
     grace: "10",
     acts: "40",
+    leaderRounds: false,
+    rounds: "2",
   });
+  // Review rounds the leader manages open as they stand, and are sent as the owner's number: off is always 0.
+  assert.deepEqual([draftOf(policy({ reviewRounds: 4 }), 0).leaderRounds, draftOf(policy({ reviewRounds: 4 }), 0).rounds], [true, "4"]);
+  const managed = writeOf({ ...draftOf(policy({ reviewRounds: 4 }), 0), reviewers: "any" }, { id: "r1" }, 2, true);
+  assert.equal("body" in managed && managed.body.reviewRounds, 4);
+  const unmanaged = writeOf({ ...draftOf(policy({ reviewRounds: 4 }), 0), leaderRounds: false }, { id: "r1" }, 2, true);
+  assert.equal("body" in unmanaged && unmanaged.body.reviewRounds, 0);
+  const tooMany = writeOf({ ...draftOf(policy(), 0), leaderRounds: true, rounds: "6" }, { id: "r1" }, 2, true);
+  assert.match("error" in tooMany ? tooMany.error : "", /2 to 5 review rounds/);
+  assert.deepEqual({ ...AUTONOMY_FORM.rounds }, { ...AUTONOMY_LIMITS.reviewRounds });
   // One the owner withdrew, or whose time passed, is offered back as nothing: none of what it allowed is chosen again.
   assert.deepEqual(draftOf(policy({ withdrawnAt: 5 }), 0), nothing);
   assert.deepEqual(draftOf(policy({ standby: ["claude:b"] }), 10 * HOUR), nothing);
@@ -181,6 +200,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       endGoneClaims: true,
       graceMinutes: 10,
       actsMax: 40,
+      reviewRounds: 0,
     },
   });
   // Hours the owner typed are a new end, counted from the save.
@@ -200,6 +220,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       endGoneClaims: false,
       graceMinutes: 10,
       actsMax: 40,
+      reviewRounds: 0,
     },
   });
   // With nothing standing there is no end to keep: empty hours are asked for, never sent.
@@ -231,6 +252,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "endGoneClaims",
     "graceMinutes",
     "actsMax",
+    "reviewRounds",
   ]);
   // The form's limits are the engine's.
   assert.deepEqual(

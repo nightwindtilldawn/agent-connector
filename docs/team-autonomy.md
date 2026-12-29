@@ -34,6 +34,7 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `endGoneClaims` | The claim of a worker that is gone may be ended, so that a stand-in from `workers` can be named | Off unless set |
 | `graceMinutes` | How long a session must have been gone before another is named | 1 to 60, default 10 |
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
+| `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
 
 Every field is off when it is left out. A policy with only `minutes` allows nothing.
 
@@ -164,9 +165,11 @@ Cross-provider means the reviewer's agent bills to a different provider than the
 
 ## The leader's tool
 
-`team_run` is offered only while some run has a policy. It needs a corroborated identity. It has one action,
-`status`, which reads and changes nothing: the turns used, the limit, the turns left, and what the policy allows
-until when. Any other action, and any other argument, is refused as invalid.
+`team_run` is offered only while some run has a policy. It needs a corroborated identity. Its action `status` reads
+and changes nothing: the turns used, the limit, the turns left, and what the policy allows until when. Its other
+actions are for review rounds the leader manages and for an arbiter, and do nothing unless the run's policy says
+`reviewRounds` ([Review rounds](team-review-rounds.md)). Any other action, and any argument an action doesn't
+take, is refused as invalid.
 
 A run at its limit wakes nobody. A leader that sees the turns left won't cover the work left says so in its report,
 which the owner reads. It gets a turn whenever a plan is decided and whenever a task is done, which is when it looks.

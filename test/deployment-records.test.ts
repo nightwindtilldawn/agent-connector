@@ -33,9 +33,9 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     development_integrations development_notices development_reruns development_runs development_targets initiative_suppression organize_calls
     knowledge_access_epochs knowledge_context_attempts knowledge_context_offers knowledge_context_slots knowledge_read_debits
     knowledge_trust_events knowledge_trust_exclusions message_purge_cleanup operation_requests operation_steps owner_reply_receipts session_access
-    team_autonomy team_autonomy_acts team_coordination team_coordination_acts team_coordination_approvals team_coordination_parts
-    team_coordination_requests team_escalations team_membership team_plan_calls team_run_ends team_run_events team_target_events team_turn_revisions team_waits
-    team_worker_grants team_worker_history team_worker_requests work_agent_requests work_agent_writes
+    team_arbitrations team_autonomy team_autonomy_acts team_coordination team_coordination_acts team_coordination_approvals team_coordination_parts
+    team_coordination_requests team_escalations team_membership team_plan_calls team_review_holds team_review_rounds team_run_ends team_run_events
+    team_target_events team_turn_revisions team_waits team_worker_grants team_worker_history team_worker_requests work_agent_requests work_agent_writes
     work_delegations work_designation_ids work_events work_offer_ids work_policy_decisions work_review_ids work_scope_endings work_scope_serial
     work_task_history`,
   "as now": `agent_exchange_participants agent_messages agent_pair_approvals agent_project_folders development_merges

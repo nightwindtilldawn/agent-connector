@@ -158,7 +158,7 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
   // The leader's tool as the engine registers it. No run here has an autonomy policy, and the engine's pass is never
   // made, so the parts of it that wake and replace sessions are never reached.
   const autonomy = new TeamAutonomy(db, { runs, claims, wakes: undefined as never, presence: async () => "here", clock, onChange });
-  const leaderTool = teamRunTool(autonomy, attention);
+  const leaderTool = teamRunTool(autonomy, { attention });
   const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination), leaderTool].map((t) => [t.name, t]));
   for (const tool of tools.values()) registry.register(tool);
   let n = 0;

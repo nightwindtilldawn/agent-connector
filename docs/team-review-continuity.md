@@ -58,7 +58,9 @@ held the task before. So a worker that takes a task over starts from what the re
   criterion again and to report a regression as a finding of its own. The rehearsal has exactly that case.
 
 Team's existing rule still holds: two change requests in a row on one claim mark the task as a `disagreement`, and
-it waits for the owner. The owner then reads the same rounds on the Team page.
+it waits for the owner. The owner then reads the same rounds on the Team page. Where the owner's policy for the run
+lets its leader manage review rounds, that is the leader's instead, until rounds stop making progress
+([Review rounds](team-review-rounds.md)).
 
 ## Shared Memory
 

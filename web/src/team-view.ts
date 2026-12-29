@@ -591,6 +591,10 @@ export const markSaid = (data: Pick<TeamPageData, "taskStates">, task: TeamTask,
 
 /** Why a task that isn't marked is listed for the owner, by the engine's code for it: the state in short, and the sentence. */
 const LISTED: Record<string, { label: string; says: string }> = {
+  "no-progress": {
+    label: "Held: no progress",
+    says: "Its review rounds stopped making progress, so nobody is asked for another. Its leader can look into it, ask an arbiter, or hand it to you. You can name another reviewer or worker.",
+  },
   "offer-declined": { label: "Offer declined", says: "Its session declined it. Offer it again, or name another session." },
   "offer-expired": { label: "Offer expired", says: "Its session didn't answer the offer in time. Offer it again, or name another session." },
   "claim-released": { label: "Given back", says: "Its session gave it back before it was done. Offer it again, or name another session." },
