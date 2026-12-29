@@ -264,7 +264,7 @@ export function ProjectTurns(shared: Shared) {
                     {clock(r.createdAt)} · {said.state}
                   </p>
                   <Said by={sessionName(data, r.session)}>{r.words}</Said>
-                  {r.answer !== null && view.coordinator && <Said by={sessionName(data, view.coordinator.session)}>{r.answer}</Said>}
+                  {said.answer && <Said by={sessionName(data, said.answer.by)}>{said.answer.words}</Said>}
                 </li>
               );
             })}

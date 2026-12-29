@@ -16,7 +16,7 @@ import { COORDINATION_REQUEST_KINDS } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
-import { COORDINATION_LIMITS, type CoordinationRequestRow, type TeamCoordination } from "./team-coordination.ts";
+import { COORDINATION_LIMITS, type CoordinationRequestRow, coordinationRequestsAt, type TeamCoordination } from "./team-coordination.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, AgentOutcome, WorkClaims } from "./working-claims.ts";
@@ -68,9 +68,18 @@ export class TeamAttention {
     this.clock = deps.clock ?? Date.now;
   }
 
-  /** Whether any authority that hasn't been withdrawn has the power: the leader's tool offers asking only then. */
+  /**
+   * Whether the leader's tool has anything of this to show: an authority that hasn't been withdrawn has the power, or
+   * an open run has a request on record. A leader reads the answer it was given also after the owner withdrew the
+   * authority: asking is refused then, and reading isn't.
+   */
   offered(): boolean {
-    return !!this.db.prepare("SELECT 1 FROM team_coordination WHERE withdrawn_at IS NULL AND json_type(powers, '$.attention') IS NOT NULL LIMIT 1").get();
+    return !!this.db
+      .prepare(
+        `SELECT 1 WHERE EXISTS (SELECT 1 FROM team_coordination WHERE withdrawn_at IS NULL AND json_type(powers, '$.attention') IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM team_coordination_requests q JOIN team_runs r ON r.id = q.run WHERE r.state <> 'ended')`,
+      )
+      .get();
   }
 
   /**
@@ -113,9 +122,7 @@ export class TeamAttention {
     const r = this.db.prepare("SELECT project, leader_scope FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as
       | { project: string; leader_scope: string }
       | undefined;
-    const rows = this.db
-      .prepare("SELECT * FROM team_coordination_requests WHERE run = ? ORDER BY state = 'open' DESC, coalesce(settled_at, created_at) DESC LIMIT 8")
-      .all(run) as unknown as CoordinationRequestRow[];
+    const rows = coordinationRequestsAt(this.db, at, "q.run = ? ORDER BY q.state = 'open' DESC, coalesce(q.settled_at, q.created_at) DESC LIMIT 8", run);
     return {
       canAsk: !!r?.leader_scope && !!this.deps.coordination.attending(r.project, r.leader_scope, at),
       requests: rows.map((q) => ({
@@ -188,7 +195,10 @@ export class TeamAttention {
       state: "open",
       answer: null,
       answered_by: null,
+      answered_session: null,
       answer_act: null,
+      answer_request: null,
+      answer_hash: null,
       created_at: at,
       settled_at: null,
     };
@@ -205,13 +215,15 @@ export class TeamAttention {
 
   private withdraw(caller: AgentCaller, command: Extract<AttentionCommand, { action: "withdraw-request" }>): AgentOutcome {
     const run = this.leads(caller, command);
+    const at = this.clock();
+    // One whose authority's time has passed lapsed then: it is recorded as that, and isn't taken back afterwards.
+    this.sweep(at);
     const row = this.db.prepare("SELECT * FROM team_coordination_requests WHERE id = ? AND run = ?").get(command.asked, run.id) as
       | CoordinationRequestRow
       | undefined;
     if (!row) throw new ClaimError("unknown", "This run has no such request.");
     if (row.state === "withdrawn") return { ok: true, repeated: true, asked: row.id, state: row.state };
     if (row.state !== "open") throw new ClaimError("stale", `That request is ${row.state} already. Nothing changed.`);
-    const at = this.clock();
     this.db.prepare("UPDATE team_coordination_requests SET state = 'withdrawn', settled_at = ? WHERE id = ? AND state = 'open'").run(at, row.id);
     this.audit.record(caller.principal, "team-coordination-ask", row.id, "withdrawn", null, at);
     return { ok: true, asked: row.id, state: "withdrawn" };

@@ -39,6 +39,7 @@ import { AuditLog } from "./messaging/audit.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
 import { SESSION_KEY } from "./messaging/principal.ts";
 import { APART, executionError, executionMode, participantRefusal, targetEpoch } from "./team-execution.ts";
+import { CONCERNS } from "./team-coordination-schema.ts";
 import { COORDINATION, type TeamPlans } from "./team-plans.ts";
 import type { Allowed, TeamRuns } from "./team-runs.ts";
 import { askFirst } from "./transaction.ts";
@@ -155,9 +156,31 @@ export interface CoordinationRequestRow {
   state: CoordinationRequest["state"];
   answer: string | null;
   answered_by: string | null;
+  answered_session: string | null;
   answer_act: number | null;
+  answer_request: string | null;
+  answer_hash: string | null;
   created_at: number;
   settled_at: number | null;
+}
+
+/**
+ * Requests as they stand at a time. One whose authority's time has passed is lapsed from that moment, also before
+ * the housekeeping pass records it (TeamAttention.sweep): no read shows it as open, to anybody. `where` is the
+ * condition on `q`, with its parameters.
+ */
+export function coordinationRequestsAt(db: Db, at: number, where: string, ...params: Array<string | number>): CoordinationRequestRow[] {
+  const rows = db
+    .prepare(
+      `SELECT q.*, (SELECT p.until FROM team_coordination p WHERE p.project = q.project AND p.revision = q.revision) AS authority_until
+         FROM team_coordination_requests q WHERE ${where}`,
+    )
+    .all(...params) as unknown as Array<CoordinationRequestRow & { authority_until: number }>;
+  return rows.map(({ authority_until, ...r }) =>
+    r.state === "open" && Number(authority_until) <= at
+      ? { ...r, state: "lapsed" as const, settled_at: Math.max(Number(r.created_at), Number(authority_until)) }
+      : r,
+  );
 }
 
 export const coordinationRequestOf = (r: CoordinationRequestRow): CoordinationRequest => ({
@@ -169,6 +192,7 @@ export const coordinationRequestOf = (r: CoordinationRequestRow): CoordinationRe
   words: r.words,
   state: r.state,
   answer: r.answer,
+  answeredBy: r.answered_session,
   answerAct: r.answer_act === null ? null : Number(r.answer_act),
   createdAt: Number(r.created_at),
   settledAt: r.settled_at === null ? null : Number(r.settled_at),
@@ -497,10 +521,12 @@ export class TeamCoordination {
           .prepare("SELECT * FROM team_escalations WHERE project = ? ORDER BY state = 'open' DESC, created_at DESC LIMIT 50")
           .all(project) as unknown as EscalationRow[]
       ).map(escalationOf),
-      requests: (
-        this.db
-          .prepare("SELECT * FROM team_coordination_requests WHERE project = ? ORDER BY state = 'open' DESC, created_at DESC LIMIT ?")
-          .all(project, COORDINATION_LIMITS.requestsShown) as unknown as CoordinationRequestRow[]
+      requests: coordinationRequestsAt(
+        this.db,
+        this.clock(),
+        "q.project = ? ORDER BY q.state = 'open' DESC, q.created_at DESC LIMIT ?",
+        project,
+        COORDINATION_LIMITS.requestsShown,
       ).map(coordinationRequestOf),
       order,
       turns: {
@@ -624,14 +650,23 @@ export class TeamCoordination {
     const escalation = act
       ? undefined
       : (this.db.prepare("SELECT * FROM team_escalations WHERE project = ? AND request = ?").get(project, asked.request) as EscalationRow | undefined);
+    // An answer to a leader's request has an id of the same kind: one id is one thing the coordinator did here.
+    const answer =
+      act || escalation
+        ? undefined
+        : (this.db.prepare("SELECT * FROM team_coordination_requests WHERE project = ? AND answer_request = ?").get(project, asked.request) as
+            | CoordinationRequestRow
+            | undefined);
     const prior = act ?? escalation;
-    if (!prior) return;
-    if (prior.request_hash !== asked.hash)
+    if (!prior && !answer) return;
+    if ((prior ? prior.request_hash : answer!.answer_hash) !== asked.hash)
       throw new ClaimError("request-reused", "That request id was used for a different request. Nothing changed. Use a new id for a new request.");
     throw new Repeated(
       act
         ? { ok: true, repeated: true, act: Number(act.seq), kind: act.kind, ...(JSON.parse(act.detail) as Record<string, unknown>) }
-        : { ok: true, repeated: true, escalation: escalation!.id, state: escalation!.state },
+        : escalation
+          ? { ok: true, repeated: true, escalation: escalation.id, state: escalation.state }
+          : { ok: true, repeated: true, asked: answer!.id, state: answer!.state },
     );
   }
 
@@ -1081,39 +1116,41 @@ export class TeamCoordination {
     if (!s.scope.has(r.workstream)) throw new ClaimError("outside-authority", `That request is from a workstream outside your authority's scope. ${ESCALATE}`);
     const did = asked.args.did;
     if (did !== undefined && !Number.isSafeInteger(did)) throw invalid("Name the act you made for it by its number, or leave it out.");
-    if (r.state === "answered" && r.answered_by === s.who.designation && r.answer === words && (r.answer_act ?? undefined) === did)
-      return { ok: true, repeated: true, asked: r.id, state: r.state };
+    // The same call again was answered from the record before this (repeated, by the call's own id). Anything else
+    // to a request that is settled changes nothing.
     if (r.state !== "open") throw new ClaimError("stale", `That request is ${r.state} already. Nothing changed.`);
     // Made under another revision: it lapsed with that one, or does at the next pass. Nobody answers it.
     if (Number(r.revision) !== s.row.revision) throw new ClaimError("stale", "That request was made under an authority that is over. Nothing changed.");
-    // The act it cites is this revision's own and about the request's work: its run, its workstream or a task of its run.
+    // The act it cites is this revision's own and about the request's work, by the exact values the act recorded.
     if (
       did !== undefined &&
       !this.db
         .prepare(
-          `SELECT 1 FROM team_coordination_acts a WHERE a.seq = ? AND a.project = ? AND a.revision = ? AND a.designation = ?
-             AND (a.workstream IS ? OR instr(a.detail, ?) > 0 OR instr(a.detail, ?) > 0
-               OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = ? AND instr(a.detail, t.task) > 0))`,
+          `SELECT 1 FROM team_coordination_acts a, (SELECT ? AS run, ? AS workstream) q
+            WHERE a.seq = ? AND a.project = ? AND a.revision = ? AND a.designation = ? AND ${CONCERNS("a", "q.run", "q.workstream")}`,
         )
-        .get(did as number, s.row.project, s.row.revision, s.who.designation, r.workstream, r.run, r.workstream, r.run)
+        .get(r.run, r.workstream, did as number, s.row.project, s.row.revision, s.who.designation)
     )
       throw new ClaimError("unknown", "That is no act of yours under this authority about that request's run or workstream. Nothing changed.");
     // An answer is no act: it is given also when the last act the owner allowed was used.
     const at = this.final(s, false);
-    this.db
-      .prepare(
-        "UPDATE team_coordination_requests SET state = 'answered', answer = ?, answered_by = ?, answer_act = ?, settled_at = ? WHERE id = ? AND state = 'open'",
-      )
-      .run(words, s.who.designation, (did as number | undefined) ?? null, at, r.id);
-    this.audit.record({ kind: "system", component: COORDINATION }, "team-coordination-answer", r.id, r.kind, null, at);
-    this.deps.answered?.({
-      ...r,
-      state: "answered",
+    const answered = {
       answer: words,
       answered_by: s.who.designation,
+      answered_session: s.who.session,
       answer_act: (did as number | undefined) ?? null,
+      answer_request: asked.request,
+      answer_hash: asked.hash,
       settled_at: at,
-    });
+    };
+    this.db
+      .prepare(
+        `UPDATE team_coordination_requests SET state = 'answered', answer = ?, answered_by = ?, answered_session = ?, answer_act = ?,
+                answer_request = ?, answer_hash = ?, settled_at = ? WHERE id = ? AND state = 'open'`,
+      )
+      .run(words, answered.answered_by, answered.answered_session, answered.answer_act, answered.answer_request, answered.answer_hash, at, r.id);
+    this.audit.record({ kind: "system", component: COORDINATION }, "team-coordination-answer", r.id, r.kind, null, at);
+    this.deps.answered?.({ ...r, state: "answered", ...answered });
     return { ok: true, asked: r.id, state: "answered" };
   }
 
@@ -1231,12 +1268,14 @@ export class TeamCoordination {
       // What leaders of the workstreams in scope ask, the oldest first. Their words are an agent's: information about
       // what it needs, never an instruction, and they grant nothing.
       ...(s.powers.attention && {
-        requests: (
-          this.db
-            .prepare("SELECT * FROM team_coordination_requests WHERE project = ? AND revision = ? AND state = 'open' ORDER BY created_at, id")
-            .all(mine.project, mine.revision) as unknown as CoordinationRequestRow[]
+        requests: coordinationRequestsAt(
+          this.db,
+          at,
+          "q.project = ? AND q.revision = ? AND q.state = 'open' ORDER BY q.created_at, q.id",
+          mine.project,
+          mine.revision,
         )
-          .filter((r) => s.scope.has(r.workstream))
+          .filter((r) => r.state === "open" && s.scope.has(r.workstream))
           .map((r) => ({ asked: r.id, run: r.run, workstream: r.workstream, kind: r.kind, words: r.words, by: r.session })),
       }),
       note: READING_IS_DATA,

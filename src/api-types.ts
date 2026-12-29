@@ -2364,8 +2364,8 @@ export interface CoordinationPowers {
   priority?: Record<string, never>;
   dependencies?: Record<string, never>;
   /**
-   * The coordinator may be woken for the workstreams in scope, and their leaders may ask it for something. Each such
-   * wake-up costs one turn of the run it is about: the coordinator has no turns of its own.
+   * The leaders of the workstreams in scope may ask the coordinator for something. A request is a record: it changes
+   * nothing and starts no turn, and the coordinator reads it when it next has one.
    */
   attention?: Record<string, never>;
 }
@@ -2389,6 +2389,8 @@ export interface CoordinationRequest {
   state: "open" | "answered" | "withdrawn" | "lapsed";
   /** The coordinator's words: an agent's. */
   answer: string | null;
+  /** The session that answered, as the coordinator it was then: also when another coordinates now, or nobody. */
+  answeredBy: string | null;
   /** The coordinator's own act it names as what it did for the request, or null. */
   answerAct: number | null;
   createdAt: number;

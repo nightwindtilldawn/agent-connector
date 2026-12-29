@@ -56,8 +56,13 @@ const REQUEST_STATE: Record<CoordinationRequest["state"], string> = {
  * What a workstream's leader asked the coordinator, in the page's own words: the title, and how it stands. The
  * leader's and the coordinator's own words are shown beside it, as agents' words.
  */
-export function requestSaid(r: CoordinationRequest, names: Names): { title: string; state: string } {
-  return { title: `${REQUEST_KIND[r.kind]} · ${names.stream(r.workstream)}`, state: REQUEST_STATE[r.state] };
+export function requestSaid(r: CoordinationRequest, names: Names): { title: string; state: string; answer: { by: string | null; words: string } | null } {
+  return {
+    title: `${REQUEST_KIND[r.kind]} · ${names.stream(r.workstream)}`,
+    state: REQUEST_STATE[r.state],
+    // The answer is its author's: the session that coordinated then, whoever coordinates now, also nobody.
+    answer: r.answer === null ? null : { by: r.answeredBy, words: r.answer },
+  };
 }
 
 const WHY: Record<CoordinationStop, string> = {

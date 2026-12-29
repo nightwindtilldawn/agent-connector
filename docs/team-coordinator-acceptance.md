@@ -254,6 +254,11 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CA5 | `test/team-attention.test.ts` | "an answer cites only an act of the same authority about the request's own work, and is given also after the last act allowed" |
 | CA6 | `test/team-attention.test.ts` | "a request lapses with the authority it was made under, and a later authority or coordinator begins with none" |
 | CA7 | `test/team-attention.test.ts` | "a request lapses with its run, a new leader of the run reads and withdraws what the one before asked, and a restart keeps all of it" |
+| CA8 | `test/team-attention.test.ts` | "an answer's id is one of the coordinator's own: never an act or an escalation as well, either way, also after a restart" |
+| CA9 | `test/team-attention.test.ts` | "the act an answer cites is about the request's work by the values the act recorded, never by a likeness of text" |
+| CA10 | `test/team-attention.test.ts` | "an answer stays its author's and readable: after the authority is withdrawn, and after another coordinator is appointed" |
+| CA11 | `test/team-attention.test.ts` | "a request whose authority's time has passed is lapsed for everybody from then, also before the engine's pass records it" |
+| CA12 | `test/coordinator-rollback.test.ts` | "what leaders asked the coordinator stays on record after a restoration and waits for nobody, also what a run started since asked" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |
 | CV2 | `test/team-coordinator-view.test.ts` | "what the form sends is what the engine takes, and the view it answers reads back as the form" |
 | CV3 | `test/team-coordinator-view.test.ts` | "a form that can't be saved says what is missing, and sends nothing" |

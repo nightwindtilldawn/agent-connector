@@ -193,6 +193,39 @@ test("a repeated request is answered from the record after a restoration, whiche
   s.stop();
 });
 
+test("what leaders asked the coordinator stays on record after a restoration and waits for nobody, also what a run started since asked", async () => {
+  const { s, a, b } = await two("asked", { powers: { ...ALL, attention: {} } });
+  const answered = await s.world.ask("alpha:l2", b.run, { kind: "decision" });
+  assert.equal((await s.world.act("answer", { request: "said", asked: answered.asked, words: "Yes, drop it." })).state, "answered");
+  const before = await s.world.ask("alpha:l1", a.run, { request: "before" });
+  const then = await s.checkpoint();
+  // Since then: Mobile's run ended and another began under the same leader, which asks for it under the same authority.
+  s.world.runs.stop(b.run.id);
+  const since = s.world.begin(b.scope, 5);
+  const later = await s.world.ask("alpha:l2", since);
+  assert.deepEqual([before.state, later.state], ["open", "open"]);
+
+  await s.restore(then);
+  s.start();
+  const w = s.world;
+  // The run started since is gone without having ended. Its request is kept, and lapses with the authority, which
+  // the restoration ends: nobody is left that could answer it. The answer given before stays its author's.
+  assert.deepEqual(s.rows("SELECT 1 FROM team_runs WHERE id = ?", since.id), []);
+  assert.deepEqual(s.rows("SELECT id, state FROM team_coordination_requests ORDER BY created_at"), [
+    `${answered.asked} answered`,
+    `${before.asked} lapsed`,
+    `${later.asked} lapsed`,
+  ]);
+  assert.deepEqual(s.rows("SELECT answer, answered_session FROM team_coordination_requests WHERE state = 'answered'"), ["Yes, drop it. alpha:coord"]);
+  assert.equal(refused(await w.act("answer", { asked: before.asked, words: "Yes." })), "no-authority");
+  assert.equal(refused(await w.ask("alpha:l1", w.runs.run(a.run.id)!)), "no-coordinator");
+  // The same calls again answer from the record, and their ids are still taken.
+  const again = await w.ask("alpha:l1", w.runs.run(a.run.id)!, { request: "before" });
+  assert.deepEqual([again.repeated, again.asked, again.state], [true, before.asked, "lapsed"]);
+  assert.equal(refused(await move(w, a.run.id, b.run.id, 1, "said")), "request-reused");
+  s.stop();
+});
+
 test("a withdrawal since the checkpoint holds, and so does the removal of the coordinator", async () => {
   const withdrawn = await two("withdrawn");
   let then = await withdrawn.s.checkpoint();

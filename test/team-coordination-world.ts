@@ -164,9 +164,12 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
   let n = 0;
   const keys = `c${++worlds}-`;
   /** One call through a tool's own handler, as the relay's dispatcher makes it. */
-  const call = (session: string, name: string, args: Record<string, unknown> = {}) => {
+  const call = (session: string, name: string, args: Record<string, unknown> = {}, offered = false) => {
     const principal = who(session);
-    return tools.get(name)!.run({
+    // `offered`: only as the engine's registry offers the tool now, as every list and call of a client reads it.
+    const tool = offered ? registry.get(name) : tools.get(name);
+    if (!tool) return Promise.resolve<Record<string, unknown>>({ ok: false, code: "not-offered" });
+    return tool.run({
       principal,
       integration: principal.agent,
       args,
@@ -254,8 +257,8 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     });
   const takeBack = (session: string, run: { id: string; leader: string | null }, asked: unknown) =>
     call(session, TEAM_RUN_TOOL, { action: "withdraw-request", run: run.id, designation: run.leader, asked });
-  const status = (session: string, run: { id: string; leader: string | null }) =>
-    call(session, TEAM_RUN_TOOL, { action: "status", run: run.id, designation: run.leader });
+  const status = (session: string, run: { id: string; leader: string | null }, offered = false) =>
+    call(session, TEAM_RUN_TOOL, { action: "status", run: run.id, designation: run.leader }, offered);
   /** The leader of a run proposes a plan for its own workstream. */
   const propose = (session: string, run: { id: string; leader: string | null }, scope: string, tasks: PlanTask[] = [planTask("parse")]) => {
     const proposal: PlanProposal = { schema: PLAN_SCHEMA, workstream: { existing: scope }, tasks };

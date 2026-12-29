@@ -176,9 +176,17 @@ test("what a leader asked the coordinator is said by its kind, its workstream an
   w.grant([a.scope], { attention: {} });
   const asked = await w.ask("alpha:l1", a.run, { kind: "order", words: "We block Mobile: may we go first?" });
   const [open] = w.coordination.view(w.project).requests;
-  assert.deepEqual(requestSaid(open, names), { title: `Asks for a place in the order · [${a.scope}]`, state: "Waiting for the coordinator" });
+  assert.deepEqual(requestSaid(open, names), { title: `Asks for a place in the order · [${a.scope}]`, state: "Waiting for the coordinator", answer: null });
   assert.equal((await w.act("answer", { asked: asked.asked, words: "Yes." })).ok, true);
-  assert.equal(requestSaid(w.coordination.view(w.project).requests[0], names).state, "Answered");
+  const shown = () => requestSaid(w.coordination.view(w.project).requests[0], names);
+  assert.equal(shown().state, "Answered");
+  // The answer is shown as its author's: with nobody appointed, and when another session coordinates.
+  const answer = { by: "alpha:coord", words: "Yes." };
+  assert.deepEqual(shown().answer, answer);
+  w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+  assert.deepEqual([w.coordination.view(w.project).coordinator, shown().answer], [null, answer]);
+  await w.appoint("beta:spare");
+  assert.deepEqual([w.coordination.view(w.project).coordinator?.session, shown().answer], ["beta:spare", answer]);
   // Every kind and state has words of its own.
   const lines = new Set<string>();
   for (const kind of COORDINATION_REQUEST_KINDS)

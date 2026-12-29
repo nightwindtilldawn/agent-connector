@@ -288,6 +288,22 @@ const ATTENDS = (p: string, at: string, workstream: string) => `
     OR EXISTS (SELECT 1 FROM team_coordination_acts a WHERE a.project = ${p}.project AND a.revision = ${p}.revision AND a.workstream = ${workstream}))`;
 
 /**
+ * Whether an act is about a run or its workstream: by the exact values the act recorded, each where that kind of act
+ * records it, never by a match of text. A move names its two runs. A started run names its workstream, itself and the
+ * run that gave its turns. An approval names its run and workstream. A created workstream and a named leader name
+ * the workstream. An order names the workstreams it lists. A dependency names two tasks, and is about a run that has
+ * one of them. `a` is the act's row; `run` and `workstream` are SQL expressions.
+ */
+export const CONCERNS = (a: string, run: string, workstream: string) => `(
+  (${a}.kind IN ('create-workstream', 'name-leader', 'start-run', 'approve-plan') AND json_extract(${a}.detail, '$.workstream') IS ${workstream})
+  OR (${a}.kind IN ('start-run', 'approve-plan') AND json_extract(${a}.detail, '$.run') IS ${run})
+  OR (${a}.kind IN ('start-run', 'move-turns') AND json_extract(${a}.detail, '$.from') IS ${run})
+  OR (${a}.kind = 'move-turns' AND json_extract(${a}.detail, '$.to') IS ${run})
+  OR (${a}.kind = 'set-order' AND EXISTS (SELECT 1 FROM json_each(${a}.detail, '$.to') e WHERE e.type = 'text' AND e.value IS ${workstream}))
+  OR (${a}.kind = 'dependency' AND EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = ${run}
+        AND (t.task IS json_extract(${a}.detail, '$.task') OR t.task IS json_extract(${a}.detail, '$.on')))))`;
+
+/**
  * What a workstream's leader asks the project's coordinator (ADR 0012, "Asking the coordinator").
  * A request is words and a kind. It changes nothing by itself: turns move, an order changes and a dependency is
  * recorded only by the coordinator's own acts under its authority. Storage holds what never changes whoever writes:
@@ -314,18 +330,37 @@ export function teamCoordinationRequestsSchema(db: Db) {
       -- The leader's words: an agent's, shown as such and never as an instruction.
       words TEXT NOT NULL CHECK (length(words) BETWEEN 1 AND 1000),
       state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'withdrawn', 'lapsed')),
-      -- The coordinator's words, its designation, and the act of its own it names for the request, if any.
+      -- The coordinator's words, its designation and the session it was then (a designation that ended is removed in
+      -- time, and an answer stays its author's), and the act of its own it names for the request, if any.
       answer TEXT CHECK (answer IS NULL OR length(answer) BETWEEN 1 AND 1000),
-      answered_by TEXT, answer_act INTEGER REFERENCES team_coordination_acts(seq),
+      answered_by TEXT, answered_session TEXT, answer_act INTEGER REFERENCES team_coordination_acts(seq),
+      -- The coordinator's own id for its answer and what it said: one namespace with its acts and escalations, so the
+      -- same id answers what was recorded and is never an act as well.
+      answer_request TEXT CHECK (answer_request IS NULL OR length(answer_request) BETWEEN 1 AND 100), answer_hash TEXT,
       created_at INTEGER NOT NULL, settled_at INTEGER,
       UNIQUE (run, request),
       FOREIGN KEY (project, revision) REFERENCES team_coordination(project, revision),
       CHECK ((state = 'open') = (settled_at IS NULL)),
-      CHECK ((state = 'answered') = (answer IS NOT NULL AND answered_by IS NOT NULL)),
+      CHECK ((state = 'answered') = (answer IS NOT NULL)),
+      CHECK ((answer IS NULL) = (answered_by IS NULL) AND (answer IS NULL) = (answered_session IS NULL)
+        AND (answer IS NULL) = (answer_request IS NULL) AND (answer IS NULL) = (answer_hash IS NULL)),
       CHECK (answer_act IS NULL OR state = 'answered')
     ) WITHOUT ROWID;
     CREATE INDEX team_coordination_requests_open ON team_coordination_requests(project, created_at) WHERE state = 'open';
     CREATE INDEX team_coordination_requests_run ON team_coordination_requests(run, state);
+    CREATE UNIQUE INDEX team_coordination_requests_answer ON team_coordination_requests(project, answer_request) WHERE answer_request IS NOT NULL;
+    -- One id is one thing the coordinator did in a project: an act, an escalation or an answer, whichever came first.
+    CREATE TRIGGER team_coordination_requests_id BEFORE UPDATE OF answer_request ON team_coordination_requests
+      WHEN NEW.answer_request IS NOT NULL AND (
+        EXISTS (SELECT 1 FROM team_coordination_acts a WHERE a.project = NEW.project AND a.request = NEW.answer_request)
+        OR EXISTS (SELECT 1 FROM team_escalations e WHERE e.project = NEW.project AND e.request = NEW.answer_request))
+      BEGIN SELECT RAISE(ABORT, 'That request id was used for something else.'); END;
+    CREATE TRIGGER team_coordination_acts_id BEFORE INSERT ON team_coordination_acts
+      WHEN EXISTS (SELECT 1 FROM team_coordination_requests q WHERE q.project = NEW.project AND q.answer_request = NEW.request)
+      BEGIN SELECT RAISE(ABORT, 'That request id was used for something else.'); END;
+    CREATE TRIGGER team_escalations_id BEFORE INSERT ON team_escalations
+      WHEN EXISTS (SELECT 1 FROM team_coordination_requests q WHERE q.project = NEW.project AND q.answer_request = NEW.request)
+      BEGIN SELECT RAISE(ABORT, 'That request id was used for something else.'); END;
     CREATE TRIGGER team_coordination_requests_live BEFORE INSERT ON team_coordination_requests
       WHEN NEW.state IS NOT 'open'
         OR (SELECT count(*) FROM team_coordination_requests q WHERE q.run = NEW.run AND q.state = 'open') >= 3
@@ -343,19 +378,19 @@ export function teamCoordinationRequestsSchema(db: Db) {
         OR NEW.request_hash IS NOT OLD.request_hash OR NEW.session IS NOT OLD.session OR NEW.designation IS NOT OLD.designation
         OR NEW.kind IS NOT OLD.kind OR NEW.words IS NOT OLD.words OR NEW.created_at IS NOT OLD.created_at
       BEGIN SELECT RAISE(ABORT, 'A request is only settled, once.'); END;
-    -- An answer is the word of the designation that the request's own revision names, while that revision stands and
-    -- covers the workstream. The act it cites is that revision's and designation's own, and about the request's work:
-    -- it names the run, the workstream or a task of the run.
+    -- An answer is the word of the designation that the request's own revision names, as the session it is, while
+    -- that revision stands and covers the workstream. The act it cites is that revision's and designation's own, and
+    -- about the request's work (CONCERNS).
     CREATE TRIGGER team_coordination_requests_answered BEFORE UPDATE ON team_coordination_requests
       WHEN NEW.state = 'answered' AND (
         NOT EXISTS (
-          SELECT 1 FROM team_coordination p WHERE p.project = NEW.project AND p.revision = NEW.revision AND p.designation = NEW.answered_by
+          SELECT 1 FROM team_coordination p JOIN work_designations d ON d.id = p.designation
+           WHERE p.project = NEW.project AND p.revision = NEW.revision AND p.designation = NEW.answered_by AND d.session = NEW.answered_session
              AND ${ATTENDS("p", "NEW.settled_at", "NEW.workstream")})
         OR (NEW.answer_act IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM team_coordination_acts a
            WHERE a.seq = NEW.answer_act AND a.project = NEW.project AND a.revision = NEW.revision AND a.designation = NEW.answered_by
-             AND (a.workstream IS NEW.workstream OR instr(a.detail, NEW.run) > 0 OR instr(a.detail, NEW.workstream) > 0
-               OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = NEW.run AND instr(a.detail, t.task) > 0)))))
+             AND ${CONCERNS("a", "NEW.run", "NEW.workstream")})))
       BEGIN SELECT RAISE(ABORT, 'No authority allows this answer now.'); END;
     CREATE TRIGGER team_coordination_requests_kept BEFORE DELETE ON team_coordination_requests
       BEGIN SELECT RAISE(ABORT, 'A request is kept.'); END;
