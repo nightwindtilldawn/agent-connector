@@ -5,7 +5,7 @@
 // coordinator's part is played through its own tool, and so is each leader's that asks the coordinator (`team_run`).
 // With `pictures` (capture.mjs --pictures) it takes its pictures of any build of the page, an earlier one too, and
 // checks nothing that an earlier build doesn't have: the walk ends before a leader asks.
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, at, fits, fitsDialog, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES, pictures }) => {
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, at, fits, fitsDialog, seeInDialog, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES, pictures }) => {
   const wide = [1440, 900];
   /** The app's usual window at 150% and 200%: what is left of it in CSS pixels is in the picture's name, as in short.cjs. */
   const ZOOMED = [
@@ -52,10 +52,19 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
         // The dialog was opened from the overview. In a narrow window that is a panel over the conversation, and
         // what is opened from it is drawn only while it is shown: as the owner had it when they pressed the button.
         const opener = `document.querySelector('.team:not([data-side=open]) [aria-label^="Show the overview"]')`;
-        if ((await run(`document.querySelector("dialog[open]")?.getBoundingClientRect().width === 0`)) && (await run(`Boolean(${opener})`))) await click(opener);
-        await sleep(200);
-        if (see) await run(`${see}?.scrollIntoView({ block: "center" }); void 0`);
-        await sleep(120);
+        // The page puts the panel away a moment after its window changes, later on a busy machine: so the dialog is
+        // looked for again once its part is in place, and the panel opened again where it went.
+        const drawn = `document.querySelector("dialog[open]")?.getBoundingClientRect().width > 0`;
+        for (let again = 0; again < 4; again++) {
+          for (let tries = 0; tries < 20 && !(await run(drawn)); tries++) {
+            if (await run(`Boolean(${opener})`)) await click(opener);
+            await sleep(120);
+          }
+          await sleep(200);
+          if (see) await seeInDialog(see);
+          await sleep(120);
+          if (await run(drawn)) break;
+        }
         // Named by what the window leaves in CSS pixels: 960x600 is the usual window at 150%, and 720x450 at 200%.
         const file = `coordinator-${label}-${theme}-${Math.round(window[0] / window[2])}x${Math.round(window[1] / window[2])}`;
         await fits(file);
@@ -280,7 +289,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
     if (!(await run(`${ASKED}.open`))) await click(`${ASKED}.querySelector("summary")`, "Asked by leaders");
   };
   /** How many requests wait, as the section's own line says it. */
-  const waitingFor = (n) => `${ASKED}?.querySelector("summary")?.textContent.replace("Asked by leaders", "").trim() === ${JSON.stringify(String(n))}`;
+  const waitingFor = (n) => `${ASKED}?.querySelector("summary")?.textContent.replace("Asked by leaders", "").trim() === ${JSON.stringify(n ? `${n} waiting` : "None waiting")}`;
   const asks = (by, i, kind, words, id) => ask({ step: "coordinator-asks", by, stream: streams[i], kind, words, request: id });
   const told = async (by, i) => (await ask({ step: "coordinator-asked", by, stream: streams[i] })).requests.map((r) => r.state);
   const CHANGE = `[...document.querySelectorAll("dialog[open] summary")].find((s) => s.textContent.includes("Change what it may decide"))`;

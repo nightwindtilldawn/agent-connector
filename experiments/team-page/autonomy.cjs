@@ -11,7 +11,7 @@
 //
 // With `pictures` (capture.mjs --pictures) it takes its pictures of any build of the page, an earlier one too, and
 // checks nothing that an earlier build doesn't have: it ends once a policy stands and the form is open over it.
-module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, tap, insert, mouse, fits, fitsDialog, pressable, click, type, button, labelled, field, says, row, sleep, THEMES, pictures }) => {
+module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, tap, insert, mouse, fits, fitsDialog, seeInDialog, pressable, click, type, button, labelled, field, says, row, sleep, THEMES, pictures }) => {
   const WIDE = [1440, 900, 1];
   const NARROW = [390, 800, 1];
   /** The app's usual window at 150% and 200%: what is left of it in CSS pixels is in the picture's name, as in short.cjs. */
@@ -23,6 +23,7 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   const WORKSTREAM = "Checkout";
   const LEADS = "Codex · Auth";
   const ELSEWHERE = "Claude Code · Lead the login work";
+  const ALSO = "Codex · Mobile";
   const FREE = "Claude Code · Docs and reviews";
 
   // ---- the section and its parts ----
@@ -65,11 +66,20 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
         await at(window);
         await sleep(220);
         // Where the window is narrow the overview is a panel over the conversation: it is opened, as the owner has it.
-        const hidden = dialog ? `document.querySelector("dialog[open]")?.getBoundingClientRect().width === 0` : `${SECTION}?.getBoundingClientRect().width === 0`;
-        if ((await run(hidden)) && (await run(`Boolean(${opener})`))) await click(opener);
-        await sleep(200);
-        if (see) await run(`${see}?.scrollIntoView({ block: ${JSON.stringify(block)} }); void 0`);
-        await sleep(150);
+        // The page puts the panel away a moment after its window changes, later on a busy machine: so it is looked
+        // for again once the part is in place, and opened again where it went.
+        const drawn = dialog ? `document.querySelector("dialog[open]")?.getBoundingClientRect().width > 0` : `${SECTION}?.getBoundingClientRect().width > 0`;
+        for (let again = 0; again < 4; again++) {
+          for (let tries = 0; tries < 20 && !(await run(drawn)); tries++) {
+            if (await run(`Boolean(${opener})`)) await click(opener);
+            await sleep(120);
+          }
+          await sleep(200);
+          if (see && dialog) await seeInDialog(see);
+          else if (see) await run(`${see}?.scrollIntoView({ block: ${JSON.stringify(block)} }); void 0`);
+          await sleep(150);
+          if (await run(drawn)) break;
+        }
         // Named by what the window leaves in CSS pixels: 960x600 is the usual window at 150%, and 720x450 at 200%.
         const file = `autonomy-${label}-${theme}-${Math.round(window[0] / window[2])}x${Math.round(window[1] / window[2])}`;
         await fits(file);
@@ -328,6 +338,11 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   check((await run(`${number(HOLD)}.value`)) === "4", "The form still shows what the engine refused");
 
   // ---- a handoff that waits: the leader is gone, and the page says where it stands and why nobody is named ----
+  // Two sessions stand by, in the owner's order: each leads another workstream, so neither could lead this one.
+  const listed = await ask({ step: "autonomy-writes", run: RUN, change: { standby: [keys.lead, keys.mobile] } });
+  check(listed.revision === elsewhere.revision + 1, `A second session to stand by wasn't written: ${JSON.stringify(listed)}`);
+  await refresh();
+  await wait(line(`If the leader is gone, leading passes to: ${ELSEWHERE}, ${ALSO}, then to a session that knows the run's work.`), "both sessions that stand by, in their order");
   const before = await ask({ step: "coordinator-runs", streams });
   away.add("auth");
   const gone = await ask({ step: "autonomy-gone", by: "auth", run: RUN });
@@ -339,13 +354,16 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   await pictured("handoff-grace", notice("info"), { block: "center" });
   // The time passes. The one listed session couldn't lead, nobody knows the work, and no session is created.
   const waits = await ask({ step: "autonomy-later", ms: 11 * 60_000, run: RUN });
-  check(waits.acts === 0 && waits.handoff?.state === "no-successor" && waits.handoff.passedOver.length === 1 && waits.handoff.passedOver[0].session === keys.lead, `The handoff after the time passed: ${JSON.stringify(waits)}`);
+  check(waits.acts === 0 && waits.handoff?.state === "no-successor" && JSON.stringify(waits.handoff.passedOver.map((p) => p.session)) === JSON.stringify([keys.lead, keys.mobile]), `The handoff after the time passed: ${JSON.stringify(waits)}`);
   await refresh();
   await wait(`${notice("warning")}?.textContent.includes("Nobody could be named in its place: the run waits for you.")`, "a handoff that waits for the owner");
   const waiting = await run(`${notice("warning")}.textContent`);
   // Each session that was passed over, with the engine's own sentences for what it lacks and what can't be told of it.
-  check(waiting.includes(`${ELSEWHERE}: `) && waits.handoff.passedOver[0].lacks.every((l) => waiting.includes(l.says)) && waiting.includes(busy), `The page doesn't say why the listed session was passed over: ${waiting}`);
+  check([ELSEWHERE, ALSO].every((name) => waiting.includes(`${name}: `)) && waits.handoff.passedOver.every((p) => p.lacks.every((l) => waiting.includes(l.says))) && waiting.includes(busy), `The page doesn't say why each listed session was passed over: ${waiting}`);
   check(!waiting.includes(FREE), `The page names a session that isn't listed and doesn't know the work: ${waiting}`);
+  // Each on a line of its own, in the owner's order, and what the owner can do after them: never one run of sentences.
+  const each = await run(`[...${notice("warning")}.querySelectorAll("li")].map((li) => li.textContent)`);
+  check(each.length === 2 && each[0].startsWith(`${ELSEWHERE}: `) && each[1].startsWith(`${ALSO}: `) && !each.some((l) => l.includes("Agent Connector doesn't create")), `The sessions that were passed over aren't listed one to a line: ${JSON.stringify(each)}`);
   check(waiting.includes("Agent Connector doesn't create a session to lead. Name a leader yourself, or wait for this one to return."), `The page doesn't say what the owner can do: ${waiting}`);
   check(!(await run(`Boolean(${notice("info")})`)), "A handoff that waits for the owner is shown as a note");
   same(await ask({ step: "coordinator-runs", streams }), before, "A handoff that waits changed a run or its leader");
