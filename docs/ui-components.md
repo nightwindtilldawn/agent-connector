@@ -110,6 +110,9 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--gap-inline` | 6px | An icon and its text, a dot and its label |
 | `--gap-stack` | 12px | Blocks inside a card or group, and a page's notices |
 | `--gap-section` | 24px | Between groups on a page |
+| `--row-gutter` | 20px | Framed settings groups. Reduce to 12px in narrow panes. Links extend across the gutter. |
+| `--row-corner` | Outer radius less border width | First and last navigation rows inside a framed group |
+| `--caption-height` | 0px | Reserved height above a details drawer. The desktop shell overrides it for window controls. |
 | `--page-inline` | 28px | A settings page's side margin |
 
 ### Controls

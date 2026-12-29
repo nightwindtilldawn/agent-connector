@@ -265,8 +265,6 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 
 /* The surface owns the gutter. Navigation spans it and keeps the same text inset as a setting. */
 .ui-group--framed > .ui-group-body, .ui-framed-groups .ui-group-body {
-  --row-gutter: var(--space-5);
-  --row-corner: calc(var(--radius-2xl) - var(--border-width));
   padding-inline: var(--row-gutter);
   border: var(--border-width) solid var(--color-border-subtle);
   border-radius: var(--radius-2xl);
@@ -431,8 +429,8 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 }
 .ui-dialog--details {
   width: min(460px, 100vw);
-  top: var(--caption-height, 0px);
-  height: calc(100dvh - var(--caption-height, 0px));
+  top: var(--caption-height);
+  height: calc(100dvh - var(--caption-height));
   overflow-wrap: anywhere;
 }
 .ui-dialog--details > .ui-dialog-box > .ui-dialog-body { container-type: inline-size; }
