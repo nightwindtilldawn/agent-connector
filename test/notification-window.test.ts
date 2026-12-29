@@ -1,9 +1,12 @@
 import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import { notificationOptions, notificationWindow } from "../app/notification-window.mjs";
+import { notificationFlight } from "../app/notification-flight.mjs";
 
 const primary = { id: 14, workArea: { x: 0, y: 40, width: 1000, height: 800 } };
 const secondary = { id: 72, workArea: { x: -800, y: 0, width: 800, height: 640 } };
@@ -26,6 +29,7 @@ function desktop(t: TestContext) {
     opacity: 1,
     topmost: true,
     bounds: { x: 0, y: 0, width: 1, height: 1 },
+    shapes: [] as { x: number; y: number; width: number; height: number }[][],
     moves: 0,
     appearances: 0,
     rooms: [] as unknown[][],
@@ -38,6 +42,7 @@ function desktop(t: TestContext) {
       desktop.bounds = b;
       desktop.moves++;
     },
+    setShape: (regions: (typeof desktop.bounds)[]) => desktop.shapes.push(regions),
     showInactive: () => {
       desktop.appearances++;
       desktop.visible = true;
@@ -64,7 +69,7 @@ function desktop(t: TestContext) {
   };
   const workbench = () => ({
     isDestroyed: () => false,
-    isVisible: () => true,
+    isVisible: (): boolean => true,
     isMinimized: () => desktop.minimized,
     isFocused: () => desktop.front,
   });
@@ -84,6 +89,7 @@ test("one hidden sandboxed window shows inactive, preserving legacy background, 
   const opts = notificationOptions();
   assert.equal(opts.show, false);
   assert.equal(opts.frame, false);
+  assert.equal(opts.transparent, true);
   assert.equal(opts.thickFrame, false);
   assert.equal(opts.skipTaskbar, true);
   assert.equal(opts.webPreferences.nodeIntegration, false);
@@ -135,7 +141,7 @@ test("drag saves only geometry per style, snaps, recovers on reconnect and survi
   drag(300, 530);
   const second = { x: 300, y: 528, width: 80, height: 300 };
   assert.deepEqual(s.bounds, second);
-  assert.equal(s.rooms.at(-1)?.at(-1), "bottom");
+  assert.equal(s.rooms.at(-1)?.[3], "bottom");
   const stored = readFileSync(s.file, "utf8");
   assert.deepEqual(Object.keys(JSON.parse(stored)).sort(), ["hud", "monitor", "position", "reset", "traditional"]);
   const resumed = start();
@@ -163,13 +169,13 @@ test("owner can disable snapping, manually dock either axis by keyboard and chan
   assert.equal(s.opacity, 0.84);
   drag(2, 240);
   assert.deepEqual(s.bounds, { x: 2, y: 240, width: 80, height: 300 });
-  assert.equal(s.rooms.at(-1)?.at(-1), undefined);
+  assert.equal(s.rooms.at(-1)?.[3], undefined);
   w.dock("right");
   assert.equal(s.bounds.x, 908);
-  assert.equal(s.rooms.at(-1)?.at(-1), "right");
+  assert.equal(s.rooms.at(-1)?.[3], "right");
   w.dock("top");
   assert.equal(s.bounds.y, 52);
-  assert.equal(s.rooms.at(-1)?.at(-1), "top");
+  assert.equal(s.rooms.at(-1)?.[3], "top");
   w.layout({ ...hud, monitor: "72", position: "bottom-left" });
   assert.deepEqual(s.bounds, { x: -788, y: 328, width: 80, height: 300 });
   assert.equal(s.topmost, true);
@@ -195,6 +201,68 @@ test("room and placement respect CSS zoom, tiny displays, offscreen coordinates 
   w.displaysChanged();
   assert.deepEqual(s.rooms.at(-1), ["strip:room", 96, 188, "bottom"]);
   assert.deepEqual(s.bounds, { x: 32, y: -24, width: 376, height: 192 });
+});
+
+test("HUD has two native targets, no hit area between them, and resets on close and switching styles", (t) => {
+  const { state: s, window: w } = desktop(t);
+  const bar = { ...hud, width: 404, height: 66, position: "bottom-right" };
+  w.layout(bar);
+  const start = s.bounds;
+  const surfaces = [
+    { x: 0, y: 220, width: 404, height: 66 },
+    { x: 90, y: 0, width: 314, height: 208 },
+  ];
+  const card = { ...bar, height: 286, stable: true, surfaces };
+  w.layout(card);
+  assert.equal(s.bounds.y + 220, start.y);
+  assert.deepEqual(s.shapes, [surfaces]);
+  w.layout(card);
+  assert.equal(s.shapes.length, 1);
+  w.displaysChanged(); // Physical DPI can change without a change in CSS or DIP bounds.
+  assert.deepEqual(s.shapes, [surfaces, surfaces]);
+  w.layout({ ...bar, stable: true });
+  assert.deepEqual(s.bounds, start);
+  assert.deepEqual(s.shapes.at(-1), []);
+  w.layout(card);
+  w.layout(regular);
+  assert.deepEqual(s.shapes, [surfaces, surfaces, [], surfaces, []]);
+});
+
+test("HUD regions reject malformed IPC, scale with page zoom and are clipped on display changes", (t) => {
+  const { state: s, window: w } = desktop(t);
+  const bar = { x: 0, y: 0, width: 66, height: 300 };
+  const card = { x: 78, y: 0, width: 310, height: 200 };
+  const message = { ...hud, monitor: String(primary.id), width: 388, surfaces: [bar, card] };
+  for (const surfaces of [null, [], [null], [bar, card, bar], [{ ...bar, x: -1 }], [{ ...bar, height: 0 }], [{ ...bar, width: NaN }], [{ ...card, x: 360 }]]) {
+    w.layout({ ...message, surfaces });
+  }
+  assert.equal(s.visible, false);
+  s.zoom = 1.5;
+  w.layout(message);
+  assert.deepEqual(s.shapes.at(-1), [
+    { x: 0, y: 0, width: 99, height: 450 },
+    { x: 117, y: 0, width: 465, height: 300 },
+  ]);
+  s.monitors = [{ ...primary, workArea: { x: 0, y: 0, width: 420, height: 300 } }];
+  w.displaysChanged();
+  assert.deepEqual(s.shapes.at(-1), [
+    { x: 0, y: 0, width: 99, height: 240 },
+    { x: 117, y: 0, width: 279, height: 240 },
+  ]);
+});
+
+test("an explicitly vertical HUD at top right opens inward and keeps the grip stationary on close", (t) => {
+  const { state: s, window: w } = desktop(t);
+  const bar = { ...hud, width: 66, height: 299, stable: true, position: "top-right" };
+  w.layout(bar);
+  assert.deepEqual(s.rooms.at(-1)?.slice(3), ["top", { corner: "top-right", inset: 0 }]);
+  const before = s.bounds;
+  const card = { x: 0, y: 0, width: 314, height: 361 };
+  const rail = { x: 326, y: 0, width: 66, height: 299 };
+  w.layout({ ...bar, width: 392, height: 361, surfaces: [rail, card] });
+  assert.equal(s.bounds.x + rail.x, before.x);
+  w.layout(bar);
+  assert.deepEqual(s.bounds, before);
 });
 
 test("bad positions, malformed layouts and stale drag events cannot reposition or resurrect the strip", (t) => {
@@ -228,4 +296,137 @@ test("bad positions, malformed layouts and stale drag events cannot reposition o
   s.dead = true;
   w.layout(hud);
   assert.equal(s.visible, false);
+});
+
+const route = { a: 32, b: 130, from: "Writer", to: "Reviewer", state: "queued", id: "one" };
+const movement = { vertical: false, scale: 1, plane: true, routes: [route] };
+const sending = { style: "hud", enabled: true, active: true, flight: movement };
+
+function flightFixture(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bounds = { x: 10, y: 60, width: 405, height: 66 };
+  const strip = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { getZoomFactor: () => 2 }),
+    getBounds: () => ({ ...bounds }),
+    isDestroyed: () => false,
+    isVisible: (): boolean => true,
+    isAlwaysOnTop: () => false,
+    getOpacity: () => 0.9,
+  });
+  const sent: unknown[] = [];
+  let shown = false;
+  let ignored = false;
+  let opacity = 1;
+  let region: typeof bounds | undefined;
+  let request: (details: { url: string }, callback: (result: { cancel: boolean }) => void) => void;
+  class Surface extends EventEmitter {
+    constructor(options: { webPreferences: { partition: string; sandbox: boolean; nodeIntegration: boolean }; show: boolean; focusable: boolean }) {
+      super();
+      assert.ok(!options.show && !options.focusable);
+      const p = options.webPreferences;
+      assert.ok(p.partition && !p.partition.startsWith("persist:") && p.sandbox && !p.nodeIntegration);
+    }
+    webContents = Object.assign(new EventEmitter(), {
+      session: {
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        webRequest: {
+          onBeforeRequest(listener: typeof request) {
+            request = listener;
+          },
+        },
+      },
+      setWindowOpenHandler() {},
+      send(channel: string, frame: unknown) {
+        if (channel === "flight:frame") sent.push(frame);
+      },
+    });
+    isDestroyed = () => false;
+    isAlwaysOnTop = () => false;
+    isVisible = () => shown;
+    getOpacity = () => opacity;
+    setOpacity = (v: number) => {
+      opacity = v;
+    };
+    setIgnoreMouseEvents = (v: boolean) => {
+      ignored = v;
+    };
+    setBounds = (v: typeof bounds) => {
+      region = v;
+    };
+    loadFile = (path: string) => {
+      const page = pathToFileURL(path);
+      for (const url of [page.href, new URL("./flight-view.mjs", page).href]) request({ url }, (reply) => assert.equal(reply.cancel, false));
+      for (const url of [new URL("./main.mjs", page).href, "http://127.0.0.1/api/v1/workbench/session", "https://example.invalid"]) {
+        request({ url }, (reply) => assert.equal(reply.cancel, true));
+      }
+      return Promise.resolve();
+    };
+    showInactive() {
+      assert.ok(ignored);
+      assert.equal(opacity, 0.9);
+      shown = true;
+    }
+    hide() {
+      shown = false;
+    }
+    destroy() {
+      shown = false;
+      this.emit("closed");
+    }
+  }
+  const manager = notificationFlight({ BrowserWindow: Surface, strip, screen: { getDisplayMatching: () => primary } });
+  return { bounds, strip, sent, manager, visible: () => shown, region: () => region };
+}
+
+test("flight is input-transparent, mirrors zoom, clips to the work area, and never waits for another layout to expire", async (t) => {
+  const { bounds, strip, sent, manager, visible, region } = flightFixture(t);
+  manager.layout({ ...sending, flight: { ...movement, routes: [1, 2, 3, 4].map((n) => ({ ...route, id: String(n), extra: "not forwarded" })) } });
+  await Promise.resolve();
+  assert.ok(visible());
+  assert.deepEqual(region(), { x: 10, y: 126, width: 405, height: 376 });
+  assert.deepEqual(sent, [{ ...movement, scale: 2, reverse: false, routes: [1, 2, 3].map((n) => ({ ...route, id: String(n), a: 64, b: 260 })) }]);
+  bounds.x = 920;
+  bounds.width = 66;
+  bounds.height = 405;
+  strip.emit("move");
+  assert.ok(!visible());
+  const left = { ...sending, flight: { ...movement, vertical: true } };
+  manager.layout(left);
+  manager.layout(left);
+  assert.ok(visible());
+  assert.deepEqual(region(), { x: 544, y: 60, width: 376, height: 405 });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], { ...movement, scale: 2, vertical: true, reverse: true, routes: [{ ...route, a: 64, b: 260 }] });
+  t.mock.timers.tick(2400);
+  assert.ok(!visible());
+  t.mock.timers.tick(5000);
+  assert.equal(manager.window, null);
+});
+
+test("no satellite on invalid routes, insufficient room, disabled, hidden or idle HUD, or changes before load", async (t) => {
+  const { manager, sent, strip, bounds, visible } = flightFixture(t);
+  for (const change of [{ state: "unknown" }, { a: -1 }, { b: NaN }, { b: 203 }, { from: "" }, { id: "a".repeat(513) }]) {
+    manager.layout({ ...sending, flight: { ...movement, routes: [{ ...route, ...change }] } });
+  }
+  for (const change of [{ style: "traditional" }, { active: false }, { enabled: false }, { flight: { ...movement, scale: 99 } }]) {
+    manager.layout({ ...sending, ...change });
+  }
+  strip.isVisible = () => false;
+  manager.layout(sending);
+  strip.isVisible = () => true;
+  bounds.y = 400;
+  manager.layout(sending);
+  assert.equal(manager.window, null);
+  bounds.y = 60;
+  manager.layout(sending);
+  strip.emit("hide");
+  await Promise.resolve();
+  assert.equal(sent.length, 0);
+  manager.layout(sending);
+  assert.ok(visible());
+  manager.layout({ ...sending, flight: null });
+  assert.ok(!visible());
+  strip.emit("closed");
+  assert.equal(manager.window, null);
 });

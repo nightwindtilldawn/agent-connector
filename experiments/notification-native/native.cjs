@@ -191,6 +191,7 @@ async function main() {
       },
     });
   let controller = before ? null : create();
+  const flight = before ? null : (await import("../../app/notification-flight.mjs")).notificationFlight({BrowserWindow,strip,screen});
   for (const event of ["focus", "blur", "show", "hide", "minimize", "restore"]) workbench.on(event, () => controller?.update());
   // Renderer comparison shell for the legacy build, matching the old size and visibility semantics.
   let latest,
@@ -203,7 +204,7 @@ async function main() {
   ipcMain.on("strip:layout", (event, value) => {
     assert.equal(event.sender, wc);
     latest = value;
-    if (controller) return controller.layout(value);
+    if(controller){controller.layout(value);flight.layout(value);return;}
     if (value.height > 0 && value.enabled && value.count + value.working + value.finished > 0) {
       const width = Math.min(primary.workArea.width - 24, value.width);
       strip.setBounds({ x: area.x + primary.workArea.width - width - 12, y: area.y + 12, width, height: value.height });
@@ -352,7 +353,12 @@ async function main() {
     ];
     server.message("observed", "fullscreen");
     await until(() => latest.active, "flight above fullscreen");
-    const underlay = await under(outside, r.width);
+    await until(()=>flight.window?.isVisible(),"visible click-through motion window");
+    const glass = flight.window;
+    assert.ok(!glass.isFocused() && !glass.isFocusable(),"Motion never accepts focus");
+    const g=glass.getBounds();
+    const mid=[Math.floor(g.x-r.x+g.width/2),Math.floor(g.y-r.y+g.height/2)];
+    const underlay = await under([...outside,mid], r.width);
     log(JSON.stringify({ b, r, underlay }));
     assert.ok(
       underlay.hits.every(([v, over]) => v === 1 && over === 1),
@@ -362,12 +368,71 @@ async function main() {
     const on = await hit(points.points, points.width);
     assert.ok(on.hits.length && on.hits.every(([v, over]) => v === 1 && over === 1), "HUD interactive above fullscreen");
     await workbench.webContents.executeJavaScript("window.clicks=0; window.addEventListener('click',()=>window.clicks++);");
-    for (const point of outside) {
+    for (const point of [...outside,mid]) {
       await under([point], r.width, "down");
       await under([point], r.width, "up");
     }
-    await until(() => workbench.webContents.executeJavaScript("window.clicks===4"), "Windows routed adjacent clicks to fullscreen window");
-    scenarios.fullscreen = { adjacentClicks: 4, hudTargets: on.hits.length, distance: 1, underlay };
+    await until(() => workbench.webContents.executeJavaScript("window.clicks===5"), "Windows routed adjacent clicks to fullscreen window");
+    scenarios.fullscreen = { adjacentClicks: 4, motionClicks:1, hudTargets: on.hits.length, distance: 1, underlay };
+    const toggleInbox = async () => {
+      const point = await run(`(() => {
+        const b = document.querySelector(".hud-bell").getBoundingClientRect();
+        return [Math.round(b.x+b.width/2), Math.round(b.y+b.height/2)];
+      })()`);
+      const { width } = await controls();
+      await hit([point], width, "down");
+      await hit([point], width, "up");
+    };
+    const gaps = [];
+    for (const orientation of ["horizontal", "vertical"]) {
+      await settings({ showWhen: "always", style: "hud", orientation });
+      await until(() => run(`document.querySelector(".agent-dock").dataset.vertical === "${orientation === "vertical"}"`), orientation);
+      await sleep(120);
+      const original=strip.getBounds();
+      await toggleInbox();
+      await until(() => latest.surfaces?.length === 2, "native HUD detail areas");
+      await capture("hud-" + orientation + "-inbox");
+      const expanded = strip.getBounds();
+      const [bar, card] = latest.surfaces;
+      assert.ok(Math.abs(expanded.x+bar.x-original.x)<=1 && Math.abs(expanded.y+bar.y-original.y)<=1,"opening a card must not move its rail");
+      const across = card.x >= bar.x + bar.width || bar.x >= card.x + card.width;
+      const checkGaps = [];
+      if (across) {
+        checkGaps.push([(Math.min(bar.x + bar.width, card.x + card.width) + Math.max(bar.x, card.x)) / 2, expanded.height / 2]);
+      } else {
+        checkGaps.push([expanded.width / 2, (Math.min(bar.y + bar.height, card.y + card.height) + Math.max(bar.y, card.y)) / 2]);
+      }
+      // Check the space beyond the ends of the shorter surface, too.
+      for (const surface of [bar, card]) {
+        const { x, y, width, height } = surface;
+        if (across) {
+          if (y > 3) checkGaps.push([x + width / 2, y / 2]);
+          if (y + height < expanded.height - 3) checkGaps.push([x + width / 2, (expanded.height + y + height) / 2]);
+        } else {
+          if (x > 3) checkGaps.push([x / 2, y + height / 2]);
+          if (x + width < expanded.width - 3) checkGaps.push([(expanded.width + x + width) / 2, y + height / 2]);
+        }
+      }
+      const through = checkGaps.map(([x, y]) => [expanded.x - r.x + Math.floor(x), expanded.y - r.y + Math.floor(y)]);
+      const probe = await under(through, r.width);
+      log(JSON.stringify({ orientation, expanded, bar, card, through, probe }));
+      assert.ok(probe.hits.every(([v, over]) => v === 1 && over === 1), "Empty space around the card blocks native input");
+      for (const point of through) {
+        await under([point], r.width, "down");
+        await under([point], r.width, "up");
+      }
+      gaps.push({ orientation, bar, card, through });
+      const total = 5 + gaps.reduce((count, gap) => count + gap.through.length, 0);
+      await until(() => workbench.webContents.executeJavaScript("window.clicks===" + total), "Windows routed gap clicks");
+      const inbox = await controls();
+      const details = await hit(inbox.points, inbox.width);
+      assert.ok(inbox.points.length > points.points.length && details.hits.every(([v, over]) => v === 1 && over === 1), "Card controls still interactive");
+      await toggleInbox();
+      await until(() => !latest.surfaces || latest.surfaces.length < 2, "native card closed");
+      const closed=strip.getBounds();
+      assert.ok(Math.abs(closed.x-original.x)<=1&&Math.abs(closed.y-original.y)<=1,"closing a card must not move its rail");
+    }
+    scenarios.fullscreen.gaps = gaps;
     workbench.setFullScreen(false);
     await settings({ style: "hud" });
     workbench.minimize();
@@ -485,7 +550,7 @@ async function main() {
       for (const animation of ["plane", "envelope"]) {
         await settings({ style: "hud", orientation: "horizontal", animation }, animation === "plane" ? "light" : "dark");
         await sleep(180);
-        scenarios[animation] = await record({ wc, save, name: animation, notify: () => server.message("observed", animation) });
+        scenarios[animation] = await record({ wc, save, flight, name: animation, notify: () => server.message("observed", animation) });
       }
     }
   }

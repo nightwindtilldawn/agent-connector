@@ -23,6 +23,7 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage,
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "./engine.mjs";
+import { notificationFlight } from "./notification-flight.mjs";
 import { notificationOptions, notificationWindow } from "./notification-window.mjs";
 import { Shortcut } from "./shortcut.mjs";
 import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
@@ -186,6 +187,7 @@ function main() {
 
   // ---- The shared Traditional and HUD notification window ----
   let notifications = null;
+  let flight = null;
   function updateStrip() {
     notifications?.update();
   }
@@ -193,6 +195,7 @@ function main() {
   function createStrip() {
     strip = new BrowserWindow(notificationOptions());
     notifications = notificationWindow({ strip, screen, workbench: () => win, file: join(app.getPath("userData"), "notification-positions.json") });
+    flight = notificationFlight({ BrowserWindow, strip, screen });
     lockDown(strip.webContents);
     strip.webContents.on("did-finish-load", () => notifications.room());
     strip.on("close", (event) => {
@@ -330,7 +333,9 @@ function main() {
   });
 
   ipcMain.on("strip:layout", (event, value) => {
-    if (fromStrip(event)) notifications?.layout(value);
+    if (!fromStrip(event)) return;
+    notifications?.layout(value);
+    flight?.layout(value);
   });
 
   let lastChime = -Infinity;

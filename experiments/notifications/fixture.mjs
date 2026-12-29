@@ -1,3 +1,4 @@
+import {drawFlight} from "../../app/flight-view.mjs";
 import { sample } from "../notification-native/fixture.mjs";
 // No contact with any server. Even a new API call fails closed via CSP.
 const values=new Map();
@@ -68,9 +69,26 @@ root.addEventListener("lostpointercapture",()=>{
  const [edge,gap]=Object.entries({top:b.top-a.top,right:a.right-b.right,bottom:a.bottom-b.bottom,left:b.left-a.left}).sort((x,y)=>x[1]-y[1])[0];
  if(d.layout.snap&&gap<24)window.strip.dock(edge);
 });
+const sky=document.createElement("div");
+sky.style.cssText="position:fixed;pointer-events:none;overflow:hidden;z-index:1";
+sky.setAttribute("aria-hidden","true");
+document.body.append(sky);
+let state="";
+function positionFlight(){
+ const frame=d.layout?.flight;
+ if(!frame){sky.replaceChildren();state="";return}
+ const {vertical,scale}=frame, box=root.getBoundingClientRect(),depth=188*scale;
+ const reverse=vertical ? box.right+depth>innerWidth : box.bottom+depth>innerHeight;
+ const x=vertical ? reverse?box.left-depth:box.right:box.left;
+ const y=vertical ? box.top:reverse?box.top-depth:box.bottom;
+ Object.assign(sky.style,{top:y+"px",left:x+"px",width:(vertical?depth:box.width)+"px",height:(vertical?box.height:depth)+"px"});
+ const value={...frame,reverse};
+ if(state!==JSON.stringify(value)){state=JSON.stringify(value);drawFlight(sky,value)}
+}
+window.addEventListener("scroll",positionFlight,true);
 window.strip={
  onRoom(fn){room=fn;d.resize();return ()=>{room=null}},
- layout(l){if(!drag&&(l.style!==d.layout?.style||l.width!==d.layout?.width||l.height!==d.layout?.height||l.reset!==d.layout?.reset)){root.style.left=root.style.top=""}d.layout=l;document.getElementById("root").style.opacity=l.opacity/100},
+ layout(l){if(!drag&&(l.style!==d.layout?.style||l.width!==d.layout?.width||l.height!==d.layout?.height||l.reset!==d.layout?.reset)){root.style.left=root.style.top=""}d.layout=l;positionFlight();document.getElementById("root").style.opacity=l.opacity/100},
  open(key){d.opens.push(key);status("Workbench preview · "+key)},
  chime(){d.chimes++},drag(){},dock(edge){room?.(d.limit,Math.max(180,stage.clientWidth-48),edge)}
 };

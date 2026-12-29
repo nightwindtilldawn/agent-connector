@@ -1,4 +1,4 @@
-// One native window for both presentations. Its bounds are the controls, never a
+// One interactive window for both presentations. Its bounds are the controls, never a
 // desktop-sized animation canvas. The page owns content and preferences. Only
 // main chooses a display or reads the cursor, in device-independent pixels.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +10,8 @@ export function notificationOptions() {
     height: 48,
     show: false,
     frame: false,
+    transparent: true,
+    hasShadow: false,
     // The default DWM resize frame catches clicks outside the visible client.
     thickFrame: false,
     resizable: false,
@@ -34,8 +36,19 @@ const threshold = 24;
 
 function readLayout(v) {
   if (![v?.width, v?.height, v?.count, v?.working ?? 0, v?.finished ?? 0].every(Number.isFinite)) return null;
+  // The HUD supplies the bar first, then its optional floating detail card.
+  // Accept no arbitrary masks or off-window rectangles from a renderer.
+  const surfaces = v.style === "hud" ? v.surfaces : undefined;
+  if (surfaces !== undefined) {
+    if (!Array.isArray(surfaces) || surfaces.length < 1 || surfaces.length > 2) return null;
+    for (const r of surfaces) {
+      if (![r?.x, r?.y, r?.width, r?.height].every(Number.isFinite)) return null;
+      if (r.x < 0 || r.y < 0 || r.width < 1 || r.height < 1 || r.x + r.width > v.width + 1 || r.y + r.height > v.height + 1) return null;
+    }
+  }
   return {
     style: v.style === "hud" ? "hud" : "traditional",
+    surfaces,
     width: clamp(v.width, 24, 1440),
     height: clamp(v.height, 0, 4096),
     enabled: v.enabled !== false,
@@ -96,6 +109,20 @@ function roomFor(display, zoom) {
   };
 }
 
+// setShape clips painting as well as native input. Use DIPs and clip both
+// ends independently when the work area shrinks before the renderer reflows.
+function regions(surfaces, zoom, width, height) {
+  const result = [];
+  for (const r of surfaces ?? []) {
+    const x = clamp(r.x * zoom, 0, width);
+    const y = clamp(r.y * zoom, 0, height);
+    const right = clamp((r.x + r.width) * zoom, x, width);
+    const bottom = clamp((r.y + r.height) * zoom, y, height);
+    if (right > x && bottom > y) result.push({ x, y, width: right - x, height: bottom - y });
+  }
+  return result;
+}
+
 export function notificationWindow({ strip, screen, workbench, file }) {
   let saved = loadPositions(file);
   let layout = null;
@@ -104,6 +131,7 @@ export function notificationWindow({ strip, screen, workbench, file }) {
   let lastDisplay = null;
   let opacity = null;
   let topmost = null;
+  let shape = [];
 
   function save() {
     try {
@@ -125,12 +153,31 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     const display = displayFor();
     const custom = saved[layout?.style];
     const side = custom?.display === String(display.id) ? custom.side : layout?.position.split("-")[0];
-    const result = { ...roomFor(display, strip.webContents.getZoomFactor()), side };
-    if (force || result.side !== previousRoom?.side || result.height !== previousRoom?.height || result.width !== previousRoom?.width) {
+    const zoom = strip.webContents.getZoomFactor();
+    // Snap orientation and available space are separate. An explicitly vertical
+    // bar in the top-right corner still opens its detail to the left.
+    const p = custom?.display === String(display.id) ? custom : null;
+    const anchor =
+      layout?.style === "hud" ? { corner: p?.corner ?? layout.position, inset: Math.max(0, Math.floor(((p?.x ?? margin) - margin) / zoom)) } : undefined;
+    const result = { ...roomFor(display, zoom), side, anchor };
+    if (
+      force ||
+      result.anchor?.corner !== previousRoom?.anchor?.corner ||
+      result.anchor?.inset !== previousRoom?.anchor?.inset ||
+      result.side !== previousRoom?.side ||
+      result.height !== previousRoom?.height ||
+      result.width !== previousRoom?.width
+    ) {
       previousRoom = result;
-      strip.webContents.send("strip:room", result.height, result.width, result.side);
+      strip.webContents.send("strip:room", result.height, result.width, result.side, ...(anchor ? [anchor] : []));
     }
     return result;
+  }
+
+  function barBounds() {
+    const b = strip.getBounds(),
+      bar = shape[0];
+    return bar ? { x: b.x + bar.x, y: b.y + bar.y, width: bar.width, height: bar.height } : b;
   }
 
   function place(available, hold) {
@@ -139,22 +186,29 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     const zoom = strip.webContents.getZoomFactor();
     const width = Math.min(a.width, Math.ceil(Math.min(layout.width, available.width) * zoom));
     const height = Math.min(a.height, Math.ceil(Math.min(layout.height, available.height) * zoom));
+    const next = regions(layout.surfaces, zoom, width, height);
     const now = strip.getBounds();
     const custom = saved[layout.style];
     const p = custom?.display === String(display.id) ? custom : { corner: layout.position, x: margin, y: margin };
-    let x = p.corner.endsWith("right") ? a.width - width - p.x : p.x;
-    let y = p.corner.startsWith("bottom") ? a.height - height - p.y : p.y;
+    const bar = next[0] ?? { width, height, x: 0, y: 0 };
+    let x = (p.corner.endsWith("right") ? a.width - bar.width - p.x : p.x) - bar.x;
+    let y = (p.corner.startsWith("bottom") ? a.height - bar.height - p.y : p.y) - bar.y;
     if (dragging) {
       x = edge(dragging.x - a.x, a.width, width, layout.snap);
       y = edge(dragging.y - a.y, a.height, height, layout.snap);
     } else if (hold && lastDisplay === display.id && strip.isVisible()) {
-      x = now.x - a.x;
-      y = now.y - a.y;
+      // Growing a card above or to the left must not displace the bar.
+      x = now.x - a.x + (shape[0]?.x ?? 0) - (next[0]?.x ?? 0);
+      y = now.y - a.y + (shape[0]?.y ?? 0) - (next[0]?.y ?? 0);
     }
     x = a.x + limit(x, a.width, width);
     y = a.y + limit(y, a.height, height);
-    lastDisplay = display.id;
     if (now.x !== x || now.y !== y || now.width !== width || now.height !== height) strip.setBounds({ x, y, width, height });
+    if (JSON.stringify(next) !== JSON.stringify(shape) || (next.length && lastDisplay !== display.id)) {
+      strip.setShape(next); // [] restores the normal rectangular window.
+      shape = next;
+    }
+    lastDisplay = display.id;
   }
 
   function update(hold = layout?.stable) {
@@ -185,6 +239,9 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     update: () => update(),
     displaysChanged() {
       dragging = null;
+      // A DPI change can leave both the display id and the DIP rectangles
+      // unchanged. Reinstall the physical input region at the new scale.
+      lastDisplay = null;
       update(false);
     },
     layout(value) {
@@ -206,7 +263,7 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     dock(side) {
       if (!layout || !sides.has(side) || strip.isDestroyed() || !strip.isVisible()) return;
       dragging = null;
-      const p = anchor(displayFor(), strip.getBounds());
+      const p = anchor(displayFor(), barBounds());
       const [vertical, horizontal] = p.corner.split("-");
       if (side === "left" || side === "right") {
         p.corner = vertical + "-" + side;
@@ -235,7 +292,7 @@ export function notificationWindow({ strip, screen, workbench, file }) {
         update();
       } else if (dragging && phase === "end") {
         if (dragging.moved) {
-          const p = anchor(dragging.display, strip.getBounds());
+          const p = anchor(dragging.display, barBounds());
           const [vertical, horizontal] = p.corner.split("-");
           const side = layout.snap && Math.min(p.x, p.y) <= threshold ? (p.x < p.y ? horizontal : vertical) : undefined;
           saved[layout.style] = { ...p, side };

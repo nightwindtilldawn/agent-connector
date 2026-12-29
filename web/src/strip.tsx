@@ -5,7 +5,17 @@ import { subscribe, type Session } from "./api.ts";
 import { getFinished, noteFinished, setFinished, useFinished } from "./finished.ts";
 import { stripReads } from "./strip-reads.ts";
 import { quietAt, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
-import { FLIGHT_MS, RECENT_MS, sessionLabels, activityEvent, notifications, recordActivity, type Activity, type Snapshot } from "./notification-model.ts";
+import {
+  groupActivity,
+  FLIGHT_MS,
+  RECENT_MS,
+  sessionLabels,
+  activityEvent,
+  notifications,
+  recordActivity,
+  type Activity,
+  type Snapshot,
+} from "./notification-model.ts";
 import { Display, type DockProps } from "./NotificationParts.tsx";
 import { Counter, TraditionalStrip } from "./TraditionalStrip.tsx";
 import { AgentDock } from "./AgentDock.tsx";
@@ -19,6 +29,7 @@ interface Room {
   height: number;
   width: number;
   edge?: Side;
+  anchor?: DockProps["anchor"];
 }
 declare global {
   interface Window {
@@ -28,12 +39,67 @@ declare global {
       drag: (phase: "start" | "move" | "end") => void;
       dock: (side: Side) => void;
       chime: () => void;
-      onRoom: (listener: (height: number, width?: number, edge?: Side) => void) => void | (() => void);
+      onRoom: (listener: (height: number, width?: number, edge?: Side, anchor?: DockProps["anchor"]) => void) => undefined | (() => void);
       layout: (
-        layout: StripPrefs & { width: number; height: number; count: number; working: number; finished: number; stable: boolean; active: boolean },
+        layout: StripPrefs & {
+          surfaces?: { x: number; y: number; width: number; height: number }[];
+          flight?: ReturnType<typeof flightFrame>;
+          width: number;
+          height: number;
+          count: number;
+          working: number;
+          finished: number;
+          stable: boolean;
+          active: boolean;
+        },
       ) => void;
     };
   }
+}
+
+// Measure the actual scrolled icon centers. A clipped or absent endpoint
+// must not draw a route to whichever provider happens to occupy its slot.
+function flightFrame(el: HTMLElement, props: DockProps, scale: number) {
+  const { events, now, prefs, vertical, names } = props;
+  const track = el.querySelector(".hud-scroll");
+  if (
+    !track ||
+    el.querySelector(".hud-detail") ||
+    prefs.animation === "off" ||
+    prefs.reducedMotion ||
+    matchMedia("(prefers-reduced-motion:reduce)").matches ||
+    matchMedia("(forced-colors:active)").matches
+  )
+    return;
+  const view = track.getBoundingClientRect(),
+    panel = el.getBoundingClientRect();
+  const centers = new Map<string, number>();
+  for (const mark of track.querySelectorAll<HTMLElement>(".hud-agent")) {
+    const b = mark.getBoundingClientRect();
+    const x = b.left + b.width / 2,
+      y = b.top + b.height / 2;
+    if (x >= view.left && x <= view.right && y >= view.top && y <= view.bottom && mark.dataset.provider)
+      centers.set(mark.dataset.provider, vertical ? y - panel.top : x - panel.left);
+  }
+  const routes = [];
+  for (const event of groupActivity(events)) {
+    const { from, to, state, received } = event;
+    if (now - received >= FLIGHT_MS || (state !== "accepted" && state !== "queued" && state !== "observed")) continue;
+    const a = centers.get(from.split(":")[0]),
+      b = centers.get(to.split(":")[0]);
+    if (a === undefined || b === undefined) continue;
+    const label = (key: string) => {
+      const full = names.get(key);
+      if (!full || (!prefs.previews && !prefs.privacy)) return;
+      // In the short-lived caption, use a unique title when possible. Keep
+      // the provider for duplicate titles, placeholders and private ordinals.
+      const title = full.slice(full.indexOf(" · ") + 3);
+      return prefs.privacy || title === "Session" || [...names.values()].some((other) => other !== full && other.endsWith(" · " + title)) ? full : title;
+    };
+    routes.push({ a, b, state, id: String(received) + "-" + routes.length, from: label(from) ?? "Sender", to: label(to) ?? "Recipient" });
+    if (routes.length === 3) break;
+  }
+  if (routes.length) return { vertical, scale, plane: prefs.animation === "plane", routes };
 }
 
 function theme() {
@@ -120,8 +186,8 @@ function Strip() {
     );
     const timer = window.setInterval(() => tick(Date.now()), 30000);
     window.addEventListener("storage", theme);
-    const stop = window.strip?.onRoom((height, width, edge) => {
-      if (Number.isFinite(height) && height > 0) setRoom({ height, width: width && Number.isFinite(width) && width > 0 ? width : 640, edge });
+    const stop = window.strip?.onRoom((height, width, edge, anchor) => {
+      if (Number.isFinite(height) && height > 0) setRoom({ height, width: width && Number.isFinite(width) && width > 0 ? width : 640, edge, anchor });
     });
     return () => {
       reader?.close();
@@ -159,7 +225,10 @@ function Strip() {
     height = Math.floor(room.height / zoom);
   const vertical = prefs.orientation === "auto" ? room.edge === "left" || room.edge === "right" : prefs.orientation === "vertical";
   const names = useMemo(() => sessionLabels(model, traffic, prefs.privacy), [model, traffic, prefs.privacy]);
-  const props: DockProps = { names, model, prefs, stable, now, vertical, width, height, events: traffic, edge: room.edge };
+  const props = useMemo<DockProps>(
+    () => ({ names, model, prefs, stable, now, vertical, width, height, events: traffic, edge: room.edge, anchor: room.anchor }),
+    [names, model, prefs, stable, now, vertical, width, height, traffic, room],
+  );
   useLayoutEffect(() => {
     window.stripFirst = waiting[0]?.key ?? null;
     if (!visible) {
@@ -167,10 +236,21 @@ function Strip() {
       focusing(false);
     }
     const el = box.current;
+    let lastLayout = "";
     function resize() {
       const bounds = el?.getBoundingClientRect();
-      window.strip?.layout({
+      const parts = el?.querySelectorAll(".hud-bar,.hud-detail");
+      const surfaces =
+        bounds && parts?.length === 2
+          ? Array.from(parts, (part) => {
+              const r = part.getBoundingClientRect();
+              return { x: r.x - bounds.x, y: r.y - bounds.y, width: r.width, height: r.height };
+            })
+          : undefined;
+      const layout = {
         ...prefs,
+        surfaces,
+        flight: el && active ? flightFrame(el, props, zoom) : undefined,
         width: Math.ceil(bounds?.width ?? 0),
         height: Math.ceil(bounds?.height ?? 0),
         count: waiting.length,
@@ -178,14 +258,44 @@ function Strip() {
         finished: done.length,
         stable,
         active,
-      });
+      };
+      const key = JSON.stringify(layout);
+      if (key === lastLayout) return;
+      lastLayout = key;
+      window.strip?.layout(layout);
     }
     resize();
     if (!el) return;
     const observer = new ResizeObserver(resize);
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [waiting, working, done, visible, prefs, stable, active, room]);
+    // A tall vertical bar can hide a card height change from the outer
+    // observer. Track each actual hit region independently while it exists.
+    const pieces = new ResizeObserver(resize);
+    function watchParts() {
+      pieces.disconnect();
+      for (const part of el?.querySelectorAll(".hud-bar,.hud-detail") ?? []) pieces.observe(part);
+      resize();
+    }
+    const geometry = new MutationObserver(watchParts);
+    const dock = el.querySelector(".agent-dock");
+    if (dock) {
+      watchParts();
+      geometry.observe(dock, { childList: true, attributes: true, subtree: true, attributeFilter: ["style"] });
+    }
+    el.addEventListener("scroll", resize, true);
+    const motion = matchMedia("(prefers-reduced-motion:reduce)");
+    const contrast = matchMedia("(forced-colors:active)");
+    motion.addEventListener("change", resize);
+    contrast.addEventListener("change", resize);
+    return () => {
+      pieces.disconnect();
+      geometry.disconnect();
+      observer.disconnect();
+      el.removeEventListener("scroll", resize, true);
+      motion.removeEventListener("change", resize);
+      contrast.removeEventListener("change", resize);
+    };
+  }, [waiting, working, done, visible, prefs, stable, active, props, zoom]);
   const previous = useRef<Set<string> | null>(null);
   useEffect(() => {
     const keys = waiting.map((r) => r.key);

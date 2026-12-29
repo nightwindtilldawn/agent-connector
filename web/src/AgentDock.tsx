@@ -36,75 +36,6 @@ function Ring({ state }: { state?: RingState | null }) {
   );
 }
 
-// Draw in the scrollable track's coordinates so icons and paths move as one.
-// A same-provider exchange loops around its own mark. Only observed messages
-// fly all the way. Other states stop short, with the status in Recent activity.
-function Flight({
-  from,
-  to,
-  vertical,
-  step,
-  cross,
-  plane,
-  delivered,
-}: {
-  from: number;
-  to: number;
-  vertical: boolean;
-  step: number;
-  cross: number;
-  plane: boolean;
-  delivered: boolean;
-}) {
-  // SVG's implicit zero is shared by all the paths in the same viewport.
-  // A second event in a burst needs its own start relative to the current frame.
-  const motion = useRef<SVGAnimateMotionElement>(null);
-  useLayoutEffect(() => {
-    motion.current?.beginElement();
-  }, []);
-  const point = (along: number, across: number) => (vertical ? across + " " + along : along + " " + across);
-  const a = step * (from + 0.5),
-    b = step * (to + 0.5);
-  const y = cross * 0.78;
-  const path =
-    a === b
-      ? "M" +
-        point(a - step * 0.31, y) +
-        " C" +
-        point(a - step * 0.43, cross * 0.93) +
-        " " +
-        point(a + step * 0.43, cross * 0.93) +
-        " " +
-        point(a + step * 0.31, y)
-      : "M" + point(a, y) + " Q" + point((a + b) / 2, cross * 0.97) + " " + point(b, y);
-  return (
-    <g>
-      <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 3" />
-      <g className="hud-letter">
-        <animateMotion
-          ref={motion}
-          begin="indefinite"
-          path={path}
-          dur="1.45s"
-          rotate={plane ? "auto" : "0"}
-          calcMode="linear"
-          keyPoints={delivered ? "0;1" : "0;0.65"}
-          keyTimes="0;1"
-          fill="freeze"
-        />
-        {plane ? (
-          <path d="M-8 -7 10 0 -8 7 -5 1 3 0 -5 -1Z" />
-        ) : (
-          <>
-            <rect x="-8" y="-6" width="16" height="12" rx="2" />
-            <path d="M-7 -5 0 1 7 -5" fill="none" />
-          </>
-        )}
-      </g>
-    </g>
-  );
-}
-
 function Recent({ routes, names }: { routes: Routes; names: Map<string, string> }) {
   if (!routes.length) return null;
   return (
@@ -147,6 +78,8 @@ export function AgentDock(props: DockProps) {
   const { model, prefs, events, now, vertical, width, height, stable, edge } = props;
   // Empty string is the unified inbox. Null closes detail.
   const [selected, select] = useState<string | null>(null);
+  // Measure on activation only, so a live update cannot slide the card under the pointer.
+  const [center, setCenter] = useState(0);
   const opener = useRef<HTMLButtonElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -166,13 +99,19 @@ export function AgentDock(props: DockProps) {
   function toggle(id: string, target: HTMLButtonElement) {
     opener.current = target;
     if (selected === id) close();
-    else select(id);
+    else {
+      const bar = target.closest(".hud-bar") as HTMLElement;
+      const outer = bar.getBoundingClientRect(),
+        button = target.getBoundingClientRect();
+      const factor = outer.width / bar.offsetWidth;
+      setCenter(Math.round((button.left + button.width / 2 - outer.left) / factor));
+      select(id);
+    }
   }
   const routes = groupActivity(events);
   const names = props.names;
   const links = (id: string) => routes.filter((e) => provider(e.from) === id || provider(e.to) === id);
   const recent = routes.filter((e) => now - e.received < FLIGHT_MS);
-  const flights = recent.filter((e) => e.state === "queued" || e.state === "accepted" || e.state === "observed").slice(0, 3);
   const counts = new Map<string, { waiting: number; working: number; finished: number }>();
   const activity = [...model.waiting, ...model.working, ...model.done];
   for (const row of activity) {
@@ -182,17 +121,25 @@ export function AgentDock(props: DockProps) {
   }
   const rows = selected ? activity.filter((row) => row.agent === selected) : model.waiting;
   const readings = model.readings.filter((r) => r.q.agent === selected);
-  const step = 52,
-    cross = 64;
+  // The bar keeps its native footprint when the independent card opens.
+  const step = 53,
+    cross = 66,
+    gap = 12;
   const extent = agents.length * step;
-  const roomW = width - 2,
-    roomH = height - 2;
+  const roomW = width,
+    roomH = height;
   const expanded = selected !== null;
-  const side = vertical && roomW >= cross + 250;
-  const length = Math.min(vertical ? roomH : roomW, extent + 80);
-  const dockWidth = expanded ? Math.min(roomW, side ? cross + 324 : Math.max(vertical ? 0 : length, 324)) : vertical ? cross : length;
+  const side = vertical && roomW >= cross + gap + 250;
+  const length = Math.min(vertical ? roomH : roomW, extent + 87);
+  const cardWidth = Math.min(314, side ? roomW - cross - gap : roomW);
+  const right = props.anchor?.corner.endsWith("right");
+  const inset = (props.anchor?.inset ?? 0) / (prefs.size === "large" ? 1.2 : prefs.size === "small" ? 0.9 : 1);
+  const available = right ? length + inset : roomW - inset;
+  const left = expanded && !vertical ? Math.max(0, Math.floor(Math.min(center - cardWidth / 2, Math.min(roomW, Math.max(length, available)) - cardWidth))) : 0;
+  const shift = expanded && !vertical && right ? Math.max(0, Math.ceil(cardWidth - available)) : 0;
+  const dockWidth = expanded ? (side ? cross + gap + cardWidth : Math.max(vertical ? cross : length, left + cardWidth)) : vertical ? cross : length;
   const railHeight = vertical ? (expanded && !side ? Math.min(length, roomH * 0.42) : length) : cross;
-  const reversed = side ? edge === "right" : edge === "bottom";
+  const reversed = side ? (right ?? edge === "right") : (props.anchor?.corner.startsWith("bottom") ?? edge === "bottom");
   const bellLabel = "Waiting sessions · " + model.waiting.length;
   return (
     <section
@@ -209,7 +156,10 @@ export function AgentDock(props: DockProps) {
         }
       }}
     >
-      <div className="hud-bar" style={{ width: vertical ? cross : dockWidth, height: railHeight }}>
+      <div
+        className="hud-bar"
+        style={{ width: vertical ? cross : length, height: railHeight, alignSelf: vertical ? undefined : "flex-start", marginLeft: shift }}
+      >
         <Grip />
         <div className="hud-scroll">
           <div className="hud-track" style={{ width: vertical ? cross : extent, height: vertical ? extent : cross }}>
@@ -244,12 +194,13 @@ export function AgentDock(props: DockProps) {
                   title={tip}
                   data-out={recent.some((r) => provider(r.from) === agent)}
                   data-in={recent.some((r) => provider(r.to) === agent)}
+                  data-provider={agent}
                   style={{ width: step, height: step }}
                   onClick={(e) => toggle(agent, e.currentTarget)}
                 >
                   {prefs.indicators && <Ring state={state} />}
                   {Object.hasOwn(AGENTS, agent) ? (
-                    <AgentLogo agent={agent} size={24} />
+                    <AgentLogo agent={agent} size={26} />
                   ) : (
                     <span className="hud-initials" aria-hidden="true">
                       {Array.from(agent).slice(0, 2).join("").toUpperCase()}
@@ -259,22 +210,6 @@ export function AgentDock(props: DockProps) {
                 </Button>
               );
             })}
-            {flights.length > 0 && prefs.animation !== "off" && !prefs.reducedMotion && (
-              <svg className="hud-flights" width="100%" height="100%" aria-hidden="true" focusable="false">
-                {flights.map((f) => (
-                  <Flight
-                    key={f.id + ":" + f.state}
-                    from={agents.indexOf(provider(f.from))}
-                    to={agents.indexOf(provider(f.to))}
-                    vertical={vertical}
-                    step={step}
-                    cross={cross}
-                    plane={prefs.animation === "plane"}
-                    delivered={f.state === "observed"}
-                  />
-                ))}
-              </svg>
-            )}
           </div>
         </div>
         <Button
@@ -289,10 +224,20 @@ export function AgentDock(props: DockProps) {
         </Button>
       </div>
       {expanded && (
-        <section className="hud-detail" ref={detail} aria-labelledby="hud-heading" style={{ maxHeight: side ? roomH : roomH - railHeight }}>
+        <section
+          className="hud-detail"
+          ref={detail}
+          aria-labelledby="hud-heading"
+          style={{
+            width: cardWidth,
+            alignSelf: !vertical ? "flex-start" : undefined,
+            marginLeft: left,
+            maxHeight: side ? roomH : Math.max(0, roomH - railHeight - gap),
+          }}
+        >
           <header>
             <h2 id="hud-heading" ref={heading} tabIndex={-1}>
-              {selected ? name(selected) : "Waiting for you · " + model.waiting.length}
+              {selected ? name(selected) : "Needs you · " + model.waiting.length}
             </h2>
             <Actions>
               <IconButton label="Minimize Agent HUD" icon={<MinusIcon />} onClick={() => setStripPrefs({ minimized: true })} />

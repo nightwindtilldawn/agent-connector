@@ -10,6 +10,7 @@ import { shortAge } from "./waiting.ts";
 import { Button, ChevronRightIcon, CloseIcon } from "./ui/index.ts";
 
 export interface DockProps {
+  anchor?: { corner: StripPrefs["position"]; inset: number };
   edge?: "top" | "bottom" | "left" | "right";
   names: Map<string, string>;
   model: Notifications;

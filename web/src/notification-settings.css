@@ -73,6 +73,11 @@
   border-block-end: var(--space-0-5) solid var(--color-border-subtle);
 }
 
+.notification-icons {
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-bg-surface) 89%, transparent);
+  padding: var(--space-1-5);
+}
 .notification-icons > span {
   width: var(--space-6);
   height: var(--space-6);

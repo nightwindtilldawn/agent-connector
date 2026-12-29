@@ -8,8 +8,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 // latest dimensions, and replace the listener when StrictMode mounts twice.
 let room = null;
 let notify = null;
-ipcRenderer.on("strip:room", (_event, height, width, side) => {
-  room = [Number(height), Number(width), side];
+ipcRenderer.on("strip:room", (_event, height, width, side, anchor) => {
+  room = [Number(height), Number(width), side, anchor];
   notify?.(...room);
 });
 
@@ -29,6 +29,17 @@ contextBridge.exposeInMainWorld("strip", {
       finished: Number(l?.finished) || 0,
       enabled: l?.enabled !== false,
       style: String(l?.style ?? ""),
+      // Keep a third entry only so main can reject oversized surface lists.
+      surfaces: Array.isArray(l?.surfaces) ? l.surfaces.slice(0, 3).map((r) => ({ x: r?.x, y: r?.y, width: r?.width, height: r?.height })) : undefined,
+      flight:
+        l?.flight && Array.isArray(l.flight.routes)
+          ? {
+              plane: l.flight.plane,
+              vertical: l.flight.vertical,
+              scale: l.flight.scale,
+              routes: l.flight.routes.slice(0, 3).map(({ a, b, from, to, id, state }) => ({ a, b, from, to, id, state })),
+            }
+          : undefined,
       active: l?.active === true,
       snap: l?.snap !== false,
       stable: l?.stable === true,
