@@ -194,8 +194,8 @@ export const codexStart: NativeStart = {
     return reviewCodexThread(codexServer(pinInstallation(() => codexBin() || null).exe), root, model, recheck);
   },
   async models() {
-    const { exe, current } = pinInstallation(() => codexBin() || null);
-    return { models: await codexModels(codexServer(exe)), current };
+    const { exe, file, current } = pinInstallation(() => codexBin() || null);
+    return { models: await codexModels(codexServer(exe)), current, installation: installationName(exe, file) };
   },
   open(root, name, recheck, model, retained) {
     const { exe: bin, current } = pinInstallation(() => codexBin() || null);
@@ -354,6 +354,29 @@ export function claudeTranscriptWritten(id: string, home: string = config.claude
   });
 }
 
+/**
+ * The name a pinned installation goes by after a restart (NativeModels.installation): its path and the identity of
+ * its file, the same two things the pin holds while the engine runs. Another file at that path, a file that was
+ * written again and another path each read as another installation. It is no digest and no version, and nothing is
+ * qualified by it: it only says whether what the owner reviewed is still what is there.
+ */
+const installationName = (exe: string, file: string) => createHash("sha256").update(JSON.stringify([exe, file])).digest("hex");
+
+/**
+ * Whether the model Claude Code's records name is the one a worker was started with. Its picker names a choice by a
+ * family's alias or by a full id, sometimes with a setting in brackets after it, and a transcript names the full id
+ * that ran, which can carry more after it. So: the same id, the chosen id with more after a dash, or the alias as one
+ * part of the id that ran. Anything else is not the same, also an alias that names no family (the comparison can't be
+ * made, and that is never read as a match). Not qualified against a real client.
+ */
+export function claudeSameModel(chosen: string, reported: string): boolean {
+  const plain = (id: string) => id.trim().toLowerCase().replace(/\[[^\]]*\]$/, "");
+  const want = plain(chosen);
+  const ran = plain(reported);
+  if (!want || !ran) return false;
+  return ran === want || ran.startsWith(want + "-") || ran.split("-").includes(want);
+}
+
 export function claudeStart(
   channel: Pick<ClaudeChannel, "canReach">,
   launch: (
@@ -373,8 +396,12 @@ export function claudeStart(
           ? "Set up the Agent Connector plugin in Claude Code first."
           : undefined,
     async models() {
-      const { exe, current } = pinInstallation(claudeBin);
-      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
+      const { exe, file, current } = pinInstallation(claudeBin);
+      return {
+        models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))),
+        current,
+        installation: installationName(exe, file),
+      };
     },
   },
   /** Whether the client has written a transcript for this conversation, read from its own folder now. */
@@ -447,6 +474,8 @@ export function claudeStart(
     // owner accepted exactly that for the delegation (NativeStart.modelUnverified).
     blankWorker: true,
     modelUnverified: true,
+    // What its records name after a first turn is compared here, where the client's names are known.
+    sameModel: claudeSameModel,
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
     modelNote: "Claude Code is started with this model. Agent Connector can't confirm the model it really uses until the session's first turn is on record.",
     unavailable: installed.unavailable,
