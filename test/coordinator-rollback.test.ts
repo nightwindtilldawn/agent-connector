@@ -881,6 +881,10 @@ for (const mode of ["ask", "allow"] as const)
 /** What the checkpoint would be if the version before the coordinator had made it: no such table, and nothing that needs one. */
 function olden(file: string) {
   const db = openDb(file);
+  // This synthetic checkpoint predates shared evidence links as well. Leave no newer
+  // schema objects for the upgrade to encounter, and never discard fixture evidence.
+  assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_session_links").get()?.n, 0);
+  db.exec("DROP TABLE knowledge_session_links; DROP INDEX knowledge_session_publication");
   const triggers = db
     .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND (sql LIKE '%team_coordination%' OR sql LIKE '%team_turn_revisions%')")
     .all() as Array<{ name: string }>;

@@ -173,7 +173,10 @@ async function setup(t: TestContext) {
       env.CLAUDE_CODE_SESSION_ID = ids.claude;
     }
     await client.connect(new StdioClientTransport({ command: process.execPath, args, env, cwd: workspace }));
-    const names = (await client.listTools()).tools.map((t) => t.name);
+    const catalog = (await client.listTools()).tools;
+    const names = catalog.map((t) => t.name);
+    assert.ok(catalog.find((t) => t.name === "project_memory_contribute")?.inputSchema.properties?.dependsOn);
+    assert.ok(catalog.find((t) => t.name === "project_memory_search")?.inputSchema.properties?.compact);
     for (const name of PROJECT_MEMORY_TOOLS) assert.ok(names.includes(name));
     assert.ok(!names.some((n) => n.startsWith("memory_")));
     const meta = agent === "codex" ? { threadId: ids.codex, sessionId: randomUUID() } : undefined;
@@ -428,3 +431,27 @@ for (const operation of ["search", "contribute"]) {
     });
   }
 }
+
+test("ordinary synthetic MCP transports carry exact references and conflict warnings across integrations", windows, async (t) => {
+  const { owner, reader, writer, denied } = await setup(t);
+  for (const call of [reader, writer]) {
+    const { code } = await call("request");
+    const { pending } = await owner({ action: "inspect", code });
+    await owner({ action: "allow", id: pending.id, read: true, contribute: true, trustedSession: true });
+  }
+  const source = await writer("contribute", { body: "trial result", grounds: "fixture" });
+  const dependent = await reader("contribute", { body: "use trial", grounds: "decision", dependsOn: [source] });
+  assert.deepEqual((await writer("get", dependent)).dependsOn, [source]);
+  const challenge = await reader("contribute", { body: "conflicting trial", grounds: "second sample", disputes: source });
+  assert.deepEqual((await reader("get", source)).disputes, [challenge]);
+  denied(await reader("contribute", { body: "replacement", grounds: "review", supersedes: source }));
+  const fixed = await writer("contribute", { body: "confirmed result", grounds: "recheck", supersedes: source });
+  denied(await reader("get", source));
+  denied(await writer("get", dependent));
+  const page = await reader("search", { compact: true });
+  assert.deepEqual(
+    page.rows.map((r: { revision: string }) => r.revision),
+    [fixed.revision, challenge.revision],
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(page, null, 2)) <= 4096);
+});

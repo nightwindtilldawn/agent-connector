@@ -6,12 +6,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { crc32, inflateRawSync } from "node:zlib";
+import { HANDOFF_LIMIT } from "../context-budget.ts";
 
 const MAX_FILES = 200;
 const MAX_TOTAL = 8 * 1024 * 1024;
 export const CASE_READ_LIMIT = 16000;
 export const HANDOFF_FILE = "handoff.md";
-export const HANDOFF_LIMIT = 4096;
+export { HANDOFF_LIMIT };
 
 export class CasePacket {
   private readonly files: ReadonlyMap<string, string>;

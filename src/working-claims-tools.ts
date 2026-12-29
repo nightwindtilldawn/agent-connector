@@ -16,7 +16,7 @@ import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
 import { WAIT_KINDS, WAIT_LIMITS } from "./team-waits.ts";
-import { REVIEW_HISTORY_NOTE } from "./team-review-history.ts";
+import { compactReviewHistory, REVIEW_HISTORY_NOTE } from "./team-review-history.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
 import { REVIEW_LIMITS } from "./working-reviews.ts";
@@ -319,10 +319,15 @@ export function workingStateTools(
           work + (claims.organizesAnywhere() ? "Where list_tasks answers sessionOrganization, skip verbal suggestions. Elsewhere: " : "") + SUGGEST_IN_WORDS
         );
       },
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      inputSchema: {
+        type: "object",
+        properties: { compactReviews: { type: "boolean", description: "Limit each review.history and earlierReviews to 4 KiB. Omit for full rounds." } },
+        additionalProperties: false,
+      },
       requiredTrust: "routing",
       async run(call) {
         const view = claims.view(callerOf(call));
+        const compact = call.args.compactReviews === true;
         const organized = !!view.project && claims.organizesAnywhere() && !!organizer?.takes(callerOf(call));
         const organization = organized ? organizer?.asks(callerOf(call)) : null;
         // The caller's roles in a team run, from this view alone. None outside one: the answer is then as it was.
@@ -347,7 +352,13 @@ export function workingStateTools(
             view.tasks.some((t) => t.evidence.some((e) => e.confirmedBy)),
           ),
           counts: view.counts,
-          tasks: view.tasks,
+          tasks: compact
+            ? view.tasks.map((t) => ({
+                ...t,
+                ...(t.review?.history && { review: { ...t.review, history: compactReviewHistory(t.review.history) } }),
+                ...(t.earlierReviews && { earlierReviews: compactReviewHistory(t.earlierReviews) }),
+              }))
+            : view.tasks,
           // Only for the session that leads this project's run: the run's goal, whose words it is, and what its plan may name.
           ...(view.run && { run: view.run }),
           // For the session that leads a run, and only when it is shown something: every other caller's answer is as it was.
@@ -356,7 +367,13 @@ export function workingStateTools(
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
           // And when earlier review rounds of a task are shown, to its reviewer or to the session that holds or is offered it.
-          ...(view.tasks.some((t) => t.earlierReviews || t.review?.history) && { historyNote: REVIEW_HISTORY_NOTE }),
+          ...(view.tasks.some((t) => t.earlierReviews || t.review?.history) && {
+            historyNote:
+              REVIEW_HISTORY_NOTE +
+              (compact
+                ? " Where omitted appears, check the full rounds with list_tasks without compactReviews before deciding. Excerpts end in an ellipsis."
+                : ""),
+          }),
           ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),

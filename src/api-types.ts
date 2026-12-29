@@ -95,7 +95,15 @@ export interface SessionRecord {
   observedAt: number;
   verification: "unverified";
   kind: "owner" | "contribution";
+  /** Owner history only. Agent reads omit inactive publications altogether. */
+  lifecycle?: "stale" | "superseded";
+  disputed?: true;
+  dependsOn?: SharedReference[];
+  disputes?: SharedReference[];
+  moreDisputes?: true;
 }
+
+export type SharedReference = { revision: string; digest: string };
 
 /** How far one prompt to a launched session may run (src/session-limits.ts). Times in milliseconds. */
 export interface SessionLimits {

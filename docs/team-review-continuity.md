@@ -1,7 +1,5 @@
 # Reviewer continuity
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
-
 A task in a team run is often reviewed more than once: it is sent back, corrected and reviewed again, sometimes by
 another reviewer or after another worker took it over. Each of those sessions used to start from nothing. Now each
 is shown what was found before.
@@ -44,6 +42,26 @@ that was in another project for a time brings nothing back from there.
 The verdicts on a worker's own pending proposal were already in its claim. A session that holds a task or is offered
 it now also sees `earlierReviews` on the task: the rounds on earlier proposals, its own or those of a session that
 held the task before. So a worker that takes a task over starts from what the review found.
+
+## Compact correction handoff
+
+Call `list_tasks({compactReviews: true})` for a shorter first read. Each `review.history` and `earlierReviews`
+fits in 4 KiB measured as standalone UTF-8 JSON with two-space indentation. This limit applies to each history
+separately. The task list, current proposals, current verdicts in a holder's claim and other fields keep their
+usual sizes. The same project and role checks run before selection. The engine reconstructs the view after a
+restart from the same ledger, with no new record, permission or Shared Memory grant.
+
+Histories that fit stay intact. For a larger history the engine favors the newest verdict and rounds with
+blocking findings, then shows the selected rounds in ledger order. Each round keeps its proposal, revision,
+verdict, first blocker if any, and the next same-holder answer including limitations where available. Long
+prose may end in an ellipsis. The comparison retains its base proposal and criterion changes. Evidence
+references are included whole or omitted.
+
+When `omitted` appears, it counts missing rounds, missing findings (including the `blocking` subset), missing
+added and removed evidence entries, and shortened texts (`excerpts`). These counts cover the usual eight-round
+window. The `earlier` count still covers rounds before that window. Call `list_tasks()` for the full window
+before deciding. A reported fix next to a contradictory limitation is still an unverified claim. Check the work
+again even if a newer verdict approved it.
 
 ## Independence and regressions
 

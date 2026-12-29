@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { HANDOFF_LIMIT } from "../context-budget.ts";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
 import { contextSelector, DEFAULT_CONTEXT_SELECTOR, spansWithin } from "./context-selectors.ts";
@@ -102,7 +103,7 @@ function parseRef(ref: unknown): { unit: string; position: number } | null {
 }
 /** A citation in an answer: `[ctx-<unit>.<n>]`, optionally with an exact quote. */
 const CITATION = /\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)(?:\s+"([^"]*)")?\]/g;
-export const CONTEXT_LIMITS = Object.freeze({ query: 2000, minBudget: 256, maxBudget: 4096, entries: 10, terms: 20, scan: 2000, minQuote: 80 });
+export const CONTEXT_LIMITS = Object.freeze({ query: 2000, minBudget: 256, maxBudget: HANDOFF_LIMIT, entries: 10, terms: 20, scan: 2000, minQuote: 80 });
 const STOP_WORDS = new Set(
   "the and for are but not you all any can had her was one our out has his how its may new now see two who did get him let say she too use with that this from they will what when your have been into than then them were which their there these those about after before should could would".split(
     " ",

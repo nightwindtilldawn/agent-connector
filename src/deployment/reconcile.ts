@@ -256,6 +256,9 @@ export function shape(db: DatabaseSync, table: string, other: string, as = table
     db.prepare("SELECT name, pk FROM pragma_table_info(?, ?) ORDER BY pk").all(name, schema) as Array<{ name: string; pk: number }>;
   const [mine, theirs] = [columns("main", table), columns(other, as)];
   const keys = mine.filter((c) => Number(c.pk)).map((c) => quote(c.name));
+  // Positions can be reused after erasure. A new publication at an old position was never
+  // in the checkpoint and could otherwise come back without its evidence edges.
+  if (table === "knowledge_session_records") keys.push(...["enrollment", "revision", "owner_action", "request_hash"].map(quote));
   const rowid = !/WITHOUT\s+ROWID/i.test(String(db.prepare("SELECT sql FROM main.sqlite_schema WHERE type = 'table' AND name = ?").get(table)?.sql));
   const key = keys.length ? keys : ["rowid"];
   const both = mine.filter((c) => theirs.some((x) => x.name === c.name)).map((c) => quote(c.name));
@@ -313,6 +316,21 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
       ).run(provider);
     }
     references(db, add);
+    // A later correction itself cannot enter the checkpoint. If the edge no longer fits either,
+    // keep the withdrawal in the restored copy as an ordinary tombstone, even on pre-link schemas.
+    if (inBoth("knowledge_session_records") && there.has("knowledge_session_links")) {
+      const retained = here.has("knowledge_session_links") ? "EXCEPT SELECT parent FROM main.knowledge_session_links WHERE kind='supersedes'" : "";
+      add(
+        "knowledge_session_records",
+        db
+          .prepare(`UPDATE main.knowledge_session_records
+        SET hidden=1, digest=NULL,body=NULL,grounds=NULL,author=NULL,observed_at=NULL
+        WHERE hidden=0 AND owner_action IS NULL AND position IN (
+          SELECT parent FROM present.knowledge_session_links WHERE kind='supersedes' ${retained}
+        )`)
+          .run().changes,
+      );
+    }
     if (inBoth("team_workstream_notes")) add("team_workstream_notes", db.prepare(HIDDEN).run().changes);
     if (inBoth("knowledge_trust", "knowledge_trust_rules", "knowledge_trust_exclusions")) add("knowledge_trust", db.prepare(TRUST).run().changes);
     putRight(db, here, add);

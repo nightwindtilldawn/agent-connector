@@ -404,3 +404,45 @@ test("project access cannot follow a thread to a new enrollment, even after eras
   assert.ok((await run({ ...a, sessionBinding: {} }, "status")).error);
   assert.equal((await run(fresh(), "status")).read, false);
 });
+
+test("linked writes require both permissions and roll back together after late loss of transport", windows, async (t) => {
+  const { session, approve, run, db, owner } = setup(t);
+  const a = session();
+  await approve(a);
+  const original = await run(a, "contribute", finding);
+  assert.ok(original.revision);
+  const change = { body: "corrected result", grounds: "review", supersedes: original };
+  const writer = session();
+  await approve(writer, false, true);
+  assert.ok((await run(writer, "contribute", { ...finding, dependsOn: [original] })).error);
+  assert.ok((await run(writer, "contribute", { ...finding, disputes: original })).error);
+  const retry = { ...a, idempotencyKey: randomUUID() };
+  let checks = 0;
+  assert.ok((await run({ ...retry, transportCurrent: () => ++checks < 3 }, "contribute", change)).error);
+  assert.ok(checks >= 3);
+  assert.equal(owner("list").rows.length, 1);
+  assert.equal(db.prepare("SELECT count(*) n FROM knowledge_session_links").get()?.n, 0);
+  const b = session();
+  await approve(b);
+  assert.equal((await run(b, "get", original)).body, finding.body);
+  assert.ok((await run(b, "contribute", change)).error);
+  assert.ok((await run(b, "contribute", { ...finding, dependsOn: Array(9).fill(original) })).error);
+  assert.ok((await run(b, "contribute", { ...finding, dependsOn: [{ ...original, project: "other" }] })).error);
+});
+
+test("a Project Trusted rule narrowed to contribute cannot use links even on replay", windows, async (t) => {
+  const { save, rule, fresh, run } = configured(t);
+  save([{ ...rule, contribute: true }]);
+  const a = fresh();
+  const original = await run(a, "contribute", finding);
+  assert.ok(original.revision);
+  const retry = { ...a, idempotencyKey: randomUUID() };
+  const update = { body: "dependent", grounds: "review", dependsOn: [original] };
+  const ack = await run(retry, "contribute", update);
+  assert.ok(ack.revision);
+  assert.deepEqual((await run(a, "get", ack)).dependsOn, [original]);
+  save([{ ...rule, contribute: true, read: false }]);
+  assert.ok((await run(retry, "contribute", update)).error);
+  assert.ok((await run(a, "get", ack)).error);
+  assert.ok((await run({ ...a, idempotencyKey: randomUUID() }, "contribute", finding)).revision);
+});

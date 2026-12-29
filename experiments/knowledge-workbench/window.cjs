@@ -115,6 +115,27 @@ app
       await run("window.fetch=uiFetch;void 0;");
       writeFileSync(join(memory,"approved"),"",{flag:"wx"});
       await wait("document.querySelector('.session-memory [aria-labelledby=memory-records] summary')?.textContent.includes('Unverified')");
+      // Simulate lifecycle changes on a list refresh without widening the contribute-only grant.
+      await run(`window.fetch = async (url, options) => {
+        const reply = await uiFetch(url, options);
+        if (String(url)!=='/api/v1/knowledge/session-memory' || JSON.parse(options.body).action!=='list') return reply;
+        const page = await reply.json();
+        const original = page.rows[0];
+        page.rows = [
+          {...original, shareId: "dependent", body: "The release uses the old test plan.", lifecycle: "stale"},
+          {...original, shareId: "previous", body: "Run the original test plan.", lifecycle: "superseded"},
+          {...original, shareId: "conflict", body: "The team reports a different result.", disputed: true},
+          original,
+        ];
+        return Response.json(page);
+      };void 0;`);
+      const summaries = "Array.from(document.querySelectorAll('[aria-labelledby=memory-records] summary strong'), e => e.textContent)";
+      await wait(summaries + ".length===4");
+      const labels = await run(summaries);
+      const expected = [" · Stale", " · Superseded", " · Disputed", ""].map(suffix => "Agent contribution · Unverified" + suffix);
+      if (expected.some((label, i) => labels[i] !== label)) throw Error("Incorrect record status: " + labels);
+      await run("window.fetch=uiFetch;void 0;");
+      await wait(summaries + ".length===1");
       await click("document.querySelector('.session-memory [aria-labelledby=memory-records] summary')");
       await wait("document.querySelector('.session-memory [aria-labelledby=memory-records] details')?.textContent.includes('Synthetic test evidence')");
       writeFileSync(join(memory,"disconnect"),"",{flag:"wx"});

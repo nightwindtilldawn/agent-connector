@@ -9,7 +9,9 @@
 // Nobody is named. A reviewer isn't told who holds or held the task, and a holder isn't told who reviewed it: a round
 // says only whether it was the reader's own.
 import type { CompletionReport, Review, ReviewFinding, TaskEvidence } from "./api-types.ts";
+import { HANDOFF_LIMIT } from "./context-budget.ts";
 import type { Db } from "./db.ts";
+import { toolResultText } from "./tool-text.ts";
 import { storedCompletionReport } from "./working-reports.ts";
 import { storedReview } from "./working-reviews.ts";
 
@@ -62,6 +64,112 @@ export interface ReviewHistory {
   earlier: number;
   /** Present when there is a current proposal and an earlier one a verdict was given on. */
   changes?: ReviewDelta;
+  /** Compact reads only. Counts within the visible window, in addition to earlier. */
+  omitted?: { rounds: number; findings: number; blocking: number; evidenceAdded: number; evidenceRemoved: number; excerpts: number };
+}
+
+/** Project an already authorized history. Only agent prose can be excerpted. Never shorten an id or evidence link. */
+export function compactReviewHistory(history: ReviewHistory): ReviewHistory {
+  const fits = (value: ReviewHistory) => Buffer.byteLength(toolResultText(value)) <= HANDOFF_LIMIT;
+  if (fits(history)) return history;
+
+  const { rounds, changes, earlier } = history;
+  const findings = rounds.flatMap((r) => r.findings);
+  const omitted = {
+    rounds: rounds.length,
+    findings: findings.length,
+    blocking: findings.filter((f) => f.blocking).length,
+    evidenceAdded: changes?.evidenceAdded.length ?? 0,
+    evidenceRemoved: changes?.evidenceRemoved.length ?? 0,
+    excerpts: 0,
+  };
+  const result: ReviewHistory = {
+    rounds: [],
+    earlier,
+    ...(changes && { changes: { ...changes, evidenceAdded: [], evidenceRemoved: [] } }),
+    omitted,
+  };
+  // Reserve space for the holder's account alongside the finding, even with multibyte or JSON-escaped prose.
+  function excerpt(text: string, bytes = 192): string {
+    if (Buffer.byteLength(JSON.stringify(text)) <= bytes) return text;
+    let prefix = "";
+    let left = bytes - Buffer.byteLength('"…"');
+    for (const point of text) {
+      left -= Buffer.byteLength(JSON.stringify(point)) - 2;
+      if (left < 0) break;
+      prefix += point;
+    }
+    omitted.excerpts++;
+    return prefix + "…";
+  }
+
+  const newest = [...rounds.keys()].reverse();
+  const blocking = (r: ReviewRound) => r.findings.find((f) => f.blocking);
+  const priority = [...new Set([...newest.slice(0, 1), ...newest.filter((i) => blocking(rounds[i])), ...newest])];
+  const kept = new Map<number, ReviewRound>();
+  function addRound(index: number) {
+    const r = rounds[index];
+    const before = omitted.excerpts;
+    const first = blocking(r) ?? r.findings[0];
+    const copy = {
+      ...r,
+      ...(r.summary && { summary: excerpt(r.summary) }),
+      findings: first ? [{ ...first, text: excerpt(first.text, 320) }] : [],
+      ...(r.answer && {
+        answer: {
+          proposal: r.answer.proposal,
+          summary: r.answer.summary && excerpt(r.answer.summary),
+          limitations: r.answer.limitations && excerpt(r.answer.limitations),
+        },
+      }),
+    };
+    result.rounds.push(copy);
+    if (!fits(result)) {
+      result.rounds.pop();
+      omitted.excerpts = before;
+      return;
+    }
+    kept.set(index, copy);
+    omitted.rounds--;
+    if (first) omitted.findings--;
+    if (first?.blocking) omitted.blocking--;
+  }
+  // Start with the latest verdict and the most recent earlier blocker. Give both sides of the evidence delta
+  // a chance before older rounds. Restore ledger order once the selection is complete.
+  priority.slice(0, 2).forEach(addRound);
+  function addEvidence(start: number, end?: number) {
+    if (!changes || !result.changes) return;
+    for (const key of ["evidenceAdded", "evidenceRemoved"] as const) {
+      for (const entry of changes[key].slice(start, end)) {
+        result.changes[key].push(entry);
+        if (!fits(result)) result.changes[key].pop();
+        else omitted[key]--;
+      }
+    }
+  }
+  addEvidence(0, 1);
+  priority.slice(2).forEach(addRound);
+  for (const required of [true, false]) {
+    for (const [index, copy] of kept) {
+      const r = rounds[index];
+      const first = blocking(r) ?? r.findings[0];
+      for (const f of r.findings) {
+        if (f === first || f.blocking !== required) continue;
+        const before = omitted.excerpts;
+        copy.findings.push({ ...f, text: excerpt(f.text, 320) });
+        if (!fits(result)) {
+          copy.findings.pop();
+          omitted.excerpts = before;
+          continue;
+        }
+        omitted.findings--;
+        if (required) omitted.blocking--;
+      }
+    }
+  }
+  addEvidence(1);
+  result.rounds = rounds.flatMap((_, i) => kept.get(i) ?? []);
+  return result;
 }
 
 interface ProposalRow {
