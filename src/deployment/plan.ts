@@ -235,7 +235,7 @@ export async function planRestoration(
         await scrap(at);
       }
       c.warnings.push(
-        "What agents may do, what was approved, spent or paid, and whether a message was sent stays as it is now. Team is paused until you go on, and no run does anything without asking until you allow it again. A run whose leader was named since then has none until you name one.",
+        "What was approved, spent or paid, and whether a message was sent stays as it is now. Agents may do and spend no more than you allowed both then and now, and whoever you had barred then is barred again. Team is paused until you go on, and no run does anything without asking until you allow it again. A run whose leader was named since then has none until you name one.",
       );
       c.warnings.push("What was sent, merged or written outside Agent Connector stays: messages agents have read, commits and files.");
       if (existsSync(join(ask.dataDir, "snapshots"))) c.warnings.push(`Not in the checkpoint: snapshots. ${LEFT_OUT.snapshots}`);

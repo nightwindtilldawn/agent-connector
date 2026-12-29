@@ -3,9 +3,11 @@
 // is, all of that would be so again. So before anything can open it, those records are made what they are now:
 //
 //   stays     Spent, taken away, paid, or on record. The present rows, all of them and no others. Where the earlier
-//             version has no place for them, they wait beside the ledger for one that has (src/deployment/kept.ts).
+//             version has no place for them, they wait beside the ledger for one that has (src/deployment/kept.ts). A bar
+//             that was there then is there again: lifting it was a permission, given since.
 //   as now    Grants, and what waits to be sent or done. Only what was there then and is still there now, in its present
-//             state. What was given since isn't added, and what was taken back since is gone.
+//             state. What was given since isn't added, and what was taken back since is gone. A standing permission allows
+//             no more than it did then (src/deployment/allowed.ts).
 //   as then   Everything else is content, and comes from the checkpoint.
 //
 // Every table of the ledger has to be in one of the lists, and named in test/deployment-records.test.ts: the rules go by how
@@ -13,6 +15,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lost, Upgraded } from "./types.ts";
+import { NARROWER, type Row, spending } from "./allowed.ts";
 import { quote, reading, tablesOf } from "./checkpoint.ts";
 
 export type Rule = "stays" | "as now" | "as then";
@@ -33,6 +36,16 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];
+/** Bars: what was taken away from somebody until the owner gives it back. */
+export const BARS: ReadonlySet<string> = new Set([
+  "agent_access_revocations",
+  "agent_pair_manual",
+  "agent_projects_unregistered",
+  "knowledge_trust_exclusions",
+]);
+const SPENDING = "billing_policy";
+/** Whether a restoration leaves all of a table's present rows as they are. Of the others something can be lost, or come back. */
+const untouched = (table: string) => ruleOf(table) === "stays" && !BARS.has(table) && table !== SPENDING;
 const PAUSE = "team_pause";
 const POLICIES = "team_autonomy";
 /**
@@ -59,6 +72,8 @@ const RIGHTED: ReadonlyArray<readonly [table: string, sql: string]> = [
   ],
   // What somebody read of a project's runs before this is old, also where the same leader is there again.
   ["team_target_events", "INSERT INTO main.team_target_events (project, scope, cause) SELECT project, NULL, 'restoration' FROM main.team_parallel"],
+  // What was chosen for one audience isn't for the next one: with the collection the choice goes.
+  ["knowledge_read_items", "DELETE FROM main.knowledge_read_items WHERE enrollment NOT IN (SELECT enrollment FROM main.knowledge_read_collections)"],
 ];
 export function putRight(db: DatabaseSync, tables: ReadonlySet<string>, add: (table: string, n: number | bigint) => void): void {
   for (const [table, sql] of RIGHTED) if (tables.has(table)) add(table, db.prepare(sql).run().changes);
@@ -122,12 +137,25 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
     const triggers = db.prepare("SELECT name, sql FROM main.sqlite_schema WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>;
     for (const { name } of triggers) db.exec(`DROP TRIGGER main.${quote(name)}`);
     const there = new Set(tablesOf(db, "present"));
+    const policies = (schema: string) =>
+      db.prepare(`SELECT provider, revision, settings FROM ${schema}.${SPENDING} ORDER BY provider`).all() as unknown as Parameters<typeof spending>[0];
+    const spends = there.has(SPENDING) && tablesOf(db).includes(SPENDING) ? spending(policies("main"), policies("present")) : [];
     for (const table of tablesOf(db)) {
       const rule = ruleOf(table);
       if (rule === "as then") continue;
       // One this version knows nothing of, or that is gone now: whether it still holds can't be told, so it doesn't.
       if (!there.has(table) || rule === null) add(table, db.prepare(`DELETE FROM main.${quote(table)}`).run().changes);
       else add(table, settle(db, table, rule));
+    }
+    for (const { provider, revision, settings } of spends) {
+      const put = `INSERT INTO main.${SPENDING} (provider, revision, settings) VALUES (?, ?, ?)
+        ON CONFLICT (provider) DO UPDATE SET revision = excluded.revision, settings = excluded.settings`;
+      add(SPENDING, db.prepare(put).run(provider, revision, settings).changes);
+      // The page goes by the general rule's number, and work under a rule that changed is withdrawn, as when the owner edits it.
+      db.prepare(`UPDATE main.${SPENDING} SET revision = ? WHERE provider = ''`).run(revision);
+      db.prepare(
+        `UPDATE main.billing_tasks SET stopping = 1 WHERE charged IS NULL AND (provider = ?1 OR (?1 = '' AND provider NOT IN (SELECT provider FROM main.${SPENDING})))`,
+      ).run(provider);
     }
     references(db, add);
     putRight(db, new Set(tablesOf(db)), add);
@@ -145,16 +173,21 @@ export function reconcile(file: string, now: string, clock = Date.now()): Record
 function settle(db: DatabaseSync, table: string, rule: Rule): number {
   const t = quote(table);
   const { rowid, both, rest, same } = shape(db, table, "present");
-  let n = Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
+  let n = BARS.has(table) ? 0 : Number(db.prepare(`DELETE FROM main.${t} AS a WHERE NOT EXISTS (SELECT 1 FROM present.${t} b WHERE ${same})`).run().changes);
   if (rest.length) {
     const differs = rest.map((c) => `a.${c} IS NOT b.${c}`).join(" OR ");
-    const theirs = both.map((c) => `b.${c}`).join(", ");
-    const read = db.prepare(`SELECT ${rowid ? 'a.rowid AS "@rowid", ' : ""}a.*, ${theirs} FROM main.${t} a JOIN present.${t} b ON ${same} WHERE ${differs}`);
+    const theirs = both.map((c) => `b.${c} AS "@${c.slice(1)}`).join(", ");
+    const read = db.prepare(`SELECT ${rowid ? "a.rowid AS rowid_, " : ""}a.*, ${theirs} FROM main.${t} a JOIN present.${t} b ON ${same} WHERE ${differs}`);
     read.setReadBigInts(true);
-    // Where a name comes twice, the later one counts: the present value.
-    const rows = read.all() as Array<Record<string, null | number | bigint | string | Uint8Array>>;
+    const rows = read.all() as Row[];
     db.exec(`DELETE FROM main.${t} AS a WHERE EXISTS (SELECT 1 FROM present.${t} b WHERE ${same} AND (${differs}))`);
-    for (const { "@rowid": id, ...row } of rows) {
+    for (const { rowid_: id, ...read } of rows) {
+      const [then, present]: [Row, Row] = [{}, {}];
+      for (const [name, value] of Object.entries(read)) (name.startsWith("@") ? present : then)[name.replace(/^@/, "")] = value;
+      // The present values, and what only this version has as it was. Of a permission no more than both allow.
+      const row = NARROWER[table] ? NARROWER[table](then, { ...then, ...present }) : { ...then, ...present };
+      n++;
+      if (!row) continue;
       const names = Object.keys(row);
       const into = [...(rowid && id !== undefined && !names.includes("rowid") ? ["rowid"] : []), ...names.map(quote)];
       const values = [...(into[0] === "rowid" ? [id!] : []), ...Object.values(row)];
@@ -164,7 +197,6 @@ function settle(db: DatabaseSync, table: string, rule: Rule): number {
         // A state the earlier version has no word for. A grant without a state it knows isn't given.
         if (rule !== "as now" || (error as { errcode?: number }).errcode! % 256 !== 19) throw error;
       }
-      n++;
     }
   }
   if (rule === "stays") {
@@ -220,7 +252,7 @@ export function references(db: DatabaseSync, add: (table: string, n: number | bi
 
 /**
  * What one ledger has that another doesn't, counted by primary key. Both are only read. What stays is never lost: where
- * the other has no place for it, it is put aside.
+ * the other has no place for it, it is put aside. Named of it are the bars that come back, and rules for spending.
  */
 export function lostBetween(now: string, other: string): Lost[] {
   const db = reading(now);
@@ -234,7 +266,7 @@ export function lostBetween(now: string, other: string): Lost[] {
     for (const table of new Set([...after, ...before])) {
       if (table === PAUSE) continue; // paused on purpose, and nothing of it is lost
       const t = quote(table);
-      if (ruleOf(table) === "stays") continue;
+      if (untouched(table) || (ruleOf(table) === "stays" && !before.has(table))) continue;
       const { what, again, ongoing } = kindOf(table);
       const l = by.get(what) ?? { what, added: 0, changed: 0, removed: 0, again, ongoing };
       by.set(what, l);
@@ -320,7 +352,7 @@ export function fingerprint(file: string): Record<string, string> {
     const by = new Map<string, ReturnType<typeof createHash>>();
     for (const table of tablesOf(db)) {
       const { what, again, ongoing } = kindOf(table);
-      if (again || ongoing || ruleOf(table) === "stays") continue;
+      if (again || ongoing || untouched(table)) continue;
       if (!by.has(what)) by.set(what, createHash("sha256"));
       const hash = by.get(what)!;
       const { text, order } = rowsOf(db, table);

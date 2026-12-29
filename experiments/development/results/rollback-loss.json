@@ -12,12 +12,12 @@
       "held": true,
       "measured": {
         "Permissions of agents": [
-          12,
+          14,
           0,
-          0
+          12
         ],
         "Messages between agents": [
-          305,
+          304,
           0,
           0
         ],
@@ -32,8 +32,8 @@
           0
         ],
         "Settings and other records": [
-          9,
-          7,
+          11,
+          6,
           7
         ],
         "Development coordination": [
@@ -47,19 +47,19 @@
           0
         ],
         "Sessions and usage": [
-          5889,
-          5784,
-          5889
+          5908,
+          5769,
+          5908
         ],
         "Workstreams": [
           49,
-          24,
+          26,
           29
         ],
         "Shared Memory": [
-          30,
+          36,
           0,
-          0
+          4
         ],
         "Approvals of operations": [
           0,
@@ -67,12 +67,12 @@
           0
         ],
         "Turns and what they changed": [
-          70,
-          135,
-          146
+          68,
+          133,
+          144
         ],
         "Team runs": [
-          89,
+          91,
           0,
           0
         ],
@@ -87,6 +87,11 @@
       "what": "no permission, approval or delivery comes back in a state that is over, and content is the checkpoint's",
       "held": true,
       "measured": []
+    },
+    {
+      "what": "bars that were lifted since came up, and are there again",
+      "held": true,
+      "measured": 16
     },
     {
       "what": "it was tried on a ledger like the real one",
@@ -110,7 +115,7 @@
     "said": [
       {
         "what": "Messages between agents",
-        "added": 305,
+        "added": 304,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -118,15 +123,15 @@
       },
       {
         "what": "Turns and what they changed",
-        "added": 70,
-        "changed": 135,
-        "removed": 146,
+        "added": 68,
+        "changed": 133,
+        "removed": 144,
         "again": false,
         "ongoing": true
       },
       {
         "what": "Team runs",
-        "added": 89,
+        "added": 91,
         "changed": 0,
         "removed": 0,
         "again": false,
@@ -135,16 +140,16 @@
       {
         "what": "Workstreams",
         "added": 49,
-        "changed": 24,
+        "changed": 26,
         "removed": 29,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Shared Memory",
-        "added": 30,
+        "added": 36,
         "changed": 0,
-        "removed": 0,
+        "removed": 4,
         "again": false,
         "ongoing": false
       },
@@ -158,33 +163,34 @@
       },
       {
         "what": "Settings and other records",
-        "added": 9,
-        "changed": 7,
+        "added": 11,
+        "changed": 6,
         "removed": 7,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Permissions of agents",
-        "added": 12,
+        "added": 14,
         "changed": 0,
-        "removed": 0,
+        "removed": 12,
         "again": false,
         "ongoing": false
       },
       {
         "what": "Sessions and usage",
-        "added": 5889,
-        "changed": 5784,
-        "removed": 5889,
+        "added": 5908,
+        "changed": 5769,
+        "removed": 5908,
         "again": true,
         "ongoing": false
       }
     ],
-    "carriedOver": 2950,
-    "putRight": 298,
-    "checkpointMs": 784,
-    "previewMs": 4979,
-    "longestPauseMs": 21
+    "carriedOver": 2945,
+    "putRight": 300,
+    "barred": 16,
+    "checkpointMs": 470,
+    "previewMs": 2309,
+    "longestPauseMs": 16
   }
 }

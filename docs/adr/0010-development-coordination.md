@@ -126,7 +126,7 @@ in place is made from both, table by table (`src/deployment/reconcile.ts`):
 | Rule | What it means | Examples |
 |---|---|---|
 | `stays` | Exactly the rows there are now | Approvals of operations and their steps, billing, the audit log, revoked access, receipts, every id that was given once, what a team run's engine did without asking, and a run's history: what became of it, who had a part in it, and the generations by which a reading of it is known to be old |
-| `as now` | Rows that were there then and still are, in their present state | Permissions, messages and their delivery, tasks, claims and reviews, team runs, Shared Memory, branches |
+| `as now` | Rows that were there then and still are, in their present state. A standing permission allows no more than it did then | Permissions, messages and their delivery, tasks, claims and reviews, team runs, Shared Memory, branches |
 | `as then` | The checkpoint's | Sessions, turns and usage, which are read again from the agents' logs, and workstreams |
 
 What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table fails a test until it is named there with what becomes of it. The rules go by how a name begins, so without that it
@@ -134,6 +134,9 @@ could fall under one that nobody chose for it. Team is paused after such a resto
 
 Rows of the three kinds refer to each other, and one that goes is made good in those that stay:
 
+- **What was widened since goes back, and what was narrowed since stays narrow.** The owner can change how much a permission allows in the same row: whether an agent also contributes to shared memory, whether another project may answer, how many turns a run has, what may be spent and from where. After a restoration it allows what both allow (`src/deployment/allowed.ts`), and never less than was used. Two that can't be compared, as with other check commands, another profile or another audience, leave neither. The rules for spending are records that stay, and this holds for them too, also where a provider has no rule of its own.
+- **A bar holds if it was there then or is there now.** Lifting a revocation, "always ask" for two sessions, an unregistered folder or a session's exclusion from trust was a permission, given since.
+- **A decision on one thing stays as it was decided.** A message that was let through, a plan, a claim or an operation that was approved is no standing permission: it is for one thing, and is used once or not at all.
 - **No row brings a grant back.** A record that stays can refer to a permission that was given since, as the history of a project's trust does. The record then goes with the permission, as when the owner ends it. A test names the records for which that is meant. Content, such as a workstream, is brought along.
 - **Nobody leads by a role that is gone.** A run whose leader was named since the checkpoint has no leader, as when that role ends, and the owner names one. A session is in no run that it has no part in any more, and so it can take part in another.
 - **What was read before is old.** Every project with runs beside each other gets a new generation, so no form or tool call that was prepared before the restoration is carried out after it, also where the same leader is there again.
