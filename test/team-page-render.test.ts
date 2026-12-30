@@ -221,8 +221,9 @@ test("the left column: a workstream is one line, a session under its agent isn't
   assert.match(html, /<span>Codex<\/span>.*?<span class="team-rail-state" title="2 sessions">2<span class="sr-only"> sessions<\/span><\/span>/);
   assert.match(html, /<span class="team-name-label"><span class="sr-only">Codex · <\/span>Auth<\/span>/);
   assert.match(html, /<span class="team-name-label"><span class="sr-only">Codex · <\/span>Mobile<\/span>/);
-  // One session of an agent has no such row, and keeps its whole name.
-  assert.match(html, /<span class="team-name-label">Claude Code · Docs and reviews<\/span>/);
+  // A singleton has the same provider heading and accessible name, with no redundant count or fold.
+  assert.match(html, /<span>Claude Code<\/span>.*?<span class="team-name-label"><span class="sr-only">Claude Code · <\/span>Docs and reviews<\/span>/s);
+  assert.doesNotMatch(html, /Hide Claude Code sessions|title="1 sessions?"/);
   // The coordinator is called that, whatever its role is named, and only where the page says who it is.
   assert.match(html, />Coordinator · Available</);
   assert.doesNotMatch(html, /with authority · Available/);
@@ -793,9 +794,9 @@ test("the whole room: who is in the team, the one conversation with its composer
       // The left column: a filter over the one conversation, each workstream on one line with how many of its tasks are
       // done and how many items need the owner at the line's end (the whole note is the row's tooltip).
       // Under each workstream are its sessions, each with its part and what it does now: one tree, with a search over it.
-      /^Project \| Sample project \| Search workstreams and sessions \| Workstreams \| # \| All workstreams \| 1\/7, 1 blocked \| 7 \| Login fixes \| 0\/3 \| 3 \| Hide the sessions of Login fixes \| Codex · Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code · Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| 0\/3, 1 blocked \| 4 \| Hide the sessions of Mobile app \| Codex · Mobile \| [^|]* \| Docs cleanup \| 1\/1 \| # \| Pricing ideas \| hidden from agents \| /,
+      /^Project \| Sample project \| Search workstreams and sessions \| Workstreams \| # \| All workstreams \| 1\/7, 1 blocked \| 7 \| Login fixes \| 0\/3 \| 3 \| Hide the sessions of Login fixes \| Codex \| Codex · \| Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code \| Claude Code · \| Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| 0\/3, 1 blocked \| 4 \| Hide the sessions of Mobile app \| Codex \| Codex · \| Mobile \| Waiting \| · Worker · Working on “Retry failed uploads” \| Docs cleanup \| 1\/1 \| # \| Pricing ideas \| hidden from agents \| /,
       // Then the sessions with a part in the whole project: the leader.
-      / \| Whole project \| Claude Code · Lead the login work \| Leader · Available · also in Docs cleanup \| What leaders can read \| /,
+      / \| Whole project \| Claude Code \| Claude Code · \| Lead the login work \| Leader · Available · also in Docs cleanup \| What leaders can read \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
       // How many work is said of the project, apart from how the run stands.
       // What was sent and done without the owner is one press away too.
@@ -1387,11 +1388,12 @@ test("a project of hundreds of sessions is drawn as a column of workstreams: ses
   sessions.push(session("loose-1", "codex", "Loose one", null), session("loose-2", "codex", "Loose two", null));
   const large = { ...small, workstreams, sessions, groups: groupRoster(workstreams, sessions) };
   assert.equal(large.sessions.length, 602);
-  const rail = (place: object, headed = false) => {
+  const rail = (place: object, headed = false, waiting = new Set<string>()) => {
     const began = performance.now();
     const html = renderToStaticMarkup(
       createElement(TeamRail, {
         roster: large,
+        waiting,
         place: { stream: null, session: null, seen: 0, ...place },
         onPlace() {},
         openSession() {},
@@ -1408,18 +1410,32 @@ test("a project of hundreds of sessions is drawn as a column of workstreams: ses
   const all = rail({});
   assert.equal((all.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 40);
   assert.equal(all.rows, 2);
+  const folded = rail({}, true, new Set(["claude:s-7-14", "codex:s-7-13", "codex:s-8-13", "absent:other"]));
+  assert.equal(folded.rows, 2);
+  assert.deepEqual(text(folded.html).match(/Waiting · \d+/g), ["Waiting · 2", "Waiting · 1"]);
   assert.match(all.html, /type="search"/);
-  // A workstream selected: its fifteen and no other's. Where sessions are organized a long branch begins with eight.
+  // Two loose sessions and five from each provider in the selected workstream, in either organization mode.
   const picked = rail({ stream: "w7" });
-  assert.equal(picked.rows, 17);
+  assert.equal(picked.rows, 12);
   assert.match(picked.html, /aria-label="Hide the sessions of Stream 07"/);
   assert.equal((picked.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 39);
   const headed = rail({ stream: "w7" }, true);
-  assert.equal(headed.rows, 10);
-  assert.match(text(headed.html), /Show 7 more/);
+  assert.equal(headed.rows, 12);
+  assert.match(text(headed.html), /Show 3 more/);
+  assert.match(text(headed.html), /Show 2 more/);
+  // Selection and waiting retain their position beyond the limit. No double count, even for a selected waiting session.
+  const late = rail({ session: "codex:s-7-13" }, true, new Set(["claude:s-7-14", "codex:s-7-13", "unlisted:other"]));
+  assert.equal(late.rows, 14);
+  assert.equal((late.html.match(/ui-dot--warning/g) ?? []).length, 2);
+  assert.equal((late.html.match(/Waiting · Worker"/g) ?? []).length, 2);
+  assert.doesNotMatch(late.html, /Waiting · Worker · Available/);
+  assert.equal((late.html.match(/aria-pressed="true"/g) ?? []).length, 1);
+  assert.match(text(late.html), /Show 1 more/);
+  assert.match(text(late.html), /Show 2 more/);
+  assert.equal(rail({ session: "codex:s-7-13" }, true).rows, 13);
   // A session selected: its workstream is the one that is open, and the session is the row that is marked.
   const within = rail({ session: "codex:s-31-5" });
-  assert.equal(within.rows, 17);
+  assert.equal(within.rows, 12);
   assert.match(within.html, /aria-label="Hide the sessions of Stream 31"/);
   assert.equal((within.html.match(/aria-pressed="true"/g) ?? []).length, 1);
   // Its size doesn't grow with the project's sessions: the folded column is a fraction of all of it drawn open.

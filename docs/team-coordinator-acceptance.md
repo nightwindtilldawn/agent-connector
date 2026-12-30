@@ -58,7 +58,7 @@ The drawing of the coordinator's overview, of Activity and of the receipt is hel
 | Expandable workstreams and provider groups | `branchOpen` in `web/src/team-nav.ts` | NV3, PR12, `large` | Held by test and rehearsal |
 | Individual session selection | `web/src/TeamRail.tsx`, `TeamView`, `placeFor` in `web/src/team-place.ts` | AD1, TP1, TP2, `large` | Held by test and rehearsal |
 | Whole-project and unassigned sessions | `WHOLE_PROJECT`, `NOT_ORGANIZED` in `web/src/team-roster.ts` | NV1, RM1 | Held by test |
-| Searchable navigation that scales to hundreds of sessions | `navTree` (its query), `NAV_FOLD_FROM`, `NAV_BRANCH_SHOWN` | NV2, NV3, PR12, `large` | Held by test and rehearsal |
+| Searchable navigation that scales to hundreds of sessions | `navTree` (its query), `NAV_FOLD_FROM`, `listedSessions` | NV2, NV3, PR12, `large` | Held by test and rehearsal |
 | Deferred finding R5-13 resolved | `web/src/TeamStreams.tsx`, `web/src/TeamPage.tsx`, `web/src/team-address.ts` | PR1, RM4, AD1 | Held by test |
 
 R5-13 has three parts (ADR 0012, "Layout"). All workstreams keeps a project summary with no run selected (PR1). A group outside every workstream opens its own conversation, and a group that is gone has no sessions (RM4). A group none of whose sessions can be written to offers nobody, and nothing goes to the leader in their place (AD1).

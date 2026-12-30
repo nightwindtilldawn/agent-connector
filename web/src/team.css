@@ -67,8 +67,21 @@
 .team-rail-group { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
 /* "Whole project" and "Not organized yet" are headings of the column as "Workstreams" is, and are written as it is. */
 .team-rail-group h3 { padding: var(--space-2) var(--space-2) var(--space-0-5); }
-.team-rail-provider { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
-.team-rail-sessions { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; padding-inline-start: var(--space-3); }
+.team-rail-group:has(.team-rail-sessions) + .team-rail-group,
+.team-rail-group + .team-rail-group:has(.team-rail-sessions) { margin-block-start: calc(var(--space-4) - var(--space-0-5)); }
+.team-rail-provider, .team-rail-members, .team-rail-sessions { display: flex; flex-direction: column; min-width: 0; }
+.team-rail-sessions { padding-inline-start: var(--space-3); }
+.team-rail-provider { margin-block-start: var(--space-2); gap: var(--space-1); }
+.team-rail-members { gap: var(--space-0-5); padding-inline-start: var(--space-1); border-inline-start: var(--border-width) solid var(--color-border-subtle); }
+.team-rail-presence { display: inline-flex; }
+.team-rail-waiting { color: var(--color-warning-fg); font-weight: var(--font-weight-medium); }
+/* Keep the disambiguating mark whole even when a leader icon and the Open action share a narrow row. */
+.team-rail-members .team-name { display: flex; flex-wrap: wrap; align-items: baseline; }
+.team-rail-members .team-name-label {
+  min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.team-rail-members .team-name-mark { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-size-sm); }
 /* A fold is always in view: it says whether there is more under the row. */
 .team-rail-stream { display: flex; flex-direction: column; min-width: 0; }
 .team-rail-provider > .ui-list-row .ui-list-row-end [aria-expanded], .team-rail-stream > .ui-list-row .ui-list-row-end [aria-expanded] { visibility: visible; }

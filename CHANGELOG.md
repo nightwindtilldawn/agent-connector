@@ -13,6 +13,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
+  sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
+
 - A read-only Memory viewer under Settings → Knowledge in the desktop app. Explore an enrolled project’s records, trace citations and corrections, compare revisions and preview the exact Shared Memory set. The open viewer refreshes automatically.
 
 - **[Floating notifications](docs/notification-design.md).** Switch between the Traditional waiting strip and Agent HUD in Settings → Notifications. Both open sessions in the Workbench, respect privacy settings and keep the waiting shortcut available. The HUD shows remaining allowances and recent message activity separately from requests that need your attention.
