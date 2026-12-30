@@ -6,6 +6,13 @@ One Windows workbench for Claude Code, Codex, DeepSeek Harness, Grok CLI, Grok B
 
 Ordinary Codex and Claude Code sessions use [Shared Memory through MCP](docs/ordinary-mcp-memory.md). In Settings → Knowledge, owners can pair individual sessions in Manual mode or explicitly authorize eligible local integrations in Project Trusted mode. Existing projects remain Manual. No private record is shared automatically.
 
+On the desktop, open **Settings → Knowledge → Memory viewer** for an available enrolled project. This read-only view updates after system changes and checks again about every 15 seconds while visible. Closing it stops those reads. Opening it gives no one access and runs no agents.
+
+- **Memory map** follows recorded links from one selection. Switch to **Project** to explore the filtered page in groups of four. The inspector shows the full text, source and sharing status.
+- **Reasoning** exposes correction grounds, earlier or later revisions and exact citations where recorded. A citation does not establish agreement or verification. Agent observations and contributions remain unverified.
+- **Library** filters the current page. **History** compares the newest revision on the page with a shared copy there or the preceding revision. Page through older revisions for longer histories.
+- **Shared preview** shows only the current Shared Memory set, including pinned copies and contributions. It omits private history. Actual session access still requires permission. The separate task collection remains governed by its own rules.
+
 ## Run
 
 Needs Node.js 24 or later.
@@ -53,7 +60,7 @@ For development, run `npm run engine` in one terminal and `npm run dev:web` in a
 Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.1:5173. `npm run check` runs lint and formatting checks
 ([Biome](https://biomejs.dev), settings in `biome.json`), type checks and tests. Windows CI also runs `npm run build:web`. `npm run format`
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
-`npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it.
+`npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it. After a web build, `node experiments/knowledge-workbench/check.mjs --viewer` rehearses the desktop viewer with synthetic memory and saves screenshots in `dist/viewer`.
 
 `node test/inventory.ts` lists the test files selected locally and across the Windows CI shards, their direct
 experiment imports, PowerShell tests, separate offline contracts and remaining manual experiment scripts and helpers.

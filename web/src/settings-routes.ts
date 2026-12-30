@@ -77,7 +77,7 @@ export const settingsRoutes = [
     group: "Management",
     title: "Knowledge",
     summary: "Project memory, access and records",
-    terms: "share policy enrollment permissions evidence observations task",
+    terms: "share policy enrollment permissions evidence observations task memory viewer map reasoning library history",
   },
   {
     id: "capabilities",

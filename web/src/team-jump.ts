@@ -2,8 +2,8 @@
 // can lie between the button and what it shows, and more in a narrow window. So the keyboard and a screen reader go
 // there too, and don't stay on the button. Tested in test/team-jump.test.ts.
 
-/** Moves the focus to `target` and puts it at the top of what is shown, at once: nothing moves on the way, for anyone. */
-export function arriveAt(target: HTMLElement | null | undefined) {
+/** Show the target at the top, or scroll only as needed when continuing within a list. */
+export function arriveAt(target: HTMLElement | null | undefined, block: "start" | "nearest" = "start") {
   if (!target) return;
   // A task shown before may have been folded again since.
   const task = target.closest("details");
@@ -11,7 +11,7 @@ export function arriveAt(target: HTMLElement | null | undefined) {
   // A heading takes the focus only once it is given a place, and none in the Tab order.
   if (target.tabIndex < 0) target.tabIndex = -1;
   target.focus({ preventScroll: true });
-  target.scrollIntoView({ block: "start", behavior: "instant" });
+  target.scrollIntoView({ block, behavior: "instant" });
 }
 
 /** The key that jumped to a task may still be down. A held key must not fold the task it has just opened. */

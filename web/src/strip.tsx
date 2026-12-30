@@ -3,6 +3,7 @@ import { StrictMode, useState, useEffect, useLayoutEffect, useMemo, useRef } fro
 import { createRoot } from "react-dom/client";
 import { subscribe, type Session } from "./api.ts";
 import { getFinished, noteFinished, setFinished, useFinished } from "./finished.ts";
+import { useNotificationDrag } from "./notification-drag.ts";
 import { stripReads } from "./strip-reads.ts";
 import { quietAt, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
 import {
@@ -36,12 +37,14 @@ declare global {
     stripFirst?: string | null;
     strip?: {
       open: (key: string) => void;
-      drag: (phase: "start" | "move" | "end") => void;
+      drag: (phase: "start" | "move" | "end" | "cancel") => void;
       dock: (side: Side) => void;
       chime: () => void;
       onRoom: (listener: (height: number, width?: number, edge?: Side, anchor?: DockProps["anchor"]) => void) => undefined | (() => void);
       layout: (
         layout: StripPrefs & {
+          vertical: boolean;
+          renderedEdge?: Side;
           surfaces?: { x: number; y: number; width: number; height: number }[];
           flight?: ReturnType<typeof flightFrame>;
           width: number;
@@ -123,6 +126,11 @@ function Strip() {
   const [focus, focusing] = useState(false);
   const stable = hover || focus;
   const box = useRef<HTMLDivElement>(null);
+  // Removing a focused detail or switching styles can skip blur. Keep pointer
+  // protection independent and release only the stale keyboard lock.
+  useLayoutEffect(() => {
+    if (focus && !box.current?.contains(document.activeElement)) focusing(false);
+  });
   const finished = useFinished();
   const model = useMemo(() => notifications(snapshot ?? empty, finished, prefs), [snapshot, finished, prefs]);
   const { waiting, working, done } = model;
@@ -219,15 +227,17 @@ function Strip() {
   const traffic = hud && prefs.enabled && !quiet ? events : [];
   const active = traffic.some((e) => now - e.received < FLIGHT_MS);
   const visible = prefs.enabled && (prefs.showWhen === "pinned" || waiting.length + working.length + done.length > 0 || active);
+  const movingCard = useNotificationDrag(box, visible, prefs.style);
   const mini = hud ? prefs.minimized : prefs.manual ? prefs.manual === "collapsed" : prefs.mode === "compact";
   const zoom = prefs.size === "large" ? 1.2 : prefs.size === "small" ? 0.9 : 1;
   const width = Math.floor(room.width / zoom),
     height = Math.floor(room.height / zoom);
+  const horizontal = !hud && !mini && (room.edge === "top" || room.edge === "bottom");
   const vertical = prefs.orientation === "auto" ? room.edge === "left" || room.edge === "right" : prefs.orientation === "vertical";
   const names = useMemo(() => sessionLabels(model, traffic, prefs.privacy), [model, traffic, prefs.privacy]);
   const props = useMemo<DockProps>(
-    () => ({ names, model, prefs, stable, now, vertical, width, height, events: traffic, edge: room.edge, anchor: room.anchor }),
-    [names, model, prefs, stable, now, vertical, width, height, traffic, room],
+    () => ({ names, model, prefs, stable, now, vertical, horizontal, width, height, events: traffic, edge: room.edge, anchor: room.anchor }),
+    [names, model, prefs, stable, now, vertical, horizontal, width, height, traffic, room],
   );
   useLayoutEffect(() => {
     window.stripFirst = waiting[0]?.key ?? null;
@@ -241,7 +251,7 @@ function Strip() {
       const bounds = el?.getBoundingClientRect();
       const parts = el?.querySelectorAll(".hud-bar,.hud-detail");
       const surfaces =
-        bounds && parts?.length === 2
+        !movingCard && bounds && parts?.length === 2
           ? Array.from(parts, (part) => {
               const r = part.getBoundingClientRect();
               return { x: r.x - bounds.x, y: r.y - bounds.y, width: r.width, height: r.height };
@@ -249,6 +259,8 @@ function Strip() {
           : undefined;
       const layout = {
         ...prefs,
+        renderedEdge: room.edge,
+        vertical: hud && !mini && vertical,
         surfaces,
         flight: el && active ? flightFrame(el, props, zoom) : undefined,
         width: Math.ceil(bounds?.width ?? 0),
@@ -295,7 +307,7 @@ function Strip() {
       motion.removeEventListener("change", resize);
       contrast.removeEventListener("change", resize);
     };
-  }, [waiting, working, done, visible, prefs, stable, active, props, zoom]);
+  }, [waiting, working, done, visible, prefs, stable, active, props, zoom, room.edge, hud, mini, vertical, movingCard]);
   const previous = useRef<Set<string> | null>(null);
   useEffect(() => {
     const keys = waiting.map((r) => r.key);
@@ -309,8 +321,14 @@ function Strip() {
     <Display.Provider value={props}>
       <div
         ref={box}
+        data-horizontal={horizontal || undefined}
         className={"notification-panel " + (hud && !mini ? "notify-hud" : "notify-traditional")}
-        style={{ zoom, width: !snapshot || mini ? Math.min(210, width) : hud ? "max-content" : Math.min(width, 356), maxHeight: height, maxWidth: width }}
+        style={{
+          zoom,
+          width: !snapshot || mini ? Math.min(210, width) : hud || horizontal ? "max-content" : Math.min(width, 356),
+          maxHeight: height,
+          maxWidth: width,
+        }}
         onPointerEnter={() => hovering(true)}
         onPointerLeave={() => hovering(false)}
         onFocusCapture={() => focusing(true)}
@@ -323,7 +341,7 @@ function Strip() {
         ) : mini ? (
           <Counter {...props} />
         ) : hud ? (
-          <AgentDock {...props} />
+          <AgentDock {...props} movingCard={movingCard} />
         ) : (
           <TraditionalStrip {...props} />
         )}

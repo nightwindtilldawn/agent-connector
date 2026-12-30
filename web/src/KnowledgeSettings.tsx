@@ -9,6 +9,7 @@ import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
 import { AgentObservations } from "./AgentObservations.tsx";
 import { SessionMemory } from "./SessionMemory.tsx";
+import { MemoryEntry } from "./MemoryViewer.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
 export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; guard: Ref<LeaveGuard> }) {
@@ -88,6 +89,9 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
                   </span>
                 </div>
               </div>
+              {view.active.available && !loadError && (
+                <MemoryEntry key={"viewer-" + view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />
+              )}
               {!view.active.available && (
                 <Notice tone="warning">The original project is unavailable. Withdraw the enrollment to choose a project again.</Notice>
               )}

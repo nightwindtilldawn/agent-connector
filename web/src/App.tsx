@@ -240,13 +240,18 @@ export function App() {
   // Refresh when the engine says something changed, at most every 500 ms.
   useEffect(() => {
     let timer: number | undefined;
-    const unsubscribe = subscribe(() => {
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        changes.dispatchEvent(new Event("change"));
-      }, 500);
-    }, signals.receive);
+    const unsubscribe = subscribe(
+      () => {
+        if (timer !== undefined) return;
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          changes.dispatchEvent(new Event("change"));
+        }, 500);
+      },
+      signals.receive,
+      undefined,
+      () => changes.dispatchEvent(new Event("memory")),
+    );
     const clock = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
       unsubscribe();
