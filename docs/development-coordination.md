@@ -1,6 +1,6 @@
 # Development coordination
 
-**Status: in development on `claude/devops-coordination`, off by default. Not merged, not deployed.** The decisions and their
+**Status: on `main` since [#319](https://github.com/nightwindtilldawn/agent-connector/pull/319), off by default.** The decisions and their
 reasons are in [ADR 0010](adr/0010-development-coordination.md).
 
 ## What it does
