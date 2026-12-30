@@ -23,14 +23,30 @@ const HOUR = 3_600_000;
 const [LEAD, WORK, SEES, SPARE, STANDBY, ARBITER] = ["a:lead", "a:work", "b:sees", "a:spare", "a:standby", "c:arbiter"];
 
 const yes = { state: true as const };
+/** What a client that takes part in a run lists: the task tools, with the one a wake-up asks it to call. */
+const TOOLS = ["whoami", "list_tasks", "claim_task", "report_progress", "release_task", "review_task", "get_replies"];
 const ready = (): SessionReadiness => ({
   supported: yes,
   connected: yes,
-  advertised: yes,
+  advertised: { state: true, tools: [...TOOLS] },
   sessionVerified: yes,
-  authorized: yes,
+  authorized: { state: true, tools: [...TOOLS] },
   observedWorking: yes,
   unattributedRelays: 0,
+});
+const wake = (more: Partial<TeamWake> = {}): TeamWake => ({
+  id: "w",
+  run: "r",
+  recipient: WORK,
+  causes: [],
+  state: "waiting",
+  hold: null,
+  heldBy: null,
+  messageId: null,
+  createdAt: NOW,
+  sentAt: null,
+  settledAt: null,
+  ...more,
 });
 const task = (key: string, more: Partial<TeamTaskView> = {}) =>
   ({
@@ -69,7 +85,10 @@ interface World {
   development: ReturnType<OvernightDeps["development"]>;
   wakes: TeamWake[];
   presence: Record<string, "here" | "gone" | "unknown" | Error>;
-  readiness: Record<string, Partial<SessionReadiness>> | Error;
+  /** What is reported of a session, over a client that is ready. Null: nothing is reported of it at all. */
+  readiness: Record<string, Partial<SessionReadiness> | null> | Error;
+  /** What the engine's own reading says of the leader's tools (TeamLeadership.equipped). */
+  equipped: { state: "met" | "missing" | "unknown"; says: string } | Error | null;
   coordination: CoordinationView | null;
   asking: Array<{ kind: string; state: string }>;
 }
@@ -114,7 +133,7 @@ const world = (): World => ({
   unattended: {
     revision: 1,
     succession: { off: null, held: null, candidates: [{ session: STANDBY, listed: true, presence: "here", lacks: [] }] },
-    tasks: [{ task: "t-a", key: "a", worker: WORK, holds: true, replacements: [SPARE], reviewer: SEES, reviewers: ["b:other"] }],
+    tasks: [{ task: "t-a", key: "a", worker: WORK, holds: true, kept: false, replacements: [SPARE], reviewer: SEES, reviewers: ["b:other"] }],
   },
   holds: {},
   arbitrations: {},
@@ -126,6 +145,7 @@ const world = (): World => ({
   wakes: [],
   presence: {},
   readiness: {},
+  equipped: { state: "met", says: "" },
   coordination: null,
   asking: [],
 });
@@ -152,7 +172,13 @@ const depsOf = (w: World): OvernightDeps => ({
   readiness: async (sessions) => {
     if (w.readiness instanceof Error) throw w.readiness;
     const given = w.readiness;
-    return new Map(sessions.map((s) => [`${s.agent}:${s.sessionId}`, { ...ready(), ...given[`${s.agent}:${s.sessionId}`] }]));
+    const told = sessions.map((s) => `${s.agent}:${s.sessionId}`).filter((s) => given[s] !== null);
+    return new Map(told.map((s) => [s, { ...ready(), ...given[s] }]));
+  },
+  equipped: async (_run, session) => {
+    assert.equal(session, w.run.leaderSession, "the leader's reading is asked for the leader only");
+    if (w.equipped instanceof Error) throw w.equipped;
+    return w.equipped;
   },
   coordination: () => w.coordination,
   asking: () => ({ requests: w.asking }),
@@ -297,7 +323,23 @@ const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = 
   ["a listed task", (w) => void (w.tasks = [task("a", { listed: { id: null, reason: "stalled", at: NOW, last: null } })]), "now:task-waits"],
   ["a policy that lists no worker", (w) => void (w.view.policy = policy({ workers: [] })), "if:workers-off"],
   ["no listed session that could stand in", (w) => void (w.unattended!.tasks[0]!.replacements = []), "if:worker-no-replacement"],
-  ["a gone worker's claim that may not be ended", (w) => void (w.view.policy = policy({ endGoneClaims: false })), "if:claims-kept"],
+  [
+    "a claim that may not be ended, should its holder go",
+    (w) => {
+      w.view.policy = policy({ endGoneClaims: false });
+      w.unattended!.tasks[0]!.kept = true;
+    },
+    "if:claims-kept",
+  ],
+  [
+    "a gone worker's claim that may not be ended",
+    (w) => {
+      w.view.policy = policy({ endGoneClaims: false });
+      w.unattended!.tasks[0]!.kept = true;
+      w.presence[WORK] = "gone";
+    },
+    "now:claim-kept-gone",
+  ],
   ["a policy that names no reviewers", (w) => void (w.view.policy = policy({ reviewers: "off" })), "if:reviewers-off"],
   ["no other session that could review", (w) => void (w.unattended!.tasks[0]!.reviewers = []), "if:reviewer-none"],
   ["review rounds the leader doesn't manage", (w) => void (w.view.policy = policy({ reviewRounds: 0 })), "if:rounds-off"],
@@ -347,7 +389,44 @@ const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = 
     (w) => void (w.readiness = { [SEES]: { authorized: { state: false, reason: "Its access was revoked." } } }),
     "now:session-access",
   ],
-  ["a client that listed no tools", (w) => void (w.readiness = { [LEAD]: { advertised: { state: false } } }), "now:session-tools"],
+  ["a client that listed no tools", (w) => void (w.readiness = { [WORK]: { advertised: { state: false } } }), "now:session-tools"],
+  ["a client that started and never connected", (w) => void (w.readiness = { [SEES]: { connected: { state: false } } }), "now:session-tools"],
+  [
+    "a client whose list has no list_tasks",
+    (w) => void (w.readiness = { [WORK]: { advertised: { state: true, tools: ["whoami", "send_message"] } } }),
+    "now:session-tools",
+  ],
+  [
+    "a leader without what leading takes",
+    (w) => void (w.equipped = { state: "missing", says: "The tool list its client reported has no propose_plan." }),
+    "now:session-tools",
+  ],
+  ["a session of which nothing is reported", (w) => void (w.readiness = { [WORK]: null }), "unknown:session-tools-unknown"],
+  [
+    "a client whose list isn't known to be the current one",
+    (w) => void (w.readiness = { [SEES]: { advertised: { state: "unknown", reason: "Its list is from before the tools changed." } } }),
+    "unknown:session-tools-unknown",
+  ],
+  [
+    "a leader whose tools can't be told",
+    (w) => void (w.equipped = { state: "unknown", says: "Its client hasn't reported the tool list as it is now." }),
+    "unknown:session-tools-unknown",
+  ],
+  [
+    "a wake-up that may or may not have arrived, for a task that is open",
+    (w) => void (w.wakes = [wake({ state: "uncertain", sentAt: NOW, causes: [{ reason: "offer" as never, subject: "o", task: "t-a", at: NOW }] })]),
+    "now:wake-uncertain",
+  ],
+  [
+    "a wake-up that may or may not have arrived, for nothing that is known to wait",
+    (w) => void (w.wakes = [wake({ state: "uncertain", sentAt: NOW, causes: [{ reason: "offer" as never, subject: "o", task: "t-gone", at: NOW }] })]),
+    "unknown:wake-uncertain",
+  ],
+  [
+    "an earlier run's wake-up that may or may not have arrived, with this run's behind it",
+    (w) => void (w.wakes = [wake({ hold: "outstanding" }), wake({ id: "x", run: "earlier", state: "uncertain", sentAt: NOW - HOUR })]),
+    "now:wake-earlier-uncertain",
+  ],
   [
     "a session whose access can't be told",
     (w) => void (w.readiness = { [WORK]: { authorized: { state: "unknown", reason: "No client is connected." } } }),
@@ -454,6 +533,130 @@ test("Unattended check: a wake-up that waits for a turn to end, or for something
       hold,
     );
   }
+});
+
+test("Unattended check: a wake-up that was taken, or one that is settled or dismissed, is no line, and another run's is named by nothing of that run", async () => {
+  const cause = { reason: "offer" as never, subject: "o", task: "t-a", at: NOW };
+  const none: Array<[string, TeamWake[]]> = [
+    ["sent and taken, not read yet", [wake({ state: "sent", sentAt: NOW, causes: [cause] })]],
+    ["being sent", [wake({ state: "sending", causes: [cause] })]],
+    ["uncertain, and dismissed by the owner", [wake({ state: "uncertain", sentAt: NOW - HOUR, settledAt: NOW, causes: [cause] })]],
+    ["answered", [wake({ state: "answered", sentAt: NOW - HOUR, settledAt: NOW, causes: [cause] })]],
+    ["unanswered", [wake({ state: "unanswered", sentAt: NOW - HOUR, settledAt: NOW, causes: [cause] })]],
+    ["this run's behind one that was taken", [wake({ hold: "outstanding" }), wake({ id: "x", run: "earlier", state: "sent", sentAt: NOW })]],
+    ["another run's uncertain one, with nothing of this run behind it", [wake({ id: "x", run: "earlier", state: "uncertain", sentAt: NOW })]],
+  ];
+  for (const [name, wakes] of none) {
+    const check = await read((w) => void (w.wakes = wakes));
+    assert.deepEqual([check.goesOn, check.lines.filter((l) => l.id.startsWith("wake-"))], ["yes", []], name);
+  }
+
+  // This run's own and an earlier run's to one session: said once, as this run's. With only the earlier run's, the
+  // line names the session and nothing of that run: not its id, not what it was for.
+  const both = await read(
+    (w) =>
+      void (w.wakes = [
+        wake({ state: "uncertain", sentAt: NOW, causes: [cause] }),
+        wake({ id: "x", run: "earlier-run", state: "uncertain", sentAt: NOW - HOUR }),
+      ]),
+  );
+  assert.deepEqual(
+    both.lines.filter((l) => l.id.startsWith("wake-")).map((l) => [l.id, l.when, l.session, l.keys]),
+    [["wake-uncertain", "now", WORK, ["a"]]],
+  );
+  const earlier = await read(
+    (w) =>
+      void (w.wakes = [
+        wake({ hold: "outstanding", causes: [cause] }),
+        wake({
+          id: "wake-of-earlier",
+          run: "earlier-run",
+          state: "uncertain",
+          sentAt: NOW - HOUR,
+          causes: [{ ...cause, subject: "its-offer", task: "its-task" }],
+        }),
+      ]),
+  );
+  const line = lineOf(earlier, "wake-earlier-uncertain")!;
+  assert.deepEqual([earlier.goesOn, line.when, line.session, line.keys], ["no", "now", WORK, undefined]);
+  for (const word of ["earlier-run", "wake-of-earlier", "its-offer", "its-task"]) assert.ok(!JSON.stringify(earlier).includes(word), word);
+  // A leader's own wake-up that may not have arrived, with work open, stops the run as well, and its leader isn't told of it: only the owner can dismiss it.
+  const leads = await read((w) => void (w.wakes = [wake({ recipient: LEAD, state: "uncertain", sentAt: NOW, causes: [{ ...cause, task: null }] })]));
+  assert.deepEqual([lineOf(leads, "wake-uncertain")?.when, JSON.stringify(leadersPart(leads)).includes("wake-")], ["now", false]);
+});
+
+test("Unattended check: of a gone worker's tasks, the one it holds under a claim that is kept stops now, and one it only is named for can be given to another", async () => {
+  const gone = (more: (w: World) => void = () => {}) =>
+    read((w) => {
+      w.view.policy = policy({ endGoneClaims: false });
+      w.tasks = [task("a"), task("b", { claim: null })];
+      w.unattended!.tasks = [
+        { task: "t-a", key: "a", worker: WORK, holds: true, kept: true, replacements: [SPARE], reviewer: SEES, reviewers: ["b:other"] },
+        { task: "t-b", key: "b", worker: WORK, holds: false, kept: false, replacements: [SPARE], reviewer: SEES, reviewers: ["b:other"] },
+      ];
+      w.presence[WORK] = "gone";
+      more(w);
+    });
+  const of = (c: OvernightReadiness) =>
+    ["claim-kept-gone", "session-gone", "claims-kept"].map((id) => lineOf(c, id)).map((l) => l && [l.when, l.session, l.keys]);
+  let check = await gone();
+  assert.deepEqual(of(check), [["now", WORK, ["a"]], ["if", WORK, ["b"]], undefined]);
+  assert.deepEqual([check.goesOn, check.first?.id], ["no", "claim-kept-gone"]);
+  assert.match(lineOf(check, "claim-kept-gone")!.says, /nobody is named in its place/);
+  // With nobody for the task it is only named for, that one stops as well, by its own line.
+  check = await gone((w) => void (w.unattended!.tasks[1]!.replacements = []));
+  assert.deepEqual(of(check), [["now", WORK, ["a"]], ["now", WORK, ["b"]], undefined]);
+  // The session there: nothing stops, and what would if it went is said of the task it holds only.
+  check = await gone((w) => void (w.presence[WORK] = "here"));
+  assert.deepEqual([check.goesOn, of(check)], ["yes", [undefined, undefined, ["if", undefined, ["a"]]]]);
+  // Where the owner allowed ending a gone worker's claim, both are tasks another session can be named for.
+  check = await gone((w) => {
+    w.view.policy = policy({ endGoneClaims: true });
+    w.unattended!.tasks[0]!.kept = false;
+  });
+  assert.deepEqual([check.goesOn, of(check)], ["yes", [undefined, ["if", WORK, ["a", "b"]], undefined]]);
+});
+
+test("Unattended check: tool readiness that isn't known is said as not determined, by the engine's own two readings", async () => {
+  // Each alone, over a run that nothing else stops: none of them reads as fine.
+  const cases: Array<[string, (w: World) => void, string, "no" | "unknown"]> = [
+    ["nothing reported of a worker", (w) => void (w.readiness = { [WORK]: null }), "session-tools-unknown", "unknown"],
+    ["a reviewer's relay that never connected", (w) => void (w.readiness = { [SEES]: { connected: { state: false } } }), "session-tools", "no"],
+    [
+      "a worker's list that isn't known to be current",
+      (w) => void (w.readiness = { [WORK]: { advertised: { state: "unknown" } } }),
+      "session-tools-unknown",
+      "unknown",
+    ],
+    [
+      "a worker's current list without list_tasks",
+      (w) => void (w.readiness = { [WORK]: { advertised: { state: true, tools: ["whoami"] } } }),
+      "session-tools",
+      "no",
+    ],
+    [
+      "a leader the engine can't tell of",
+      (w) => void (w.equipped = { state: "unknown", says: "Its client hasn't reported." }),
+      "session-tools-unknown",
+      "unknown",
+    ],
+    ["a leader's reading that fails", (w) => void (w.equipped = new Error("no")), "session-tools-unknown", "unknown"],
+  ];
+  for (const [name, change, id, goesOn] of cases) {
+    const check = await read(change);
+    assert.deepEqual(
+      [check.goesOn, check.lines.filter((l) => l.id.startsWith("session-tools")).map((l) => l.id)],
+      [goesOn, [id]],
+      `${name}: ${ids(check).join(" ")}`,
+    );
+  }
+  // What the engine says of the leader is the line's words, and a known no comes before what isn't known.
+  const led = await read((w) => {
+    w.equipped = { state: "missing", says: "The tool list its client reported has no propose_plan." };
+    w.readiness = { [WORK]: null };
+  });
+  assert.match(lineOf(led, "session-tools")!.says, /has no propose_plan\.$/);
+  assert.deepEqual([led.goesOn, lineOf(led, "session-tools")?.session, lineOf(led, "session-tools-unknown")?.session], ["no", LEAD, WORK]);
 });
 
 test("Unattended check: the lines are in the order they would stop the run: what holds now, then by time, then what would, then what couldn't be determined", async () => {

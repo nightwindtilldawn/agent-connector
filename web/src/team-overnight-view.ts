@@ -38,6 +38,58 @@ export function overnightVerdict(check: OvernightReadiness): { tone: OvernightTo
 }
 
 /**
+ * What the panel holds: the last answer it read, whether it is reading, what the last read was refused with, and
+ * whether a read failed since that answer (`stale`). An answer that is kept over a failed read is an earlier reading,
+ * and is never shown as the state of now.
+ */
+export interface OvernightPanel {
+  check: OvernightReadiness | undefined;
+  reading: boolean;
+  error: string;
+  stale: boolean;
+}
+export const OVERNIGHT_UNREAD: OvernightPanel = { check: undefined, reading: false, error: "", stale: false };
+
+/**
+ * The panel after one thing happened to its read. `asked`: a read began. `answered`: the engine's answer came, and is
+ * the reading of now. `failed`: no answer came: what was read before is kept and is stale from here on, until an
+ * answer comes. `dropped`: an answer came that isn't this run's, and nothing of it is taken.
+ */
+export function overnightRead(
+  panel: OvernightPanel,
+  event: { type: "asked" } | { type: "answered"; check: OvernightReadiness } | { type: "failed"; message: string } | { type: "dropped" },
+): OvernightPanel {
+  if (event.type === "asked") return { ...panel, reading: true, error: "" };
+  if (event.type === "answered") return { check: event.check, reading: false, error: "", stale: false };
+  if (event.type === "failed") return { ...panel, reading: false, error: event.message, stale: panel.check !== undefined };
+  return { ...panel, reading: false };
+}
+
+/**
+ * What the panel says of its own reading: the words beside its title (`meta`, in view while it is closed), the state
+ * beside "Check again" (`badge`), and a sentence over the lines where they are an earlier reading (`kept`).
+ *
+ * After a read that failed, nothing is said of now: the title says that the check couldn't be read, and what is kept
+ * is said as what was read at its time, without the colour of a state, so an earlier "nothing stops it" never reads
+ * as the answer of this moment.
+ */
+export function overnightShown(
+  panel: Pick<OvernightPanel, "check" | "reading" | "stale">,
+  time: (at: number) => string,
+): { meta: string; badge: { tone: OvernightTone; text: string } | null; kept: string | null } {
+  const { check } = panel;
+  if (!check) return { meta: panel.reading ? "Checking" : "Not checked", badge: null, kept: null };
+  const verdict = overnightVerdict(check);
+  const at = time(check.at);
+  if (!panel.stale) return { meta: verdict.text, badge: { tone: verdict.tone, text: `${verdict.text} at ${at}` }, kept: null };
+  return {
+    meta: panel.reading ? "Checking" : "Couldn't be read",
+    badge: { tone: "neutral", text: `Read at ${at}: ${verdict.text}` },
+    kept: `What is listed here is what the check read at ${at}, before it couldn't be read. It may no longer be so.`,
+  };
+}
+
+/**
  * What is so, then what the owner can do, as two sentences. Where the engine says a cause in the morning report's
  * words (a task that waits is one line of its list) the first ends without a full stop: it is given one here, so the
  * two don't run together. Nothing else of either is changed.

@@ -58,6 +58,48 @@ check holds no rule of its own.
 Where a reader has no answer (a session of which nothing can be told, a client that didn't answer) the line is
 `unknown` and says so.
 
+### A session's tools
+
+For each session that is there, the check reads what its client reported, by the engine's own two readings:
+
+- **The run's leader**: what leading this run takes, as the engine asks before it hands a run on
+  ([Team autonomy](team-autonomy.md), "Who can lead").
+- **Every other session**: the one tool a wake-up asks it to call, `list_tasks`, as the engine asks before it sends
+  a wake-up ([Team](team.md), "Wake-ups and agent messaging").
+
+A known no stops the run now (`session-tools`): the client started and never connected, it is connected and listed
+no tools, or the list it reported lacks the tool. Everything else is not known (`session-tools-unknown`), and the
+answer is then `unknown`, never `yes`: nothing is reported of the session, or the list it reported is no longer the
+current one. A client that is tied to its session only by its first call is in this state until it makes one. The
+engine still sends such a session its wake-ups, as before. The check only says that nobody can tell whether the
+client can answer them.
+
+### A wake-up that may or may not have arrived
+
+A wake-up whose delivery couldn't be confirmed is never sent again, and a session gets one wake-up at a time,
+whichever run it is for. Until the session reads its tasks or the owner dismisses that wake-up, nothing more is sent
+to the session.
+
+- `wake-uncertain`: one of this run's wake-ups is in that state. It stops the run now where the task it was sent for
+  is still open, where another wake-up of the run waits behind it, or where it was for the run's leader and work is
+  open. Where none of these is so, the line is `unknown`.
+- `wake-earlier-uncertain`: a wake-up of this run waits behind one of an earlier run. The line names the session and
+  says nothing else of the other run.
+
+The owner dismisses such a wake-up on the Team page, under "Needs you". A wake-up that was sent and taken is no
+line: it ends by itself, answered or not. Neither is one that is settled or was dismissed.
+
+### A gone worker's claim
+
+Under a policy that doesn't allow ending a gone worker's claim, nobody is named for a task while its holder's claim
+stands, whoever the policy lists ([Team autonomy](team-autonomy.md)). The check says this for each task by itself:
+
+- `claim-kept-gone`, now: the session that holds the task isn't there. The task waits for the owner, or until the
+  claim lapses.
+- `claims-kept`, if it happens: the holder is there, and its task would wait if it went.
+- `session-gone` is about the session's other tasks only: those it is named for and doesn't hold, and those it
+  reviews. For these another session can be named, where the policy has one.
+
 ## The same words as the morning report
 
 A cause that the check names and the [morning report](team-report.md) names too has one text. Both take it from
@@ -70,7 +112,9 @@ Three places, and no other:
 
 - **The owner's Team page**, for a run that hasn't ended: "Before you leave", between "Without asking" and the
   report. What stops the run now, what comes by the clock and what couldn't be told are always shown. What would
-  stop it if it happened, and what was looked at, open on request. "Check again" reads it again.
+  stop it if it happened, and what was looked at, open on request. "Check again" reads it again. Where that read
+  fails, the title says "Couldn't be read". What was read before stays, marked as what the check read at its time,
+  and is never shown as the state of now.
 - **The route above**, beside the run's other routes and under their rules: the desktop app and the owner's signed-in
   browser. A browser is told a session's identity only where the page it reads may show that session. A run that
   doesn't exist answers 404.
@@ -99,6 +143,9 @@ These are how the parts behave together when nobody is there. The check says eac
 - **Who would take over is the choice of this moment.** Among sessions that know the work, the one that held a task
   most recently comes first ([Team autonomy](team-autonomy.md), "When the leader is gone"). As the work goes on, another
   session can come before the one the check named.
+- **A session in several runs.** The check reads the wake-ups of its own run, and an earlier run's only where a
+  wake-up of its own run waits behind it. Where something of this run waits for a session and no wake-up of this run
+  stands for it yet, the check doesn't look at what holds that session's wake-ups in other runs.
 - The check reads a moment. It doesn't follow the run, and it isn't read again by itself.
 - It doesn't know what the agents' own clients will do: a sign-in that ends in the night, or a provider's limit.
 
@@ -108,12 +155,14 @@ These are how the parts behave together when nobody is there. The check says eac
   absent without it, the order, what couldn't be told, what a browser and a leader are told.
 - `test/team/unattended.test.ts`: the same over a real engine: what stops a run as it stands, that reading changes
   no row of the ledger and costs no turn, the route's access rules, the same words as the report, and that a
-  workstream's leader reads only its own run.
+  workstream's leader reads only its own run. Also a wake-up that may or may not have arrived, until the owner
+  dismisses it; a leader whose client stops reporting its tools; and a gone worker that holds one task and is named
+  for two more.
 - `test/team/overnight.test.ts`, the third night: the check read before a night in which the engine restarts, a
   wait ends at its CI result, the leader takes a worker under a delegation and goes away, a session that knows the
   work takes over, a review is held and an arbiter rules, and a request waits for the coordinator. The night then
   brings what the check said and nothing it didn't.
-- `test/team-overnight-view.test.ts`: how the Team page groups the lines.
+- `test/team-overnight-view.test.ts`: how the Team page groups the lines, and what it says after a read that failed.
 
 ## Where it is
 

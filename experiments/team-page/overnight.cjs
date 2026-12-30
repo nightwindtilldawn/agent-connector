@@ -6,7 +6,8 @@
 // It follows the check through each of its answers: something stops the run now (no policy), nothing stops it now
 // with what comes at a known time, what would stop it if it happens and what was looked at, something that couldn't
 // be determined, and several things that stop it at once, with long lines. Then a check that fails over one that was
-// read, a check that is still being read, and one that was never read. What changes for the run is played on the
+// read (what was read is kept as an earlier reading, and nothing is said of now), a check that is still being read,
+// and one that was never read. What changes for the run is played on the
 // engine, as from another window; the owner's part ("Check again", with the keyboard too) is pressed in the page, and
 // what the page lists is compared with the engine's own answer, line by line.
 //
@@ -98,6 +99,9 @@ module.exports = async (tools) => {
       ["notes", "Write the release notes", "docs", { dependencies: ["rates"] }],
     ],
   });
+  // Every session with a part in the run is connected, and its client reported the tool list as it is now, as a
+  // connected one does by itself. Of one that reported nothing the check says that its tools aren't known, in view.
+  for (const by of ["auth", "docs", "second"]) await ask({ step: "autonomy-reports", by });
   await room();
   await click(row(WORKSTREAM));
   await wait(says(WORKSTREAM, ".team-main h1"), "the workstream");
@@ -126,7 +130,6 @@ module.exports = async (tools) => {
   await pictured("stops-open", SECTION);
 
   // ---- a policy stands and every session is there: nothing stops it now, and what comes at a known time stays in view ----
-  await ask({ step: "autonomy-reports", by: "docs" });
   await ask({ step: "overnight-change", run: RUN, develops: { mode: "observe", wake: false, github: false } });
   const written = await ask({ step: "policy-writes", run: RUN, change: { workers: [second], standby: [keys.docs], succession: "familiar", reviewRounds: 2, endGoneClaims: true } });
   check(typeof written.revision === "number", `The policy wasn't written: ${JSON.stringify(written)}`);
@@ -185,15 +188,21 @@ module.exports = async (tools) => {
   await pictured("stops-many", SECTION);
   await pictured("stops-many-end", `[...${ROOT}.querySelectorAll(":scope > .ui-status-list > li")].at(-1)`, { block: "end" });
 
-  // ---- a check that fails over one that was read: the refusal, and what was read stays with its time ----
+  // ---- a check that fails over one that was read: the refusal, and what was read stays as what was read at its time.
+  // Neither the title nor the state beside the button says anything of now ----
   await answers("fails");
   await opened(true);
   await click(AGAIN, "Check again");
   await wait(refusal, "the failed check, said in the page");
   check((await lines(ROOT)).length === expected(many, "now", "at", "unknown").length, "A failed check took away what was read before");
-  same(await badge(), ["Stops now", "danger", true], "The state beside Check again after a failed check");
+  same(await meta(), "Couldn't be read", "The section's state after a check that failed over one that was read");
+  same(await badge(), ["Read", "neutral", false], "The state beside Check again after a failed check: the earlier reading with its time, in no state's colour");
+  check(await run(`/^Read at .+: Stops now$/.test(${SECTION}.querySelector(".ui-actions .ui-badge").textContent.trim())`), "The earlier reading isn't said with its time and what it read");
+  check(await run(`${ROOT}.querySelector(":scope > .ui-notice--warning")?.textContent.includes("It may no longer be so.") ?? false`), "The lines that are kept aren't said to be an earlier reading");
   check(await run(`!${AGAIN}.disabled`), "Check again can't be pressed after a failed check");
   await pictured("check-failed", SECTION);
+  await opened(false);
+  await pictured("check-failed-closed", SECTION);
 
   // ---- still being read: nothing is listed, and nothing is said to be fine ----
   await answers("waits");

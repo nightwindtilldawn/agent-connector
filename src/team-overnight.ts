@@ -13,6 +13,7 @@
 // that doesn't stand) are said here with the report's own functions, so both read the same.
 import {
   type CoordinationView,
+  type LeadershipRequirement,
   OVERNIGHT_SCHEMA,
   OVERNIGHT_WHEN,
   type OvernightLine,
@@ -29,7 +30,7 @@ import type { Presence, TeamAutonomy } from "./team-autonomy.ts";
 import { heldWords, ownerReasons, ownerWaitWords, policyWords, waitsForOwner, whereWords } from "./team-report.ts";
 import type { Hold } from "./team-review-rounds.ts";
 import type { Wait } from "./team-waits.ts";
-import { STOPPED } from "./team-wakes.ts";
+import { readsTasks, STOPPED } from "./team-wakes.ts";
 import type { WorkerDelegation } from "./team-workers.ts";
 
 export interface OvernightDeps {
@@ -58,6 +59,12 @@ export interface OvernightDeps {
   wakes: (run: string) => TeamWake[];
   presence: (session: string) => Promise<Presence>;
   readiness: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
+  /**
+   * Whether a session has the tools leading this run takes, by what its client is given and by the readiness it
+   * reported (TeamLeadership.equipped): the reading the engine itself makes before it hands a run on. Null for a run
+   * that is led by nobody any more.
+   */
+  equipped: (run: string, session: string, known: SessionReadiness) => Promise<Pick<LeadershipRequirement, "state" | "says"> | null>;
   /** The project's coordination as its owner reads it (TeamCoordination.view), or null where that part isn't there. */
   coordination?: (project: string) => CoordinationView | null;
   /** What the run's leader asked the coordinator (TeamAttention.of). */
@@ -152,6 +159,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   const policy = view.stands ? view.policy : null;
   const turns = { used: run.turnsUsed, limit: run.turnLimit };
   const keyOf = new Map(tasks.map((t) => [t.task, t.key]));
+  const openKey = new Map(open.map((t) => [t.task, t.key]));
 
   // ---- the run ----
   if (deps.pausedAll())
@@ -299,6 +307,8 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   }
 
   // ---- its tasks: what waits for the owner already, and what would if a session went away ----
+  /** The tasks said as held by a gone session whose claim is kept: said once, there. */
+  const keptGone = new Set<string>();
   for (const t of open)
     if (waitsForOwner(t))
       line("tasks", "now", "task-waits", ownerWaitWords({ key: t.key, title: t.title, reasons: ownerReasons(t) }), "Decide it on the task's card.", {
@@ -326,14 +336,31 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
           { keys: none },
         );
     }
-    if (policy.workers.length && !policy.endGoneClaims && named.some((t) => t.holds))
+    // A claim the engine doesn't end under this policy (Unattended.kept): whoever is listed, nobody is named for its
+    // task while it stands. With its holder gone now that is so already, for that task and no other of the session's.
+    const kept = policy.workers.length ? named.filter((t) => t.kept) : [];
+    const goneNow = new Map<string, string[]>();
+    for (const t of kept) if ((await presence(t.worker!)) === "gone") goneNow.set(t.worker!, [...(goneNow.get(t.worker!) ?? []), t.key]);
+    for (const [session, keys] of goneNow) {
+      for (const k of keys) keptGone.add(k);
+      line(
+        "tasks",
+        "now",
+        "claim-kept-gone",
+        "The session that holds this isn't there now, and the policy doesn't allow ending a gone worker's claim: nobody is named in its place. It waits for you, or until the claim lapses.",
+        "Open the session, or allow ending a gone worker's claim in the policy.",
+        { session, keys },
+      );
+    }
+    const stillHeld = kept.filter((t) => !keptGone.has(t.key)).map((t) => t.key);
+    if (stillHeld.length)
       line(
         "tasks",
         "if",
         "claims-kept",
         "A task a gone worker still holds waits for you, or until its claim lapses: the policy doesn't allow ending a gone worker's claim.",
         "Allow ending a gone worker's claim in the policy.",
-        { keys: named.filter((t) => t.holds).map((t) => t.key) },
+        { keys: stillHeld },
       );
     if (policy.reviewers === "off") {
       if (unattended.tasks.length)
@@ -552,8 +579,14 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
         keys,
       });
     else if (there === "gone") {
-      // Whether the policy has somebody for each of its tasks now, by the same reading as above.
-      const helped = p.worker.every((k) => covered.get(k)?.replacements.length) && p.reviewer.every((k) => covered.get(k)?.reviewers.length);
+      // A task it holds under a claim that is kept was said above, as what stops now. The rest of what it has a part in:
+      // whether the policy has somebody for each of those now, by the same reading as above. A claim that is kept has
+      // nobody while it stands, whoever is listed.
+      const works = p.worker.filter((k) => !keptGone.has(k));
+      const keys = [...new Set([...works, ...p.reviewer])];
+      if (!keys.length) continue;
+      const helped =
+        works.every((k) => covered.get(k)?.replacements.length && !covered.get(k)?.kept) && p.reviewer.every((k) => covered.get(k)?.reviewers.length);
       line(
         "sessions",
         helped ? "if" : "now",
@@ -578,12 +611,27 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     read = false;
   }
   if (!read && here.length) line("sessions", "unknown", "readiness-unread", "The sessions' tool readiness couldn't be read.", "Check again.");
-  for (const session of here) {
+  for (const session of read ? here : []) {
     const r = readiness.get(session);
-    if (!r) continue;
     const keys = [...new Set([...(parts.get(session)?.worker ?? []), ...(parts.get(session)?.reviewer ?? [])])];
     const more = { session, ...(keys.length && { keys }) };
-    if (r.supported.state === false)
+    // Whether it has its tools is the engine's own two readings of what its client reported: for the run's leader what
+    // leading this run takes (TeamLeadership.equipped), for anybody else the one tool a wake-up asks it to call
+    // (readsTasks). A known no stops now. No report for the session, or one that went stale, is not determined: a
+    // wake-up is sent all the same, and nobody can say whether its client can answer it.
+    const unread = { state: "unknown" as const, says: "What leading this run takes couldn't be read." };
+    const led = r && session === run.leaderSession ? await deps.equipped(run.id, session, r).catch(() => unread) : null;
+    const tools: { state: "met" | "missing" | "unknown"; says: string } = led ?? readsTasks(r);
+    if (!r)
+      line(
+        "sessions",
+        "unknown",
+        "session-tools-unknown",
+        "Nothing is reported of this session's tools, so whether it can use them isn't known.",
+        "Open the session and let its client connect, then check again.",
+        more,
+      );
+    else if (r.supported.state === false)
       line(
         "sessions",
         "now",
@@ -601,15 +649,8 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
         "Look at its access on the Team page.",
         more,
       );
-    else if (r.advertised.state === false)
-      line(
-        "sessions",
-        "now",
-        "session-tools",
-        `This session's client is connected and hasn't listed Agent Connector's tools. ${r.advertised.reason ?? ""}`.trim(),
-        "Reconnect its client.",
-        more,
-      );
+    else if (tools.state === "missing")
+      line("sessions", "now", "session-tools", `This session doesn't have its tools now. ${tools.says}`.trim(), "Reconnect its client.", more);
     else if (r.authorized.state === "unknown")
       line(
         "sessions",
@@ -619,14 +660,55 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
         "Open the session and let its client connect, then check again.",
         more,
       );
+    else if (tools.state === "unknown")
+      line(
+        "sessions",
+        "unknown",
+        "session-tools-unknown",
+        `Whether this session has its tools now isn't known. ${tools.says}`.trim(),
+        "Open the session and let its client connect, then check again.",
+        more,
+      );
   }
   const prompting = reader.prompting?.();
   for (const session of everyone)
     if (prompting?.has(session))
       line("sessions", "now", "prompt-waits", "This session's own client waits for your answer to a prompt.", "Answer it in Requests.", { session });
-  for (const w of deps.wakes(run.id)) {
-    if (w.settledAt !== null || w.state !== "waiting" || !w.hold || !(w.hold in WAKE_CAN)) continue;
+  // The run's wake-ups that aren't settled, and with them an earlier run's to a session that this run's wake-up waits
+  // behind (TeamWakes.list). What is settled is history: answered, unanswered, refused, cancelled, or dismissed by you.
+  const unsettled = deps.wakes(run.id).filter((w) => w.settledAt === null);
+  const waiting = unsettled.filter((w) => w.run === run.id && w.state === "waiting");
+  for (const w of waiting) {
+    if (!w.hold || !(w.hold in WAKE_CAN)) continue;
     line("sessions", "now", `wake-${w.hold}`, `A wake-up for this session waits: ${STOPPED[w.hold]}.`, WAKE_CAN[w.hold]!, { session: w.recipient });
+  }
+  // A wake-up that may or may not have arrived is never sent again, and a session gets one at a time: nothing more is
+  // sent to it, for any run, until it reads its tasks or you dismiss that one (src/team-wakes.ts). One that was sent
+  // and taken is no line: it ends by itself, answered or not. Said once for a session, and of another run's nothing
+  // but that there is one.
+  const uncertain = new Map<string, TeamWake>();
+  for (const w of unsettled.filter((x) => x.state === "uncertain" && x.run === run.id)) uncertain.set(w.recipient, w);
+  for (const w of unsettled.filter((x) => x.state === "uncertain" && x.run !== run.id))
+    if (!uncertain.has(w.recipient) && waiting.some((x) => x.recipient === w.recipient)) uncertain.set(w.recipient, w);
+  for (const [session, w] of uncertain) {
+    const own = w.run === run.id;
+    // What it is needed for now: something of this run waits behind it, or what it was sent for is still open.
+    const behind = waiting.some((x) => x.recipient === session);
+    const keys = own ? [...new Set(w.causes.map((c) => (c.task ? openKey.get(c.task) : undefined)).filter((k): k is string => !!k))] : [];
+    const needed = behind || keys.length > 0 || (own && session === run.leaderSession && open.length > 0);
+    const what = own
+      ? "A wake-up for this session may or may not have arrived"
+      : "An earlier wake-up for this session, for another run, may or may not have arrived";
+    line(
+      "sessions",
+      needed ? "now" : "unknown",
+      own ? "wake-uncertain" : "wake-earlier-uncertain",
+      needed
+        ? `${what}. Nothing more is sent to the session until it reads its tasks or you dismiss that wake-up${behind ? ", and a wake-up of this run waits behind it" : ""}.`
+        : `${what}, and whether anything of this run still waits for it isn't known. Nothing more is sent to the session until it reads its tasks or you dismiss that wake-up.`,
+      "Dismiss it on the Team page, where it is under what needs you, or open the session so that it reads its tasks.",
+      { session, ...(keys.length && { keys }) },
+    );
   }
 
   // ---- the project's coordinator ----
