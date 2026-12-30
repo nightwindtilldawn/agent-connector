@@ -571,6 +571,28 @@ app
     await click(offerForm + "button", "Offer");
     await wait(answered, "so is one to a listed session that isn't open in Codex", ...["isn't listed by its agent now", AUTHOR]);
     check(await c((s) => document.querySelector(s).value, offerForm + "select") === AUTHOR, "a refusal keeps the selected recipient");
+    // A refresh can remove the selection while an offer is pending or after its refusal.
+    const hideRecipient = async (page, key) => {
+      await page.c((key) => {
+        const normal = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await normal(...args);
+          if (args[0] !== "/api/sessions" || !response.ok) return response;
+          return Response.json((await response.json()).filter(s => s.key !== key));
+        };
+        window.restoreList = () => { window.fetch = normal; };
+      }, key);
+      await poke();
+      await page.wait((s, key) => {
+        const form = document.querySelector(s);
+        const option = form?.querySelector("option:checked");
+        return option?.value === key && option.disabled && option.textContent.includes(key) && form.querySelector("button").disabled;
+      }, "a missing recipient stays visible and cannot be submitted", offerForm.trim(), key);
+      await page.c(() => window.restoreList());
+      await poke();
+      await page.wait((s) => !document.querySelector(s)?.disabled, "the selected session is listed again", offerForm + "option:checked");
+    };
+    await hideRecipient(a, AUTHOR);
     const unoffered = await find("w6-offer");
     check(!unoffered.offers.length && !unoffered.endedOffers.length && unoffered.reservedFor === null, "and nothing was offered or reserved");
     await capture("parity-offer");
@@ -681,6 +703,7 @@ app
       };
     });
     await b.click(offerForm + "button", "Offer");
+    await hideRecipient(b, HANDOFF);
     await synthetic.close();
     await synthetic.decisions();
     await b.click("dialog[open] summary", "Offer this task to a session");

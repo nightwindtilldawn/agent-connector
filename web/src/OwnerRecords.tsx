@@ -340,7 +340,7 @@ export function OwnerRecords({
             }
           >
             {busy ? "Leaving won’t cancel the request in progress." : dirty && "Unsaved edits to the excerpt or correction reason will be lost."}
-            {leave.task && " Your unsent Claude task text will be lost."}
+            {leave.task && " Leaving will clear the Claude task text from this form."}
           </Dialog>,
           dialogHost,
         )}

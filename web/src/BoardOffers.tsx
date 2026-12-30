@@ -85,7 +85,9 @@ export function TaskOffers({
   // A session working for another session never takes part, so it isn't listed; the engine checks whichever is named.
   const listed = sessions.filter((s) => s.parentKey === undefined && SESSION_KEY.test(s.key));
   const entered = typed.trim();
-  const session = entered ? (SESSION_KEY.test(entered) ? entered : "") : picked;
+  const missing = picked !== "" && !listed.some((s) => s.key === picked);
+  const recipient = entered || picked;
+  const session = !missing && SESSION_KEY.test(recipient) ? recipient : "";
   return (
     <>
       {offers.map((o) =>
@@ -141,6 +143,11 @@ export function TaskOffers({
                 }}
               >
                 <option value="">Choose a session…</option>
+                {missing && (
+                  <option value={picked} disabled>
+                    No longer listed · {picked}
+                  </option>
+                )}
                 {listed.map((s) => (
                   <option key={s.key} value={s.key} title={s.key}>
                     {`${s.title || "Untitled session"} · ${providerName(s.agent)}`}

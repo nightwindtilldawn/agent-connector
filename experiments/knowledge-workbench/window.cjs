@@ -335,6 +335,7 @@ app
       await input(".claude-task textarea", "Synthetic memory task");
       await input(".owner-records textarea", "Unsent excerpt");
       await click("document.querySelector('#settings-tab-agents')");
+      await wait("document.querySelector('dialog[open]')?.textContent.includes('clear the Claude task text from this form')");
       await click(button("Keep editing"));
       await wait("document.querySelector('.claude-task textarea')?.value==='Synthetic memory task' && document.querySelector('.owner-records textarea')?.value==='Unsent excerpt'");
       await input(".owner-records textarea", "");
