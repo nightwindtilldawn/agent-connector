@@ -211,7 +211,7 @@ test("Team discovery: a leader finds two tasks under way, adopts the undisputed 
       report.forOwner.filter((w) => w.key === NOT_ADOPTED),
       [{ run: run.id, task: SIDE, key: NOT_ADOPTED, title: "A side job", reasons: ["holder-outside"] }],
     );
-    assert.match(report.text, /## Waits for you\n\n(- .*\n)*- not adopted "A side job": holder-outside\n/);
+    assert.match(report.text, /## Waits for you\n\n(- .*\n)*- not adopted "A side job": holder outside\n/, "the codes are written as words in the text");
 
     // The engine restarts in the middle. The leader sends both requests again, and asks once more by a new one.
     await h.stop();

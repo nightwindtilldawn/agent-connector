@@ -312,7 +312,7 @@ test("a held task is under Needs you only once it is the owner's step, and an it
   assert.deepEqual([hold("with-leader"), hold("with-arbiter"), hold("with-owner")].map(listed), [false, false, true]);
   assert.deepEqual(
     [hold("with-leader"), hold("with-arbiter"), hold("with-owner")].map((d) => askedFirst(d, task)),
-    ["leader", "arbiter", null],
+    ["with-leader", "with-arbiter", null],
   );
   // One the engine doesn't say it of is the owner's, as it was.
   assert.equal(listed(held({})), true);

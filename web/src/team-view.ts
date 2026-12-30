@@ -4,6 +4,7 @@ import type {
   NeedsOwnerReason,
   PlanProposal,
   ProjectWorkSettings,
+  HeldWith,
   ProposalView,
   TeamFinding,
   TeamFolderBlocker,
@@ -787,7 +788,7 @@ const BLOCKED: Record<string, string> = {
 /** Whether a blocked worker is the owner's alone to answer now. */
 export const blockedForOwner = (data: RunData, task: TeamTask): boolean => workOf(data, task)?.listed?.reason === "worker-blocked";
 /** Whether a blocked worker's leader is asked first: the owner can answer it too, and needn't yet. */
-export function blockedForLeader(data: RunData & Pick<TeamPageData, "leader">, task: TeamTask): boolean {
+export function blockedForLeader(data: TeamPageData, task: TeamTask): boolean {
   const work = workOf(data, task);
   return runOpen(data) && !!work?.applies && !work.listed && !!data.leader && data.leader.session !== task.holder;
 }
@@ -1587,9 +1588,9 @@ export function taskNeeds(data: RunData & Pick<TeamPageData, "tasks">, t: TeamTa
  * arbiter about one that is held. The owner can act on it all the same, and nothing is lost by waiting: the engine
  * lists it for the owner once nobody else will act.
  */
-export function askedFirst(data: RunData & Pick<TeamPageData, "leader">, t: TeamTask): "leader" | "arbiter" | null {
-  if (heldByOthers(data, t)) return workOf(data, t)?.hold?.with === "with-arbiter" ? "arbiter" : "leader";
-  return t.column === "blocked" && t.holder && blockedForLeader(data, t) ? "leader" : null;
+export function askedFirst(data: TeamPageData, t: TeamTask): Exclude<HeldWith, "with-owner"> | null {
+  if (heldByOthers(data, t)) return workOf(data, t)?.hold?.with === "with-arbiter" ? "with-arbiter" : "with-leader";
+  return t.column === "blocked" && t.holder && blockedForLeader(data, t) ? "with-leader" : null;
 }
 /** The session an item of "Needs you" is about, or null where it is about the run or no one session. */
 export function needSession(data: TeamPageData, need: Need): string | null {
