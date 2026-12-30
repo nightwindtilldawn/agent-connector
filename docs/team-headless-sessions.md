@@ -126,11 +126,21 @@ after a restart.
 - While a resume of a session is held as uncertain, another resume of it is refused (`session-held`), and so is
   ending it. The engine's round for it is recorded as not resumed, `start-uncertain`. Nothing reaches the client and
   nothing more is counted.
+- A resume can be held as uncertain while its client is still being reached: the leader cancelled the resume itself,
+  or its delegation was revoked or ran out. The ledger then says held, and the adapter's call has not come back.
+  Until it has, the owner releases neither that attempt nor the session's creation. Once the client has answered,
+  both are the owner's to release, in either order. The attempt stays held: nobody says it was made.
 - When the owner has looked and released the uncertain attempt in Worker delegation, a new request takes the session
   up or ends it. A request that was refused meanwhile stays refused under its own id.
+- While a session's client is being told that the leader ended it (`end-session`), the engine takes that session up
+  for no round. Its place is given back already. When the client has answered, a round for it is decided as before.
 
-So a resume always ends with its session's creation still standing, and an attempt the owner has to check is never
-followed by a second one for the same client.
+So a resume always ends with its session's creation still standing, an attempt the owner has to check is never
+followed by a second one for the same client, and nothing of a session is released while an adapter's call for it
+has not come back.
+
+What the engine knows of a call that has not come back, it knows only while it runs. After a restart a resume that
+was on its way is held as uncertain, and the owner decides about it and about the session with the client in view.
 
 The engine's own row puts nobody on the author's side of a review: review separation is read from sessions' rows only.
 
