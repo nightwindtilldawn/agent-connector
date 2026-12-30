@@ -84,7 +84,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q("#settings-tab-agents"));
       await click(q(".agent-nav [data-agent=grok]"));
       await click(q(".agent-pane:not([hidden]) .agent-usage"));
-      await wait(q(".agent-pane:not([hidden]) .usage-page")+"?.innerText.includes('300')");
+      await wait(q(".agent-pane:not([hidden]) .usage-page")+"?.innerText.includes('350')");
       await check(id+"-build");
       continue;
     }
@@ -100,7 +100,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await wait(q(".usage-totals"));
     await check(id+"-activity");
     await click(button("Cursor (Grok Build)",".usage-shell"));
-    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('300')");
+    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('no readable token measurement')");
     await check(id+"-build");
     await click(q('.manage-back'));
     await wait("document.activeElement?.textContent.includes('Cursor (Grok Build)')");
@@ -188,7 +188,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         throw Error("Empty CLI row shown in the current Statistics comparison");
       await shot(label+"-"+id+"-cursor");
       await click(button("View Cursor usage",".ring-popover"));
-      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('300')");
+      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('350') && "+text+".includes('CLI transcript')");
       await click(q('[aria-label="Close settings"]'));
     }
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");

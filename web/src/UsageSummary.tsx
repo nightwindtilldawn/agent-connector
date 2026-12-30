@@ -33,7 +33,22 @@ export function UsageSummary({
     <SettingsGroup id={agent + "-summary"} title={limits || build ? "Plan limits" : "Recent usage"}>
       <div className="summary-stats">
         {build ? (
-          <BuildAllowance reading={weeklyAllowance} />
+          <>
+            <BuildAllowance reading={weeklyAllowance} />
+            <div className="manage-stat">
+              {total
+                ? amount(total.tokens)
+                : usage
+                  ? usage.availability?.["grok-acp"] === "unavailable" || usage.availability?.["grok-acp"] === "partial"
+                    ? "Unavailable"
+                    : "No recorded usage"
+                  : failed
+                    ? "Unavailable"
+                    : "Reading…"}
+              {total && <small> tokens</small>}
+            </div>
+            <span>{days === 1 ? "Today" : "Last " + days + " days"}</span>
+          </>
         ) : limits ? (
           <LimitRows windows={limits} compact stale={stale} />
         ) : (
@@ -60,7 +75,7 @@ export function UsageSummary({
             ? "View usage · Requests " +
               (total?.requests == null ? "unreported" : amount(total.requests)) +
               " · Tokens " +
-              (total ? amount(total.tokens) : "unreported") +
+              (total ? amount(total.tokens) : usage.availability?.["grok-acp"] ? "unavailable" : "unreported") +
               " · Extra cost " +
               costText(costsFor(usage, agent))
             : "View usage"

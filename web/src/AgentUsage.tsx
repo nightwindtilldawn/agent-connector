@@ -7,6 +7,7 @@ import { AGENTS, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
 import { aggregate, amount, series } from "./agent-usage.ts";
+import { originLabel } from "../../src/grok-usage.ts";
 import { Button, ChevronRightIcon, Picker, Disclosure, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
 export const UsageContext = createContext<{
@@ -114,7 +115,8 @@ function useReport(agent: string, filter: string) {
   const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
   const charges = context.chargesBySource ? (context.chargesBySource.get(agent) ?? []) : costsFor(usage, agent);
-  const missing = usage ? "Unreported" : failed ? "Unavailable" : "Reading…";
+  const native = agent === "grok-acp" ? usage?.availability?.["grok-acp"] : undefined;
+  const missing = usage ? ((native === "unavailable" || native === "partial") && !total ? "Unavailable" : "Unreported") : failed ? "Unavailable" : "Reading…";
   const status = failed
     ? usage
       ? "Refresh failed. Showing the previous reading."
@@ -122,10 +124,16 @@ function useReport(agent: string, filter: string) {
     : refreshing || !usage
       ? "Reading usage…"
       : !total
-        ? filter
-          ? "No recorded tokens for this model in this period."
-          : "No recorded tokens in this period."
-        : null;
+        ? native === "unavailable"
+          ? "Token measurements unavailable for current Cursor sessions."
+          : native === "partial"
+            ? "Some current Cursor sessions have no readable token measurement."
+            : filter
+              ? "No recorded tokens for this model in this period."
+              : "No recorded tokens in this period."
+        : native === "unavailable" || native === "partial"
+          ? "Some current Cursor sessions have no readable token measurement."
+          : null;
   return { ...context, rows, total, missing, status, charges };
 }
 
@@ -208,7 +216,7 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
   const models = usageModels(usage, agent, filter);
   const profile = profileFor(agent);
   const byType = group === "type";
-  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => row.model))];
+  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => (row.origin ? row.model + "\0" + row.origin : row.model)))];
   return (
     <>
       <AccountSummary
@@ -221,7 +229,12 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
       />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
-        {agent === "grok-acp" && <CardHelp>Only reported turns from managed Grok Build sessions are counted. Earlier sessions may be missing.</CardHelp>}
+        {agent === "grok-acp" && (
+          <CardHelp>
+            Cursor totals include managed turns, host usage files when the client writes them, and earlier Grok CLI Build transcripts. Original sources stay
+            labelled. Current sessions without a usage file are unmeasured, not zero.
+          </CardHelp>
+        )}
         <div className="usage-heading">
           <h4>Token usage</h4>
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}
@@ -254,15 +267,18 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
                 <span>Token share</span>
               </div>
               {groups.map((id) => {
-                const counts = byType ? total : aggregate(rows.filter((r) => r.model === id))!;
+                const [model, origin] = byType ? [id, undefined] : id.split("\0");
+                const counts = byType ? total : aggregate(rows.filter((r) => r.model === model && (r.origin ?? "") === (origin ?? "")))!;
                 const share = total.tokens ? (100 * counts.tokens) / total.tokens : null;
-                const source = !byType && profile.source?.(id);
+                const source = !byType && profile.source?.(model);
+                const recorded = originLabel(origin);
                 return (
                   <div className="usage-row" key={id}>
                     <div>
-                      <strong>{byType ? id : label(id, models)}</strong>
+                      <strong>{byType ? id : label(model, models)}</strong>
                       <small>
                         {source && source + " · "}
+                        {recorded && recorded + " · "}
                         {counts.requests === null ? "Requests unavailable" : amount(counts.requests, exact) + " requests"}
                       </small>
                     </div>

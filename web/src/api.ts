@@ -671,7 +671,8 @@ export const AGENTS: Record<string, AgentInfo> = {
     short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
-    statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
+    statsNote:
+      "Counted from managed turns, host usage files when present, and earlier Grok CLI Build transcripts. Current Cursor sessions without a usage file stay unmeasured.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },

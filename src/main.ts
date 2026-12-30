@@ -24,6 +24,7 @@ import { AntigravityChannel } from "./antigravity-channel.ts";
 import { desktopOnboarding, additionalReleases } from "./desktop-onboarding.ts";
 import { antigravityReleases } from "./antigravity-cli.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
+import { importNativeBuildUsage } from "./agents/grok-native-usage.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
@@ -319,6 +320,13 @@ function begin() {
   };
   readAntigravity();
   setInterval(readAntigravity, 10_000).unref();
+  // Host-native Grok Build usage is a whole usage.json document, not a JSONL log.
+  const nativeBuildRead = new Map<string, string>();
+  const readNativeBuild = () => {
+    if (importNativeBuildUsage(db, nativeBuildRead)) engine.emit("change");
+  };
+  readNativeBuild();
+  setInterval(readNativeBuild, 10_000).unref();
   setInterval(() => {
     if (engine.discover()) engine.poll();
   }, config.discoverMs);

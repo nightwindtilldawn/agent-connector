@@ -25,6 +25,7 @@ import { conversationView, listSessions, presence, summary } from "./queries.ts"
 import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
+import { nativeBuildAvailability } from "./agents/grok-native-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -1313,7 +1314,12 @@ export function startServer({
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
         if (path === "/api/stats") {
           const edges = parseEdges(url.searchParams.get("edges"));
-          if (edges && url.searchParams.get("view") === "agents") return json(res, 200, agentUsage(db, edges, desktopOwner));
+          if (edges && url.searchParams.get("view") === "agents") {
+            const usage = agentUsage(db, edges, desktopOwner);
+            const native = nativeBuildAvailability();
+            if (native === "unavailable" || native === "partial") usage.availability = { "grok-acp": native };
+            return json(res, 200, usage);
+          }
           return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
         }
         if (path === "/api/requests")
