@@ -325,6 +325,12 @@ app
       await require("./autonomy.cjs")({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, fits, fitsDialog, seeInDialog, pressable, click, type, button, labelled, field, says, row, sleep, THEMES, pictures });
       return done();
     }
+    // Adoption by the leader (adoption.cjs), a task's review rounds (rounds.cjs) and the unattended check (overnight.cjs).
+    if (["adoption", "rounds", "overnight"].includes(process.env.TEAM_PREVIEW_ROOM)) {
+      const pictures = Boolean(process.env.TEAM_PREVIEW_PICTURES);
+      await require(`./${process.env.TEAM_PREVIEW_ROOM}.cjs`)({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, fits, fitsDialog, seeInDialog, pressable, click, type, button, labelled, field, says, row, radio, sleep, THEMES, pictures });
+      return done();
+    }
     // The app's own kind of window on the desktop, asked of Windows and pressed with the real pointer (desktop.cjs).
     if (DESKTOP) {
       const desk = await require("./desktop-native.cjs")({ w, screen, run, sleep });
@@ -338,7 +344,7 @@ app
     }
     // Forty workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "large") {
-      await require("./large.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, type, button, labelled, says, composer, sleep, THEMES });
+      await require("./large.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, tap, type, button, labelled, says, composer, sleep, THEMES });
       return done();
     }
     // A run's turns, background tasks and long messages in the conversation (conversation.cjs).

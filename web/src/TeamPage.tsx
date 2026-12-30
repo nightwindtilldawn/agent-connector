@@ -57,6 +57,7 @@ import {
   adriftAs,
   advised,
   agentOf,
+  arbitrationAs,
   asideAs,
   blockedAs,
   blockedForOwner,
@@ -76,6 +77,7 @@ import {
   fromRun,
   heldAdrift,
   heldFirst,
+  reviewerRounds,
   heldFor,
   inEarlier,
   lastTurn,
@@ -86,6 +88,7 @@ import {
   leaderLabel,
   leaderMode,
   leaderState,
+  heldByOthers,
   loopLines,
   markSaid,
   marksOf,
@@ -177,6 +180,7 @@ import {
 import { CanLead, TeamAutonomy } from "./TeamAutonomy.tsx";
 import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamActivity } from "./TeamActivity.tsx";
+import { TeamOvernight } from "./TeamOvernight.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -221,6 +225,8 @@ type Props = {
   project: { id: string; name: string };
   /** What the workbench knows already: the board, the sessions, the owner's placements and the open requests. */
   context: Omit<TeamContext, "project">;
+  /** The Workbench's waiting list. Only sessions already in this project's roster get an indicator. */
+  waitingSessions?: ReadonlySet<string>;
   /** Engine change events: the page reads its data again on each. */
   changes: EventTarget;
   /** Whether the board has this task, in this project or moved out of it, so the page can offer to open it there. */
@@ -523,6 +529,7 @@ function Scroller({
 export function TeamPage({
   project,
   context,
+  waitingSessions,
   changes,
   hasTask,
   openTask,
@@ -1142,6 +1149,7 @@ export function TeamPage({
       )}
       <TeamRail
         roster={team}
+        waiting={sample || !waitingSessions ? new Set(data.permissions.map((p) => p.session)) : waitingSessions}
         headed={organized}
         place={{ ...place, stream: shown, session: only, agent: provider, group: provider === null ? null : (place.group ?? null) }}
         onPlace={setPlace}
@@ -1608,14 +1616,17 @@ export function TeamPage({
         {data.run && data.run.state !== "ended" && !sample && (
           <TeamAutonomy
             key={`autonomy:${data.run.id}`}
-            run={{ id: data.run.id }}
+            run={{ id: data.run.id, autonomy: data.run.autonomy }}
             // Whoever leads the run now isn't offered as its own stand-in.
             sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
+            presences={JSON.stringify([data.leader?.designation, data.sessions.map((s) => [s.session, s.open])])}
             nameOf={nameOf}
             disabled={fresh !== "current" || sending.busy !== null}
             onChange={() => refresh.dispatchEvent(new Event("change"))}
           />
         )}
+        {/* What would stop the run if nobody were there, read beside what the run may do without asking. */}
+        {data.run && data.run.state !== "ended" && !sample && <TeamOvernight key={`overnight:${data.run.id}`} run={data.run.id} nameOf={nameOf} />}
         {/* The project's report stays after a run ends: that is when a night's run is read. */}
         {data.run && !sample && <TeamReport key={`report:${data.project}`} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}
@@ -2458,10 +2469,15 @@ function TaskRow({
   const acts = taskActs(data, task);
   const turn = lastTurn(data, task);
   const stopped = stoppedAs(data, task);
+  const others = heldByOthers(data, task);
+  const arbitration = arbitrationAs(data, task);
+  const ruled = workOf(data, task)?.arbitration;
   const aside = runOpen(data) ? asideAs(data, task) : null;
   const notTold = leaderUntold(data, task);
   const found = foundOn(data, task);
   const earlier = earlierVerdicts(data, task);
+  // Its review rounds, once there were two: whether each round's reviewer was the same session, resumed or replaced.
+  const rounds = reviewerRounds(data, task);
   const waits = waitsAs(data, task);
   const adrift = adriftAs(data, task);
   const silent = reviewSilent(data, task);
@@ -2472,7 +2488,8 @@ function TaskRow({
   const reasons = [
     ...marks,
     ...whyYours(data, task).filter((why) => !marks.includes(why)),
-    ...(stopped ? [stopped.says] : []),
+    // One that is held for its leader or an arbiter isn't the owner's to decide yet: said apart, below.
+    ...(stopped && !others ? [stopped.says] : []),
     ...(aside ? [aside.says] : []),
     ...(notTold ? [notTold] : []),
   ];
@@ -2509,6 +2526,15 @@ function TaskRow({
         )}
       </p>
       {earlier && <p className="team-meta">{earlier}</p>}
+      {rounds.length > 0 && (
+        // In full: a session's name is as long as its owner made it, and a line that is cut would hide whether the
+        // reviewer was the same, and made the row wider than a narrow window.
+        <StatusList wrap>
+          {rounds.map((r) => (
+            <StatusItem key={r.id} tone={r.tone} label={r.label} value={r.value} note={r.note} />
+          ))}
+        </StatusList>
+      )}
       {advised(data, task).map((said) => (
         <p key={said} className="team-meta">
           {said}
@@ -2577,6 +2603,9 @@ function TaskRow({
           </ul>
         </div>
       )}
+      {others && stopped && <p className="team-meta">{stopped.says}</p>}
+      {arbitration && <p className="team-meta">{arbitration}</p>}
+      {ruled?.summary && <Said by={sessionName(data, ruled.arbiter)}>{ruled.summary}</Said>}
       {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
       {task.column === "blocked" && task.holder && <p className="team-meta">{blockedAs(data, task)}</p>}
       {turn && (

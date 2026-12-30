@@ -4,6 +4,7 @@ import type {
   NeedsOwnerReason,
   PlanProposal,
   ProjectWorkSettings,
+  HeldWith,
   ProposalView,
   TeamFinding,
   TeamFolderBlocker,
@@ -748,11 +749,24 @@ export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: str
   };
 }
 
+/** What a holder says it started that finishes by itself, by the kind it gave (src/team-waits.ts). */
+const STARTED: Record<string, string> = { tests: "its tests", build: "a build", ci: "a CI check" };
+/**
+ * A holder's wait on something it started (docs/team-recovery.md), in a sentence: what, until about when, and that
+ * nothing is asked of it before then. Its one line about it is its own words, and is said as that.
+ */
+function backgroundAs(wait: { kind: string; note: string; until: number } | undefined): string {
+  const until = wait ? ` until about ${clock(wait.until)}` : "";
+  const said = wait?.note ? ` In its own words: “${wait.note}”` : "";
+  return `Its holder started ${(wait && STARTED[wait.kind]) ?? "something that finishes by itself"} and waits for it${until}. It is asked for nothing meanwhile, and is woken for the task by then.${said}`;
+}
+
 /** What a task waits for that needs nobody, in a sentence, or null: nothing, or something the owner is shown it for. */
 export function waitsAs(data: RunData, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (!work?.waits || work.listed || !runOpen(data)) return null;
   if (work.waits === "completion") return "It completes by itself in a moment.";
+  if (work.waits === "background") return backgroundAs(work.background);
   // Said with what was found: the owner needn't wait ten minutes to learn that the folder is the wrong one.
   if (work.waits === "folder-unread" && work.folder) {
     const block = folderBlockAs(work.folder);
@@ -773,13 +787,19 @@ const BLOCKED: Record<string, string> = {
 };
 /** Whether a blocked worker is the owner's alone to answer now. */
 export const blockedForOwner = (data: RunData, task: TeamTask): boolean => workOf(data, task)?.listed?.reason === "worker-blocked";
+/** Whether a blocked worker's leader is asked first: the owner can answer it too, and needn't yet. */
+export function blockedForLeader(data: TeamPageData, task: TeamTask): boolean {
+  const work = workOf(data, task);
+  return runOpen(data) && !!work?.applies && !work.listed && !!data.leader && data.leader.session !== task.holder;
+}
 /** Whose a blocked worker is to answer, with what settles it. */
 export function blockedAs(data: TeamPageData, task: TeamTask): string {
   const work = workOf(data, task);
   if (work?.listed && blockedForOwner(data, task))
     return `${BLOCKED[work.listed.last ?? ""] ?? "Nobody else will act on it now."} Answer it in its worker's conversation, change the task in Plan, or end its claim.`;
-  const leaders = runOpen(data) && !!work?.applies && !work.listed && !!data.leader && data.leader.session !== task.holder;
-  return leaders ? "Its leader is asked first. You can answer it too, in its worker's conversation." : "You can answer it in its worker's conversation.";
+  return blockedForLeader(data, task)
+    ? "Its leader is asked first. You can answer it too, in its worker's conversation."
+    : "You can answer it in its worker's conversation.";
 }
 
 /** Why the session that holds a task can't hand in its work, by the engine's code for it. */
@@ -920,6 +940,51 @@ export interface Stopped {
   talk: string | null;
 }
 
+/** Whether a task is held after review rounds without progress while its run's leader or an arbiter is asked, not the owner. */
+export function heldByOthers(data: RunData, task: TeamTask): boolean {
+  const held = workOf(data, task)?.hold?.with;
+  return held === "with-leader" || held === "with-arbiter";
+}
+
+/** Why a held task is held and whose step it waits for, by the engine's own word for that, or null where it says none. */
+export function heldTaskAs(data: RunData, task: TeamTask): { label: string; says: string } | null {
+  const work = workOf(data, task);
+  if (!work?.hold) return null;
+  const why = "Its review rounds stopped making progress, so nobody is asked for another.";
+  if (work.hold.with === "with-arbiter")
+    return { label: "Held for an arbiter", says: `${why} An arbiter is asked to rule on what is disputed. You can name another reviewer or worker instead.` };
+  if (work.hold.with === "with-leader")
+    return {
+      label: "Held for its leader",
+      says: `${why} Its leader is asked to look into it: it can ask an arbiter or hand it to you. You can name another reviewer or worker instead.`,
+    };
+  return { label: "Held: no progress", says: `${why} It waits for you now. Settle it with them, or name another reviewer or worker.` };
+}
+
+/**
+ * How the latest arbitration of a task stands, in the page's words, or null where none was asked for. The arbiter's
+ * own summary isn't in it: that is an agent's text, and is shown as said by it.
+ */
+export function arbitrationAs(data: RunData & Pick<TeamPageData, "sessions">, task: TeamTask): string | null {
+  const work = workOf(data, task);
+  const a = work?.arbitration;
+  if (!a) return null;
+  const arbiter = sessionName(data, a.arbiter);
+  // Still open, and the hold is the owner's: what let the leader manage it has ended, so no ruling would be taken.
+  if (a.state === "open" && a.current && work.hold?.with === "with-owner")
+    return `${arbiter} was asked to rule on it, and can't: nothing lets this run's leader manage its review rounds now.`;
+  if (a.state === "open") return `${sessionName(data, a.askedBy)} asked ${arbiter} to rule on it at ${moment(a.askedAt)}. It has until ${moment(a.lapsesAt)}.`;
+  if (a.state === "ruled")
+    return `${arbiter} ruled${a.endedAt === null ? "" : ` at ${moment(a.endedAt)}`}: ${a.upheld} upheld, ${a.dismissed} dismissed. A ruling approves nothing.`;
+  const why = {
+    lapsed: `${arbiter} didn't rule in time.`,
+    escalated: "Its leader handed the task to you before there was a ruling.",
+    apart: `${arbiter} approved this workstream's plan, so it can't rule here.`,
+    "hold-ended": "What it was about was over before there was a ruling.",
+  };
+  return `An arbitration ended. ${a.ended ? why[a.ended] : "There was no ruling."}`;
+}
+
 /**
  * Why a task waits for the owner because nobody is acting on it, or null: its offer or claim ended, nobody took it, or
  * the session it waits for stopped. A mark, an edit or a late change has its own words.
@@ -945,7 +1010,8 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
       talk: null,
     };
   }
-  if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
+  if (listed.reason !== "stalled")
+    return { ...(heldTaskAs(data, task) ?? listedAs(listed.reason)), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
   if (by) {
     const says =
@@ -1512,7 +1578,8 @@ export function taskNeeds(data: RunData & Pick<TeamPageData, "tasks">, t: TeamTa
   if (t.column === "blocked" && (live || t.holder)) out.push("blocker");
   if (toApprove(data, t)) out.push("changed");
   if (open && marksOf(data, t).includes("unassignable")) out.push("unassignable");
-  if (open && live && stoppedAs(data, t)) out.push("stopped");
+  // One that is held while its leader or an arbiter is at it has stopped too, and it isn't the owner's step yet.
+  if (open && live && stoppedAs(data, t) && !heldByOthers(data, t)) out.push("stopped");
   if (open && t.disagreement) out.push("disagreement");
   // Before its work is proposed there is nothing to confirm.
   else if (open && whyYours(data, t).length) out.push("confirm");
@@ -1520,6 +1587,27 @@ export function taskNeeds(data: RunData & Pick<TeamPageData, "tasks">, t: TeamTa
   if (t.needsOwner.includes("late-change")) out.push("late");
   return out;
 }
+/**
+ * Who is asked about a task before the owner is, or null: its leader about a blocked worker, and its leader or an
+ * arbiter about one that is held. The owner can act on it all the same, and nothing is lost by waiting: the engine
+ * lists it for the owner once nobody else will act.
+ */
+export function askedFirst(data: TeamPageData, t: TeamTask): Exclude<HeldWith, "with-owner"> | null {
+  if (heldByOthers(data, t)) return workOf(data, t)?.hold?.with === "with-arbiter" ? "with-arbiter" : "with-leader";
+  return t.column === "blocked" && t.holder && blockedForLeader(data, t) ? "with-leader" : null;
+}
+/** The session an item of "Needs you" is about, or null where it is about the run or no one session. */
+export function needSession(data: TeamPageData, need: Need): string | null {
+  if (need.kind === "plan-stalled") return need.session;
+  if (need.kind === "leading" || need.kind === "hidden") return data.leader?.session ?? null;
+  if (need.kind === "permission") return data.permissions.find((p) => p.id === need.permission)?.session ?? null;
+  if (need.kind === "session" || need.kind === "wake") return [...(data.wakes ?? []), ...data.earlierWakes].find((w) => w.id === need.wake)?.recipient ?? null;
+  if (!("task" in need)) return null;
+  const tasks = need.earlier ? data.earlier.filter((e) => e.run.id === need.earlier).flatMap((e) => e.tasks) : data.tasks;
+  const task = tasks.find((t) => t.id === need.task);
+  return task?.holder ?? task?.agent ?? null;
+}
+
 /** In the order to deal with them. */
 const FIRST: readonly TaskNeed[] = ["blocker"];
 const THEN: ReadonlyArray<readonly TaskNeed[]> = [["aside"], ["changed"], ["unassignable"], ["stopped"], ["disagreement", "confirm"], ["asks"], ["late"]];
@@ -1731,6 +1819,69 @@ export function earlierVerdicts(data: TeamPageData, task: TeamTask): string | nu
   if (verdict === "approved") return `${sent}, then approved.`;
   if (task.proposal && verdict === undefined) return `${sent}, then proposed again.`;
   return n > 1 && !task.disagreement ? `${sent}.` : null;
+}
+
+/**
+ * Why a round's earlier reviewer session wasn't taken up again, as the engine recorded it (REVIEWER_ROUND,
+ * docs/team-headless-sessions.md), in words that follow "because". One the page doesn't know is left out: the round
+ * still says that the reviewer was replaced.
+ */
+const NOT_RESUMED: Record<string, string> = {
+  gone: "its client no longer had that conversation",
+  "no-capability": "its agent can't take a session up again",
+  "choice-unavailable": "your worker delegation had no usable choice for its agent",
+  "grant-ended": "your worker delegation for the task had ended",
+  "grant-inactive": "your worker delegation hadn't been compared again since a restart",
+  "run-not-ready": "the run couldn't start anything then",
+  "worker-limit": "your worker delegation's limits were reached",
+  "resource-limit": "the computer was starting as many sessions as it may at once",
+  "start-refused": "its client refused to start",
+  "start-cancelled": "a restart cancelled the attempt",
+  "start-uncertain": "an earlier attempt may not have finished",
+  "already-resumed": "it had been taken up once for that round already",
+  "model-differs": "its choice ran another model than you approved",
+  "model-not-accepted": "its choice's model wasn't accepted yet",
+};
+
+/** One round of a task's review history as the page lists it: who reviewed, and how that reviewer came to the round. */
+export interface ReviewerRoundLine {
+  id: string;
+  tone: "neutral" | "success" | "warning";
+  /** "Round 2 · <the reviewer>". */
+  label: string;
+  /** The verdict and the one fact: the first review, the same session, the same session resumed, or a replacement. */
+  value: string;
+  /** For a replacement the engine tried to avoid: why the earlier session wasn't resumed. */
+  note?: string;
+}
+
+/**
+ * A task's review rounds, oldest first, each with whether its reviewer was the same session as the round before
+ * (there, or resumed by the engine) or a replacement. Empty until a task has had two rounds: one round has nothing
+ * to compare, and an engine from before it told this lists none.
+ */
+export function reviewerRounds(data: TeamPageData, task: TeamTask): ReviewerRoundLine[] {
+  const rounds = workOf(data, task)?.reviewRounds ?? [];
+  if (rounds.length < 2) return [];
+  return rounds.map((r, i) => {
+    const verdict = r.verdict === "approved" ? "Approved" : "Asked for changes";
+    const why = r.continuity === "replaced" && r.reason ? NOT_RESUMED[r.reason] : undefined;
+    const how =
+      r.continuity === "first"
+        ? "first review"
+        : r.continuity === "same"
+          ? "same reviewer session"
+          : r.continuity === "resumed"
+            ? "same reviewer session, resumed"
+            : "reviewer replaced";
+    return {
+      id: r.review,
+      tone: r.continuity === "resumed" ? "success" : r.continuity === "replaced" ? "warning" : "neutral",
+      label: `Round ${i + 1} · ${sessionName(data, r.reviewer)}`,
+      value: `${verdict} · ${how}`,
+      ...(why && { note: `The earlier session wasn't resumed because ${why}.` }),
+    };
+  });
 }
 
 /**

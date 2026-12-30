@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
+import { dragEdge } from "../app/notification-drag.mjs";
 import { notificationOptions, notificationWindow } from "../app/notification-window.mjs";
 import { notificationFlight } from "../app/notification-flight.mjs";
 
@@ -191,16 +192,105 @@ test("room and placement respect CSS zoom, tiny displays, offscreen coordinates 
   for (const zoom of [1, 1.25, 1.5, 1.75, 2]) {
     s.zoom = zoom;
     w.layout(regular);
-    assert.deepEqual(s.rooms.at(-1), ["strip:room", Math.floor(640 / zoom), Math.floor(976 / zoom), "top"]);
+    assert.deepEqual(s.rooms.at(-1), ["strip:room", Math.floor(640 / zoom), Math.floor(976 / zoom), undefined]);
     assert.equal(s.bounds.width, 320 * zoom);
     assert.equal(s.bounds.height, 120 * zoom);
   }
+  drag(989, 829);
+  assert.deepEqual(s.bounds, { x: 360, y: 600, width: 640, height: 240 });
   drag(8999, 8999);
   assert.deepEqual(s.bounds, { x: 348, y: 588, width: 640, height: 240 });
   s.monitors = [{ id: 14, workArea: { x: 20, y: -60, width: 400, height: 240 } }];
   w.displaysChanged();
   assert.deepEqual(s.rooms.at(-1), ["strip:room", 96, 188, "bottom"]);
   assert.deepEqual(s.bounds, { x: 32, y: -24, width: 376, height: 192 });
+});
+
+test("edge intent follows the pointer with separate entry, exit and corner thresholds", () => {
+  for (const area of [primary.workArea, secondary.workArea]) {
+    const edge = (x: number, y: number, previous?: string) => dragEdge(area, { x: area.x + x, y: area.y + y }, previous);
+    assert.equal(edge(25, 90), undefined);
+    assert.equal(edge(24, 90), "left");
+    assert.equal(edge(44, 90, "left"), "left");
+    assert.equal(edge(45, 90, "left"), undefined);
+    assert.equal(edge(12, 10, "left"), "left");
+    assert.equal(edge(18, 7, "left"), "top");
+    assert.equal(edge(area.width - 12, area.height - 10, "right"), "right");
+    assert.equal(edge(area.width - 40, area.height - 4, "right"), "bottom");
+  }
+});
+
+test("turn while held, retain the same agent under the pointer and keep the rail vertical while floating", (t) => {
+  const { window: w, state: s, start } = desktop(t);
+  const across = { ...hud, width: 405, height: 66, vertical: false, renderedEdge: "top" };
+  const upright = { ...across, width: 66, height: 405, vertical: true, renderedEdge: "left" };
+  w.layout(across);
+  s.cursor = { x: s.bounds.x + 203, y: s.bounds.y + 30 };
+  w.drag("start");
+  s.cursor = { x: 14, y: 384 };
+  w.drag("move");
+  assert.equal(s.rooms.at(-1)?.[3], "left");
+  w.layout(upright);
+  assert.equal(s.bounds.y, 181);
+  assert.equal(s.bounds.x, 12);
+  assert.equal(existsSync(s.file), false);
+  s.cursor = { x: 440, y: 494 };
+  w.drag("move");
+  const floating = { x: 410, y: 291, width: 66, height: 405 };
+  assert.deepEqual(s.bounds, floating);
+  w.drag("end");
+  assert.deepEqual(s.bounds, floating);
+  const reopened = start();
+  reopened.layout(across);
+  reopened.layout({ ...upright, stable: true });
+  assert.deepEqual(s.bounds, floating);
+  assert.equal(s.rooms.at(-1)?.[3], "left");
+});
+
+test("rounding a native rectangle at fractional DPI never feeds back into a saved position", (t) => {
+  const { window: w, state: s, start } = desktop(t);
+  w.layout(regular);
+  s.cursor = { x: s.bounds.x + 30, y: s.bounds.y + 25 };
+  w.drag("start");
+  s.cursor = { x: 547, y: 484 };
+  w.drag("move");
+  const desired = s.bounds;
+  const moves = s.moves;
+  s.bounds = { ...desired, x: desired.x - 1, width: desired.width + 1, height: desired.height + 1 };
+  w.drag("end");
+  w.layout({ ...regular, stable: true });
+  assert.equal(s.moves, moves);
+  start().layout(regular);
+  assert.deepEqual(s.bounds, desired);
+});
+
+test("Traditional can turn before release, cancel, or land before its resized frame arrives", (t) => {
+  const { window: w, state: s, start } = desktop(t);
+  w.layout(regular);
+  const original = s.bounds;
+  const begin = () => {
+    s.cursor = { x: s.bounds.x + 160, y: s.bounds.y + 60 };
+    w.drag("start");
+    s.cursor = { x: 420, y: 56 };
+    w.drag("move");
+    assert.equal(s.rooms.at(-1)?.[3], "top");
+  };
+  begin();
+  w.drag("cancel");
+  assert.deepEqual(s.bounds, original);
+  assert.equal(existsSync(s.file), false);
+  begin();
+  w.drag("end");
+  const row = { ...regular, width: 700, height: 90, renderedEdge: "top", stable: true };
+  w.layout(row);
+  assert.deepEqual(s.bounds, { x: 70, y: 52, width: 700, height: 90 });
+  const reopened = start();
+  reopened.layout(regular);
+  reopened.layout(row);
+  assert.deepEqual(s.bounds, { x: 70, y: 52, width: 700, height: 90 });
+  reopened.dock("left");
+  reopened.layout({ ...regular, renderedEdge: "left", stable: true });
+  assert.equal(s.bounds.x, 12);
 });
 
 test("HUD has two native targets, no hit area between them, and resets on close and switching styles", (t) => {

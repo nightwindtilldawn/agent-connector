@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { TeamRun, TeamRunRecord, TeamTaskView } from "../src/api-types.ts";
 import { forCoordinator } from "../src/team-coordinator.ts";
-import { REPORT_RUNS, type ReportDeps, teamReport } from "../src/team-report.ts";
+import { NOT_ADOPTED, REPORT_RUNS, type ReportDeps, teamReport } from "../src/team-report.ts";
 
 const HOUR = 3_600_000;
 const NOW = 100 * HOUR;
@@ -105,6 +105,37 @@ test("the report lists what waits for the owner: a paused run, a run with its tu
   );
   assert.match(report.text, /## Project run: ended \(completed\)/);
   assert.doesNotMatch(report.text, /## Between runs/);
+});
+
+test("a task the run's leader asked to adopt and the engine left where it is waits for the owner in the report, and an agent's report says nothing of it", () => {
+  const adoption = (outcome: "adopted" | "left", id: string, waits: boolean, reasons: string[] = []) => ({
+    ...{ outcome, task: id, title: `Task ${id}`, session: "x:lead-A", revision: 2, at: NOW - HOUR, reasons, waits },
+  });
+  const deps = world(
+    [run("A"), run("B")],
+    { A: [task("r-a")] },
+    {
+      autonomy: (id) =>
+        ({
+          adoptions:
+            id === "A"
+              ? [
+                  adoption("adopted", "t-in", false),
+                  adoption("left", "t-out", true, ["changes-requested", "holder-outside"]),
+                  adoption("left", "t-over", false, ["held"]),
+                ]
+              : [],
+        }) as unknown as ReturnType<NonNullable<ReportDeps["autonomy"]>>,
+      acts: () => [],
+    },
+  );
+  const report = teamReport(ledger(), deps, "p", 12);
+  // Only what still waits: not what was adopted, and not a question that ended by itself.
+  assert.deepEqual(report.forOwner, [{ run: "A", task: "t-out", key: NOT_ADOPTED, title: "Task t-out", reasons: ["changes-requested", "holder-outside"] }]);
+  assert.match(report.text, /## Waits for you\n\n- not adopted "Task t-out": changes requested, holder outside\n/);
+  const agents = teamReport(ledger(), deps, "p", 12, { agents: true });
+  assert.deepEqual(agents.forOwner, []);
+  assert.doesNotMatch(agents.text, /not adopted/);
 });
 
 test("a goal the project's coordinator wrote is told as the coordinator's words, in the fields and in the text, and never as the owner's", () => {

@@ -176,3 +176,44 @@ export function teamSuccessionSchema(db: Db) {
       BEGIN SELECT RAISE(ABORT, 'A policy revision is only withdrawn, once.'); END;
   `);
 }
+
+/**
+ * Whether a run's leader may bring a task that is already under way into its run (docs/team-adoption.md, "By the
+ * run's leader"; ADR 0011, decision 11). A column of the policy, off in every revision written before this and in
+ * every one that doesn't say it.
+ *
+ * What a leader adopted, and what the engine left where it was for the owner, are rows of the run's own history, as
+ * the owner's adoption is: `adopt-task` and `adopt-left`, the engine's by actor, with the policy revision, the
+ * leader's session and the id of its request in the detail. Storage holds what never changes whoever writes: such a
+ * row is written only under a revision that says the term and stands (what TeamAutonomy.standing reads, and what
+ * team_autonomy_acts_live holds an act of the engine to); a request's id is used once in a run; and a task is left to
+ * the owner once in a run.
+ */
+export function teamAdoptionSchema(db: Db) {
+  db.exec(`
+    ALTER TABLE team_autonomy ADD COLUMN adopts INTEGER NOT NULL DEFAULT 0 CHECK (adopts IN (0, 1));
+    DROP TRIGGER team_autonomy_fixed;
+    CREATE TRIGGER team_autonomy_fixed BEFORE UPDATE ON team_autonomy
+      WHEN OLD.withdrawn_at IS NOT NULL OR NEW.withdrawn_at IS NULL OR NEW.run IS NOT OLD.run OR NEW.revision IS NOT OLD.revision
+        OR NEW.written_at IS NOT OLD.written_at OR NEW.until IS NOT OLD.until
+        OR NEW.workers IS NOT OLD.workers OR NEW.reviewers IS NOT OLD.reviewers
+        OR NEW.standby IS NOT OLD.standby OR NEW.grace_ms IS NOT OLD.grace_ms OR NEW.acts_max IS NOT OLD.acts_max
+        OR NEW.end_claims IS NOT OLD.end_claims OR NEW.review_rounds IS NOT OLD.review_rounds
+        OR NEW.succession IS NOT OLD.succession OR NEW.scoped_handoff IS NOT OLD.scoped_handoff
+        OR NEW.adopts IS NOT OLD.adopts
+      BEGIN SELECT RAISE(ABORT, 'A policy revision is only withdrawn, once.'); END;
+    CREATE UNIQUE INDEX team_run_events_adoption ON team_run_events(run, json_extract(detail, '$.request'))
+      WHERE actor = 'engine' AND action IN ('adopt-task', 'adopt-left');
+    CREATE UNIQUE INDEX team_run_events_left ON team_run_events(run, json_extract(detail, '$.task'))
+      WHERE actor = 'engine' AND action = 'adopt-left';
+    CREATE TRIGGER team_run_events_adoption_live BEFORE INSERT ON team_run_events
+      WHEN NEW.actor = 'engine' AND NEW.action IN ('adopt-task', 'adopt-left') AND NOT EXISTS (
+        SELECT 1 FROM team_autonomy p JOIN team_runs r ON r.id = p.run AND r.state = 'running'
+         WHERE p.run = NEW.run AND p.revision = json_extract(NEW.detail, '$.policy') AND p.adopts = 1
+           AND p.revision = (SELECT max(revision) FROM team_autonomy q WHERE q.run = p.run)
+           AND p.withdrawn_at IS NULL AND NEW.at >= p.written_at AND NEW.at < p.until
+           AND (SELECT paused FROM team_pause WHERE id = 1) = 0
+           AND (SELECT count(*) FROM team_autonomy_acts a WHERE a.run = p.run AND a.revision = p.revision) < p.acts_max)
+      BEGIN SELECT RAISE(ABORT, 'No policy lets this run''s leader adopt a task now.'); END;
+  `);
+}

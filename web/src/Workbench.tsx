@@ -518,6 +518,7 @@ export function Workspace({
     titleOf,
     label,
     running,
+    waiting,
     liveLabel,
     workingReviewers,
     choiceOf,
@@ -2866,6 +2867,7 @@ export function Workspace({
           projects={teamProjects(projects, board)}
           current={project.id}
           board={board}
+          waitingSessions={waiting}
           startSession={startIn}
           context={{
             sessions: sessions.map((x) => ({

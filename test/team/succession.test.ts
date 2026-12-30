@@ -153,6 +153,19 @@ test("Succession: the owner's standbys come first, in the owner's order, and one
     // The run's reviewer is listed first: it judges the run's work, so it isn't given the run. The next listed is,
     // before the worker that knows the work.
     const run = await leaderGone(h, team, { graceMinutes: 1, standby: [team.reviewer, spare], succession: "familiar" });
+    // Before anything is handed on, the owner can read whom it would pass to, in the order they are tried, with what
+    // each lacks, and that its leader is gone.
+    const before = await h.owner.autonomy(run.id);
+    assert.deepEqual([before.leads?.session, before.leads?.presence], [team.leader, "gone"]);
+    assert.deepEqual(
+      before.succession?.order.map((c) => [c.session, c.listed, c.presence, c.lacks.map((l) => l.id)]),
+      [
+        [team.reviewer, true, "here", ["apart"]],
+        [spare, true, "here", []],
+        [second, false, "here", []],
+        [team.worker, false, "here", ["identity"]],
+      ],
+    );
     for (let i = 0; i < 10 && !(await h.owner.autonomy(run.id)).acts.length; i++) await wait(h, 1);
     const view = await h.owner.autonomy(run.id);
     assert.deepEqual(
@@ -210,6 +223,9 @@ test("Succession: with nobody who can lead, the run keeps its one leader and say
     assert.equal(count(h, "SELECT count(*) AS n FROM team_autonomy_standbys"), 0);
     // The leader is there again: it keeps its run, and nothing waits.
     h.agents.reopen(team.leader);
+    // Said at once, and not only after the next pass has looked: the pass before it still found that leader gone.
+    const back = await h.owner.autonomy(run.id);
+    assert.deepEqual([back.leads?.session, back.leads?.presence, back.handoff], [team.leader, "here", undefined]);
     await wait(h, 2);
     assert.deepEqual(await waits(), { ...held, state: undefined, passedOver: undefined, fresh: undefined });
   }));
@@ -672,6 +688,33 @@ test("Succession: what a waiting handoff says is of the policy it was found unde
     await wait(h, 4);
     const now = await h.owner.autonomy(run.id);
     assert.deepEqual([now.policy?.revision, now.handoff?.state, now.handoff?.passedOver.map((p) => p.session)], [5, "no-successor", [spare]]);
+  }));
+
+test("Succession: what the page is told holds together when the leader returns or the owner withdraws while the standbys are being asked", () =>
+  rehearse(async (h) => {
+    const { team, second } = await staffed(h);
+    const run = await leaderGone(h, team, { graceMinutes: 30, succession: "familiar" });
+    for (let i = 0; i < 8 && !(await h.owner.autonomy(run.id)).handoff; i++) await wait(h, 1);
+    const before = await h.owner.autonomy(run.id);
+    assert.deepEqual([before.leads?.presence, before.handoff?.state], ["gone", "grace"]);
+    assert.ok(before.succession?.order.some((c) => c.session === second));
+    // Something happens while the first of them is asked, which takes time.
+    const autonomy = h.parts.teamAutonomy as unknown as { considered(...args: unknown[]): Promise<unknown> };
+    const real = autonomy.considered.bind(autonomy);
+    const during = (what: () => unknown) => {
+      autonomy.considered = async (...args) => {
+        const answer = await real(...args);
+        autonomy.considered = real;
+        await what();
+        return answer;
+      };
+    };
+    during(() => h.agents.reopen(team.leader));
+    const back = await h.owner.autonomy(run.id);
+    assert.deepEqual([back.leads?.presence, back.handoff], ["here", undefined]);
+    during(() => h.owner.withdrawAutonomy(run.id, 1));
+    const after = await h.owner.autonomy(run.id);
+    assert.deepEqual([after.why, after.policy?.revision, after.succession], ["withdrawn", 1, undefined], "nobody is next in line for a run nothing passes on");
   }));
 
 test("Leadership: the owner reads whether a session could lead, what it lacks and who could instead, and naming a leader stays the owner's", () =>

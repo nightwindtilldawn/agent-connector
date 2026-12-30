@@ -88,7 +88,7 @@ stands:
 - `review_task` refuses to take a review of the task (`review-held`);
 - the leader is told by the wake-up for a task nobody goes on with (`task-stalled`), and `list_tasks` shows it under
   `needsAttention` with `reason: "no-progress"` and `next: "review-rounds"`;
-- the Team page lists the task as "Held: no progress".
+- the Team page says that the task is held, and whose step it is ("On the Team page" below).
 
 A hold stops standing when the leader ends it (below), when the claim ends, when the owner names another reviewer,
 when the owner lets the round go on, or when the run ends. Nothing has to be undone for any of these.
@@ -193,7 +193,14 @@ Who is or was an arbiter of a run is one read: `SELECT DISTINCT session FROM tea
 - The autonomy form has "Let the leader manage review rounds" and, with it on, "Hold a task after … rounds".
 - What a policy allows says either that the leader manages review rounds, with the number, or that two change
   requests in a row wait for the owner.
-- A held task is listed as "Held: no progress".
+- A held task says whose step it is: "Held for its leader", "Held for an arbiter", or "Held: no progress" once it is the
+  owner's. Only the last is under "Needs you" and counts as waiting for the owner in the morning report and in "Before
+  you leave". It is the owner's from the start where the run has no leader or its leader isn't told of the task.
+- The task's row says how its latest arbitration stands: who asked whom and until when, how many findings were upheld
+  and dismissed, or why it ended without a ruling. The arbiter's own summary is shown as said by it.
+
+The engine says both on the task (`hold` and `arbitration` in `TeamTaskView`). An arbitration whose time has passed is
+said as `lapsed` from that moment, also before the engine has written its end.
 
 The page decides nothing. It shows what the engine says.
 

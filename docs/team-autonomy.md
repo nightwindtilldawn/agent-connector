@@ -37,8 +37,14 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `graceMinutes` | How long a session must have been gone before another is named | 1 to 60, default 10 |
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
 | `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
+| `adoption` | The leader may bring a task that is already under way into the run, as it is, one at a time. A disputed task stays where it is and waits for the owner ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)) | Off unless set |
 
 Every field is off when it is left out. A policy with only `minutes` allows nothing.
+
+One more term is built and **not available**: `reassignments`, which would let the run's leader hand a task to
+another session while its worker is there. No engine that Agent Connector starts accepts it: a policy that says it is
+refused with `not-qualified`. It stays so until its testing has been independently reviewed and the owner then turns
+it on ([Proactive reassignment](team-reassignment.md)).
 
 A policy ends by itself at its time, when the run ends, and while the run or everything is paused. The owner can
 withdraw it at any moment. Each change is a new revision, and the earlier one is withdrawn in the same statement.
@@ -276,7 +282,7 @@ it is absent until a pass has looked.
 - It grants no access to memory, files or tools.
 - It opens and creates no session. It designates no session the owner didn't name in the policy, unless the policy
   says a session that knows the run's work may lead.
-- It completes no task and approves no plan.
+- It completes no task and approves no plan. A task the leader adopted is completed by the owner.
 - It does nothing for a run without a policy.
 
 ## The leader's tool
@@ -284,8 +290,14 @@ it is absent until a pass has looked.
 `team_run` is offered only while some run has a policy. It needs a corroborated identity. Its action `status` reads
 and changes nothing: the turns used, the limit, the turns left, and what the policy allows until when. Its other
 actions are for review rounds the leader manages and for an arbiter, and do nothing unless the run's policy says
-`reviewRounds` ([Review rounds](team-review-rounds.md)). Any other action, and any argument an action doesn't
-take, is refused as invalid.
+`reviewRounds` ([Review rounds](team-review-rounds.md)). `discover` reads what is under way outside the run in the
+part of the project the leader leads, and changes nothing. `adopt` brings one such task into the run, only where the
+policy says `adoption` ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)). `status` says under
+`allowance.adoption` whether it does. Any other action, and any argument an action doesn't take, is refused as
+invalid.
+
+`status` also answers, under `unattended`, what would stop the run if nobody were there, as far as the leader can do
+something about it ([The unattended check](team-overnight.md)). It is a reading of that moment and allows nothing.
 
 A run at its limit wakes nobody. A leader that sees the turns left won't cover the work left says so in its report,
 which the owner reads. It gets a turn whenever a plan is decided and whenever a task is done, which is when it looks.
@@ -325,6 +337,11 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
 - **While the run goes on.** The overview has a "Without asking" section. Opened, it reads how the policy stands,
   what it allows, and each step taken under it with Agent Connector's reason. The owner can change it, name
   stand-ins for a worker and for the leader, or withdraw it.
+- **How it stands, in one word.** "Allowed", "Paused" (the run is paused, and it goes on when the run does), "Used up"
+  (every step was taken), "Time passed", "Withdrawn", "Run ended", or "Off" where nothing was ever allowed. The word
+  is there before the section is opened: the runs' answer carries it (`autonomy` below).
+- **The order.** Once somebody is named to lead next, the section lists whom the run would pass to, in the order they
+  are tried, and what each lacks now. In the form the order is the one the boxes were ticked in, and it is shown.
 - **Who may lead next.** Under the standby list the form has one more box, "Then a session that knows the run's
   work", off unless ticked. A ticked standby that couldn't lead now is said under the list, with what it lacks,
   while it can still be changed.
@@ -335,6 +352,10 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   unticked.
 - **A handoff that waits.** While the leader is gone and nobody leads in its place, the section says who is gone,
   since when, and for each session passed over what it lacks.
+- **Adoption by the leader.** The form has one more box, "Let the leader adopt work that is already under way", off
+  unless ticked, and what is allowed reads back as a line of its own. The section lists what the leader adopted, with
+  who, when and under which revision, and under one notice the tasks it asked for that stay where they are, each with
+  why. A waiting task has no button: the owner adopts it by their own act, or leaves it.
 - **Naming a leader.** In the Leader dialog, a session about to be named that couldn't lead now is said with what
   it lacks and who could instead. The button stays the owner's: the reading refuses nothing.
 - **Changing one thing changes nothing else.** The form shows everything the policy says, both of its limits
@@ -344,8 +365,30 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   policy names that the page no longer lists is still shown, so it can be taken out.
 - **The report.** A "Report" section of its own, beside it, shows the project's last 12 hours
   ([team-report.md](team-report.md)). It stays after the run has ended.
+- **Before you leave.** For a run that hasn't ended, a section between the two says whether the run would go on by
+  itself until its policy ends, and what would stop it first ([team-overnight.md](team-overnight.md)). It reads and
+  changes nothing.
 
 Allowing and changing work in the desktop app only, as the engine says where it refuses. Withdrawing works anywhere.
+
+### What the page reads
+
+For whoever draws this next. Each of these is the engine's own word, so a page never has to work it out:
+
+| Field | Where | What it says |
+| --- | --- | --- |
+| `autonomy` | Each run of `/working-state/runs` | `why` (null while it allows something), `revision`, `until`, `actsUsed`, `actsMax`. Null: nothing was ever allowed. It names no session |
+| `leads` | `/working-state/autonomy` | Who leads, whether that session is `here`, `gone` or `unknown`, and when it was asked (`readAt`). Null: nobody leads. Absent: the run has ended, or this reader isn't told of that session |
+| `succession` | The same | `order`: whom the run would pass to, in the order they are tried, each with `listed` (the owner's standby, or one that knows the work), `presence` and `lacks`. `off` says why it passes to nobody, `held` why nobody could be named now. Only with a policy that wasn't withdrawn and isn't past its time |
+| `handoff` | The same | A handoff that waits, as the last pass found it, with when that was (`readAt`). It is left out as soon as the leader is there again, before the next pass |
+| `hold` | Each task of `/working-state/runs` (`work`) | A task held after review rounds without progress: since when, after how many rounds, and `with`: whose step it is ([Review rounds](team-review-rounds.md)) |
+| `arbitration` | The same | The latest arbitration asked for on the task, open or over |
+
+`leads` and `succession` are asked for when the route is read, the leader last. They decide nothing: the handover
+asks everything again when its time comes. A page has to read them again itself, since the engine says nothing when a
+session opens or closes or a time runs out: the section does it when it is opened, when the page's own data says that
+something changed, and every 30 seconds while it is open. A browser is told of no session it doesn't see elsewhere,
+and isn't given an arbiter's `summary` where one with a part in the task is a session it isn't told of.
 
 ## Where it is
 

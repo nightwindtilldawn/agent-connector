@@ -14,6 +14,8 @@ import {
   WAKE_HOLD,
   absentParts,
   approvalText,
+  arbitrationAs,
+  askedFirst,
   canReassign,
   changedAfterApproval,
   changedText,
@@ -24,6 +26,7 @@ import {
   leaderChange,
   leaderMode,
   leaderState,
+  needSession,
   needs,
   needsOwner,
   notices,
@@ -34,6 +37,7 @@ import {
   pageState,
   planBy,
   planTarget,
+  reviewerRounds,
   runMeter,
   sessionFacts,
   sessionName,
@@ -291,6 +295,54 @@ test("Needs you lists plans, permissions, blockers, changed tasks, disagreements
   // Every reason and every hold has its sentence.
   for (const r of NEEDS_OWNER_REASONS) assert.ok(NEEDS_OWNER[r].length > 10);
   for (const h of WAKE_HOLDS) assert.ok(WAKE_HOLD[h].length > 3);
+});
+
+test("a held task is under Needs you only once it is the owner's step, and an item says which session it is about", () => {
+  const data = teamSample("run");
+  const task = data.tasks.find((t) => t.id === "t-stay")!;
+  const held = (more: Partial<TeamTaskView>): TeamPageData => ({
+    ...data,
+    taskStates: {
+      ...data.taskStates,
+      [task.id]: { ...data.taskStates![task.id], status: "open", listed: { id: "held:1", reason: "no-progress", at: 1, last: null }, ...more },
+    },
+  });
+  const listed = (d: TeamPageData) => needs(d, null).some((n) => n.id === "stopped:t-stay");
+  const hold = (at: NonNullable<TeamTaskView["hold"]>["with"]) => held({ hold: { at: 1, rounds: 2, with: at } });
+  assert.deepEqual([hold("with-leader"), hold("with-arbiter"), hold("with-owner")].map(listed), [false, false, true]);
+  assert.deepEqual(
+    [hold("with-leader"), hold("with-arbiter"), hold("with-owner")].map((d) => askedFirst(d, task)),
+    ["with-leader", "with-arbiter", null],
+  );
+  // One the engine doesn't say it of is the owner's, as it was.
+  assert.equal(listed(held({})), true);
+  assert.match(stoppedAs(hold("with-arbiter"), task)!.says, /An arbiter is asked/);
+  const arbitration: NonNullable<TeamTaskView["arbitration"]> = {
+    id: "a1",
+    arbiter: "codex:sample-auth",
+    askedBy: "claude:lead",
+    askedAt: 1,
+    lapsesAt: 2,
+    state: "ended",
+    current: true,
+    endedAt: 2,
+    ended: "lapsed",
+    upheld: 0,
+    dismissed: 0,
+    summary: null,
+  };
+  assert.equal(arbitrationAs(held({ arbitration }), task), "An arbitration ended. Codex · Auth didn't rule in time.");
+  assert.match(
+    arbitrationAs(held({ arbitration: { ...arbitration, state: "ruled", ended: null, upheld: 1 } }), task)!,
+    /1 upheld, 0 dismissed\. A ruling approves nothing\./,
+  );
+  assert.equal(arbitrationAs(data, task), null);
+  const open = { arbitration: { ...arbitration, state: "open" as const, endedAt: null, ended: null } };
+  assert.match(arbitrationAs(held({ ...open, hold: { at: 1, rounds: 2, with: "with-arbiter" } }), task)!, /asked Codex · Auth to rule on it/);
+  assert.match(arbitrationAs(held({ ...open, hold: { at: 1, rounds: 2, with: "with-owner" } }), task)!, /was asked to rule on it, and can't/);
+  // The strip shows an item beside the leader's name: it carries the session the item is about.
+  const blocked = needs(data, null).find((n) => n.id === "blocker:t-upload")!;
+  assert.equal(needSession(data, blocked), data.tasks.find((t) => t.id === "t-upload")!.holder);
 });
 
 test("a task that changed after approval says so before anything else about it", () => {
@@ -770,6 +822,57 @@ test("a task's controls are what the engine says the owner can do now, each made
       reason,
     );
   }
+});
+
+// The same reviewer session across rounds (docs/team-headless-sessions.md): the one fact the page adds to a task's
+// review history.
+test("a task's review rounds say whether each reviewer was the same session, the same one resumed, or a replacement and why", () => {
+  const data = teamSample("run");
+  const task = data.tasks[0];
+  const [first, other] = data.sessions.map((s) => s.session);
+  assert.ok(first && other && first !== other);
+  const round = (n: number, reviewer: string, verdict: string, continuity: "first" | "same" | "resumed" | "replaced", reason?: string) => ({
+    review: `r${n}`,
+    reviewer,
+    verdict,
+    at: n,
+    continuity,
+    ...(reason && { reason }),
+  });
+  const withRounds = (rounds: ReturnType<typeof round>[] | undefined): TeamPageData => ({
+    ...data,
+    taskStates: { ...data.taskStates, [task.id]: { ...(data.taskStates?.[task.id] as TeamTaskView), reviewRounds: rounds } },
+  });
+  const said = (rounds: ReturnType<typeof round>[] | undefined) => reviewerRounds(withRounds(rounds), task);
+  // Nothing to compare in one round, and an engine from before this tells none.
+  assert.deepEqual(said(undefined), []);
+  assert.deepEqual(said([round(1, first, "approved", "first")]), []);
+
+  const lines = said([
+    round(1, first, "changes-requested", "first"),
+    round(2, first, "changes-requested", "same"),
+    round(3, first, "changes-requested", "resumed"),
+    round(4, other, "changes-requested", "replaced", "gone"),
+    round(5, first, "changes-requested", "replaced"),
+    round(6, other, "approved", "replaced", "a-reason-from-a-newer-engine"),
+  ]);
+  assert.deepEqual(
+    lines.map((l) => [l.id, l.tone, l.value, l.note]),
+    [
+      ["r1", "neutral", "Asked for changes · first review", undefined],
+      ["r2", "neutral", "Asked for changes · same reviewer session", undefined],
+      ["r3", "success", "Asked for changes · same reviewer session, resumed", undefined],
+      ["r4", "warning", "Asked for changes · reviewer replaced", "The earlier session wasn't resumed because its client no longer had that conversation."],
+      // Replaced with no attempt to resume, and for a reason this page doesn't know: the fact alone.
+      ["r5", "warning", "Asked for changes · reviewer replaced", undefined],
+      ["r6", "warning", "Approved · reviewer replaced", undefined],
+    ],
+  );
+  // Each round names its reviewer as the page names that session everywhere.
+  assert.deepEqual(
+    lines.map((l) => l.label),
+    [first, first, first, other, first, other].map((key, i) => `Round ${i + 1} · ${sessionName(data, key)}`),
+  );
 });
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).

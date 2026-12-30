@@ -7,8 +7,9 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
-import { teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
+import { teamAdoptionSchema, teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
+import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
@@ -3501,6 +3502,23 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 59,
     description: "Development coordination: the branch a check's run was for, by its service's own word",
     up: developmentRunBranchSchema,
+  },
+  {
+    // It makes no table: a column of a run's policy, the trigger that holds a revision fixed with every column added
+    // since, and what holds a leader's adoption in the run's own history to that policy and to one request.
+    version: 60,
+    description:
+      "Team: whether a run's leader may adopt a task that is already under way, and its adoptions and what it left to the owner in the run's history",
+    up: teamAdoptionSchema,
+  },
+  {
+    // One column of a run's policy, the trigger that holds a revision fixed with every column added since, and one
+    // table. The behaviour is off: no engine an owner starts writes the column above 0 or a row of the table
+    // (docs/team-reassignment.md).
+    version: 61,
+    description: "Team: how many tasks a run's leader may hand to another session where the owner's policy says so, and each handoff made",
+    makes: ["team_handoffs"],
+    up: teamHandoffsSchema,
   },
 ];
 

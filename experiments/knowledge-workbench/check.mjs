@@ -142,6 +142,8 @@ if (blocked) {
     },
   };
 }
+const viewer = process.argv.includes("--viewer");
+const baseline = viewer && process.argv.includes("--before");
 const server = startServer({
   sessionMemory,
   ...blockedOptions,
@@ -154,13 +156,27 @@ const server = startServer({
   integrations,
   engine,
   requests: new Requests(),
-  webDir: resolve("dist/web"),
+  webDir: resolve(baseline ? "dist/before/dist/web" : "dist/web"),
 });
 await new Promise((r) => server.once("listening", r));
 // Exercise the same background refreshes a live workbench receives during a running session.
 const changes = setInterval(() => engine.emit("change"), 500);
 try {
   const origin = "http://127.0.0.1:" + port;
+  if (viewer) {
+    const { rehearse } = await import("./viewer.mjs");
+    await rehearse({ db, project, origin, dir, bearer: appBearer(workbenchKey, { pid: process.pid, instance }), baseline });
+  } else await runKnowledge(origin);
+} finally {
+  clearInterval(changes);
+  server.closeAllConnections();
+  server.close();
+  await host?.shutdown();
+  db.close();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+}
+
+async function runKnowledge(origin) {
   if (blocked) {
     // Exercise a complete owner request while trust and the collection are current, before testing the UI.
     const { KnowledgeEnrollment } = await import("../../src/knowledge/enrollment.ts");
@@ -220,11 +236,4 @@ try {
     }
     console.log("Billing-blocked host preserved search and withdrawal without running a task.");
   }
-} finally {
-  clearInterval(changes);
-  server.closeAllConnections();
-  server.close();
-  await host?.shutdown();
-  db.close();
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }

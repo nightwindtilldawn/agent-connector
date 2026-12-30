@@ -704,12 +704,14 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
             if (latest.planBlocked || latest.planStalled) attention.push("Plan blocked");
             if (latest.turnsUsed >= latest.turnLimit) attention.push("Turn limit reached");
           }
-          if (scopeTasks.some((t) => t.blocker || t.column === "blocked")) attention.push("Blocked work");
-          if (
-            scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) ||
-            (latest && latest.state !== "ended" && runProgress(latest, scopeTasks).exceptions)
-          )
-            attention.push("Task decision");
+          // By the same rule as the workstream's own "Needs you": work that a reviewer, the leader or an arbiter has
+          // now isn't the owner's, though it is proposed or held.
+          const of = { run: latest, tasks: scopeTasks, taskStates: latest && statesOf(latest), sessions: [], workstreams: [] };
+          const kinds = new Set(scopeTasks.flatMap((t) => taskNeeds(of, t)));
+          if (kinds.delete("blocker")) attention.push("Blocked work");
+          // An engine that doesn't say where a run's tasks stand: what was set aside or changed is the owner's to look at.
+          const untold = latest && latest.state !== "ended" && !latest.work && runProgress(latest, scopeTasks).exceptions;
+          if (kinds.size || untold) attention.push("Task decision");
           return { scope: id, run: latest, tasks: scopeTasks, attention };
         })
       : undefined,

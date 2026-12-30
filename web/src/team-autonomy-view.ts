@@ -1,7 +1,16 @@
 // What the Team page says of a run's autonomy (docs/team-autonomy.md): whether what the owner allowed stands, what it
 // allows, and what was done under it. Nothing of the browser is in here. It reads the engine's own view and decides
 // nothing: what a run may do is the engine's to check each time.
-import type { AutonomyAct, AutonomyPolicy, AutonomyView, LeaderHandoff, LeadershipView, ReviewerRule } from "../../src/api-types.ts";
+import type {
+  AdoptionDispute,
+  AutonomyAct,
+  AutonomyPolicy,
+  AutonomyView,
+  LeaderAdoption,
+  LeaderHandoff,
+  LeadershipView,
+  ReviewerRule,
+} from "../../src/api-types.ts";
 
 /** The limits of the form, which are the engine's own (src/team-autonomy.ts, AUTONOMY_LIMITS). */
 export const AUTONOMY_FORM = {
@@ -31,6 +40,36 @@ const WHY: Record<Exclude<AutonomyView["why"], null>, string> = {
   paused: "The run is paused, so nothing is done without asking until you resume it.",
   "acts-used": "Everything you allowed has been used. The run waits for you again.",
 };
+
+/**
+ * How it stands in a word or two, the same wherever it is said: over the panel before it is opened, by the run's own
+ * numbers (`TeamRunRecord.autonomy`), and in it. One that is paused goes on once the run does, and one whose steps are
+ * used or whose time passed is over: none of the three is "Off", which is what the owner never allowed or took back.
+ * Undefined where the engine doesn't say.
+ */
+export function autonomyState(why: AutonomyView["why"] | undefined): { label: string; tone: "info" | "warning" | "neutral" } | null {
+  if (why === undefined) return null;
+  if (why === null) return { label: "Allowed", tone: "info" };
+  if (why === "paused") return { label: "Paused", tone: "warning" };
+  if (why === "acts-used") return { label: "Used up", tone: "warning" };
+  if (why === "expired") return { label: "Time passed", tone: "warning" };
+  return { label: why === "withdrawn" ? "Withdrawn" : why === "run-ended" ? "Run ended" : "Off", tone: "neutral" };
+}
+
+/**
+ * The sessions a run would pass to, in the order they are tried, each with why it would be passed over now, or null
+ * where the engine gave no reading or it passes to nobody. The order is the engine's own, never the page's.
+ */
+export function successionLines(view: AutonomyView, name: (session: string) => string): string[] | null {
+  const order = view.succession?.order;
+  if (!order?.length) return null;
+  return order.map((c) => {
+    const why =
+      c.lacks.map((l) => l.says).join(" ") ||
+      (c.presence === "gone" ? "It is closed now." : c.presence === "unknown" ? "Whether it is open can't be told now." : "");
+    return `${name(c.session)}${c.listed ? "" : " (knows the work)"}: ${why || "could lead now."}`;
+  });
+}
 
 /** One line on how it stands now. `time` writes a moment as the page does. */
 export function autonomyStatus(view: AutonomyView, time: (at: number) => string): { tone: "info" | "warning" | "neutral"; text: string } {
@@ -88,6 +127,9 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
     policy.reviewRounds
       ? `The leader manages review rounds. After ${policy.reviewRounds} in a row without progress a task is held, and the leader may ask an arbiter.`
       : "Two change requests in a row wait for you.",
+    policy.adoption
+      ? "The leader can bring a task that is already under way into the run, as it is. You confirm its completion, and a disputed task waits for you."
+      : "The leader adopts no task: work under way outside the run stays outside it.",
     `A session counts as gone after ${Math.round(policy.graceMs / 60_000)} minutes. At most ${policy.actsMax} steps are taken without asking.`,
   ];
 }
@@ -111,6 +153,63 @@ export interface ActLine {
 /** What was done without asking, newest first. */
 export function autonomyActs(acts: readonly AutonomyAct[]): ActLine[] {
   return [...acts].sort((a, b) => b.seq - a.seq).map((a) => ({ seq: a.seq, what: ACT[a.kind] ?? a.kind, at: a.at, reason: a.reason }));
+}
+
+/**
+ * What a list that shows only its newest lines leaves out, as one sentence: how many, and where they are. One "is"
+ * there and several "are", so the sentence reads right when a single line is left out.
+ */
+export const leftOut = (count: number, one: string, several: string, where: string) => `${count} ${count === 1 ? `${one} is` : `${several} are`} ${where}.`;
+
+/** Why a task the leader asked to adopt stays where it is, in the owner's words. The engine's fixed reasons, never an agent's text. */
+const DISPUTE: Record<AdoptionDispute, string> = {
+  scope: "it isn't in the part of the project this run is for",
+  "other-run": "it is or was another run's task",
+  "holder-outside": "its holder isn't a session this run names",
+  "holder-elsewhere": "its holder has work in another run",
+  "own-task": "the leader holds it itself",
+  "changes-requested": "a review asked for changes",
+  "awaits-confirmation": "an approved proposal waits for you to confirm",
+  held: "it is held after review rounds without progress",
+  arbitration: "an arbiter is asked about it",
+  "request-open": "an offer of it or a request to hold it is open",
+  "reviewer-outside": "its reviewer isn't a session this run names",
+  "several-reviewers": "more than one session is reviewing it",
+  "several-branches": "more than one open branch is recorded for it",
+  "branch-of-another": "a branch for it is another session's than its holder's",
+};
+
+export interface AdoptionLine {
+  task: string;
+  /** The task's title in the owner's words, or its id where the task is gone. */
+  title: string;
+  at: number;
+  /** Who asked, when under which revision of what the owner allowed, or why it stays where it is. */
+  says: string;
+}
+
+/**
+ * What the run's leader adopted, newest first, and the tasks it asked for that wait for the owner. One that was left
+ * and doesn't wait any more (it joined a run, isn't open, or the run ended) is in neither list.
+ */
+export function leaderAdoptions(
+  adoptions: readonly LeaderAdoption[] | undefined,
+  name: (session: string) => string,
+  time: (at: number) => string,
+): { adopted: AdoptionLine[]; waiting: AdoptionLine[] } {
+  const line = (a: LeaderAdoption, says: string): AdoptionLine => ({ task: a.task, title: a.title ?? a.task, at: a.at, says });
+  const by = (a: LeaderAdoption) => (a.session ? name(a.session) : "The run's leader");
+  const newest = [...(adoptions ?? [])].sort((a, b) => b.at - a.at);
+  return {
+    adopted: newest
+      .filter((a) => a.outcome === "adopted")
+      .map((a) => line(a, `${by(a)} adopted it at ${time(a.at)}, under what you allowed as revision ${a.revision}. It kept its holder and its reviews.`)),
+    waiting: newest
+      .filter((a) => a.outcome === "left" && a.waits)
+      .map((a) =>
+        line(a, `${by(a)} asked to adopt it at ${time(a.at)}. It stays where it is: ${a.reasons.map((r) => DISPUTE[r] ?? r).join("; ") || "it is disputed"}.`),
+      ),
+  };
 }
 
 /**
@@ -188,6 +287,8 @@ export interface AutonomyDraft {
   /** Whether the leader manages review rounds, and after how many in a row without progress a task is held for it. */
   leaderRounds: boolean;
   rounds: string;
+  /** Whether the leader may bring a task that is already under way into the run (the policy's `adoption`). Never on by default. */
+  adoption: boolean;
 }
 
 /** A form that allows nothing but the time, with the engine's own limits. */
@@ -204,6 +305,7 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
   acts: String(AUTONOMY_FORM.acts.default),
   leaderRounds: false,
   rounds: String(AUTONOMY_FORM.rounds.default),
+  adoption: false,
 };
 
 /** Whether the policy itself stands: written, not withdrawn, its time not passed. What a form was opened over. */
@@ -250,6 +352,8 @@ export function draftOf(policy: AutonomyPolicy | null, now: number, scoped?: Sco
     // An engine that says nothing of review rounds doesn't manage them: off.
     leaderRounds: !!policy.reviewRounds,
     rounds: String(policy.reviewRounds || AUTONOMY_FORM.rounds.default),
+    // An engine that says nothing of adoption allows none: off.
+    adoption: !!policy.adoption,
   };
 }
 
@@ -301,6 +405,8 @@ export function writeOf(
       actsMax: acts,
       // Always sent: left out, the engine writes it off.
       reviewRounds: draft.leaderRounds ? rounds : 0,
+      // Always sent: left out, the engine writes it off.
+      adoption: draft.adoption,
     },
   };
 }
