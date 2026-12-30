@@ -104,6 +104,17 @@ app.whenReady().then(async()=>{
  await tap(".hud-agent");
  await checks("!document.querySelector('#root').innerHTML.match(/Northwind|checklist|archive|sample-0|project plan/i)");
  await run("rehearse.prefs({style:'traditional',privacy:false})");
+ const dock=key=>run(`document.querySelector('[data-strip-grip]').dispatchEvent(new KeyboardEvent('keydown',{key:'Arrow${key}',bubbles:true}))`,240);
+ win.setContentSize(1480,860);
+ await dock("Up");
+ await checks("rehearse.layout.renderedEdge==='top'");
+ for(const t of ["light","dark"]){
+ await run(`rehearse.theme('${t}')`);
+ await checks("new Set(Array.from(document.querySelectorAll('.notify-row'),e=>e.offsetTop)).size===1 && document.querySelectorAll('.notify-row').length===3");
+ await capture("horizontal-"+t);
+ }
+ await dock("Right");
+ await checks("rehearse.layout.renderedEdge==='right' && !document.querySelector('.notification-panel').dataset.horizontal");
  for(const t of ["light","dark"]){
  await run(`rehearse.theme('${t}')`);
  for(const z of [1,2]){
@@ -113,6 +124,10 @@ app.whenReady().then(async()=>{
  await checks("document.body.scrollWidth<=innerWidth+1");
  await checks("(()=>{const [a,b]=Array.from(document.querySelectorAll('.notification-previews .ui-choice'),e=>e.getBoundingClientRect());return Math.abs(a.width-b.width)<=1 && Math.abs(a.height-b.height)<=1})()");
  await capture("narrow-"+t+"-"+z,".demo-stage");
+ await dock("Up");
+ await checks("document.body.scrollWidth<=innerWidth+1 && document.querySelector('.notification-panel').scrollWidth<=document.querySelector('.notification-panel').clientWidth+1");
+ await capture("wrap-"+t+"-"+z);
+ await dock("Right");
  await run("document.querySelector('.demo-settings').scrollIntoView({block:'start'})");
  await capture("preferences-"+t+"-"+z,".demo-settings");
  await run("window.scrollTo(0,0)");

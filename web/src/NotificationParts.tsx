@@ -18,6 +18,7 @@ export interface DockProps {
   events: Activity[];
   now: number;
   vertical: boolean;
+  horizontal?: boolean;
   width: number;
   height: number;
   stable: boolean;
@@ -40,15 +41,6 @@ export function Grip() {
           window.strip?.dock(edge);
         }
       }}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        window.strip?.drag("start");
-      }}
-      onPointerMove={(e) => {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) window.strip?.drag("move");
-      }}
-      onLostPointerCapture={() => window.strip?.drag("end")}
     >
       <svg viewBox="0 0 12 18" width="12" height="18" fill="currentColor" aria-hidden="true">
         {[3, 9, 15].map((y) => (

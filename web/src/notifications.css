@@ -22,6 +22,8 @@
 .notify-head:not(.notify-alone):has(strong){border-bottom:var(--border-width) solid var(--color-border-subtle)}
 .notification-panel .notify-grip,.notification-panel .notify-icon{width:var(--control-height-sm);padding:0;color:var(--color-fg-secondary)}
 .notification-panel .notify-grip{cursor:grab;touch-action:none}
+.notification-panel:not(.notify-hud),.hud-bar {cursor:grab;touch-action:none}
+.notification-panel[data-dragging],.notification-panel[data-dragging] * {cursor:grabbing}
 .notification-panel .notify-grip:active{cursor:grabbing}
 .notify-badge{background:var(--color-bg-selected);color:var(--color-accent-fg);border-radius:var(--radius-sm);padding:var(--space-0-5) var(--space-1-5);font-weight:var(--font-weight-medium)}
 .notify-rows,.notify-expand {flex:1;min-width:0}

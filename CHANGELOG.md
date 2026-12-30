@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Drag either floating notification bar from a session, agent or empty space. Traditional and the automatic HUD turn at screen edges while you hold the button. Clicks and keyboard docking still work.
+
 - **[Floating notifications](docs/notification-design.md).** Switch between the Traditional waiting strip and Agent HUD in Settings → Notifications. Both open sessions in the Workbench, respect privacy settings and keep the waiting shortcut available. The HUD shows remaining allowances and recent message activity separately from requests that need your attention.
 
 - **A project coordinator with authority (in development, [ADR 0012](docs/adr/0012-project-coordinator-and-team-conversation.md); off until an owner appoints one and writes an authority).** A new role, "Project coordinator with authority", and one tool for it, `team_coordinate`. The designation alone allows nothing. The owner writes an authority in the desktop app: an objective, the workstreams it covers, which powers, until when (5 minutes to a day) and how many acts. Inside it the coordinator can create a workstream, name or replace a workstream's leader from a list the owner gave, start a run, move unused turns between runs, approve a workstream's plan, set which workstream goes first, add or remove one dependency between tasks, and escalate to the owner. Every act names what the coordinator read and is refused when that is stale, is recorded with its reason, and is never recorded as the owner's. Workstreams go on as they were without a coordinator and when one is removed.
