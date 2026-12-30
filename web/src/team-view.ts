@@ -748,11 +748,24 @@ export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: str
   };
 }
 
+/** What a holder says it started that finishes by itself, by the kind it gave (src/team-waits.ts). */
+const STARTED: Record<string, string> = { tests: "its tests", build: "a build", ci: "a CI check" };
+/**
+ * A holder's wait on something it started (docs/team-recovery.md), in a sentence: what, until about when, and that
+ * nothing is asked of it before then. Its one line about it is its own words, and is said as that.
+ */
+function backgroundAs(wait: { kind: string; note: string; until: number } | undefined): string {
+  const until = wait ? ` until about ${clock(wait.until)}` : "";
+  const said = wait?.note ? ` In its own words: “${wait.note}”` : "";
+  return `Its holder started ${(wait && STARTED[wait.kind]) ?? "something that finishes by itself"} and waits for it${until}. It is asked for nothing meanwhile, and is woken for the task by then.${said}`;
+}
+
 /** What a task waits for that needs nobody, in a sentence, or null: nothing, or something the owner is shown it for. */
 export function waitsAs(data: RunData, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (!work?.waits || work.listed || !runOpen(data)) return null;
   if (work.waits === "completion") return "It completes by itself in a moment.";
+  if (work.waits === "background") return backgroundAs(work.background);
   // Said with what was found: the owner needn't wait ten minutes to learn that the folder is the wrong one.
   if (work.waits === "folder-unread" && work.folder) {
     const block = folderBlockAs(work.folder);

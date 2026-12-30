@@ -58,6 +58,7 @@ import {
   turnsCounted,
   updateText,
   waitsAs,
+  clock,
   wakeRows,
   whyYours,
 } from "../web/src/team-view.ts";
@@ -2949,6 +2950,21 @@ test("what an approved task still waits for is said beside it, and is the owner'
     for (const code of ["room", "session-unread", "folder-unread", "turn-open", "changes-pending", "history", "folder", "completion"])
       assert.ok(waiting(code) && waiting(code) !== waiting("a-later-reason"), code);
     assert.equal(waiting("a-later-reason"), "It goes on by itself, once something this page has no words for has happened.");
+    // Its holder waits on something it started (docs/team-recovery.md): said with what and until about when, and its
+    // own line about it as its own words. The page has words for that, whatever kind a later engine names.
+    const until = at + 30 * 60_000;
+    const background = (kind: string, note = "") =>
+      waitsAs(told(s, data, "reset", { waits: "background", background: { kind, note, until } }), s.task(data, "reset"));
+    assert.equal(
+      background("ci"),
+      `Its holder started a CI check and waits for it until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then.`,
+    );
+    assert.equal(
+      background("tests", "The full suite."),
+      `Its holder started its tests and waits for it until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then. In its own words: “The full suite.”`,
+    );
+    assert.match(background("a-later-kind") ?? "", /^Its holder started something that finishes by itself and waits for it until about /);
+    assert.match(waiting("background") ?? "", /^Its holder started something that finishes by itself and waits for it\. /);
     // The same for as long as a review may stay open: confirming it is the owner's way out.
     const late = told(s, data, "reset", listed("completion-waiting", "turn-open"));
     assert.deepEqual([s.label(late, "reset"), s.needsOf(late, "reset")], ["Yours to confirm", ["confirm"]]);

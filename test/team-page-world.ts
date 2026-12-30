@@ -355,6 +355,12 @@ export function teamWorld(
     sessionNow,
     sessionsListed: async () =>
       players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folderOf(p), title: titles[p][1] })),
+    // A session's own source says at once whether it is open and where, as Claude Code's and Codex's do. The engine
+    // names a standby leader only on that, read inside the designation's own write (docs/team-autonomy.md).
+    openNow: (session) => {
+      const p = players.find((x) => keyOf(x) === session);
+      return !p || closed.has(p) ? false : { workspace: folderOf(p) };
+    },
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // Every session here is a top-level one of its own.
     related: () => "none",
