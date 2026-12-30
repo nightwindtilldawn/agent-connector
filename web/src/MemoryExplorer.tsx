@@ -72,7 +72,6 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
     changes.addEventListener("change", schedule);
     document.addEventListener("visibilitychange", schedule);
     let focus = query.selected;
-    let unconfirmed: string | undefined;
     events.addEventListener("change", invalidate);
     const stop = watchQuery(
       events,
@@ -83,22 +82,16 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
         return { page, started, at };
       },
       ({ page, started, at }) => {
-        // With unrelated activity throughout a slow read, require two
-        // successive identical snapshots instead of starving the viewer.
+        // Only publish a read that began after the last invalidation. The
+        // coalescer schedules another read even for repeated identical replies.
         if (started !== generation) {
-          const value = JSON.stringify(page);
-          if (value !== unconfirmed) {
-            unconfirmed = value;
-            update((old) => (old?.page ? { ...old, checking: true } : old));
-            return;
-          }
+          update((old) => (old?.page && !old.checking ? { ...old, checking: true } : old));
+          return;
         }
-        unconfirmed = undefined;
         if (page.scope !== "shared") focus ??= page.selected;
         update({ query, page, at });
       },
       () => {
-        unconfirmed = undefined;
         update({ query, at: Date.now() });
       },
     );
@@ -264,7 +257,7 @@ function Inspector({
           Reported by <bdi>{row.author}</bdi>
         </p>
       )}
-      {hasEarlierShare && !row.shared && <Notice tone="warning">An earlier revision is still shared.</Notice>}
+      {hasEarlierShare && !row.shared && <Notice tone="warning">Another revision of this record is still shared.</Notice>}
       <Actions peers>
         {tab !== "map" && <Button onClick={() => show("map")}>Show on map</Button>}
         {tab !== "reason" && (

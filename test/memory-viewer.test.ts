@@ -173,6 +173,45 @@ test("insertion order and exact record links survive pagination across mixed tim
   assert.equal(before, null);
   assert.deepEqual(pageIds, ids);
 });
+test("a single surviving head and the last observation page use enrollment-bounded rowid ranges", windows, (t) => {
+  const { db, enrollment, owner, registry, read, dataDir } = fixture(t);
+  registry.change({ action: "withdraw", id: enrollment });
+  const active = randomUUID();
+  registry.change({ action: "enroll", id: active, root: dataDir });
+  const item = randomUUID();
+  owner.change({ action: "submit", enrollment: active, item, id: item, predecessor: null, body: "Single record" });
+  const cite = db.prepare(
+    "INSERT INTO knowledge_candidates (id,enrollment,collection,audience,item,revision,digest,span_start,span_end,kind,author_unit,proposed_at) VALUES(?,?,?,?,?,?,?,0,1,'observation','Unit',?)",
+  );
+  const original = owner.read(active, item).rows[0];
+  let predecessor = item;
+  for (let i = 0; i < 53; i++) {
+    const id = randomUUID();
+    owner.change({ action: "correct", enrollment: active, item, id, predecessor, body: "Version " + i, grounds: "Revision" });
+    cite.run(randomUUID(), active, randomUUID(), randomUUID(), item, item, original.digest, i);
+    predecessor = id;
+  }
+  const prepare = db.prepare.bind(db);
+  const plans: string[] = [];
+  Object.defineProperty(db, "prepare", {
+    value: (sql: string) => {
+      if (sql.includes("NOT INDEXED")) {
+        const plan = prepare("EXPLAIN QUERY PLAN " + sql).all();
+        plans.push(plan.map((step) => String(step.detail)).join(" "));
+      }
+      return prepare(sql);
+    },
+  });
+  const records = read("records", { enrollment: active });
+  assert.equal(records.rows.length, 1);
+  const observations = read("observations", { enrollment: active });
+  assert.ok(observations.next);
+  const last = read("observations", { enrollment: active, before: observations.next });
+  assert.equal(last.rows.length, 3);
+  assert.equal(last.next, null);
+  assert.equal(plans.length, 3);
+  for (const plan of plans) assert.match(plan, /SEARCH [rc] USING INTEGER PRIMARY KEY \(rowid>\? AND rowid<\?\)/);
+});
 test("page and revision cursors are bounded, scoped and never follow a different selection", windows, (t) => {
   const { submit, read, item, owner, enrollment, latest } = fixture(t);
   let predecessor = latest;

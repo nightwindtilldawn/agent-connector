@@ -92,7 +92,7 @@ app.whenReady().then(async () => {
       await wait(contains("Revision history"));
       await shot("history");
       await click("document.querySelector('.mx-event button')");
-      await wait(contains("An earlier revision is still shared."));
+      await wait(contains("Another revision of this record is still shared."));
       await action("Compare revisions");
       await wait("document.querySelector('.mx-comparison')");
       if (size === "wide") await shot("compare");
@@ -112,27 +112,31 @@ app.whenReady().then(async () => {
         await mode("Memory map");
         await action("Project");
         await wait("document.querySelector('.mx-origin')?.innerText.includes('Reported grounds')");
-        // Hold an old result across a second refresh, then hold the second
-        // response too. The old body must never be published in between.
+        // Return two identical responses, both invalidated in flight.
+        // Hold the next read to see if the old body is published.
         await run(`const read=window.fetch.bind(window);window.viewerReads=0;
           window.fetch=async (...a)=>{
             if(!String(a[0]).includes('/knowledge/viewer'))return read(...a);
             const index=++viewerReads;
             const result=await read(...a);
-            if(index===1){
+            if(index<=2){
               const data=await result.json();
               data.rows[0].body="Obsolete wording";
-              await new Promise(resolve=>window.finishOld=resolve);
+              await new Promise(resolve=>window['finishOld'+index]=resolve);
               return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
             }
-            if(index===2)await new Promise(resolve=>window.finishNew=resolve);
+            if(index===3)await new Promise(resolve=>window.finishNew=resolve);
             return result;
           };void 0`);
         const refresh = "document.querySelector('[aria-label=\"Refresh memory\"]')";
         await click(refresh);
-        await wait("window.finishOld");
+        await wait("window.finishOld1");
         await click(refresh);
-        await run("window.finishOld()");
+        await run("window.finishOld1()");
+        await wait("window.finishOld2");
+        await sleep(180);
+        if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
+        await run("document.dispatchEvent(new Event('visibilitychange'));window.finishOld2()");
         await wait("window.finishNew");
         await sleep(180);
         if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
