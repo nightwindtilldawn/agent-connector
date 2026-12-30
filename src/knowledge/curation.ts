@@ -41,6 +41,22 @@ export class OwnerCuration {
     this.audit = new AuditLog(db);
   }
 
+  /** Combine the viewer's separate projections without changing the SQLite snapshot between reads. */
+  snapshot<T>(read: () => T): T {
+    return this.db.isTransaction ? read() : readTransaction(this.db, read);
+  }
+
+  hasEarlierShare(enrollment: string, item: string) {
+    if (!uuid(enrollment) || !uuid(item) || !this.enrollment.permits(enrollment)) throw unavailable();
+    return !!this.db
+      .prepare(`SELECT 1 FROM knowledge_revisions r
+      JOIN knowledge_session_records s ON s.revision=r.id AND s.enrollment=r.enrollment AND s.digest=r.digest
+      WHERE r.enrollment=? AND r.item=? AND r.body IS NOT NULL AND s.hidden=0 AND s.owner_action IS NOT NULL
+      AND EXISTS (SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=r.enrollment AND n.predecessor=r.id)
+      LIMIT 1`)
+      .get(enrollment, item);
+  }
+
   read(enrollment: string, item?: string | null, before?: string | null): KnowledgePage {
     return this.page(enrollment, item, before);
   }
@@ -71,7 +87,7 @@ export class OwnerCuration {
     const visible = `WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
       AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)
       ${filters.join(" ")}`;
-    return readTransaction(this.db, () => {
+    return this.snapshot(() => {
       let position: number | null = null;
       if (before) {
         const anchor = this.db.prepare(`SELECT r.rowid AS position FROM knowledge_revisions r ${visible} AND r.id=?`).get(...args, before);
@@ -81,7 +97,8 @@ export class OwnerCuration {
       // Browse backwards in display order and stop at 51. The enrollment
       // indexes order by item or predecessor, so using them here sorts the
       // entire project on each refresh. Keep indexed history and search.
-      const order = item || terms.length ? "" : "NOT INDEXED";
+      const browse = !item && !terms.length && this.db.prepare("SELECT 1 FROM knowledge_revisions WHERE enrollment=? LIMIT 1 OFFSET 50").get(enrollment);
+      const order = browse ? "NOT INDEXED" : "";
       const rows = this.db
         .prepare(`SELECT ${columns} FROM knowledge_revisions r ${order} ${visible} ${before ? "AND r.rowid < ?" : ""} ORDER BY r.rowid DESC LIMIT 51`)
         .all(...args, ...(before ? [position] : []))
@@ -95,7 +112,7 @@ export class OwnerCuration {
   /** Agent observations for the enrolled project, newest first. Excerpts are resolved from the cited revision at read time. */
   candidates(enrollment: string, before?: string | null, item?: string): CandidatePage {
     if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
-    return readTransaction(this.db, () => {
+    return this.snapshot(() => {
       // Eligibility is read in the same snapshot as the rows, so a withdrawal committed elsewhere cannot slip between them.
       if (!this.enrollment.permits(enrollment)) throw unavailable();
       let position: number | null = null;
@@ -106,12 +123,15 @@ export class OwnerCuration {
       }
       // As for records, the page follows insertion order. The proposed_at
       // index would sort and resolve citations beyond the current page.
+      // Keep the enrollment index for sparse projects and selective item
+      // lookups so withdrawn enrollments don't dominate a refresh.
+      const browse = !item && this.db.prepare("SELECT 1 FROM knowledge_candidates WHERE enrollment=? LIMIT 1 OFFSET 50").get(enrollment);
       const found = this.db
         .prepare(
           `SELECT c.id,c.status,c.author_unit AS author,c.item,c.revision,c.digest,c.span_start AS start,c.span_end AS end,c.proposed_at AS proposedAt,
             r.body,r.digest AS citedDigest,
             EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=c.enrollment AND n.predecessor=c.revision) AS superseded
-          FROM knowledge_candidates c NOT INDEXED LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
+          FROM knowledge_candidates c ${browse ? "NOT INDEXED" : ""} LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
           WHERE c.enrollment=? ${before ? "AND c.rowid < ?" : ""} ${item ? "AND c.item=?" : ""} ORDER BY c.rowid DESC LIMIT 51`,
         )
         .all(enrollment, ...(before ? [position] : []), ...(item ? [item] : []));

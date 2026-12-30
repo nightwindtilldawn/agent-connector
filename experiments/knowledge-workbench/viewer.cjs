@@ -91,18 +91,55 @@ app.whenReady().then(async () => {
       await mode("History");
       await wait(contains("Revision history"));
       await shot("history");
+      await click("document.querySelector('.mx-event button')");
+      await wait(contains("An earlier revision is still shared."));
       await action("Compare revisions");
       await wait("document.querySelector('.mx-comparison')");
       if (size === "wide") await shot("compare");
       await mode("Library");
       await wait("document.querySelector('.mx-view-library')");
       await shot("library");
+      await click("document.querySelectorAll('.mx-view-library .mx-list button')[1]");
+      await wait("document.querySelector('.mx-inspect')?.innerText.includes('independent review')");
+      await wait("document.activeElement === document.querySelectorAll('.mx-view-library .mx-list button')[1]");
       await mode("Observations");
       await wait(contains("Unverified"));
       await mode("Shared preview");
       await wait(contains("The shared copy stayed pinned."));
       if (await run(contains("Corrections stay private")+" || "+contains("only the exact revision the owner shared"))) throw Error("Private wording in preview");
       await shot("shared");
+      if(size==="wide"){
+        await mode("Memory map");
+        await action("Project");
+        await wait("document.querySelector('.mx-origin')?.innerText.includes('Reported grounds')");
+        // Hold an old result across a second refresh, then hold the second
+        // response too. The old body must never be published in between.
+        await run(`const read=window.fetch.bind(window);window.viewerReads=0;
+          window.fetch=async (...a)=>{
+            if(!String(a[0]).includes('/knowledge/viewer'))return read(...a);
+            const index=++viewerReads;
+            const result=await read(...a);
+            if(index===1){
+              const data=await result.json();
+              data.rows[0].body="Obsolete wording";
+              await new Promise(resolve=>window.finishOld=resolve);
+              return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
+            }
+            if(index===2)await new Promise(resolve=>window.finishNew=resolve);
+            return result;
+          };void 0`);
+        const refresh = "document.querySelector('[aria-label=\"Refresh memory\"]')";
+        await click(refresh);
+        await wait("window.finishOld");
+        await click(refresh);
+        await run("window.finishOld()");
+        await wait("window.finishNew");
+        await sleep(180);
+        if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
+        await run("window.finishNew();window.fetch=read;void 0");
+        await wait("!document.querySelector('[aria-label=\"Refresh memory\"]').disabled");
+        await mode("Library");
+      }
       await mode("Owner records");
       await wait(contains("Sessions can read"));
       await run(`const filter=document.querySelector('.mx-layout input[type=search]');

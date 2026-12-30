@@ -36,8 +36,8 @@ export interface MemoryQuery {
 }
 export type MemorySnapshot =
   | { scope: "shared"; rows: SessionRecord[]; next: string | null }
-  | ({ scope: "records"; selected?: string; history: KnowledgePage; citations: CandidatePage } & KnowledgePage)
-  | ({ scope: "observations"; selected?: string; history: KnowledgePage } & CandidatePage);
+  | ({ scope: "records"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean; citations: CandidatePage } & KnowledgePage)
+  | ({ scope: "observations"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean } & CandidatePage);
 
 export interface KnowledgePage {
   rows: KnowledgeRevision[];

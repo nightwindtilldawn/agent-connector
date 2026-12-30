@@ -118,6 +118,25 @@ test("current record, older pin, exact observation and deletion follow existing 
   registry.change({ action: "withdraw", id: enrollment });
   for (const scope of ["records", "shared", "observations"]) assert.throws(() => read(scope));
 });
+test("one read transaction covers every projection and ends on error", windows, (t) => {
+  const { db, owner, read } = fixture(t);
+  const steps: string[] = [];
+  for (const method of ["read", "candidates", "hasEarlierShare"] as const) {
+    const original = owner[method];
+    Object.defineProperty(owner, method, {
+      value: (...args: unknown[]) => {
+        assert.equal(db.isTransaction, true);
+        steps.push(method);
+        return Reflect.apply(original, owner, args);
+      },
+    });
+  }
+  read("records");
+  assert.deepEqual(steps, ["read", "read", "hasEarlierShare", "candidates"]);
+  assert.equal(db.isTransaction, false);
+  assert.throws(() => read("records", { before: randomUUID() }));
+  assert.equal(db.isTransaction, false);
+});
 test("insertion order and exact record links survive pagination across mixed timestamps and enrollments", windows, (t) => {
   const { db, enrollment, first, item, read, submit, owner } = fixture(t);
   const other = submit("Separate item");
@@ -165,17 +184,24 @@ test("page and revision cursors are bounded, scoped and never follow a different
   const recent = read("records");
   assert.equal(recent.scope, "records");
   assert.equal(recent.history.rows.length, 50);
+  assert.equal(recent.hasEarlierShare, true);
+  assert.equal(
+    recent.history.rows.some((r) => r.sharedWithSessions),
+    false,
+  );
   const older = recent.history.next!;
   assert.throws(() => read("records", { older }));
   const prior = read("records", { selected: item, older });
   assert.equal(prior.scope, "records");
   assert.equal(prior.history.rows.length, 3);
+  assert.equal(prior.hasEarlierShare, true);
   const other = submit("Unrelated record");
   assert.throws(() => read("records", { selected: other, older }));
   for (let i = 0; i < 50; i++) submit("Fresh record " + i);
   const page = read("records", { selected: item });
   assert.equal(page.scope, "records");
   assert.equal(page.selected, undefined);
+  assert.equal(page.hasEarlierShare, false);
   assert.equal(page.history.rows.length, 0);
   assert.equal(page.rows.length, 50);
   const back = read("records", { before: page.next!, selected: item });

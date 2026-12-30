@@ -48,13 +48,18 @@ const scopeHelp = {
   observations: "Unverified citations from agent tasks. A reference to an earlier revision can outlive a correction.",
 };
 
-type Result = { query: MemoryQuery; page?: MemorySnapshot; at: number };
+type Result = { query: MemoryQuery; page?: MemorySnapshot; at: number; checking?: boolean };
 function useMemory(changes: EventTarget, query: MemoryQuery) {
   const [result, update] = useState<Result>();
   const [events] = useState(() => new EventTarget());
   useEffect(() => {
     let timer: number | undefined;
+    let generation = 0;
+    const invalidate = () => {
+      generation++;
+    };
     const schedule = () => {
+      invalidate();
       if (document.hidden || timer !== undefined) return;
       timer = window.setTimeout(() => {
         timer = undefined;
@@ -67,24 +72,53 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
     changes.addEventListener("change", schedule);
     document.addEventListener("visibilitychange", schedule);
     let focus = query.selected;
+    let unconfirmed: string | undefined;
+    events.addEventListener("change", invalidate);
     const stop = watchQuery(
       events,
-      (signal) => api.memoryViewer(focus ? { ...query, selected: focus } : query, signal),
-      (page) => {
-        if (page.scope !== "shared") focus ??= page.selected;
-        update({ query, page, at: Date.now() });
+      async (signal) => {
+        const started = generation,
+          at = Date.now();
+        const page = await api.memoryViewer(focus ? { ...query, selected: focus } : query, signal);
+        return { page, started, at };
       },
-      () => update({ query, at: Date.now() }),
+      ({ page, started, at }) => {
+        // With unrelated activity throughout a slow read, require two
+        // successive identical snapshots instead of starving the viewer.
+        if (started !== generation) {
+          const value = JSON.stringify(page);
+          if (value !== unconfirmed) {
+            unconfirmed = value;
+            update((old) => (old?.page ? { ...old, checking: true } : old));
+            return;
+          }
+        }
+        unconfirmed = undefined;
+        if (page.scope !== "shared") focus ??= page.selected;
+        update({ query, page, at });
+      },
+      () => {
+        unconfirmed = undefined;
+        update({ query, at: Date.now() });
+      },
     );
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(timer);
       changes.removeEventListener("change", schedule);
       document.removeEventListener("visibilitychange", schedule);
+      events.removeEventListener("change", invalidate);
       stop();
     };
   }, [changes, query, events]);
-  return { result: result?.query === query ? result : undefined, refresh: () => events.dispatchEvent(new Event("change")) };
+  // Keep the same rows mounted during a selection read so focus and scroll
+  // survive. Never carry the previous detail, page or source into another.
+  const sameList = result?.page && result.query.scope === query.scope && result.query.enrollment === query.enrollment && result.query.before === query.before;
+  return {
+    result: result?.query === query || sameList ? result : undefined,
+    pending: result?.query !== query,
+    refresh: () => events.dispatchEvent(new Event("change")),
+  };
 }
 
 function RecordList({ rows, active, pick, rich }: { rich: boolean; rows: MemoryRow[]; active?: string; pick: (r: MemoryRow) => void }) {
@@ -199,7 +233,9 @@ function Inspector({
   pick,
   shared,
   navigation,
+  hasEarlierShare,
 }: {
+  hasEarlierShare: boolean;
   navigation: ReactNode;
   row: MemoryRow;
   links: Link[];
@@ -228,7 +264,7 @@ function Inspector({
           Reported by <bdi>{row.author}</bdi>
         </p>
       )}
-      {row.kind === "Owner record" && !row.shared && links.some((l) => l.row?.shared) && <Notice tone="warning">An earlier revision is still shared.</Notice>}
+      {hasEarlierShare && !row.shared && <Notice tone="warning">An earlier revision is still shared.</Notice>}
       <Actions peers>
         {tab !== "map" && <Button onClick={() => show("map")}>Show on map</Button>}
         {tab !== "reason" && (
@@ -275,15 +311,15 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   const [term, search] = useState("");
   const [revision, inspect] = useState<string>();
   const [sharedKey, selectShared] = useState<string>();
-  const { result, refresh } = useMemory(changes, query);
+  const { result, refresh, pending } = useMemory(changes, query);
   const { scope } = query,
     shared = scope === "shared";
   const page = result?.page;
   const rows = page ? memoryRows(page) : [];
   const versions = page && page.scope !== "shared" ? page.history.rows.map((r) => revisionRow(r, true)) : [];
-  const selected = page?.scope === "shared" ? sharedKey : page?.selected;
+  const selected = pending ? query.selected : page?.scope === "shared" ? sharedKey : page?.selected;
   const base = selected ? rows.find((r) => r.key === selected) : shared ? rows[0] : undefined;
-  const row = base && (revision ? versions.find((r) => r.id === revision) : base);
+  const row = !pending && base ? (revision ? versions.find((r) => r.id === revision) : base) : undefined;
   const links = page && row ? connections(page, row, versions) : [];
   const match = term.toLowerCase().trim();
   const visible = rows.filter((r) => !match || [r.text, r.reason, r.author].some((value) => value?.toLowerCase().includes(match)));
@@ -316,7 +352,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   const jump = useRef<"work" | "inspect" | null>(null);
   useEffect(() => {
     const target = jump.current;
-    if (!target || !page) return;
+    if (!target || !page || pending) return;
     jump.current = null;
     const panel = layout.current;
     if (panel && panel.clientWidth <= 720) panel.querySelector(target === "inspect" ? ".mx-inspect" : ".mx-work")?.scrollIntoView({ block: "start" });
@@ -378,11 +414,14 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
             onChange={(e) => search(e.target.value)}
           />
         </div>
-        <div className="mx-live" title={result?.page ? "Updated " + new Date(result.at).toLocaleTimeString() : undefined}>
+        <div
+          className="mx-live"
+          title={pending || result?.checking ? "Checking for updates…" : result?.page ? "Read at " + new Date(result.at).toLocaleTimeString() : undefined}
+        >
           <StatusDot tone={result?.page ? "success" : "neutral"} />
           Read only
         </div>
-        <RefreshButton label="Refresh memory" onClick={refresh} busy={!result} />
+        <RefreshButton label="Refresh memory" onClick={refresh} busy={pending || result?.checking} />
         <InfoHelp label="About the memory viewer">
           This desktop view refreshes automatically. Search applies to the displayed page. Press Ctrl+K to search. {scopeHelp[scope]}
         </InfoHelp>
@@ -421,7 +460,15 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
           )}
           <div className="mx-foot">
             <strong>Memory viewer</strong>
-            <div className="mx-meta">{result?.page ? "Updated " + new Date(result.at).toLocaleTimeString() : result ? "Unavailable" : "Loading memory…"}</div>
+            <div className="mx-meta">
+              {pending || result?.checking
+                ? "Checking for updates…"
+                : result?.page
+                  ? "Read at " + new Date(result.at).toLocaleTimeString()
+                  : result
+                    ? "Unavailable"
+                    : "Loading memory…"}
+            </div>
             <span className="mx-meta">Read only · Auto refresh</span>
           </div>
         </aside>
@@ -478,6 +525,8 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
                   <p className="mx-meta">{scopeHelp[scope]}</p>
                   {list}
                 </div>
+              ) : pending ? (
+                <Spinner label="Loading selection" />
               ) : !row ? (
                 <EmptyState action={base ? <Button onClick={() => inspect(undefined)}>Inspect latest</Button> : undefined}>
                   Selection changed or left this page. Select a record.
@@ -521,6 +570,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
                   show(t);
                 }}
                 pick={pickRevision}
+                hasEarlierShare={page.scope !== "shared" && page.hasEarlierShare}
                 shared={shared}
                 navigation={
                   <Actions>
@@ -534,6 +584,8 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
                   </Actions>
                 }
               />
+            ) : pending ? (
+              <Spinner label="Loading inspector" />
             ) : (
               <EmptyState>Choose a record to inspect.</EmptyState>
             )}

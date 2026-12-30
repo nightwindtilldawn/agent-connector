@@ -7,6 +7,10 @@ import type { SessionRecords } from "./session-records.ts";
 // grants, directory listings, unpinned successors or correction reasons are
 // consulted to produce the shared preview.
 export function memorySnapshot(params: URLSearchParams, owner: OwnerCuration, shared: SessionRecords | undefined): MemorySnapshot {
+  return owner.snapshot(() => project(params, owner, shared));
+}
+
+function project(params: URLSearchParams, owner: OwnerCuration, shared: SessionRecords | undefined): MemorySnapshot {
   const enrollment = params.get("enrollment") ?? "";
   const scope = params.get("scope");
   const before = params.get("before");
@@ -25,7 +29,7 @@ export function memorySnapshot(params: URLSearchParams, owner: OwnerCuration, sh
   const focus = selected ? page.rows.find((r) => key(r) === selected) : page.rows[0];
   if (older && (!selected || !focus)) throw new EnrollmentError("The record changed. Return to the latest page.");
   const history = focus ? owner.read(enrollment, focus.item, older) : { rows: [], next: null };
-  const detail = { selected: focus && key(focus), history };
+  const detail = { selected: focus && key(focus), history, hasEarlierShare: !!focus && owner.hasEarlierShare(enrollment, focus.item) };
   if (page.scope === "records") return { ...page, ...detail, citations: focus ? owner.candidates(enrollment, null, focus.item) : { rows: [], next: null } };
   return { ...page, ...detail };
 }

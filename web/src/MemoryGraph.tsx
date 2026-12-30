@@ -119,7 +119,17 @@ export function MemoryMap({ row, links, pick, trace, rows, open }: Navigation & 
                     <span className="mx-symbol">
                       <InfoIcon />
                     </span>
-                    <strong>{link.row?.reason ? "Correction reason" : link.row ? "Recorded" : link.citationId ? "Reporting task" : "Reference"}</strong>
+                    <strong>
+                      {link.row?.reason
+                        ? link.row.kind === "Contribution"
+                          ? "Reported grounds"
+                          : "Correction reason"
+                        : link.row
+                          ? "Recorded"
+                          : link.citationId
+                            ? "Reporting task"
+                            : "Reference"}
+                    </strong>
                     <span>{brief(detail(link) ?? "", 36)}</span>
                   </div>
                 )}
