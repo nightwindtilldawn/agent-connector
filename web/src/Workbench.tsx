@@ -2535,7 +2535,7 @@ export function Workspace({
             )}
           </ProjectSettings>
           {loc.project && (
-            <Development heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
+            <Development inInspector heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
           )}
         </>
       );

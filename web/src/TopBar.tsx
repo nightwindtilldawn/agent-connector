@@ -10,7 +10,8 @@
 // controls sit at its right end, its empty space moves the window, and
 // everything that acts or shows a card stays clickable. Rings that don't fit
 // go under "+N"; the buttons and what needs the user always stay.
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "./ui/index.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AGENTS, api, formatTokens, timeAgo, type FxRates, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
@@ -23,6 +24,7 @@ import type { WaitingRow } from "./waiting.ts";
 /** How long the pointer rests before the card opens, and how long it may wander off before it closes. */
 const OPEN_MS = 250;
 const CLOSE_MS = 120;
+const OpenUsage = createContext<((source: string) => void) | undefined>(undefined);
 
 // ---- The details popover (click) ----
 
@@ -126,6 +128,7 @@ function BalancePopover({
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const balances = q.balances ?? [];
+  const openUsage = useContext(OpenUsage);
   const rows = poolRows(q);
   const toolbar = toolbarBalance(q);
   const currencies = currenciesOf(q);
@@ -184,6 +187,17 @@ function BalancePopover({
       </div>
 
       <p className="bp-note ring-legend">{legend}</p>
+      {q.agent === "grok-acp" && openUsage && (
+        <Button
+          size="sm"
+          onClick={() => {
+            onClose();
+            openUsage(q.agent);
+          }}
+        >
+          View Cursor usage
+        </Button>
+      )}
 
       {q.windows.length > 0 && (
         <section className="hc-section" aria-label="Plan limits">
@@ -785,6 +799,7 @@ function WaitingButton({ rows, onOpen }: { rows: WaitingRow[]; onOpen: (key: str
 
 export function TopBar({
   quotas,
+  onOpenUsage,
   today,
   waiting,
   onOpenWaiting,
@@ -800,6 +815,7 @@ export function TopBar({
   teamOpen = false,
 }: {
   quotas: QuotaReading[];
+  onOpenUsage?: (source: string) => void;
   today: Summary | null;
   /** What waits for the user, most urgent first (waiting.ts waitingRows). */
   waiting: WaitingRow[];
@@ -922,7 +938,9 @@ export function TopBar({
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
         </button>
-        <RingRow shown={shown} today={today} keep={titleBar ? DRAG_ROOM : 0} />
+        <OpenUsage.Provider value={onOpenUsage}>
+          <RingRow shown={shown} today={today} keep={titleBar ? DRAG_ROOM : 0} />
+        </OpenUsage.Provider>
       </div>
       {/* Only what needs the user. A limit near its end shows on its own ring (or on "+N"), not again here;
           screen readers still hear it. */}

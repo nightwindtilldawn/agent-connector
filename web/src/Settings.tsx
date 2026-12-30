@@ -31,11 +31,10 @@ import { useReleaseClock } from "./useReleaseClock.ts";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
-import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { AGENTS, api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
-import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
+import { NotificationSettings } from "./NotificationSettings.tsx";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
-import type { StripMode } from "./waiting.ts";
 import {
   Actions,
   Badge,
@@ -53,7 +52,6 @@ import {
   Dialog,
   FieldMessage,
   FolderField,
-  Footnote,
   IconButton,
   SettingsGroup,
   Notice,
@@ -211,13 +209,13 @@ export function SettingsDialog({
   const focusTab = useRef<SettingsSection | null>(null);
   // Bound section history to this visit. Nested editors still own their own Back action.
   const [history, setHistory] = useState<
-    { id: SettingsSection; provider: string; source?: string; usageView: typeof usageView; scroll: number; focus: string }[]
+    { id: SettingsSection; provider: string; source?: string; usageView: typeof usageView; scroll: number; focus: string; notificationOrigin?: string }[]
   >([]);
   const last = history.at(-1);
   const restore = useRef({ scroll: 0, focus: "" });
   const [landing, setLanding] = useState<string>();
   const [revision, revise] = useState(0);
-  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false) {
+  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false, notificationOrigin?: string) {
     openMenu(false);
     const next = agent ?? (direct && to === "agents" ? firstIntegration() : direct && (to === "usage" || to === "capabilities") ? "all" : provider);
     if (to === "usage" && suspended) return;
@@ -233,6 +231,7 @@ export function SettingsDialog({
       source,
       usageView,
       scroll: here?.scrollTop ?? 0,
+      notificationOrigin,
       focus: document.activeElement?.getAttribute("data-return") ?? "",
     };
     leave(() => {
@@ -242,7 +241,7 @@ export function SettingsDialog({
         sub.back();
         setSub(null);
       }
-      setLanding(to === "usage" && target ? "settings-title" : target);
+      setLanding(back ? last?.notificationOrigin : to === "usage" && target ? "settings-title" : target);
       select(selected);
       if (to === "usage") {
         setSource(back ? last?.source : selected === "all" ? undefined : sourceForIntegration(selected));
@@ -307,7 +306,8 @@ export function SettingsDialog({
         const row = item.closest<HTMLElement>(".ui-row,summary") ?? item;
         const control = row.matches("button,summary,input")
           ? row
-          : (row.querySelector<HTMLElement>("button[aria-checked=true],input:checked") ?? row.querySelector<HTMLElement>("button,input"));
+          : (row.querySelector<HTMLElement>("button[aria-checked=true],input:checked,.notification-settings [role=switch]") ??
+            row.querySelector<HTMLElement>("button,input,.notification-settings select"));
         cancel();
         const details = row.closest("details");
         if (details) details.open = true;
@@ -425,7 +425,7 @@ export function SettingsDialog({
               <Mark name="brand" />
               <strong>Agent Connector</strong>
             </div>
-            <SettingsDirectory suspended={suspended} choose={(id, target, client) => choose(id, client, false, target)} />
+            <SettingsDirectory suspended={suspended} choose={(id, target, client, origin) => choose(id, client, false, target, false, origin)} />
             <div>
               <IconButton
                 className="settings-theme"
@@ -491,7 +491,7 @@ export function SettingsDialog({
                         <General theme={theme} setTheme={setTheme} />
                       </SettingsGroup>
                       <SettingsGroup id="main-notifications" title="Notifications">
-                        <Notifications />
+                        <NotificationSettings shortcut={<ShortcutRow />} />
                       </SettingsGroup>
                     </div>
                   )}
@@ -523,7 +523,7 @@ export function SettingsDialog({
                       <BillingPreview />
                     </>
                   )}
-                  {section === "knowledge" && <KnowledgeSettings changes={changes} />}
+                  {section === "knowledge" && <KnowledgeSettings changes={changes} guard={guard} />}
                   {section === "agents" && (
                     <Agents
                       guard={guard}
@@ -569,85 +569,6 @@ const WIDTHS: Array<[Width, string]> = [
   ["default", "Default"],
   ["wide", "Wide"],
 ];
-
-const SHOW_WHEN: Array<[StripShowWhen, string]> = [
-  ["background", "Workbench in the background"],
-  ["always", "Always"],
-];
-const POSITIONS: Array<[StripPosition, string]> = [
-  ["top-left", "Top left"],
-  ["top-right", "Top right"],
-  ["bottom-left", "Bottom left"],
-  ["bottom-right", "Bottom right"],
-];
-const STRIP_MODES: Array<[StripMode, string, string]> = [
-  ["adaptive", "Adaptive", "One waiting session as a single row; more as a list of up to five, the rest counted."],
-  ["compact", "Compact counter", "A small counter of sessions waiting; open it into the list when you want."],
-  ["expanded", "Expanded list", "Always the list with its header, even for one session; still at most five rows."],
-];
-
-/**
- * The app's waiting strip (stripPrefs.ts): on or off, when it shows, which
- * corner, and how. Saved like the other display settings and applied at once.
- * Collapsing or expanding the strip by hand holds until you pick a display
- * mode here again.
- */
-function Notifications() {
-  const prefs = useStripPrefs();
-  return (
-    <div className="ui-page">
-      <SettingRow
-        id="set-strip"
-        label="Desktop waiting strip"
-        help="Show sessions that need you outside Agent Connector, above your other windows. Turning it off hides the strip only: nothing waiting is answered or dismissed."
-      >
-        <Switch checked={prefs.enabled} state onChange={(on) => setStripPrefs({ enabled: on })} labelledBy="set-strip" />
-      </SettingRow>
-      <fieldset className="ui-fieldset" disabled={!prefs.enabled}>
-        <SettingRow stack id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
-          <Segmented peers value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
-        </SettingRow>
-        <SettingRow id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
-          <Segmented peers value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-mode"
-          label="Display mode"
-          help={`How the strip opens.${prefs.manual ? ` You ${prefs.manual} it by hand; picking a mode starts over from that mode.` : ""}`}
-          stack
-        >
-          <ChoiceList value={prefs.mode} options={STRIP_MODES} onChange={(v) => setStripPrefs({ mode: v })} labelledBy="set-strip-mode" />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-working"
-          label="Working sessions"
-          help="Also list the sessions at work now, below what's waiting, and show the strip while any are, even with nothing waiting."
-        >
-          <Switch checked={prefs.showWorking} state labelledBy="set-strip-working" onChange={(on) => setStripPrefs({ showWorking: on })} />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-finished"
-          label="Finished turns"
-          help="List sessions that finished a turn while you were elsewhere, until you open them or dismiss them. Only noticed while the app runs."
-        >
-          <Switch checked={prefs.showFinished} state labelledBy="set-strip-finished" onChange={(on) => setStripPrefs({ showFinished: on })} />
-        </SettingRow>
-        <SettingRow
-          id="set-strip-limits"
-          label="Plan limits"
-          help="A line at the strip's foot with each plan's fullest limit. It never shows the strip on its own."
-        >
-          <Switch checked={prefs.showLimits} state labelledBy="set-strip-limits" onChange={(on) => setStripPrefs({ showLimits: on })} />
-        </SettingRow>
-      </fieldset>
-      <ShortcutRow />
-      <Footnote>
-        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting, working and finished; you answer in the
-        workbench. Saved in this browser, which the app shares.
-      </Footnote>
-    </div>
-  );
-}
 
 /** What went wrong with a shortcut, in words, and what still works. */
 function shortcutProblem(status: ShortcutStatus): string | null {
@@ -741,7 +662,7 @@ function ShortcutRow() {
     <SettingRow
       id="set-shortcut"
       label="Keyboard shortcut"
-      help="From any app: opens the most urgent waiting session, the same one the strip lists first. With nothing waiting, it brings the workbench forward as you left it."
+      help="Open the most urgent waiting session, or bring the Workbench forward if none are waiting. Works even when floating notifications are off."
       stack
     >
       <Actions>
@@ -914,7 +835,7 @@ function Agents({
       onChanged={loadLaunchers}
     />
   );
-  const otherClients = (
+  const buildSetup = (
     <Disclosure summary="Setup instructions">
       <p>
         For a Team review, quit Agent Connector and run this from its project folder. Replace the folder with your project workspace, then restart the app after
@@ -922,7 +843,7 @@ function Agents({
       </p>
       <CopyField label="Team review" value={'node experiments/grok-acp/grok-setup.mjs review team --workspace "C:\\path\\to\\workspace"'} />
 
-      <CardHelp>Grok CLI and Grok Bot sessions and usage are read automatically. These clients are read-only.</CardHelp>
+      <CardHelp>Cursor uses the reviewed Grok Build installation. Choose a session type and model after review.</CardHelp>
     </Disclosure>
   );
   const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
@@ -1022,7 +943,8 @@ function Agents({
     },
     {
       id: "grok",
-      title: "Grok Build",
+      title: AGENTS["grok-acp"].name,
+      short: AGENTS["grok-acp"].short,
       connection: grokRelease ? "Native · " + (grokRelease.selected ? "Selected" : "Setup required") : "History only",
       content: grokRelease ? (
         <NativeReleasePicker
@@ -1033,7 +955,7 @@ function Agents({
           busy={selecting}
           setBusy={setSelecting}
           onChanged={loadLaunchers}
-          details={otherClients}
+          details={buildSetup}
         >
           {runningHelper && <Notice tone="info">Close the helper in Offline sessions before opening a hosted session.</Notice>}
           {!!extras.length && (
@@ -1046,9 +968,9 @@ function Agents({
       ) : (
         <AgentCard
           agent="grok"
-          name="Grok Build"
+          name={AGENTS["grok-acp"].name}
           status="History only"
-          states={<StatusItem tone="success" label="Grok CLI and Grok Bot" value="Read automatically" />}
+          states={<StatusItem tone="off" label="Managed sessions" value="Unavailable here" />}
           details={launchers.some(grok) ? launchers.filter(grok).map(launch) : undefined}
         />
       ),
@@ -1313,7 +1235,7 @@ function NativeReleasePicker({
   const guided = agent === "antigravity" || agent === "muse";
   const [editingSetup, editSetup] = useState<string>();
   const settingUp = guided && !launcher && !enabled && !unknownStartup && (!available || editingSetup === revision);
-  const title = agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
+  const title = agent === "grok" ? AGENTS["grok-acp"].name : agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
   return (
     <AgentPage
       agent={agent}

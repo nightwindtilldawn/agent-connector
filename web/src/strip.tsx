@@ -1,414 +1,336 @@
-// The screen-edge strip (Stage 5): what's waiting for you, while you work in
-// other apps. Maximum awareness, minimum interruption: one row per waiting
-// session, most urgent first, from the same list as the workbench's top bar
-// (waiting.ts); a click opens that conversation in the workbench. It only
-// reads: answering happens in the workbench, never here.
-//
-// Below them, unless turned off in Settings (activity.ts): the sessions at
-// work now, a quiet line each, and each plan's fullest limit. Working
-// sessions show the strip even with nothing waiting; limits never do. Then
-// the sessions that finished a turn you haven't looked at yet (finished.ts),
-// which show the strip on their own too.
-//
-// Presentation (waiting.ts → stripView): nothing waiting, nothing shown; one
-// session, a lone row; more, a list under a header, at most five rows (fewer
-// on a short screen), the rest counted with a link to the next; collapsed, a
-// small counter. A collapse or expand chosen here holds (stripPrefs.ts).
-//
-// It runs in the app's strip window (app/main.mjs), whose preload offers
-// `open(key)`, `layout(...)` (the window's size and the preferences that place
-// and show it) and `onRoom(...)` (how much height it may use). Opened in a
-// plain browser, it still lists, and a click opens the workbench in that tab.
-import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react";
+// Both presentations share this mounted reader, including while hidden. The shortcut uses the current list.
+import { StrictMode, useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { AgentLogo } from "./AgentLogo.tsx";
-import { activityHeight, limitItems, MAX_WORKING_ROWS, resetsIn, workingRows, type LimitItem, type WorkingRow } from "./activity.ts";
-import { clearFinished, finishedRows, getFinished, noteFinished, setFinished, useFinished, type FinishedRow } from "./finished.ts";
-import { AGENTS, subscribe, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
+import { subscribe, type Session } from "./api.ts";
+import { getFinished, noteFinished, setFinished, useFinished } from "./finished.ts";
 import { stripReads } from "./strip-reads.ts";
-import { setStripPrefs, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
-import { fitRows, keepOrder, shortAge, stripView, waitingRows, waitingSummary, type WaitingRow } from "./waiting.ts";
+import { quietAt, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
+import {
+  groupActivity,
+  FLIGHT_MS,
+  RECENT_MS,
+  sessionLabels,
+  activityEvent,
+  notifications,
+  recordActivity,
+  type Activity,
+  type Snapshot,
+} from "./notification-model.ts";
+import { Display, type DockProps } from "./NotificationParts.tsx";
+import { Counter, TraditionalStrip } from "./TraditionalStrip.tsx";
+import { AgentDock } from "./AgentDock.tsx";
 import "./styles.css";
+import "./ui/tokens.css";
+import "./ui/ui.css";
+import "./notifications.css";
 
-interface StripBridge {
-  open: (key: string) => void;
-  layout: (
-    l: { width: number; height: number; count: number; working: number; finished: number } & Pick<StripPrefs, "enabled" | "showWhen" | "position">,
-  ) => void;
-  onRoom: (listener: (height: number) => void) => void;
+type Side = NonNullable<DockProps["edge"]>;
+interface Room {
+  height: number;
+  width: number;
+  edge?: Side;
+  anchor?: DockProps["anchor"];
 }
 declare global {
   interface Window {
-    strip?: StripBridge;
+    stripFirst?: string | null;
+    strip?: {
+      open: (key: string) => void;
+      drag: (phase: "start" | "move" | "end") => void;
+      dock: (side: Side) => void;
+      chime: () => void;
+      onRoom: (listener: (height: number, width?: number, edge?: Side, anchor?: DockProps["anchor"]) => void) => undefined | (() => void);
+      layout: (
+        layout: StripPrefs & {
+          surfaces?: { x: number; y: number; width: number; height: number }[];
+          flight?: ReturnType<typeof flightFrame>;
+          width: number;
+          height: number;
+          count: number;
+          working: number;
+          finished: number;
+          stable: boolean;
+          active: boolean;
+        },
+      ) => void;
+    };
   }
 }
 
-/** The key Settings keeps the theme under (Settings.tsx). */
-const THEME_KEY = "theme";
-/** The window's width: the list, or the compact counter. */
-const LIST_WIDTH = 340;
-const COMPACT_WIDTH = 240;
+// Measure the actual scrolled icon centers. A clipped or absent endpoint
+// must not draw a route to whichever provider happens to occupy its slot.
+function flightFrame(el: HTMLElement, props: DockProps, scale: number) {
+  const { events, now, prefs, vertical, names } = props;
+  const track = el.querySelector(".hud-scroll");
+  if (
+    !track ||
+    el.querySelector(".hud-detail") ||
+    prefs.animation === "off" ||
+    prefs.reducedMotion ||
+    matchMedia("(prefers-reduced-motion:reduce)").matches ||
+    matchMedia("(forced-colors:active)").matches
+  )
+    return;
+  const view = track.getBoundingClientRect(),
+    panel = el.getBoundingClientRect();
+  const centers = new Map<string, number>();
+  for (const mark of track.querySelectorAll<HTMLElement>(".hud-agent")) {
+    const b = mark.getBoundingClientRect();
+    const x = b.left + b.width / 2,
+      y = b.top + b.height / 2;
+    if (x >= view.left && x <= view.right && y >= view.top && y <= view.bottom && mark.dataset.provider)
+      centers.set(mark.dataset.provider, vertical ? y - panel.top : x - panel.left);
+  }
+  const routes = [];
+  for (const event of groupActivity(events)) {
+    const { from, to, state, received } = event;
+    if (now - received >= FLIGHT_MS || (state !== "accepted" && state !== "queued" && state !== "observed")) continue;
+    const a = centers.get(from.split(":")[0]),
+      b = centers.get(to.split(":")[0]);
+    if (a === undefined || b === undefined) continue;
+    const label = (key: string) => {
+      const full = names.get(key);
+      if (!full || (!prefs.previews && !prefs.privacy)) return;
+      // In the short-lived caption, use a unique title when possible. Keep
+      // the provider for duplicate titles, placeholders and private ordinals.
+      const title = full.slice(full.indexOf(" · ") + 3);
+      return prefs.privacy || title === "Session" || [...names.values()].some((other) => other !== full && other.endsWith(" · " + title)) ? full : title;
+    };
+    routes.push({ a, b, state, id: String(received) + "-" + routes.length, from: label(from) ?? "Sender", to: label(to) ?? "Recipient" });
+    if (routes.length === 3) break;
+  }
+  if (routes.length) return { vertical, scale, plane: prefs.animation === "plane", routes };
+}
 
-/** The workbench's theme choice (same origin, same storage), kept in step when it changes there. */
-function applyTheme() {
-  let theme: string | null = null;
+function theme() {
+  let value: string | null = null;
   try {
-    theme = localStorage.getItem(THEME_KEY);
-  } catch {} // storage off: follow the system
-  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+    value = localStorage.getItem("theme");
+  } catch {}
+  if (value === "dark" || value === "light") document.documentElement.dataset.theme = value;
   else delete document.documentElement.dataset.theme;
 }
+theme();
 
-function open(key: string) {
-  if (window.strip) window.strip.open(key);
-  else window.location.href = `/?session=${encodeURIComponent(key)}`;
-}
-
-const providerName = (agent: string) => AGENTS[agent]?.name ?? agent;
-
-function Chevron({ dir }: { dir: "right" | "up" | "down" }) {
-  const d = dir === "right" ? "M6 4l4 4-4 4" : dir === "up" ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4";
-  return (
-    <svg className="strip-chevron" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function Bell() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M8 2.2a3.6 3.6 0 0 0-3.6 3.6v2.1c0 .6-.2 1.2-.6 1.7l-.8 1h10l-.8-1c-.4-.5-.6-1.1-.6-1.7V5.8A3.6 3.6 0 0 0 8 2.2zM6.6 12.6a1.5 1.5 0 0 0 2.8 0"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-/** One waiting session: provider mark, title and what it waits on, how long, and a quiet chevron. The whole row opens it. */
-function Row({ row, now }: { row: WaitingRow; now: number }) {
-  const age = shortAge(row.since, now);
-  const waited = row.reason === "agent" ? "last activity" : "waiting";
-  return (
-    <button
-      type="button"
-      className={`strip-row p${row.priority}`}
-      onClick={() => open(row.key)}
-      title={row.title}
-      aria-label={`${providerName(row.agent)}: ${row.title}. ${row.what}.${age ? ` ${waited} ${age === "now" ? "just now" : `${age} ago`}.` : ""} Open in the workbench.`}
-    >
-      <AgentLogo agent={row.agent} size={20} />
-      <span className="strip-text">
-        <span className="strip-title">{row.title}</span>
-        <span className="strip-what">{row.what}</span>
-      </span>
-      <span className="strip-age" title={row.reason === "agent" ? "Since the session's last activity" : undefined}>
-        {age}
-      </span>
-      <Chevron dir="right" />
-    </button>
-  );
-}
-
-/** A session at work: one quiet line; it opens the conversation like a waiting row. */
-function WorkingLine({ row }: { row: WorkingRow }) {
-  return (
-    <button
-      type="button"
-      className="strip-work"
-      onClick={() => open(row.key)}
-      title={row.folder ? `${row.title} · ${row.folder}` : row.title}
-      aria-label={`${providerName(row.agent)}: ${row.title}${row.folder ? `, in ${row.folder}` : ""}. Working. Open in the workbench.`}
-    >
-      <AgentLogo agent={row.agent} size={16} status="running" />
-      <span className="strip-work-title">{row.title}</span>
-      {row.folder && <span className="strip-work-folder">{row.folder}</span>}
-    </button>
-  );
-}
-
-function WorkingSection({ rows, first }: { rows: WorkingRow[]; first: boolean }) {
-  const more = rows.length - MAX_WORKING_ROWS;
-  return (
-    <section className={`strip-working${first ? " first" : ""}`} aria-label={`${rows.length} working`}>
-      <div className="strip-section-head">
-        <span>Working</span>
-        <span className="strip-head-count">{more > 0 ? `${rows.length} · ${more} not shown` : rows.length}</span>
-      </div>
-      {rows.slice(0, MAX_WORKING_ROWS).map((row) => (
-        <WorkingLine key={row.key} row={row} />
-      ))}
-    </section>
-  );
-}
-
-function Check() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-/** A finished session: opens it like any row (and so is seen), or is dismissed with ×. */
-function FinishedLine({ row, now }: { row: FinishedRow; now: number }) {
-  const age = shortAge(row.at, now);
-  return (
-    <div className="strip-done">
-      <button
-        type="button"
-        className="strip-work"
-        onClick={() => {
-          clearFinished([row.key]);
-          open(row.key);
-        }}
-        title={row.folder ? `${row.title} · ${row.folder}` : row.title}
-        aria-label={`${providerName(row.agent)}: ${row.title}${row.folder ? `, in ${row.folder}` : ""}. Finished${age ? ` ${age === "now" ? "just now" : `${age} ago`}` : ""}. Open in the workbench.`}
-      >
-        <AgentLogo agent={row.agent} size={16} />
-        <span className="strip-work-title">{row.title}</span>
-        {row.folder && <span className="strip-work-folder">{row.folder}</span>}
-        <span className="strip-age">{age}</span>
-      </button>
-      <button type="button" className="strip-dismiss" onClick={() => clearFinished([row.key])} aria-label={`Dismiss ${row.title}`} title="Dismiss">
-        ×
-      </button>
-    </div>
-  );
-}
-
-function FinishedSection({ rows, now, first }: { rows: FinishedRow[]; now: number; first: boolean }) {
-  const more = rows.length - MAX_WORKING_ROWS;
-  return (
-    <section className={`strip-working${first ? " first" : ""}`} aria-label={`${rows.length} finished`}>
-      <div className="strip-section-head">
-        <span>Finished</span>
-        <span className="strip-section-tools">
-          <span className="strip-head-count">{more > 0 ? `${rows.length} · ${more} not shown` : rows.length}</span>
-          <button type="button" className="strip-clear" onClick={() => clearFinished(rows.map((r) => r.key))} aria-label="Clear all finished">
-            Clear
-          </button>
-        </span>
-      </div>
-      {rows.slice(0, MAX_WORKING_ROWS).map((row) => (
-        <FinishedLine key={row.key} row={row} now={now} />
-      ))}
-    </section>
-  );
-}
-
-/** Each plan's fullest limit, one item per agent; the tooltip says which window and when it resets. */
-function LimitsLine({ items }: { items: LimitItem[] }) {
-  return (
-    <div className="strip-limits" role="group" aria-label="Plan limits">
-      {items.map((l) => {
-        const reset = l.resetAt ? `, resets ${resetsIn(l.resetAt)}` : "";
-        return (
-          <span key={l.agent} className={`strip-limit ${l.level}`} title={`${providerName(l.agent)} · ${l.name}: ${l.percent}% used${reset}`}>
-            <AgentLogo agent={l.agent} size={14} />
-            <span className="strip-limit-text">
-              {l.short} {l.percent}%
-            </span>
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
+const empty: Snapshot = { sessions: [], requests: [], quotas: null };
 function Strip() {
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [requests, setRequests] = useState<PendingRequest[]>([]);
-  const [quotas, setQuotas] = useState<QuotaReading[]>([]);
-  const [now, setNow] = useState(Date.now);
-  // How much height the app allows (about 40% of the screen's work area).
-  const [room, setRoom] = useState(432);
   const prefs = useStripPrefs();
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [events, setEvents] = useState<Activity[]>([]);
+  const [room, setRoom] = useState<Room>({ height: 520, width: 640 });
+  const [now, tick] = useState(Date.now);
+  const [hover, hovering] = useState(false);
+  const [focus, focusing] = useState(false);
+  const stable = hover || focus;
   const box = useRef<HTMLDivElement>(null);
-  // While the pointer is on the strip, rows keep the order they were drawn in.
-  const [hovered, setHovered] = useState(false);
-  const drawn = useRef<string[]>([]);
-  // Each session's state at the last successful look (null before the first), to notice finished turns.
-  const seen = useRef<Map<string, Session["state"]> | null>(null);
-  const finishedAt = useFinished();
-
+  const finished = useFinished();
+  const model = useMemo(() => notifications(snapshot ?? empty, finished, prefs), [snapshot, finished, prefs]);
+  const { waiting, working, done } = model;
+  const recent = useRef(new Map<string, Activity>());
   useEffect(() => {
-    const reads = stripReads((data) => {
-      if (!data) {
-        // the engine isn't answering: show nothing rather than an old list
-        setSessions([]);
-        setRequests([]);
-        return;
-      }
-      // Finished: a session seen running last time that stopped. The first look only records.
-      if (seen.current) setFinished(noteFinished(seen.current, data.sessions, getFinished()));
-      seen.current = new Map(data.sessions.map((x) => [x.key, x.state]));
-      setSessions(data.sessions);
-      setRequests(data.requests);
-      if (data.quotas) setQuotas(data.quotas);
+    let seen: Map<string, Session["state"]> | null = null;
+    let connected = false;
+    let frame: number | undefined;
+    const changes = recent.current;
+    function invalidate() {
+      connected = false;
+      seen = null;
+      changes.clear();
+      setSnapshot(null);
+      setEvents([]);
+      hovering(false);
+      focusing(false);
+    }
+    function read() {
+      return stripReads((data) => {
+        if (!data) {
+          invalidate();
+          return;
+        }
+        if (seen) setFinished(noteFinished(seen, data.sessions, getFinished()));
+        seen = new Map(data.sessions.map((s) => [s.key, s.state]));
+        connected = true;
+        setSnapshot(data);
+        tick(Date.now());
+      });
+    }
+    let reader: ReturnType<typeof stripReads> | null = read();
+    const close = subscribe(
+      () => {
+        if (reader) reader.load();
+        else reader = read();
+      },
+      (raw) => {
+        if (!connected) return;
+        const event = activityEvent(raw, Date.now());
+        if (!event) return;
+        const previous = changes.get(event.id);
+        if (previous && previous.at > event.at) return;
+        changes.set(event.id, event);
+        if (changes.size > 64) changes.delete(changes.keys().next().value!);
+        frame ??= window.setTimeout(() => {
+          frame = undefined;
+          const batch = [...changes.values()];
+          changes.clear();
+          if (batch.length) {
+            setEvents((last) => batch.reduce(recordActivity, last));
+            tick(Date.now());
+          }
+        }, 60);
+      },
+      () => {
+        reader?.close();
+        reader = null;
+        invalidate();
+      },
+    );
+    const timer = window.setInterval(() => tick(Date.now()), 30000);
+    window.addEventListener("storage", theme);
+    const stop = window.strip?.onRoom((height, width, edge, anchor) => {
+      if (Number.isFinite(height) && height > 0) setRoom({ height, width: width && Number.isFinite(width) && width > 0 ? width : 640, edge, anchor });
     });
-    const unsubscribe = subscribe(reads.load);
-    // Ages are in minutes: a redraw every 30 s is enough, and it changes no sizes.
-    const clock = window.setInterval(() => setNow(Date.now()), 30_000);
-    applyTheme();
-    window.addEventListener("storage", applyTheme);
-    window.strip?.onRoom((h) => Number.isFinite(h) && h > 0 && setRoom(h));
     return () => {
-      reads.close();
-      unsubscribe();
-      clearInterval(clock);
-      window.removeEventListener("storage", applyTheme);
+      reader?.close();
+      close();
+      stop?.();
+      clearInterval(timer);
+      clearTimeout(frame);
+      changes.clear();
+      window.removeEventListener("storage", theme);
     };
   }, []);
 
-  const all = keepOrder(drawn.current, waitingRows(sessions, requests), hovered);
-  // The app's global shortcut opens the first one here, so the strip and the shortcut always agree.
-  (window as { stripFirst?: string | null }).stripFirst = all[0]?.key ?? null;
-  const working = prefs.showWorking
-    ? workingRows(
-        sessions,
-        all.map((r) => r.key),
-      )
-    : [];
-  const finished = prefs.showFinished
-    ? finishedRows(
-        sessions,
-        finishedAt,
-        all.map((r) => r.key),
-      )
-    : [];
-  const limits = prefs.showLimits ? limitItems(quotas) : [];
-  const taken = activityHeight(working.length, limits.length > 0, finished.length);
-  const view = stripView(all.length, prefs.mode, prefs.manual, fitRows(room, undefined, taken), working.length + finished.length);
-  const shown = view.kind === "list" ? all.slice(0, view.rows) : view.kind === "single" ? all.slice(0, 1) : [];
-  const summary = waitingSummary(all);
-  const sessionsWord = `${all.length} ${all.length === 1 ? "session" : "sessions"}`;
-  const counter = [all.length && `${all.length} waiting`, working.length && `${working.length} working`, finished.length && `${finished.length} finished`]
-    .filter(Boolean)
-    .join(" · ");
   useEffect(() => {
-    drawn.current = all.map((r) => r.key);
-  });
+    if (!events.length) return;
+    const next = Math.min(...events.map((e) => e.received + (now - e.received < FLIGHT_MS ? FLIGHT_MS : RECENT_MS)));
+    const timer = setTimeout(
+      () => {
+        const t = Date.now();
+        tick(t);
+        setEvents((all) => all.filter((e) => t - e.received < RECENT_MS));
+      },
+      Math.max(0, next - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [events, now]);
 
-  // The window fits what's drawn; the app places it, and shows it only when it should.
-  const { enabled, showWhen, position } = prefs;
+  const hud = prefs.style === "hud";
+  const quiet = quietAt(prefs, new Date(now));
+  const traffic = hud && prefs.enabled && !quiet ? events : [];
+  const active = traffic.some((e) => now - e.received < FLIGHT_MS);
+  const visible = prefs.enabled && (prefs.showWhen === "pinned" || waiting.length + working.length + done.length > 0 || active);
+  const mini = hud ? prefs.minimized : prefs.manual ? prefs.manual === "collapsed" : prefs.mode === "compact";
+  const zoom = prefs.size === "large" ? 1.2 : prefs.size === "small" ? 0.9 : 1;
+  const width = Math.floor(room.width / zoom),
+    height = Math.floor(room.height / zoom);
+  const vertical = prefs.orientation === "auto" ? room.edge === "left" || room.edge === "right" : prefs.orientation === "vertical";
+  const names = useMemo(() => sessionLabels(model, traffic, prefs.privacy), [model, traffic, prefs.privacy]);
+  const props = useMemo<DockProps>(
+    () => ({ names, model, prefs, stable, now, vertical, width, height, events: traffic, edge: room.edge, anchor: room.anchor }),
+    [names, model, prefs, stable, now, vertical, width, height, traffic, room],
+  );
   useLayoutEffect(() => {
-    const height = view.kind === "hidden" || !box.current ? 0 : Math.ceil(box.current.getBoundingClientRect().height);
-    const width = view.kind === "compact" ? COMPACT_WIDTH : LIST_WIDTH;
-    const hidden = view.kind === "hidden";
-    window.strip?.layout({
-      width,
-      height,
-      count: hidden ? 0 : all.length,
-      working: hidden ? 0 : working.length,
-      finished: hidden ? 0 : finished.length,
-      enabled,
-      showWhen,
-      position,
-    });
-  });
+    window.stripFirst = waiting[0]?.key ?? null;
+    if (!visible) {
+      hovering(false);
+      focusing(false);
+    }
+    const el = box.current;
+    let lastLayout = "";
+    function resize() {
+      const bounds = el?.getBoundingClientRect();
+      const parts = el?.querySelectorAll(".hud-bar,.hud-detail");
+      const surfaces =
+        bounds && parts?.length === 2
+          ? Array.from(parts, (part) => {
+              const r = part.getBoundingClientRect();
+              return { x: r.x - bounds.x, y: r.y - bounds.y, width: r.width, height: r.height };
+            })
+          : undefined;
+      const layout = {
+        ...prefs,
+        surfaces,
+        flight: el && active ? flightFrame(el, props, zoom) : undefined,
+        width: Math.ceil(bounds?.width ?? 0),
+        height: Math.ceil(bounds?.height ?? 0),
+        count: waiting.length,
+        working: working.length,
+        finished: done.length,
+        stable,
+        active,
+      };
+      const key = JSON.stringify(layout);
+      if (key === lastLayout) return;
+      lastLayout = key;
+      window.strip?.layout(layout);
+    }
+    resize();
+    if (!el) return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    // A tall vertical bar can hide a card height change from the outer
+    // observer. Track each actual hit region independently while it exists.
+    const pieces = new ResizeObserver(resize);
+    function watchParts() {
+      pieces.disconnect();
+      for (const part of el?.querySelectorAll(".hud-bar,.hud-detail") ?? []) pieces.observe(part);
+      resize();
+    }
+    const geometry = new MutationObserver(watchParts);
+    const dock = el.querySelector(".agent-dock");
+    if (dock) {
+      watchParts();
+      geometry.observe(dock, { childList: true, attributes: true, subtree: true, attributeFilter: ["style"] });
+    }
+    el.addEventListener("scroll", resize, true);
+    const motion = matchMedia("(prefers-reduced-motion:reduce)");
+    const contrast = matchMedia("(forced-colors:active)");
+    motion.addEventListener("change", resize);
+    contrast.addEventListener("change", resize);
+    return () => {
+      pieces.disconnect();
+      geometry.disconnect();
+      observer.disconnect();
+      el.removeEventListener("scroll", resize, true);
+      motion.removeEventListener("change", resize);
+      contrast.removeEventListener("change", resize);
+    };
+  }, [waiting, working, done, visible, prefs, stable, active, props, zoom]);
+  const previous = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const keys = waiting.map((r) => r.key);
+    const last = previous.current;
+    previous.current = snapshot ? new Set(keys) : null;
+    if (last && prefs.sounds && visible && !quiet && keys.some((key) => !last.has(key))) window.strip?.chime?.();
+  }, [snapshot, waiting, prefs.sounds, visible, quiet]);
 
-  if (view.kind === "hidden") return null;
-
-  if (view.kind === "compact") {
-    return (
-      <div className="strip compact" ref={box}>
-        <button
-          type="button"
-          className="strip-counter"
-          onClick={() => setStripPrefs({ manual: "expanded" })}
-          aria-label={`${counter}${summary ? `: ${summary}` : ""}. Show the list.`}
-          title={summary ?? undefined}
-        >
-          {all.length ? <Bell /> : working.length ? <AgentLogo agent={working[0].agent} size={16} status="running" /> : <Check />}
-          <span className="strip-counter-text">
-            {counter}
-            {summary && !working.length && !finished.length && <span className="strip-counter-detail"> · {summary.split(" · ")[0]}</span>}
-          </span>
-          <Chevron dir="down" />
-        </button>
-      </div>
-    );
-  }
-
-  if (view.kind === "working") {
-    return (
-      <div className="strip working-only" ref={box} role="region" aria-label={counter}>
-        <div className="strip-head">
-          <div className="strip-head-text">
-            <span className="strip-head-title">Nothing waiting for you</span>
-          </div>
-          <button
-            type="button"
-            className="strip-collapse"
-            onClick={() => setStripPrefs({ manual: "collapsed" })}
-            aria-label="Collapse to a counter"
-            title="Collapse"
-          >
-            <Chevron dir="up" />
-          </button>
-        </div>
-        {working.length > 0 && <WorkingSection rows={working} first />}
-        {finished.length > 0 && <FinishedSection rows={finished} now={now} first={!working.length} />}
-        {limits.length > 0 && <LimitsLine items={limits} />}
-      </div>
-    );
-  }
-
+  if (!visible) return null;
   return (
-    <div
-      className={`strip ${view.kind}`}
-      ref={box}
-      role="region"
-      aria-label={`${sessionsWord} waiting for you`}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
-    >
-      {view.kind === "list" && (
-        <div className="strip-head">
-          <div className="strip-head-text">
-            <span className="strip-head-title">Waiting for you</span>
-            {view.overflow > 0 && summary && <span className="strip-head-summary">{summary}</span>}
-          </div>
-          <span className="strip-head-count">{sessionsWord}</span>
-          <button
-            type="button"
-            className="strip-collapse"
-            onClick={() => setStripPrefs({ manual: "collapsed" })}
-            aria-label="Collapse to a counter"
-            title="Collapse"
-          >
-            <Chevron dir="up" />
-          </button>
-        </div>
-      )}
-      <div className="strip-rows">
-        {shown.map((row) => (
-          <Row key={row.key} row={row} now={now} />
-        ))}
+    <Display.Provider value={props}>
+      <div
+        ref={box}
+        className={"notification-panel " + (hud && !mini ? "notify-hud" : "notify-traditional")}
+        style={{ zoom, width: !snapshot || mini ? Math.min(210, width) : hud ? "max-content" : Math.min(width, 356), maxHeight: height, maxWidth: width }}
+        onPointerEnter={() => hovering(true)}
+        onPointerLeave={() => hovering(false)}
+        onFocusCapture={() => focusing(true)}
+        onBlurCapture={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) focusing(false);
+        }}
+      >
+        {!snapshot ? (
+          <p className="notify-empty">Waiting for connection</p>
+        ) : mini ? (
+          <Counter {...props} />
+        ) : hud ? (
+          <AgentDock {...props} />
+        ) : (
+          <TraditionalStrip {...props} />
+        )}
       </div>
-      {view.kind === "list" && view.overflow > 0 && (
-        <button
-          type="button"
-          className="strip-more"
-          onClick={() => open(all[view.rows].key)}
-          aria-label={`${view.overflow} more waiting. Open the next one in the workbench.`}
-        >
-          <span>View {view.overflow} more</span>
-          <Chevron dir="right" />
-        </button>
-      )}
-      {working.length > 0 && <WorkingSection rows={working} first={false} />}
-      {finished.length > 0 && <FinishedSection rows={finished} now={now} first={false} />}
-      {limits.length > 0 && <LimitsLine items={limits} />}
-    </div>
+    </Display.Provider>
   );
 }
-
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <Strip />

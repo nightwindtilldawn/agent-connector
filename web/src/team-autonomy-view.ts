@@ -209,6 +209,22 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
 /** Whether the policy itself stands: written, not withdrawn, its time not passed. What a form was opened over. */
 export const policyStands = (policy: AutonomyPolicy | null, now: number) => !!policy && policy.withdrawnAt === null && policy.until > now;
 
+/** Whether the form showed the same role to hand a workstream's run on with, before and after. */
+const sameRole = (a: ScopedRun | undefined, b: ScopedRun | undefined) =>
+  a?.workstream === b?.workstream &&
+  a?.role === b?.role &&
+  a?.label === b?.label &&
+  a?.actions.length === b?.actions.length &&
+  (a?.actions.every((action) => b?.actions.includes(action)) ?? true);
+
+/**
+ * Whether what the owner chose and hasn't saved stays when the policy is read again. It does while the policy and its
+ * authority are as they were. It doesn't once the run's leader holds another role than the form showed: "may be handed
+ * on" was ticked for that role, and is never carried over to one the owner wasn't shown.
+ */
+export const draftStays = (before: AutonomyView | null | undefined, after: AutonomyView): boolean =>
+  after.policy?.revision === before?.policy?.revision && after.stands === before?.stands && after.why === before?.why && sameRole(before?.scoped, after.scoped);
+
 /**
  * The form as it opens. Over a policy that is in force by its own terms (not withdrawn, its time not passed) it shows
  * everything that policy says, its two limits included, so that changing one thing changes nothing else: the hours are

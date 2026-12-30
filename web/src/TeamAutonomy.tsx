@@ -11,6 +11,7 @@ import {
   autonomyAllows,
   autonomyStatus,
   draftOf,
+  draftStays,
   handoffLines,
   leadershipSays,
   policyStands,
@@ -82,7 +83,8 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
       const next = await work();
       if (next.run !== run.id) return;
       setView(next);
-      setDraft(undefined);
+      // A plain re-read of the same policy is not a discard. Never carry choices over a change of authority.
+      if (changed || !draftStays(view, next)) setDraft(undefined);
       if (changed) onChange?.();
     } catch (e) {
       setError((e as Error).message);

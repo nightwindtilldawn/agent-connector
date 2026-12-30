@@ -426,6 +426,9 @@ app
     await visit("Rehearsal");
     await page("Manage workstream");
     await choose(".stream-management textarea[name=name]", "Rehearsal one");
+    await click(".stream-back");
+    await page("Manage workstream");
+    check(await c(() => document.querySelector(".stream-management textarea[name=name]")?.value === "Rehearsal one"), "Overview keeps an unfinished rename");
     await click(".stream-management button", "Save name");
     await wait(title, "renamed", "Rehearsal one");
     await click('.stream-position button[aria-label="Move down"]');
