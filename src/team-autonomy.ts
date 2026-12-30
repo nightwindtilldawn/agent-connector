@@ -1026,6 +1026,9 @@ export class TeamAutonomy {
           throw new ClaimError("stale", "The run changed.");
         // The role the owner allowed, as it is in this write. What is open under the leader is the grant's own check.
         if (within() === "role-changed") throw new ClaimError("stale", "The run changed.");
+        // A session the owner didn't list is considered for one reason, that it knows the run's work. If the records
+        // stopped saying so meanwhile (its task was given to another, say), the next pass reads the order anew.
+        if (!listed && !this.deps.leadership.familiar(run.id).includes(to)) throw new ClaimError("stale", "The run changed.");
         // The successor once more, as it is in this write: what was read of it before took time, and access, a review
         // taken or a part in another run may have changed since. So may what its client reported of its tools: the
         // leader was asked for after that list was read, which waits, and a report gone stale meanwhile or a list

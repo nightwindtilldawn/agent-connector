@@ -299,6 +299,44 @@ test("Succession: a successor that stops meeting a requirement while it is being
     assert.deepEqual([(await shown(h, team)).run.leaderSession, leading(h, team.project)], [second, 1]);
   }));
 
+test("Succession: a session the owner didn't list that stops knowing the run's work while it is being named isn't given the run", () =>
+  rehearse(async (h) => {
+    const { team, second } = await staffed(h);
+    // Named as a task's worker in the plan, which is all that connects it with the run: it never claims the task.
+    h.agents.script(second, async (turn) => {
+      await turn.call("list_tasks");
+    });
+    const run = await leaderGone(h, team, { graceMinutes: 1, succession: "familiar" });
+    const { task } = h.parts.db.prepare("SELECT task FROM team_run_tasks WHERE run = ? AND agent = ?").get(run.id, second) as { task: string };
+    const knows = () => h.parts.teamLeadership.familiar(run.id).includes(second);
+    assert.equal(knows(), true);
+    // The designation's own lookup of it is under way when the owner takes the task from it.
+    const claims = h.parts.workClaims as unknown as {
+      deps: { sessionNow: (principal: { agent: string; sessionId: string }, integration: string) => Promise<unknown> };
+    };
+    const real = claims.deps.sessionNow;
+    let looked = 0;
+    claims.deps.sessionNow = async (principal, integration) => {
+      const answer = await real(principal, integration);
+      if (`${principal.agent}:${principal.sessionId}` === second && !looked++)
+        assert.equal((await h.workbench("POST", "/api/v1/working-state/runs", { action: "set-agent", task, agent: null })).status, 200);
+      return answer;
+    };
+    for (let i = 0; i < 10 && !looked; i++) await wait(h, 1);
+    assert.equal(looked, 1, "the engine got as far as designating it, once");
+    await wait(h, 3);
+    assert.equal(knows(), false);
+    const view = await h.owner.autonomy(run.id);
+    // The first worker still knows the work, and can't lead for its identity. The other isn't considered any more.
+    assert.deepEqual(
+      [view.acts, view.handoff?.state, view.handoff?.passedOver.map((p) => [p.session, p.lacks.map((l) => l.id)])],
+      [[], "no-successor", [[team.worker, ["identity"]]]],
+      "the next pass finds nobody to name",
+    );
+    assert.equal(count(h, "SELECT count(*) AS n FROM work_designations WHERE session = ?", second), 0, "nothing was written for it");
+    assert.deepEqual([(await shown(h, team)).run.leaderSession, leading(h, team.project)], [team.leader, 1]);
+  }));
+
 test("Succession: a workstream's run passes within its workstream, and nobody from another run or who judges its work is taken for it", () =>
   rehearse(async (h) => {
     const s = await twoStreams(h);
