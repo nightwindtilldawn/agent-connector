@@ -236,8 +236,8 @@ test("finding a Grok Build session grants no tools, identity, Team overview or m
   assert.equal(typeof integration.turnEvidence, "function");
 });
 
-async function organized(mode: "auto" | "suggest" | "off") {
-  const dataDir = join(root, `org-${mode}`);
+async function organized(mode: "auto" | "suggest" | "off", folder = `org-${mode}`) {
+  const dataDir = join(root, folder);
   mkdirSync(dataDir, { recursive: true });
   const parts = composeEngine({
     ledger: join(dataDir, "ledger.db"),
@@ -286,4 +286,56 @@ test("Auto, Suggest and Off organization see a discovered Grok Build session wit
     "Off still lists the discovered session in the Workbench",
   );
   off.db.close();
+});
+
+test("Auto places an eligible Grok Build session from its worktree, and Suggest waits for the owner", async () => {
+  const peer = "eeeeeeee-0000-4000-8000-0000000000ee";
+  const now = Date.now();
+  writeMeta(peer, { workspacePaths: [WORKTREE], title: "Worktree peer", createdAtMs: now, updatedAtMs: now + 1 });
+  writeMeta(TREE, { workspacePaths: [WORKTREE], title: "Worktree session", createdAtMs: now + 2, updatedAtMs: now + 3 });
+
+  const placePeer = (parts: Awaited<ReturnType<typeof organized>>) => {
+    const created = parts.workstreams.apply({
+      action: "create",
+      expectedRevision: parts.workstreams.snapshot().revision,
+      project: parts.project,
+      name: "Discovery",
+    });
+    const stream = created.workstream as string;
+    parts.workstreams.apply({
+      action: "place-sessions",
+      expectedRevision: parts.workstreams.snapshot().revision,
+      sessions: [`grok-build:${peer}`],
+      target: { kind: "workstream", workstream: stream },
+    });
+    parts.organizer.tick();
+    return stream;
+  };
+
+  const auto = await organized("auto", "org-auto-worktree");
+  try {
+    const autoStream = placePeer(auto);
+    const autoView = auto.organizer.view(auto.project);
+    assert.equal(autoView.sessions.find((s) => s.session === `grok-build:${TREE}`)?.place.workstream, autoStream);
+    assert.equal(autoView.sessions.find((s) => s.session === `grok-build:${LIVE}`)?.place.workstream ?? null, null);
+    assert.equal(toolAllowed(auto.integrations.get("grok-build")!, "list_tasks"), false);
+  } finally {
+    auto.db.close();
+  }
+
+  const suggest = await organized("suggest", "org-suggest-worktree");
+  try {
+    const suggestStream = placePeer(suggest);
+    const suggestView = suggest.organizer.view(suggest.project);
+    assert.equal(suggestView.sessions.find((s) => s.session === `grok-build:${TREE}`)?.place.workstream ?? null, null);
+    assert.equal(
+      suggestView.waiting.some((row) => row.session === `grok-build:${TREE}` && row.workstream === suggestStream),
+      true,
+    );
+  } finally {
+    suggest.db.close();
+  }
+
+  writeMeta(TREE, { workspacePaths: [WORKTREE], title: "Worktree session" });
+  rmSync(join(root, "grok", "agent-host-daemon", "sessions", peer), { recursive: true, force: true });
 });

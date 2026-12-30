@@ -10,12 +10,15 @@ import { AGENTS, defaultAgents } from "../web/src/api.ts";
 test("Cursor replaces empty import cards, while recorded CLI or Bot usage keeps its own report", () => {
   const empty = usageSources(defaultAgents, { models: [], charges: [] });
   assert.ok(empty.ids.includes("grok-acp"));
-  assert.ok(!empty.ids.includes("grok") && !empty.ids.includes("grok-bot"));
+  assert.ok(!empty.ids.includes("grok") && !empty.ids.includes("grok-bot") && !empty.ids.includes("grok-build"));
   const { ids, chargesBySource } = usageSources(defaultAgents, {
-    models: [{ agent: "grok", model: "test", input: 1, output: 2, requests: 1, period: 0 }],
+    models: [
+      { agent: "grok", model: "test", input: 1, output: 2, requests: 1, period: 0 },
+      { agent: "grok-build", model: "test", input: 1, output: 2, requests: 1, period: 0 },
+    ],
     charges: [{ integration: "grok-bot", source: "api", cents: 50, pending: 0 }],
   });
-  assert.deepEqual(ids, [...defaultAgents, "grok", "grok-bot"]);
+  assert.deepEqual(ids, [...defaultAgents, "grok", "grok-build", "grok-bot"]);
   assert.equal(chargesBySource.has("grok-acp"), false);
   assert.equal(chargesBySource.get("grok-bot")?.[0].cents, 50);
 });

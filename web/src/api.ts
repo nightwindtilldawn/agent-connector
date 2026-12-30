@@ -687,7 +687,7 @@ export const AGENTS: Record<string, AgentInfo> = {
 
 // Keep imported sources addressable by their original keys, without reserving
 // permanent slots for them on the dashboard.
-export const importedGrok = (id: string) => id === "grok" || id === "grok-bot";
+export const importedGrok = (id: string) => id === "grok" || id === "grok-bot" || id === "grok-build";
 export const defaultAgents = Object.keys(AGENTS).filter((id) => !importedGrok(id));
 
 export function sessionReportsTokens(s: Session) {
