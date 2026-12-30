@@ -311,6 +311,10 @@ app
       await input(".claude-task textarea", "Synthetic check only");
       const runTask = button("Authorize and run this task");
       await wait("document.querySelector('.claude-task textarea').value==='Synthetic check only' && (" + runTask + ")?.disabled");
+      await click("document.querySelector('#settings-tab-agents')");
+      await click(button("Discard changes"));
+      await click("document.querySelector('#settings-tab-knowledge')");
+      await wait("document.querySelector('.claude-task textarea')?.value===''");
       await click(button("Withdraw Claude trust"));
       await wait(button("Trust this Claude configuration"));
     } else if (process.env.KNOWLEDGE_PILOT_PREVIEW === "true") {
@@ -329,6 +333,11 @@ app
         await new Promise((r) => setTimeout(r, 250));
       }
       await input(".claude-task textarea", "Synthetic memory task");
+      await input(".owner-records textarea", "Unsent excerpt");
+      await click("document.querySelector('#settings-tab-agents')");
+      await click(button("Keep editing"));
+      await wait("document.querySelector('.claude-task textarea')?.value==='Synthetic memory task' && document.querySelector('.owner-records textarea')?.value==='Unsent excerpt'");
+      await input(".owner-records textarea", "");
       const observations = process.env.KNOWLEDGE_OBSERVATIONS_PREVIEW === "true";
       const allow = "Array.from(document.querySelectorAll('.claude-task label')).find(l=>l.textContent.includes('Allow unverified observations'))?.querySelector('input')";
       if (observations) {

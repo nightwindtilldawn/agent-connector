@@ -565,10 +565,12 @@ app
     await choose(offerForm + "input", stranger);
     await click(offerForm + "button", "Offer");
     await wait(answered, "an offer to a session nobody knows is refused", ...["isn't listed by its agent now", stranger]);
+    check(await c((s) => document.querySelector(s).value, offerForm + "input") === stranger, "a refusal keeps the typed recipient");
     check(await c(isOffered, ...[offerForm, AUTHOR]), "the form names the sessions the Workbench lists");
     await choose(offerForm + "select", AUTHOR);
     await click(offerForm + "button", "Offer");
     await wait(answered, "so is one to a listed session that isn't open in Codex", ...["isn't listed by its agent now", AUTHOR]);
+    check(await c((s) => document.querySelector(s).value, offerForm + "select") === AUTHOR, "a refusal keeps the selected recipient");
     const unoffered = await find("w6-offer");
     check(!unoffered.offers.length && !unoffered.endedOffers.length && unoffered.reservedFor === null, "and nothing was offered or reserved");
     await capture("parity-offer");
@@ -669,6 +671,23 @@ app
     await synthetic.decisions();
     await b.click("dialog[open] summary", "Offer this task to a session");
     await b.choose(offerForm + "select", HANDOFF);
+    // Hold one response outside the fake board, then reopen the same task before it arrives.
+    await b.c(() => {
+      const normal = window.fetch;
+      window.fetch = (...args) => {
+        if (args[0] !== "/api/v1/working-state/offers" || args[1]?.method !== "POST") return normal(...args);
+        window.fetch = normal;
+        return new Promise(resolve => { window.finishOffer = () => resolve(Response.json({ ok: true, result: { state: "pending" } })); });
+      };
+    });
+    await b.click(offerForm + "button", "Offer");
+    await synthetic.close();
+    await synthetic.decisions();
+    await b.click("dialog[open] summary", "Offer this task to a session");
+    await b.choose(offerForm + "select", HANDOFF);
+    await b.c(() => window.finishOffer());
+    await pause(170);
+    check(await b.c((s) => document.querySelector(s)?.value, offerForm + "select") === HANDOFF, "a delayed offer leaves a reopened editor intact");
     await b.click(offerForm + "button", "Offer");
     await b.wait(closed, "an offer made closes the dialog");
     await b.wait(detailsSay, "and the reservation is shown", "Pending reservation");

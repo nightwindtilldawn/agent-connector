@@ -115,6 +115,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The last session’s menu opens clear of its trigger. A second click closes the menu safely.
+- Guidelines checks the current revision after losing a save response. Refused task offers keep the recipient, and delayed responses leave newer dialogs alone.
+- Leaving Knowledge asks before discarding unsent Claude task text, alongside any unfinished owner excerpt or correction.
+
 - Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
 - Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
 - Development keeps unfinished branch and check edits across tabs and reopening. Overview keeps an unfinished workstream name. Refreshing an unchanged Team policy keeps the edited duration.

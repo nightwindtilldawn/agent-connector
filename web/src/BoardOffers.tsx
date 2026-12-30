@@ -5,6 +5,7 @@ import { offersEffect } from "./project-settings.ts";
 // The owner offers a task here, withdraws any open offer, and decides the offers a designated session made to a
 // session it hasn't been in contact with. Everything shown is what the engine stored, and the engine checks every
 // offer the owner asks for: this page decides nothing.
+import { Button } from "./ui/index.ts";
 import { useState } from "react";
 import type { Board, AgentWriteMode, BoardTask, OfferPolicy, OfferView, ProjectWorkSettings } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
@@ -74,8 +75,9 @@ export function TaskOffers({
   task: BoardTask;
   mode: AgentWriteMode;
   sessions: Session[];
-  act: (run: () => Promise<unknown>) => void;
+  act: (run: () => Promise<unknown>) => Promise<void>;
 }) {
+  const [offering, setOffering] = useState(false);
   const [picked, setPicked] = useState("");
   const [typed, setTyped] = useState("");
   const offers = task.offers ?? [];
@@ -122,15 +124,16 @@ export function TaskOffers({
             className="board-role-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!session) return;
-              act(() => api.offerTask(task.id, task.revision, session));
-              setPicked("");
-              setTyped("");
+              if (!session || offering) return;
+              // Success dismisses this form. A refusal leaves the recipient available to correct or retry.
+              setOffering(true);
+              void act(() => api.offerTask(task.id, task.revision, session)).finally(() => setOffering(false));
             }}
           >
             <label>
               Session{" "}
               <select
+                disabled={offering}
                 value={entered ? "" : picked}
                 onChange={(e) => {
                   setPicked(e.target.value);
@@ -149,6 +152,7 @@ export function TaskOffers({
               or its key{" "}
               <input
                 className="ms-input"
+                disabled={offering}
                 value={typed}
                 placeholder="agent:session id"
                 onChange={(e) => {
@@ -157,9 +161,9 @@ export function TaskOffers({
                 }}
               />
             </label>
-            <button type="submit" className="set-button" disabled={!session}>
+            <Button size="sm" type="submit" disabled={!session} busy={offering} subject={JSON.stringify([task.id, task.revision, session])}>
               Offer
-            </button>
+            </Button>
           </form>
           <p className="board-meta muted">
             The task is reserved for that session for a fixed time, and nothing is sent to it: it sees the offer when it next lists tasks. It must be a session

@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { LeaveGuard } from "./Settings.tsx";
 import type { KnowledgeRevision } from "../../src/api-types.ts";
@@ -12,10 +12,12 @@ export function OwnerRecords({
   changes,
   intake,
   guard,
+  taskDraft,
   dialogHost,
 }: {
   dialogHost: HTMLDivElement | null;
   guard: Ref<LeaveGuard>;
+  taskDraft: RefObject<boolean | null>;
   enrollment: string;
   changes: EventTarget;
   intake?: { id: string; name: string };
@@ -35,13 +37,14 @@ export function OwnerRecords({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retryId, setRetryId] = useState(() => crypto.randomUUID());
-  const [leave, ask] = useState<() => void>();
+  const [leave, ask] = useState<{ proceed: () => void; task: boolean }>();
   const dirty = body !== (selected?.body ?? "") || !!grounds;
-  function beforeLeaving(proceed: () => void) {
-    if (dirty) ask(() => proceed);
+  function beforeLeaving(proceed: () => void, task = false) {
+    if (dirty || task) ask({ proceed, task });
     else proceed();
   }
-  useImperativeHandle(guard, () => beforeLeaving);
+  // Changing records leaves the task editor mounted. Leaving Knowledge affects both drafts.
+  useImperativeHandle(guard, () => (proceed) => beforeLeaving(proceed, !!taskDraft.current));
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
@@ -328,7 +331,7 @@ export function OwnerRecords({
                   variant="danger"
                   onClick={() => {
                     ask(undefined);
-                    leave();
+                    leave.proceed();
                   }}
                 >
                   Discard changes
@@ -336,7 +339,8 @@ export function OwnerRecords({
               </Actions>
             }
           >
-            {busy ? "Leaving won’t cancel the request in progress." : "Unsaved edits to the excerpt or correction reason will be lost."}
+            {busy ? "Leaving won’t cancel the request in progress." : dirty && "Unsaved edits to the excerpt or correction reason will be lost."}
+            {leave.task && " Your unsent Claude task text will be lost."}
           </Dialog>,
           dialogHost,
         )}

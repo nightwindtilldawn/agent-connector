@@ -332,9 +332,25 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await size([390, 800]);
   await focus(".pane-tools button:first-child");
   await key("Space");
+  // Opening the last menu must not scroll Archive under the pointer.
+  const point = await run(`(() => {
+    const last = [...document.querySelectorAll(".sidebar .row-wrap .item-menu-button")].at(-1);
+    last.scrollIntoView({block:"end",behavior:"instant"});
+    const r = last.getBoundingClientRect();
+    return {x: Math.round(r.left+r.width/2), y: Math.round(r.top+r.height/2)};
+  })()`);
+  const clickPoint = () => {
+    for (const type of ["mouseDown", "mouseUp"]) wc.sendInputEvent({ type, ...point, button: "left", clickCount: 1 });
+  };
+  clickPoint();
+  await wait(el(".sidebar [role=menu]"), "last session menu");
+  check(await run(`!!document.elementFromPoint(${point.x},${point.y})?.closest(".item-menu-button")`), "session actions moved under the pointer");
+  clickPoint();
+  await wait(`!${el(".sidebar [role=menu]")}`, "second click closes the menu");
+  check(!(await run(`!!${el(".sidebar .undo-close")}`)), "second click archived a session");
   await focus(".sidebar .row-wrap:not(.active) .item-menu-button");
   await key("Space");
-  await focus(".sidebar .item-menu-list button:last-child");
+  await focus(".sidebar .ui-menu-list [role=none]:last-child button");
   await key("Space");
   await focus(".sidebar .undo-close");
   await key("Space");
