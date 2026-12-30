@@ -14,12 +14,16 @@
 // Disputed work stays where it is. A task whose holder the run doesn't name, whose review asked for changes or waits
 // for the owner, that is held or under arbitration, that is another run's or another part's, that somebody asked for,
 // or whose branch isn't plainly its holder's, is not adopted: that one task is written into the run's history as left
-// for the owner, once, and the report's "Waits for you" lines and the page show it. Everything else goes on.
+// for the owner, once, and the report's "Waits for you" lines and the page show it. Everything else goes on. The
+// leader's own reading tells it of a question only while its designation reaches the task.
 //
 // Everything a request is decided by is read inside its one write, after what is due was settled: that the caller
 // leads the run, that the policy stands with the term, that the run goes on and has turns left, and every dispute.
-// A request has an id of the leader's own: the same one sent again answers what was recorded, also after a restart,
-// and one used for something else is refused (storage holds both, team_run_events_adoption).
+// A request has an id of the leader's own. An answer that says `ok` is always one the run's history holds under that
+// id: adopted, or left for the owner. The same request sent again answers that, also after a restart and whatever
+// changed since, and the id used for something else is refused (storage holds both, team_run_events_adoption). A
+// refusal records nothing under the id, so a refused request sent again is decided anew. Another request for a task
+// that already waits for the owner is such a refusal (`asked-before`): it is never said to be done.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AdoptionDispute, LeaderAdoption } from "./api-types.ts";
@@ -95,10 +99,12 @@ const STOPPED = {
   "no-plan": "The owner hasn't approved this run's plan. Nothing changed. A task is adopted beside the plan's own.",
 } as const;
 const READING =
-  "A reading: it changed nothing. Only work under way is adopted: a task somebody holds, with nothing in `leftToOwner`. adopt (task, revision, claim, request: an id of your own) brings one into the run as it is, where `adoption.allowed` is true. A task with reasons in `leftToOwner` is not adopted: ask once, and it waits for the owner.";
+  "A reading: it changed nothing. Only work under way is adopted: a task somebody holds, with nothing in `leftToOwner`. adopt (task, revision, claim, request: an id of your own) brings one into the run as it is, where `adoption.allowed` is true. A task with reasons in `leftToOwner` is not adopted: ask once, and it waits for the owner. One marked `asked` waits already, and another request for it is refused while it is disputed.";
 const ADOPTED =
   "Adopted as it is: its holder, its claim, its proposal and its reviews are as they were. The owner confirms its completion. The run's limits are unchanged.";
 const LEFT = "Not adopted. It stays where it is and waits for the owner, who was asked once. Go on with what doesn't depend on it.";
+const ASKED_BEFORE =
+  "You asked to adopt that task before in this run, and it is disputed still. It waits for the owner, who was asked once. Nothing changed, and nothing is recorded for this request. Go on with what doesn't depend on it.";
 
 const refuse = (code: string, message: string): never => {
   throw new ClaimError(code, message);
@@ -344,7 +350,10 @@ export class TeamAdoption {
       .map((t) => ({ t, held: this.held(t.id) }))
       // Work under way first: it is what can be adopted, and what a reading is cut after.
       .sort((a, b) => Number(!a.held) - Number(!b.held));
-    const waiting = adoptionsOf(this.db, run.id).filter((a) => a.waits);
+    // What the leader asked and waits for the owner, told only of tasks its designation reaches now. The run's history
+    // keeps every question (adoptionsOf): that is the owner's, on the page and in the report.
+    const reaches = new Set(reached.map(({ t }) => t.id));
+    const waiting = adoptionsOf(this.db, run.id).filter((a) => a.waits && reaches.has(a.task));
     const sessions = new Map<string, { holds: string[]; reviews: string[]; branches: string[] }>();
     const part = (session: string | null, what: "holds" | "reviews" | "branches", value: string) => {
       if (!session) return;
@@ -440,17 +449,10 @@ export class TeamAdoption {
     const by = { policy: stop.revision, session: run.session, designation: run.designation, request: command.request, hash };
     const { reasons, reviewer } = this.disputes(run, t, held, this.listed(run.id, stop.workers));
     if (reasons.length > 0) {
-      // The same task is asked of the owner once in a run: asked again, it is said to wait, and nothing is written.
-      const asked = this.recorded(run.id, "task", t.id);
-      if (asked)
-        return {
-          ok: true,
-          outcome: "left",
-          task: t.id,
-          reasons: (JSON.parse(asked.detail) as { reasons?: AdoptionDispute[] }).reasons ?? [],
-          asked: "before",
-          note: LEFT,
-        };
+      // The same task is asked of the owner once in a run. Another request for it while it is disputed is refused, as
+      // every request is that leaves nothing recorded: an answer that says `ok` is always one the ledger holds under
+      // the request's id, so sending the request again can only ever answer the same.
+      if (this.recorded(run.id, "task", t.id)) return refuse("asked-before", ASKED_BEFORE);
       this.deps.runs.recordLeft(run.id, { ...by, reason: LEFT_REASON, task: t.id, revision: command.revision, claim: held.id, reasons }, now);
       this.audit.record(caller.principal, "team-adopt", t.id, "left", reasons.join(","), now);
       return { ok: true, outcome: "left", task: t.id, reasons, note: LEFT };

@@ -395,14 +395,17 @@ test("a task that became disputed between the reading and the act stays where it
   assert.equal(kept(w, id), was, "nothing about the task changed");
   assert.equal(w.count("SELECT count(*) AS n FROM team_run_tasks WHERE task = ?", id), 0);
   assert.deepEqual(history(w, a.run.id), [`left ${id} 1 waits`]);
-  // Asked again, by the same request and by a new one: the one line stands, and nothing more is written.
+  // Asked again by the same request: what was recorded is answered, and nothing is written.
   const before = changes(w);
   const same = await adopt(w, a, id, claim, { request: "ask-1" });
   assert.deepEqual([same.ok, same.repeated, same.outcome, same.reasons], [true, true, "left", ["changes-requested"]]);
+  assert.equal(changes(w), before, "it wrote nothing");
+  // Asked again by a new request: refused. The one line stands, and the new request is bound to nothing.
   const again = await adopt(w, a, id, claim, { request: "ask-2" });
-  assert.deepEqual([again.ok, again.outcome, again.asked, again.reasons], [true, "left", "before", ["changes-requested"]]);
-  assert.equal(changes(w), before, "neither wrote anything");
+  assert.deepEqual([again.ok, again.code, again.outcome], [false, "asked-before", undefined], JSON.stringify(again));
+  assert.deepEqual(refusals(w, id), ["asked-before"]);
   assert.deepEqual(history(w, a.run.id), [`left ${id} 1 waits`]);
+  assert.equal(w.count("SELECT count(*) AS n FROM team_run_events WHERE run = ? AND action IN ('adopt-task', 'adopt-left')", a.run.id), 1);
   // The leader reads that it asked, and why the task waits.
   const reading = await discover(w, a);
   assert.deepEqual([found(reading, id)!.adoptable, found(reading, id)!.leftToOwner, found(reading, id)!.asked], [false, ["changes-requested"], true]);
@@ -510,12 +513,23 @@ test("the leader of another workstream or of another run adopts nothing here, an
   assert.equal(crossed.code, "not-leading");
   const reached = await adopt(w, b, id, claim);
   assert.deepEqual([reached.outcome, reached.reasons], ["left", ["scope"]], "another workstream's task stays in its workstream");
-  assert.equal(found(await discover(w, b), id), undefined, "and Mobile's leader is never shown it");
   assert.equal(w.count("SELECT count(*) AS n FROM team_run_tasks WHERE task = ?", id), 0);
+  // Mobile's leader is never shown the task, and its reading says nothing of what it asked about it: not the
+  // task's id, not why it stays, not when. A reading tells a leader only of what its designation reaches now.
+  const mobile = await discover(w, b);
+  assert.deepEqual([mobile.ok, mobile.tasks, mobile.waiting], [true, [], []], JSON.stringify(mobile));
+  assert.equal(JSON.stringify(mobile).includes(id), false, "Parser's task is named nowhere in Mobile's reading");
+  // The owner's history of Mobile's run is whole: the question is there and waits.
+  assert.deepEqual(
+    w.autonomy.view(b.run.id).adoptions?.map((x) => [x.outcome, x.task, x.title, x.session, x.reasons, x.waits]),
+    [["left", id, "Task begun", "alpha:l2", ["scope"], true]],
+  );
   // A task of the project that is in no workstream isn't a workstream's leader's either.
   const loose = await task(w, "loose");
   const looseClaim = await underWay(w, loose);
   assert.deepEqual((await adopt(w, a, loose, looseClaim)).reasons, ["scope"]);
+  const parser = await discover(w, a);
+  assert.deepEqual([(parser.tasks as Array<{ task: string }>).map((t) => t.task), parser.waiting], [[id], []], "nor is Parser's leader told of the loose one");
   assert.deepEqual(history(w, b.run.id), [`left ${id} 1 waits`]);
   assert.deepEqual(history(w, a.run.id), [`left ${loose} 1 waits`]);
   // Parser's own leader adopts its task. Then it is that run's: Mobile's question about it ends by itself.
@@ -523,8 +537,90 @@ test("the leader of another workstream or of another run adopts nothing here, an
   assert.equal((w.db.prepare("SELECT run FROM team_run_tasks WHERE task = ?").get(id) as { run: string }).run, a.run.id);
   assert.deepEqual(history(w, b.run.id), [`left ${id} 1`], "it no longer waits: the task is a run's now");
   const asked = await adopt(w, b, id, claim);
-  assert.deepEqual([asked.outcome, asked.asked, asked.reasons], ["left", "before", ["scope"]], "and it is not asked of the owner a second time");
+  assert.deepEqual([asked.ok, asked.code], [false, "asked-before"], "and it is not asked of the owner a second time");
   assert.equal(w.count("SELECT count(*) AS n FROM team_run_events WHERE run = ? AND action = 'adopt-left'", b.run.id), 1);
+});
+
+test("a new request for a task that already waits for the owner is refused and bound to nothing, so no answered request ever answers anything else, also after a restart", async (t) => {
+  const dir = join(root, `replay-${++made}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "ledger.db");
+  const w = coordinationWorld(dir, { file });
+  t.after(() => w.db.close());
+  const { a, id, claim } = await one(w);
+  policy(w, a.run.id, 1, true);
+  const revision = w.state.task(id)!.revision;
+  const was = kept(w, id);
+  /** What development coordination says of the task's branches, in whichever engine is asked. */
+  const branches = (world: CoordinationWorld, list: BranchSeen[]) => {
+    world.world.development = () => ({ branches: list, checks: () => null });
+  };
+  const lines = (world: CoordinationWorld) =>
+    world.count("SELECT count(*) AS n FROM team_run_events WHERE run = ? AND action IN ('adopt-task', 'adopt-left')", a.run.id);
+  const inRun = (world: CoordinationWorld) => world.count("SELECT count(*) AS n FROM team_run_tasks WHERE task = ?", id);
+  const replaysLeft = async (world: CoordinationWorld, why: string) => {
+    const answer = await adopt(world, a, id, claim, { request: "A", revision });
+    assert.deepEqual([answer.ok, answer.repeated, answer.outcome, answer.reasons], [true, true, "left", ["branch-of-another"]], why);
+  };
+
+  // Another session's open branch is registered for the task. Request A: the task is left to the owner.
+  branches(w, [branch("work/begun", id, "alpha:w1")]);
+  const first = await adopt(w, a, id, claim, { request: "A" });
+  assert.deepEqual([first.ok, first.outcome, first.reasons], [true, "left", ["branch-of-another"]], JSON.stringify(first));
+  // A new request B for it, while it is disputed still: refused. A success that is recorded nowhere is never said.
+  const second = await adopt(w, a, id, claim, { request: "B" });
+  assert.notEqual(second.ok, true, `nothing is recorded under B, so B is not answered as done: ${JSON.stringify(second)}`);
+  assert.deepEqual([second.ok, second.code], [false, "asked-before"]);
+  assert.deepEqual([lines(w), inRun(w), refusals(w, id)], [1, 0, ["asked-before"]]);
+  // The dispute changes, and stays one: A answers what was recorded, B is refused as before, and the owner is asked once.
+  branches(w, [branch("work/begun", id, WORKER), branch("work/second", id, null, { state: "complete" })]);
+  await replaysLeft(w, "the reasons recorded with A, not the ones that hold now");
+  assert.equal((await adopt(w, a, id, claim, { request: "B" })).code, "asked-before");
+  const reading = await discover(w, a);
+  assert.deepEqual(
+    [found(reading, id)!.leftToOwner, found(reading, id)!.asked, (reading.waiting as Array<{ reasons: string[] }>).map((x) => x.reasons)],
+    [["several-branches", "branch-of-another"], true, [["branch-of-another"]]],
+    "the reading says why it would stay now, and what the owner was asked",
+  );
+  // A's id for anything else is refused.
+  assert.equal((await adopt(w, a, id, claim, { request: "A", revision: revision + 1 })).code, "request-reused");
+  assert.equal((await adopt(w, a, id, "another-claim", { request: "A" })).code, "request-reused");
+  assert.deepEqual([lines(w), inRun(w)], [1, 0]);
+
+  // The engine restarts on the same ledger. Both answer as before.
+  const next = coordinationWorld(dir, { file });
+  t.after(() => next.db.close());
+  next.time.now = w.time.now + 1;
+  branches(next, [branch("work/begun", id, "alpha:w1")]);
+  await replaysLeft(next, "after a restart");
+  assert.equal((await adopt(next, a, id, claim, { request: "B" })).code, "asked-before", "after a restart");
+  // The other session's branch is gone, and neither the task's revision nor its claim changed.
+  branches(next, []);
+  assert.equal(kept(next, id), was);
+  // A was answered: sent again, it answers the same and moves nothing into the run.
+  await replaysLeft(next, "after the dispute ended");
+  assert.deepEqual([lines(next), inRun(next)], [1, 0], "a retry of a request that was answered `left` adopts nothing");
+  // B was refused and bound to nothing: sent again it is a request like any other, decided as the ledger stands now.
+  const taken = await adopt(next, a, id, claim, { request: "B" });
+  assert.deepEqual([taken.ok, taken.repeated, taken.outcome, taken.key], [true, undefined, "adopted", "adopted-1"], JSON.stringify(taken));
+  assert.deepEqual([lines(next), inRun(next)], [2, 1]);
+  // From here B is bound to that answer, and A to its own. Neither id is good for anything else.
+  const replays = async (world: CoordinationWorld, why: string) => {
+    await replaysLeft(world, why);
+    const b2 = await adopt(world, a, id, claim, { request: "B", revision });
+    assert.deepEqual([b2.ok, b2.repeated, b2.outcome, b2.task], [true, true, "adopted", id], why);
+    assert.equal((await adopt(world, a, id, claim, { request: "B", revision: revision + 1 })).code, "request-reused", why);
+    assert.equal((await adopt(world, a, id, "another-claim", { request: "A", revision })).code, "request-reused", why);
+    assert.deepEqual([lines(world), inRun(world)], [2, 1], why);
+  };
+  await replays(next, "before the next restart");
+  const last = coordinationWorld(dir, { file });
+  t.after(() => last.db.close());
+  last.time.now = next.time.now + 1;
+  branches(last, [branch("work/begun", id, "alpha:w1")]);
+  await replays(last, "after it, whatever is said of the branch now");
+  assert.deepEqual(history(last, a.run.id), [`left ${id} 1`, `adopted ${id} 1`]);
+  assert.equal(kept(last, id), was, "and the task is as it was: its claim, its holder, its revision");
 });
 
 test("a task another run has, one that is held and one under arbitration stay where they are, and the question waits while the task isn't this run's", async () => {

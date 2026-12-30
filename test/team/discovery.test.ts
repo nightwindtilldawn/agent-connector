@@ -219,13 +219,13 @@ test("Team discovery: a leader finds two tasks under way, adopts the undisputed 
     const events = count(h, "SELECT count(*) AS n FROM team_run_events WHERE action IN ('adopt-task', 'adopt-left')");
     const again = await asks(h, team, run.id, [adoptOf(reading, OLD), adoptOf(reading, SIDE), { ...adoptOf(reading, SIDE), request: "another" }]);
     assert.deepEqual(
-      again.map((a) => [a.ok, a.repeated, a.outcome, a.asked]),
+      again.map((a) => [a.ok, a.repeated, a.outcome, a.code]),
       [
         [true, true, "adopted", undefined],
         [true, true, "left", undefined],
-        [true, undefined, "left", "before"],
+        [false, undefined, undefined, "asked-before"],
       ],
-      "each answers what was recorded: nothing is adopted twice, and the owner is not asked twice",
+      "each request answers what was recorded, and a new one for the task that waits is refused: nothing is adopted twice, and the owner is not asked twice",
     );
     assert.equal(count(h, "SELECT count(*) AS n FROM team_run_events WHERE action IN ('adopt-task', 'adopt-left')"), events);
     assert.equal(events, 2);

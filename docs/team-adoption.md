@@ -73,7 +73,9 @@ It answers the open tasks its designation reaches that are not this run's, work 
 rest counted in `more`. A workstream's leader reads its workstream's tasks only. For each task: its title and revision,
 the claim on it (`id`, `progress`, `since`), who holds it, the proposal that waits, how its review stands and who
 reviews it, and whether it is another run's. With them the sessions working there (`sessions`), whether the leader may
-adopt now (`adoption`), and what it already asked and waits for the owner (`waiting`).
+adopt now (`adoption`), and what it already asked and waits for the owner (`waiting`). `waiting` and a task's `asked`
+name only tasks the leader's designation reaches now. A question about a task it doesn't reach is in the run's
+history, on the owner's page and in the owner's report, and the leader's reading says nothing of it.
 
 - Reading writes nothing, settles nothing, and needs no term of the policy. It costs no turn beyond the call.
   `team_run` is offered only while some run has a policy, as before.
@@ -115,12 +117,21 @@ doesn't say the term or no longer stands.
 
 Refused, with nothing written but the audit entry: `not-leading`, `not-allowed` (no policy, the term off, withdrawn,
 past its time, the run or everything paused, every act of the revision used, or a hidden workstream), `turn-limit`,
-`no-plan`, `unknown`, `not-open`, `in-run`, `stale-revision`, `stale`, `request-reused`, and anything the owner's
-adoption refuses.
+`no-plan`, `unknown`, `not-open`, `in-run`, `stale-revision`, `stale`, `request-reused`, `asked-before` (below), and
+anything the owner's adoption refuses.
 
-`request` makes the act repeatable. The same id for the same task, revision and claim answers what was recorded, with
-`repeated: true`, also after a restart and whatever has changed since. The same id for anything else is refused as
-`request-reused`.
+`request` makes the act repeatable. There are two answers that say `ok`: `adopted` and `left`. Each is written into
+the run's history under the request's id in the same write that decides it, and no other answer says `ok`.
+
+- **An answered request answers the same when it is sent again.** The same id for the same task, revision and claim
+  answers what was recorded, with `repeated: true`. That holds after a restart and whatever has changed since: the
+  policy withdrawn, the dispute ended or become another, the task adopted by another request. A request that was
+  answered `left` never adopts anything, however often it is sent.
+- **An answered id is good for nothing else.** The same id for another task, revision or claim, or under another
+  designation, is refused as `request-reused`.
+- **A refusal binds nothing.** It records nothing under the id, and says so. The same request sent again is decided
+  as the ledger stands then, like any new request. So a request refused as `not-allowed` adopts once the owner allows
+  it, and one refused as `asked-before` adopts once nothing about the task is disputed.
 
 ### Disputed work stays where it is
 
@@ -145,8 +156,16 @@ A task with any of these is not adopted. The answer is `outcome: "left"` with th
 | `branch-of-another` | has an open branch that another session than its holder registered, or nobody did |
 
 The owner is asked once. The item shows under "Without asking" on the Team page and as a line of the report's
-"Waits for you", `not adopted "<title>": <reasons>`. The same task asked again in that run writes nothing and answers
-`asked: "before"`. No message is sent and no wake-up is made for it.
+"Waits for you", `not adopted "<title>": <reasons>`. No message is sent and no wake-up is made for it.
+
+Another request for the same task in that run, while anything about it is disputed, is refused as `asked-before`. It
+is not answered `left`: nothing is recorded under its id, so it is never said to be done. The request that was
+answered `left` goes on answering that, with the reasons that held when it was recorded. Those are the reasons the
+owner was asked with, and they stay as written if the dispute becomes another. `discover` says in `leftToOwner` what
+holds now.
+
+Once nothing about the task is disputed, a request for it adopts it, under a new id or the id of a request that was
+refused. The id of the request that was answered `left` still answers `left`.
 
 The question ends by itself: when the task is done or dropped, when the run ends, or when the task becomes a run's.
 The owner answers it with their own adoption above, or by leaving the task where it is.
@@ -185,6 +204,11 @@ the run holds waits for the owner while the plan's tasks are finished. The engin
 requests answer what was recorded. The owner confirms the adopted task. A second rehearsal has the term off, then
 allowed, then withdrawn. `test/team-adoption.test.ts` has each refusal, each dispute, what a workstream's leader
 reads, and what storage holds whoever writes. `test/team-report.test.ts` has the report's line.
+
+Replays have a test of their own there: a task left for a branch another session registered, a second request for it
+refused, the dispute changed and then ended, three engines on one ledger, and each id sent again at every step. The
+two-workstream test holds that a leader's reading names no question about a task it doesn't reach while the owner's
+view of the run has it.
 
 ## Limits
 
