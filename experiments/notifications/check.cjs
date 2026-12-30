@@ -63,7 +63,10 @@ app.whenReady().then(async()=>{
  w.debugger.detach();
  await run("rehearse.prefs({orientation:'vertical'})");
  await capture("vertical-"+t);
+ // Switch while the detail heading still has focus. Unmounting it can skip blur.
+ await checks("document.activeElement.matches('.hud-detail h2') && rehearse.layout.stable");
  await run("rehearse.prefs({style:'traditional',orientation:'horizontal'})");
+ await checks("!rehearse.layout.stable");
  }
  await run("rehearse.theme('light')");
  await tap(".notify-remaining");

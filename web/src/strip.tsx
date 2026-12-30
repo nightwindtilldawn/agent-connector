@@ -126,6 +126,11 @@ function Strip() {
   const [focus, focusing] = useState(false);
   const stable = hover || focus;
   const box = useRef<HTMLDivElement>(null);
+  // Removing a focused detail or switching styles can skip blur. Keep pointer
+  // protection independent and release only the stale keyboard lock.
+  useLayoutEffect(() => {
+    if (focus && !box.current?.contains(document.activeElement)) focusing(false);
+  });
   const finished = useFinished();
   const model = useMemo(() => notifications(snapshot ?? empty, finished, prefs), [snapshot, finished, prefs]);
   const { waiting, working, done } = model;
