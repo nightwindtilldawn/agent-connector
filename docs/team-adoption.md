@@ -174,7 +174,7 @@ The owner answers it with their own adoption above, or by leaving the task where
 
 - `TeamAdoption` in `src/team-adoption.ts`: the reading, the disputes, and the leader's request. It calls
   `TeamRuns.adoptTask` with who asked and under which revision, and `TeamRuns.recordLeft` for a task left.
-- `adoption` on the policy: the column `team_autonomy.adopts`, migration 59 (`teamAdoptionSchema`). No new table. The
+- `adoption` on the policy: the column `team_autonomy.adopts`, migration 60 (`teamAdoptionSchema`). No new table. The
   leader's lines are rows of `team_run_events`, where the owner's adoption already is. Two unique indexes hold a
   request's id to one use in a run and a task to one question in a run, and a trigger holds an engine's line to a
   revision that says the term and stands.

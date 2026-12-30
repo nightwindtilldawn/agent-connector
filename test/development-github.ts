@@ -16,6 +16,8 @@ interface Run {
   id: number;
   commit: string;
   branch: string;
+  /** Set: the repository its branch is in, where that is a fork and not this one. */
+  fork?: string;
   attempts: Job[][];
   at: number;
   version: number;
@@ -106,6 +108,7 @@ export class FakeGithub {
         name: "CI",
         head_sha: r.commit,
         head_branch: r.branch,
+        head_repository: { full_name: r.fork ?? REPOSITORY },
         run_attempt: r.attempts.length,
         html_url: `https://github.com/${REPOSITORY}/actions/runs/${r.id}`,
       },

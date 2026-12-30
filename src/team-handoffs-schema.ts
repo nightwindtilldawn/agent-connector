@@ -7,7 +7,7 @@ import type { Db } from "./db.ts";
 export const HANDOFF_LIMITS = { max: 12, reason: 400, request: 100, files: 200 } as const;
 
 /**
- * Migration 60 (docs/adr/0011-team-autonomy-decisions.md, decision 5; docs/team-reassignment.md). One more term of a
+ * Migration 61 (docs/adr/0011-team-autonomy-decisions.md, decision 5; docs/team-reassignment.md). One more term of a
  * run's policy, and the record of each handoff made under it. The behaviour is off: no engine an owner starts writes
  * the term above 0 or a row here.
  *

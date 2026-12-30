@@ -68,8 +68,8 @@ reports the wait. The engine writes down what the wait is on: that branch, at th
 the wait is due at whichever comes first:
 
 - the time the holder gave, as for any wait, or
-- the moment the monitor has a new, ended result for that commit of that branch: no check of it still runs, and none
-  failed that is the branch's to correct.
+- the moment the monitor has a new, ended result **that the CI service says is of that branch at that commit**: no
+  check of it still runs, and none failed that is the branch's to correct.
 
 Then the holder is woken for the task through the ordinary wake-up pass: once, with every hold a wake-up has, and for
 one turn of the run. Its `list_tasks` shows the wait as `due`, with what was found:
@@ -91,6 +91,16 @@ What counts, and what doesn't:
 - **With two branches registered for the task, which one is meant can't be told, so the wait follows neither.** That
   holds at the report and at every later read: a second branch registered afterwards stops the wait from being told
   anything more.
+- **Only runs their service says were for that branch.** Two branches can be at one commit, and a run for one says
+  nothing of the other: workflows differ by branch. So a run counts only where its service names this repository's
+  branch for it (GitHub's `head_branch`, of this repository and not of a fork). A run for another branch at the same
+  commit neither ends the wait nor holds it up, and isn't counted in what the holder is shown. Development
+  coordination's own summary of a commit is every run of the commit, as before: only the wait asks more.
+- **If a run of the commit is on record without the branch it was for, nothing is said of the branch.** That is a run
+  whose service didn't say, a fork's, or one recorded before ledger version 59. It may be this branch's or another's, so
+  the wait is the time its holder gave.
+- **The owner's own checks never end a wait.** What an integration ran locally is of a commit and of no branch, and it
+  isn't what the holder started. It is left out, whether it passed or failed.
 - **Only the commit the wait began on.** Once the branch has moved, the earlier commit's checks say nothing, and the
   new commit's checks aren't what the wait said it is on. After another commit the worker registers the branch again
   and reports the wait again. A commit made after the last registration isn't known when the wait begins.
@@ -99,8 +109,8 @@ What counts, and what doesn't:
   later than the wait's beginning: when the service says the last check ended, and when the engine read it. An earlier
   attempt's result doesn't count either, and where the service gives no end time nothing counts.
 - While one check of the commit still runs, or runs again, nothing is known yet.
-- Whatever can't be told this exactly (no `follows`, two branches, a moved branch, an old result) leaves the wait at
-  the time its holder gave.
+- Whatever can't be told this exactly (no `follows`, two branches, a moved branch, a run of unknown branch, an old
+  result) leaves the wait at the time its holder gave. It is never reported as a result.
 - **A failed check that is the branch's to correct doesn't end the wait.** Development coordination tells the
   branch's session of it in the same pass, once for each commit, and the leaders after the corrections the owner
   allows. A second wake-up from Team for the same failure would be a second turn for one result. The holder's
@@ -109,11 +119,43 @@ What counts, and what doesn't:
   completed as always: by a proposal, a review and the owner or the project's rule.
 
 The owner allows this with switches that are there already: Team on with an approved run, and for the project
-development coordination on **Coordinate** with **Wake sessions for this**, and a source that is read (**Follow GitHub
-Actions**, or an integration's own checks). Each is asked again at every read, and each by itself: with **Follow GitHub
-Actions** off, what GitHub said earlier is still in the ledger, and it ends no wait, whatever the waking switch says.
-With one of them off, a wait on CI is the time its holder gave, as it was before. A wait that began while they were off
-follows nothing, and stays so.
+development coordination on **Coordinate** with **Wake sessions for this**, and a CI service that is read (**Follow
+GitHub Actions**). The two are asked at different moments:
+
+| Switch | When the wait begins | Each time the wait is looked at |
+| --- | --- | --- |
+| **Coordinate** with **Wake sessions for this** | Asked. Off: the wait records no branch and commit (no `follows`), and stays the time its holder gave even if the owner turns it on later. The holder can report the wait again | Asked. Off: nothing is told, whatever is on record |
+| **Follow GitHub Actions** | Not asked. The wait records its branch and commit either way | Asked. Off: nothing is told. What GitHub said earlier stays in the ledger and ends no wait, and GitHub isn't asked again. On again: a result that ended and was read after the wait began counts |
+
+So a wait that began with **Follow GitHub Actions** off is told a result once the owner turns it on and a new result
+is read. A wait that began with waking off is not. With either off, a wait on CI is the time its holder gave, as it
+was before.
+
+#### When no result is shown
+
+A holder that is asked at its time and sees no `checks` is told why, in one fixed word, so that it can tell checks
+that still run from checks nobody reads:
+
+```json
+"waitingOn": { "kind": "ci", "note": "…", "until": "…", "due": true,
+  "follows": { "branch": "work-a", "commit": "…" }, "checksUnknown": "source-off" }
+```
+
+| `checksUnknown` | What it says |
+| --- | --- |
+| `running` | A check of the branch at that commit hasn't ended. The only one that says something still goes |
+| `no-checks` | Nothing is on record that was run for the branch at that commit |
+| `source-off` | No CI service is read in the project now. What was read earlier isn't looked at again |
+| `unattributed` | A run of the commit doesn't say which branch it was for |
+| `not-new` | What is on record ended, or was read, before the wait began, or gives no end time |
+| `branch-changed` | The branch moved, or isn't the one branch registered for the task any more |
+| `target-changed` | Another target was chosen and the branches haven't been looked at since |
+| `waking-off` | The owner doesn't let findings start a session's turn in the project now |
+| `not-followed` | The wait recorded no branch and commit when it began |
+
+With any word but `running` the holder looks at its checks itself. The word comes from the same read of the ledger
+that decides whether the holder is asked: no CI service is asked for it, and no wake-up is sent because of it. It is
+shown whenever a wait on CI has no `checks`, before its time too.
 
 The first time a wait is found due by a result, that is put on record (`team-wait-result` in the audit log: the claim,
 the commit and what its checks came to). The wake-up is recorded like any other. It goes at the result: the cause that
@@ -175,8 +217,15 @@ that came while the engine was down is read at its next pass and told once, howe
   one that ended and was read after the wait began. A check that had already ended when the wait was reported doesn't
   end it: the holder reads that itself. A worker that commits again without registering and reporting again is asked at
   the time it gave.
-- What the wait is on is two columns that ledger version 58 adds to `team_waits`. A ledger restored to an earlier
-  version keeps its waits and loses those two values: such a wait is the time its holder gave.
+- Only GitHub Actions names the branch a run was for. Another source of checks that doesn't say leaves every wait at
+  its time. Runs that were on record before ledger version 59 name none either, so a wait on a commit that has one of
+  those is its time.
+- Where another branch at the same commit ran the same check later, development coordination's summary of the commit
+  goes by that later run. If this branch's own run failed, development coordination may then tell nobody of it. The
+  wait isn't ended early by a failure either way: the holder is asked at its time and sees the failure in `checks`.
+- What the wait is on is two columns that ledger version 58 adds to `team_waits`, and the branch a run was for is one
+  column that version 59 adds to `development_runs`. A ledger restored to an earlier version keeps its waits and its
+  runs and loses those values: such a wait is the time its holder gave.
 - Whether a check went from running to ended while the wait lasted isn't kept by the monitor, which holds each run's
   latest state. So the rule is the stricter one above, by the service's own end time.
 - The monitor reads the checks about once a minute, and less often while a source fails. A result is noticed at the
@@ -196,18 +245,21 @@ that came while the engine was down is read at its next pass and told once, howe
 ## Where it is
 
 - [src/team-waits.ts](../src/team-waits.ts): the table and its rules, what a wait on CI is on (`followed`), when a wait
-  is due (`dueBy`), and what a wait on CI is told (`seenChecks`).
+  is due (`dueBy`), and what a wait on CI is told or why it is told nothing (`lookedAt`).
 - [src/team-owes.ts](../src/team-owes.ts): a wait that isn't due is a reason not to ask, in the one rule everything
   reads.
 - [src/team-wakes.ts](../src/team-wakes.ts): `arise` with `sooner`, by which a waiting cause takes an earlier time.
 - [src/working-claims.ts](../src/working-claims.ts): `report_progress` takes and ends a wait, and `list_tasks` shows
   it.
 - [src/team-work.ts](../src/team-work.ts): `place` offers nothing further to a session that waits in its own folder.
-- [src/development/ci.ts](../src/development/ci.ts): `found`, the one read Team has of the monitor.
+- [src/development/ci.ts](../src/development/ci.ts): `found`, the one read Team has of the monitor: the runs of one
+  commit that were for one branch. [src/development/ci-github.ts](../src/development/ci-github.ts) keeps the branch
+  GitHub names for a run.
 - [test/team/recovery.test.ts](../test/team/recovery.test.ts): a wait, a restart in the middle of one, independent
   work going on beside one, and the bounds.
 - [test/team-wait-checks.test.ts](../test/team-wait-checks.test.ts): which results count for a wait, on development
   coordination's own parts.
 - [test/team/background.test.ts](../test/team/background.test.ts): a wait on CI rehearsed with test agents and a
   simulated GitHub: a pass, a one-minute wait, a failure and its correction, a task that changed hands, a restart, a
-  paused run, a run out of turns, waking turned off, and the hold on further offers.
+  paused run, a run out of turns, waking turned off, another branch's run of the same commit, the CI service turned
+  off during a wait, and the hold on further offers.

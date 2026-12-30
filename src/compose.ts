@@ -561,7 +561,7 @@ export function composeEngine({
     wakes: (project) => development.projects.wakes(project),
     retargeted: (project) => development.branches.retargeted(project),
     branches: (project) => development.branches.rows(project),
-    found: (project, commit) => development.ci.found(project, commit),
+    found: (project, commit, branch) => development.ci.found(project, commit, branch),
   };
   // A run's leader is told of branches only where the owner lets agents take part in development coordination, as its
   // own tool tells them. No result counts after another target was chosen until somebody looked, and none of a source

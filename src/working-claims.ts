@@ -90,9 +90,11 @@ import {
   beginWait,
   type ChecksSeen,
   type ChecksSource,
+  type ChecksUnknown,
   dueBy,
   endWait,
   followed,
+  lookedAt,
   openWait,
   seenChecks,
   WAIT_KINDS,
@@ -357,8 +359,10 @@ interface OwnProposal {
  * A holder's own wait, as list_tasks gives it back. `due`: the time it gave has come, or the checks it waits on ended
  * with nothing that is its branch's to correct. `follows`: for a wait on a CI check the engine follows, the branch and
  * the exact commit it is on. Without it, and once the branch has moved, the wait is the time its holder gave. `checks`:
- * what development coordination found of that commit's checks since the wait began. A failed check there is told by the
- * development tool.
+ * what development coordination found of that commit's checks since the wait began: only runs their service says were
+ * for that branch. A failed check there is told by the development tool. `checksUnknown`: for a wait on a CI check that
+ * is shown no `checks`, why, in a fixed word (CHECKS_UNKNOWN, src/team-waits.ts). Only `running` says that a check still
+ * goes: with any other the holder looks itself.
  */
 export interface OwnWait {
   kind: WaitKind;
@@ -367,6 +371,7 @@ export interface OwnWait {
   due: boolean;
   follows?: { branch: string; commit: string };
   checks?: Omit<ChecksSeen, "at"> & { at: string };
+  checksUnknown?: ChecksUnknown;
 }
 
 /** One task in an agent's view. Dependencies outside the view are never named. */
@@ -5329,16 +5334,19 @@ export class WorkClaims {
   /**
    * The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due, by the
    * rule that decides whether it is asked (dueBy). With what development coordination found of the checks it waits on,
-   * where that is known: its own branch's, and evidence only.
+   * where that is known: its own branch's, and evidence only. Where it isn't, with the reason, so that a holder asked at
+   * its time can tell checks that still run from checks nobody reads. Both come from the one read of what is on record
+   * that decides whether it is asked: no service is asked for it, and nothing is sent because of it.
    */
   private ownWait(claim: string): { waitingOn?: OwnWait } {
     const wait = openWait(this.db, claim);
     if (!wait) return {};
-    const seen = this.teamHost.checks?.(wait) ?? null;
+    const { seen, unknown } = lookedAt(this.db, this.deps.teamWork?.checks?.(), wait);
     const checks = seen && { ...seen, at: iso(seen.at) };
     const follows = wait.on && { branch: wait.on.branch, commit: wait.on.head };
     const due = dueBy(wait, this.clock(), seen) !== null;
-    return { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due, ...(follows && { follows }), ...(checks && { checks }) } };
+    const told = { ...(follows && { follows }), ...(checks && { checks }), ...(unknown && { checksUnknown: unknown }) };
+    return { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due, ...told } };
   }
 
   /** The caller's own pending proposal on its claim, for list_tasks, with the verdicts given on it: what was said, not by whom. */

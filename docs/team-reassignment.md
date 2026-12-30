@@ -88,7 +88,7 @@ it waits for. It is `taken` once the successor has claimed the task, and `over` 
 no longer open. These three are read from the task and its claims each time: nothing stores a second state.
 
 A handoff is never changed and never removed. Storage holds that itself, and also that a handoff is only ever recorded
-under a revision that stands at that moment and says the term (migration 60, `src/team-handoffs-schema.ts`).
+under a revision that stands at that moment and says the term (migration 61, `src/team-handoffs-schema.ts`).
 
 The successor is woken at once, as for any offer. The former worker is not woken.
 
