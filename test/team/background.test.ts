@@ -478,6 +478,58 @@ test("Team background: where the owner doesn't let findings wake sessions, a wai
     assert.deepEqual(problems(await finish(h, team.project)), []);
   }));
 
+test("Team background: a run of the same commit for another branch ends no wait, and the waiting branch's own run does", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    await w.pass();
+    const before = turnsOf(h, team.worker);
+    // The worker's own run still goes. Somebody's other branch is at the very same commit, and its run passes.
+    const sibling = github.run(w.first().commit, [{ name: "tests" }], "sibling");
+    await w.pass();
+    w.ends(sibling, [passes()]);
+    for (let i = 0; i < 3; i++) await w.pass();
+    const during = (await shown(h, team)).work("a");
+    assert.deepEqual(
+      [sentForWaits(h), noted(h), turnsOf(h, team.worker), during.waits],
+      [[], [], before, "background"],
+      "what was run for another branch says nothing of this one, whatever commit they share",
+    );
+    // Its own run passes: that is the result its wait is on, and what it is shown counts that run alone.
+    w.ends(w.first(), [passes()]);
+    await w.pass();
+    assert.deepEqual([sentForWaits(h), noted(h)], [[team.worker], ["passed"]]);
+    const due = w.seen.find((s) => s.due)!;
+    assert.deepEqual([due.checks?.branch, due.checks?.state, due.checks?.passed], [BRANCH, "passed", 1], "one check passed: its own");
+  }));
+
+test("Team background: with the CI service turned off during a wait, the holder is asked at its time and told why it is shown no result", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 15 });
+    const { team } = w;
+    await begin(h, team);
+    await w.pass();
+    const before = turnsOf(h, team.worker);
+    // The owner stops following GitHub alone: findings may still wake sessions. The checks pass, and nobody reads that.
+    h.owner.phase = "setup";
+    await w.settings({ mode: "coordinate", wake: true, github: false }, 1);
+    h.owner.phase = "run";
+    w.ends(w.first(), [passes()]);
+    const asked = github.calls.length;
+    for (let i = 0; i < 3; i++) await w.pass();
+    assert.deepEqual([turnsOf(h, team.worker), sentForWaits(h), noted(h)], [before, [], []], "nothing is told of what nobody may read");
+    // The time it gave comes. It is asked once, as for any wait, and its view says why there is no result to show.
+    await wait(h, 15);
+    assert.deepEqual([sentForWaits(h), noted(h), github.calls.length], [[team.worker], [], asked], "one wake-up, no result on record, and GitHub wasn't asked");
+    const due = w.seen.find((s) => s.due)!;
+    assert.deepEqual(
+      [due.follows?.branch, due.checks, due.checksUnknown],
+      [BRANCH, undefined, "source-off"],
+      "not checks that still run: checks nobody reads here now",
+    );
+  }));
+
 for (const [kind, held] of [
   ["tests", true],
   ["ci", false],

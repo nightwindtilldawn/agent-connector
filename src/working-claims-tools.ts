@@ -284,7 +284,7 @@ const WAITING_ON = {
       type: "string",
       enum: [...WAIT_KINDS],
       description:
-        "For ci: commit first, then register your one branch for the task with the development tool, then report the wait. Where the answer names `follows`, the wait is on that branch at that exact commit, and you may be woken sooner, once its checks ended: list_tasks then shows what they came to as waitingOn.checks, which is evidence and completes nothing. After another commit, register and report the wait again.",
+        "For ci: commit first, then register your one branch for the task with the development tool, then report the wait. Where the answer names `follows`, the wait is on that branch at that exact commit, and you may be woken sooner, once its checks ended: list_tasks then shows what they came to as waitingOn.checks, which is evidence and completes nothing. Where it shows none, waitingOn.checksUnknown says why: only `running` means a check still goes, with any other word look at your checks yourself. After another commit, register and report the wait again.",
     },
     minutes: { type: "integer", minimum: WAIT_LIMITS.minutes.min, maximum: WAIT_LIMITS.minutes.max },
     note: { type: "string", maxLength: WAIT_LIMITS.noteChars, description: "One line: what is running." },

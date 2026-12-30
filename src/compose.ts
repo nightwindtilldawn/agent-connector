@@ -500,7 +500,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     wakes: (project) => development.projects.wakes(project),
     retargeted: (project) => development.branches.retargeted(project),
     branches: (project) => development.branches.rows(project),
-    found: (project, commit) => development.ci.found(project, commit),
+    found: (project, commit, branch) => development.ci.found(project, commit, branch),
   };
   // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
   // session it could write to, and the same reading asked again when a message arrives and before it is handed over.

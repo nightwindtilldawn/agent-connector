@@ -9,9 +9,10 @@
 //
 // One thing can make a wait due before its time: a wait on a CI check, once development coordination's own monitor
 // (src/development/ci.ts) has what the checks came to. Such a wait says, when it begins, which registered branch and
-// which exact commit it is on (followed), and only a result of that commit that is new to the wait counts
-// (seenChecks). That is read, never watched for here, and it only says when the holder is asked: a result completes,
-// approves and grants nothing. The time the holder gave stays the latest moment it is asked, whatever is or isn't seen.
+// which exact commit it is on (followed), and only a result that its service says is of that branch at that commit, and
+// that is new to the wait, counts (lookedAt). That is read, never watched for here, and it only says when the holder is
+// asked: a result completes, approves and grants nothing. The time the holder gave stays the latest moment it is asked,
+// whatever is or isn't seen, and its holder is then told in a word why no result is shown.
 //
 // Bounded so that a wait can't hide a session that stopped working: at most four hours each, a fixed number for one
 // claim, and the claim's own lapse still applies.
@@ -201,15 +202,52 @@ export interface ChecksSource {
     project: string,
   ): ReadonlyArray<{ ref: string; session: string | null; source: string; task: string | null; state: string; commit_id: string; base: string | null }>;
   /**
-   * What the checks of one exact commit say now (CiMonitor.found). Null: nothing yet. `at`: when the last of them was
-   * found as it is. `endedAt`: when the last of them ended by its service's own word, null where that isn't said.
-   * `read`: whether each is of a source the owner lets the engine read in the project now.
+   * What a service's checks say now of one exact commit of one branch (CiMonitor.found): only the runs their service
+   * says were for that branch. A read of what is on record, which asks no service anything.
+   *
+   * `read`: whether the owner lets the engine read a service's checks in the project now. `unattributed`: a run of the
+   * commit is on record without the branch it was for, so nothing can be said of the branch. `checks`: what the
+   * branch's own runs came to, or null with none. `at`: when the last of them was found as it is. `endedAt`: when the
+   * last of them ended by its service's own word, null where that isn't said.
    */
   found(
     project: string,
     commit: string,
-  ): { state: string; passed: number; failed: number; pending: number; excused: number; at: number; endedAt: number | null; read: boolean } | null;
+    branch: string,
+  ): {
+    read: boolean;
+    unattributed: boolean;
+    checks: { state: string; passed: number; failed: number; pending: number; excused: number; at: number; endedAt: number | null } | null;
+  };
 }
+
+/**
+ * Why a wait on a CI check is shown no result, for its holder: a fixed word, and nothing of anybody else's work.
+ *
+ * - `not-followed`: the wait says nothing of a branch and commit. It is the time its holder gave.
+ * - `waking-off`: the owner doesn't let findings start a session's turn in the project now.
+ * - `target-changed`: another target was chosen, and the branches haven't been looked at since.
+ * - `branch-changed`: the branch moved, or isn't the one branch registered for the task any more.
+ * - `source-off`: no service's checks are read in the project now. What was read earlier is not looked at again.
+ * - `unattributed`: a run of the commit doesn't say which branch it was for.
+ * - `no-checks`: nothing is on record that was run for the branch at that commit.
+ * - `running`: a check of it hasn't ended.
+ * - `not-new`: what is on record ended, or was read, before the wait began, or doesn't say when it ended.
+ *
+ * Only `running` says that something still goes. With every other one the holder looks itself.
+ */
+export const CHECKS_UNKNOWN = [
+  "not-followed",
+  "waking-off",
+  "target-changed",
+  "branch-changed",
+  "source-off",
+  "unattributed",
+  "no-checks",
+  "running",
+  "not-new",
+] as const;
+export type ChecksUnknown = (typeof CHECKS_UNKNOWN)[number];
 
 /** The one branch that a session registered for a task and that is open, with a commit of its own. Null with none, and with two. */
 function ownBranch(source: ChecksSource, claim: { session: string; project: string; task: string }) {
@@ -225,6 +263,9 @@ function ownBranch(source: ChecksSource, claim: { session: string; project: stri
  * the last look or its registration found it at. Null, and the wait is the time its holder gave: where the owner doesn't
  * let findings wake sessions in the project, where another target was chosen and nobody looked since, and where the
  * session registered no branch for the task, or two.
+ *
+ * Whether a service's checks are read is not asked here. That is asked each time the wait is looked at (`lookedAt`): a
+ * wait that began while none was read says what it is on all the same, and is told a result once one is read.
  */
 export function followed(source: ChecksSource, claim: { session: string; project: string; task: string }): Followed | null {
   if (!source.wakes(claim.project) || source.retargeted(claim.project)) return null;
@@ -233,33 +274,49 @@ export function followed(source: ChecksSource, claim: { session: string; project
 }
 
 /**
- * What the checks a wait is on came to, or null while that isn't known. Only for a wait that says which branch and commit
- * it is on (`followed`), where the owner lets findings wake sessions in the claim's project, and only while all of this
- * is so:
+ * What the checks a wait is on came to (`seen`), or why that isn't known (`unknown`). Neither for a wait that isn't on a
+ * CI check, or whose claim has ended. A result only for a wait that says which branch and commit it is on (`followed`),
+ * where the owner lets findings wake sessions in the claim's project, and only while all of this is so:
  *
  * - The branch is still the one branch the claim's session has registered for the task, and still at that commit. One
  *   that moved has other checks: its holder says so with a new wait.
- * - No check of that commit runs, and each is of a source the owner lets the engine read now.
+ * - A service's checks are read in the project now, and every run of the commit on record says which branch it was for.
+ * - Runs **for that branch** are on record, and none of them runs. What was run for another branch at the same commit
+ *   is another branch's, and neither ends this wait nor holds it up. The owner's own checks name no branch and are left out.
  * - The result is new to the wait: the last check ended after the wait began, by its service's own word, and was found
- *   so after it began. When a result was looked at says nothing of when it happened: one from before the wait, an
- *   earlier attempt's or another branch's, isn't what the wait is on, however late it is first read.
+ *   so after it began. When a result was looked at says nothing of when it happened: one from before the wait, or an
+ *   earlier attempt's, isn't what the wait is on, however late it is first read.
  *
- * Anything else is not known, and the wait is the time its holder gave. So it can be late, and is never early.
+ * Anything else is not known, and the wait is the time its holder gave. So it can be late, and is never early. Reads
+ * what is on record and asks no service anything.
  */
-export function seenChecks(db: Db, source: ChecksSource, wait: Wait): ChecksSeen | null {
-  if (wait.kind !== "ci" || !wait.on) return null;
+export function lookedAt(db: Db, source: ChecksSource | undefined, wait: Wait): { seen: ChecksSeen | null; unknown: ChecksUnknown | null } {
+  const not = (unknown: ChecksUnknown | null) => ({ seen: null, unknown });
+  if (wait.kind !== "ci") return not(null);
   const claim = db.prepare("SELECT session, project FROM work_claims WHERE id = ? AND task = ? AND state = 'active'").get(wait.claim, wait.task) as
     | { session: string; project: string }
     | undefined;
-  if (!claim || !source.wakes(claim.project) || source.retargeted(claim.project)) return null;
+  if (!claim) return not(null);
+  if (!wait.on || !source) return not("not-followed");
+  if (!source.wakes(claim.project)) return not("waking-off");
+  if (source.retargeted(claim.project)) return not("target-changed");
   const branch = ownBranch(source, { ...claim, task: wait.task });
-  if (branch?.ref !== wait.on.branch || branch.commit_id !== wait.on.head) return null;
-  const checks = source.found(claim.project, wait.on.head);
-  if (!checks || checks.pending > 0 || !checks.read) return null;
+  if (branch?.ref !== wait.on.branch || branch.commit_id !== wait.on.head) return not("branch-changed");
+  const { read, unattributed, checks } = source.found(claim.project, wait.on.head, wait.on.branch);
+  if (!read) return not("source-off");
+  if (unattributed) return not("unattributed");
+  if (!checks) return not("no-checks");
+  if (checks.pending > 0) return not("running");
   // In the very moment the wait began: which came first can't be told, so it isn't taken as the later one.
-  if (checks.endedAt === null || checks.endedAt <= wait.began || checks.at <= wait.began) return null;
+  if (checks.endedAt === null || checks.endedAt <= wait.began || checks.at <= wait.began) return not("not-new");
   const state = checks.state === "passed" || checks.state === "failed" ? checks.state : "no-result";
-  return { branch: wait.on.branch, commit: wait.on.head, state, passed: checks.passed, failed: checks.failed, excused: checks.excused, at: checks.at };
+  const counts = { passed: checks.passed, failed: checks.failed, excused: checks.excused, at: checks.at };
+  return { seen: { branch: wait.on.branch, commit: wait.on.head, state, ...counts }, unknown: null };
+}
+
+/** What the checks a wait is on came to, or null while that isn't known (`lookedAt`). */
+export function seenChecks(db: Db, source: ChecksSource, wait: Wait): ChecksSeen | null {
+  return lookedAt(db, source, wait).seen;
 }
 
 /**

@@ -15,7 +15,7 @@ import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
-import { developmentSchema } from "./development/schema.ts";
+import { developmentRunBranchSchema, developmentSchema } from "./development/schema.ts";
 import { seedUnverifiedNames } from "./workstream-reservations.ts";
 
 export interface Migration {
@@ -3495,6 +3495,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     up(db) {
       teamWaitChecksSchema(db);
     },
+  },
+  {
+    // It makes no table: one column of a check's run. A run recorded before it says nothing of a branch, and ends no wait.
+    version: 59,
+    description: "Development coordination: the branch a check's run was for, by its service's own word",
+    up: developmentRunBranchSchema,
   },
 ];
 
