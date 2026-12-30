@@ -692,7 +692,9 @@ test("a task's branch, pull request and checks are read from development coordin
       assert.equal(project, w.project);
       return {
         branches,
-        checks: (commit) => (asked.push(commit), commit === "commit-work/begun" ? { state: "passed", passed: 3, failed: 0, pending: 0 } : null),
+        checks: (commit, ref) => (
+          asked.push(`${ref} at ${commit}`), commit === "commit-work/begun" ? { state: "passed", passed: 3, failed: 0, pending: 0 } : null
+        ),
       };
     };
   };
@@ -713,7 +715,7 @@ test("a task's branch, pull request and checks are read from development coordin
       checks: { state: "passed", passed: 3, failed: 0, pending: 0 },
     },
   ]);
-  assert.deepEqual(asked, ["commit-work/begun"], "checks are asked for the exact commit development coordination has");
+  assert.deepEqual(asked, ["work/begun at commit-work/begun"], "checks are asked for the branch at the exact commit development coordination has");
   assert.equal(found(reading, id)!.adoptable, true);
   assert.deepEqual(reading.sessions, [{ session: WORKER, holds: [id], reviews: [], branches: ["work/begun"] }]);
   // A branch another session registered for the task.

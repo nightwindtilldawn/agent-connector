@@ -82,7 +82,8 @@ history, on the owner's page and in the owner's report, and the leader's reading
 - It names a holder or a reviewer as `team_overview` does: never for a task the leader could review itself. There it
   says `heldByAnotherSession`, and names no session for a branch either.
 - `branches` come from [development coordination](development-coordination.md) alone: the branch, its state, how it
-  was attributed, its pull request, the session that registered it, and the checks of its exact commit. Where
+  was attributed, its pull request, the session that registered it, and the checks that were run for that branch at its exact commit (a run for
+  another branch at the same commit isn't this branch's, and where a run doesn't say its branch nothing is said). Where
   development coordination isn't set to `coordinate` for the project, the list is empty. Nothing here reads a
   repository or asks a service.
 - A workstream the owner hides from agents is shown to none, its leader included.

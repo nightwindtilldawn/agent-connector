@@ -571,9 +571,12 @@ export function composeEngine({
       ? null
       : {
           branches: development.branches.rows(project),
-          checks: (commit) => {
-            const found = development.branches.retargeted(project) ? null : development.ci.found(project, commit);
-            return found?.read ? { state: found.state, passed: found.passed, failed: found.failed, pending: found.pending } : null;
+          // A branch's checks are the runs that were for that branch. Where a run of the commit says no branch, whose
+          // it was can't be told, and nothing is said of the branch's checks (as for a wait: CiMonitor.found).
+          checks: (commit, branch) => {
+            const found = development.branches.retargeted(project) ? null : development.ci.found(project, commit, branch);
+            const checks = found?.read && !found.unattributed ? found.checks : null;
+            return checks && { state: checks.state, passed: checks.passed, failed: checks.failed, pending: checks.pending };
           },
         };
   // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each

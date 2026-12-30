@@ -75,8 +75,11 @@ export interface BranchSeen {
  * owner lets agents take part in it there. Null where they don't: then nothing of any branch is read or told. It is
  * the only source: nothing here reads a repository or asks a service.
  */
-export type DevelopmentSeen = (project: string) => { branches: readonly BranchSeen[]; checks(commit: string): ChecksFound } | null;
-/** What the checks of one exact commit say now, or null: nothing yet, or nothing the owner lets the engine read now. */
+export type DevelopmentSeen = (project: string) => { branches: readonly BranchSeen[]; checks(commit: string, branch: string): ChecksFound } | null;
+/**
+ * What the checks run for one branch at one exact commit say now, or null: nothing yet, nothing the owner lets the
+ * engine read now, or a run of the commit that doesn't say which branch it was for.
+ */
 export type ChecksFound = { state: string; passed: number; failed: number; pending: number } | null;
 
 export interface AdoptionDeps {
@@ -268,11 +271,11 @@ export class TeamAdoption {
   }
 
   /** The open branches development coordination has for a task, or none where it isn't on for agents in the project. */
-  private branches(project: string, task: string): { rows: BranchSeen[]; checks: (commit: string) => ChecksFound } {
+  private branches(project: string, task: string): { rows: BranchSeen[]; checks: (commit: string, branch: string) => ChecksFound } {
     const seen = this.deps.development?.()?.(project) ?? null;
     return {
       rows: (seen?.branches ?? []).filter((b) => b.task === task && OPEN_BRANCH.includes(b.state)),
-      checks: (commit) => seen?.checks(commit) ?? null,
+      checks: (commit, branch) => seen?.checks(commit, branch) ?? null,
     };
   }
 
@@ -374,7 +377,7 @@ export class TeamAdoption {
           return {
             ...{ branch: b.ref, state: b.state, attribution: b.source, pull: b.pull },
             ...(named && { session: b.session }),
-            checks: branches.checks(b.commit_id),
+            checks: branches.checks(b.commit_id, b.ref),
           };
         }),
       };
