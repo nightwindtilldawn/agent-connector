@@ -136,6 +136,11 @@ export interface Agent {
    * listed throws. That is asked in a step that nothing may interrupt, so it lists no folder it needn't.
    */
   discover(sessions?: ReadonlySet<string>): string[];
+  /**
+   * The discovered file is one JSON document, rewritten whole, not a jsonl log. The engine reads it from the start
+   * whenever its size or time changes, including when the writer left no trailing newline.
+   */
+  document?: true;
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
   items?(value: any, offset: number, source?: string | null): ConversationItem[];

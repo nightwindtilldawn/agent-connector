@@ -669,6 +669,13 @@ export const AGENTS: Record<string, AgentInfo> = {
     tokens: "optional",
     statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
   },
+  "grok-build": {
+    name: "Grok Build",
+    short: "Grok Build",
+    color: "#9ca3af",
+    tokens: false,
+    statsNote: "Externally launched sessions are listed from the host's session metadata. Token counts stay in the host's encrypted store and aren't read.",
+  },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },

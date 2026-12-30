@@ -66,7 +66,7 @@ export interface LimitItem {
 }
 
 /** The order plan limits take, in the strip and in the top bar's rings; an agent not listed goes after, by name. */
-const ORDER = ["claude", "codex", "grok-acp", "grok", "grok-bot", "deepseek", "antigravity"];
+const ORDER = ["claude", "codex", "grok-acp", "grok-build", "grok", "grok-bot", "deepseek", "antigravity"];
 const rank = (agent: string) => (ORDER.includes(agent) ? ORDER.indexOf(agent) : ORDER.length);
 export const byAgentOrder = (a: { agent: string }, b: { agent: string }) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent);
 

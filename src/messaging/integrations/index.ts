@@ -10,6 +10,7 @@ import { claudeIntegration } from "./claude.ts";
 import { codexIntegration } from "./codex.ts";
 import { deepseekIntegration } from "./deepseek.ts";
 import { grokIntegration } from "./grok.ts";
+import { grokBuildIntegration } from "./grok-build.ts";
 import { grokInstalledAt } from "../../grok-install.ts";
 import { museIntegration, type MuseHistory } from "./muse.ts";
 
@@ -22,8 +23,8 @@ export function workbenchIntegrations(
   const workspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
   const session = db.prepare("SELECT updated_at AS at FROM sessions WHERE key = ?");
   const logOf = (agent: string) => (id: string) => session.get(`${agent}:${id}`) as { at: number | null } | undefined;
-  // Claude Code, Codex, Grok and the DeepSeek Harness each give evidence for their open turns (turnEvidence). Grok
-  // Bot, Antigravity and Muse Code don't: the engine reads no turn marks of theirs (TRANSCRIPT_AGENTS).
+  // Claude Code, Codex, Grok, Grok Build and the DeepSeek Harness each give evidence for their open turns (turnEvidence).
+  // Grok Bot, Antigravity and Muse Code don't: the engine reads no turn marks of theirs (TRANSCRIPT_AGENTS).
   // The engine's agents: for those whose logs say whether each session is subordinate, a session isn't
   // classified until that's been read.
   const integrations = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, TRANSCRIPT_AGENTS) })
@@ -40,6 +41,7 @@ export function workbenchIntegrations(
     .register(claudeIntegration(channels.claude))
     .register(codexIntegration(db))
     .register(deepseekIntegration(channels.deepseek, logOf("deepseek")))
+    .register(grokBuildIntegration())
     .register({
       id: "grok-bot",
       billing: { provider: "grok", note: "Bot usage is read-only." },

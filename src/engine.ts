@@ -1,9 +1,10 @@
 // The engine: finds every agent's transcripts, reads what is new in each and
 // stores it. Files are read from where the last read stopped, whole lines
-// only, so a line being written is picked up on the next pass. Turn marks are
+// only, so a line being written is picked up on the next pass. A document
+// agent (`document: true`) is one JSON file, rewritten whole. Turn marks are
 // taken from the same reading, and listened for beyond it (turn-marks.ts).
 import { EventEmitter } from "node:events";
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename } from "node:path";
 import type { Db } from "./db.ts";
 import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
@@ -178,6 +179,11 @@ export class Engine extends EventEmitter {
       offset = 0;
       state = {};
     }
+    // A document is rewritten whole: read it from the start whenever it changed.
+    if (agent.document) {
+      offset = 0;
+      state = {};
+    }
     const seen = new Set<string>();
     const fd = text ? -1 : openSync(row.path, "r");
     let any = false;
@@ -186,41 +192,50 @@ export class Engine extends EventEmitter {
       const readAt = (into: Buffer, at: number) => (text ? text.copy(into, 0, at, at + into.length) : readSync(fd, into, 0, into.length, at));
       const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, mtime, readAt, chunk: this.chunk });
       const sink = listener.beside(this.sink(agent.id, seen));
-      while (offset < size) {
-        const length = Math.min(this.chunk, size - offset);
-        const buffer = Buffer.alloc(length);
-        const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
-        const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
-        if (end < 0) {
-          // No whole line in this chunk. A line longer than a chunk is skipped.
-          if (length === this.chunk) {
-            listener.leave(offset);
-            offset += got;
-          }
-          break;
+      if (agent.document) {
+        any = this.readDocument(agent, row.path, size, state, sink);
+        // A write still in progress is left unread, so the next pass tries again.
+        if (!any) {
+          this.db.exec("ROLLBACK");
+          return false;
         }
-        let start = 0;
-        while (start <= end) {
-          const nl = buffer.indexOf(0x0a, start);
-          let text = buffer.toString("utf8", start, nl).trim();
-          if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-          if (text) {
-            let value: any;
-            try {
-              value = JSON.parse(text);
-            } catch {
-              value = undefined; // a broken line: skip it
+        offset = size;
+      } else
+        while (offset < size) {
+          const length = Math.min(this.chunk, size - offset);
+          const buffer = Buffer.alloc(length);
+          const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
+          const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
+          if (end < 0) {
+            // No whole line in this chunk. A line longer than a chunk is skipped.
+            if (length === this.chunk) {
+              listener.leave(offset);
+              offset += got;
             }
-            if (value && typeof value === "object") {
-              const line: Line = { path: row.path, offset: offset + start, state };
-              agent.parseLine(value, line, sink);
-              any = true;
-            }
+            break;
           }
-          start = nl + 1;
+          let start = 0;
+          while (start <= end) {
+            const nl = buffer.indexOf(0x0a, start);
+            let text = buffer.toString("utf8", start, nl).trim();
+            if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+            if (text) {
+              let value: any;
+              try {
+                value = JSON.parse(text);
+              } catch {
+                value = undefined; // a broken line: skip it
+              }
+              if (value && typeof value === "object") {
+                const line: Line = { path: row.path, offset: offset + start, state };
+                agent.parseLine(value, line, sink);
+                any = true;
+              }
+            }
+            start = nl + 1;
+          }
+          offset += end + 1;
         }
-        offset += end + 1;
-      }
       listener.finish(offset);
       for (const mark of listener.marks) this.emit("turn", mark);
       this.db
@@ -236,6 +251,27 @@ export class Engine extends EventEmitter {
       if (fd >= 0) closeSync(fd);
     }
     return any;
+  }
+
+  /** One JSON document, with or without a trailing newline. A write still in progress is left for the next pass. */
+  private readDocument(agent: Agent, path: string, size: number, state: Record<string, any>, sink: Sink): boolean {
+    if (size <= 0 || size > this.chunk) return false;
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {
+      return false;
+    }
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    let value: any;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (!value || typeof value !== "object") return false;
+    agent.parseLine(value, { path, offset: 0, state }, sink);
+    return true;
   }
 
   /** What a parser stores through. `seen` collects the key of each session it stores a record for. */
