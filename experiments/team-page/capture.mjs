@@ -62,8 +62,12 @@ const { values: args } = parseArgs({
     pictures: { type: "boolean", default: false },
   },
 });
-if (!args.out) throw Error("--out <folder> is required");
-mkdirSync(args.out, { recursive: true });
+// The demo (demo.mjs) loads this file for its private engines and their steps: it takes no picture and opens no window.
+const DEMO = process.env.TEAM_PAGE_DEMO === "1";
+if (!DEMO) {
+  if (!args.out) throw Error("--out <folder> is required");
+  mkdirSync(args.out, { recursive: true });
+}
 
 const home = homedir(); // The owner's own, before the homes below are set: nothing shown may name it.
 const dir = mkdtempSync(join(tmpdir(), "ac-team-preview-"));
@@ -80,7 +84,7 @@ const samples = await import("../../test/team-talk-samples.ts");
 const { Projects } = await import("../../src/messaging/projects.ts");
 const { appBearer } = await import("../../app/engine.mjs");
 const { freePort } = await import("../../test/workbench-client.ts");
-const electron = args.electron ?? (await import("electron")).default;
+const electron = DEMO ? null : (args.electron ?? (await import("electron")).default);
 
 const worlds = [];
 let world;
@@ -1218,7 +1222,33 @@ const steps = {
   },
 };
 
+/**
+ * For the demo alone (demo.mjs): the private engines and the steps above, with the engine a step acts on chosen by
+ * the demo, which keeps one for each of its scenes. Null in every other use of this file.
+ */
+export const demo = DEMO
+  ? {
+      dir,
+      steps,
+      openWorld,
+      ROLE,
+      planTask,
+      /** The engine the steps act on now. */
+      world: () => world,
+      /** The steps act on this engine from here on. */
+      use: (one) => void (world = one),
+      /** An engine that was stopped is no longer one to stop at the end. */
+      forget: (one) => void worlds.splice(worlds.indexOf(one), 1),
+      /** Every engine stops, and the temporary folder goes. */
+      async stop() {
+        for (const each of worlds.splice(0)) await each.stop();
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      },
+    }
+  : null;
+
 let code = 0;
+if (!DEMO)
 try {
   const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : args.only === "setup" ? "setup.cjs" : "window.cjs")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
@@ -1256,4 +1286,4 @@ try {
   for (const each of worlds) await each.stop();
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }
-process.exit(code ? 1 : 0);
+if (!DEMO) process.exit(code ? 1 : 0);
