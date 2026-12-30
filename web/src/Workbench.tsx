@@ -2863,11 +2863,11 @@ export function Workspace({
     return (
       <>
         <TeamRoom
-          waitingSessions={waiting}
           // Every project is listed, each with whether Team is on: one with Team off is set up there, and has no room.
           projects={teamProjects(projects, board)}
           current={project.id}
           board={board}
+          waitingSessions={waiting}
           startSession={startIn}
           context={{
             sessions: sessions.map((x) => ({
