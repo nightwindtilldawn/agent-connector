@@ -20,7 +20,7 @@ export const NOT_SHOWN = [
   ],
   [
     "A wait that ends at the CI result of its exact commit (decision 6)",
-    "The scenes' engine has no development coordination, so no branch, commit or check is read there. The scene shows the wait itself, which lasts the time the worker gave. The CI part is held by test/team/background.test.ts and test/team-wait-checks.test.ts, which the hub runs.",
+    "The scenes' engine has no development coordination, so no branch, commit or check is read there. The scene shows the wait itself, which lasts the time the worker gave. The CI part is held by test/team/background.test.ts, which the hub runs, and by test/team-wait-checks.test.ts.",
   ],
   [
     "A session that waits on its tests or a build being offered no further task of the plan until the wait is due (decision 6)",
@@ -28,7 +28,7 @@ export const NOT_SHOWN = [
   ],
   [
     "A leader starting, resuming and ending a headless session (decision 8)",
-    "It is the leader's tool and draws nothing. No real adapter declares headless sessions, and the scenes' engine has none. Held by test/team/headless-review.test.ts and test/team-workers.test.ts, which the hub runs. The scene's “resumed” and “replaced” records are written by the scene as the engine writes them.",
+    "It is the leader's tool and draws nothing. No real adapter declares headless sessions, and the scenes' engine has none. Held by test/team/headless-review.test.ts, which the hub runs, and by test/team-workers.test.ts. The scene's “resumed” and “replaced” records are written by the scene as the engine writes them.",
   ],
   [
     "An arbiter being asked, and its ruling, as something the page says (decision 4)",

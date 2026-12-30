@@ -38,7 +38,7 @@ const HELD: Record<string, { says: string; file: string; names: string[] }> = {
     ],
   },
   "headless-start": {
-    says: "A leader's headless sessions are held by these tests (test/team/headless-review.test.ts, test/team-workers.test.ts), run now on this head with a test agent whose client runs sessions with nobody at them:",
+    says: "A leader's headless sessions are held by these rehearsals (test/team/headless-review.test.ts), run now on this head with a test agent whose client runs sessions with nobody at them:",
     file: "test/team/headless-review.test.ts",
     names: [
       "Headless review: a review goes two rounds with the same reviewer session",

@@ -53,6 +53,8 @@ if (!existsSync(join(resolve(args.web), "index.html"))) throw Error(`The page is
 // capture.mjs reads its own arguments and, told that it is loaded for the demo, opens no window and takes no picture.
 process.env.TEAM_PAGE_DEMO = "1";
 process.argv.splice(2, process.argv.length, "--web", args.web);
+// Each scene's engine listens for the process's end. Ten of them at once is this demo's ordinary state, not a leak.
+process.setMaxListeners(64);
 const { demo: parts } = await import("./capture.mjs");
 
 const sections = demoSections(parts);
