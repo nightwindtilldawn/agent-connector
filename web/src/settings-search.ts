@@ -75,6 +75,8 @@ const aliases = [
   ["xai", "grok"],
   ["dsh", "deepseek"],
   ...providers.map(([id, name]) => [normalize(name), id]),
+  ["grok build", "grok"],
+  ["cursor", "grok"],
   ...providers.map(([id]) => [id, id]),
 ];
 

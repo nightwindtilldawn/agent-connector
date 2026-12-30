@@ -37,6 +37,14 @@ app.whenReady().then(async()=>{
  await capture("settings-"+t,".demo-settings");
  await tap(".notification-previews [role=radio]:last-of-type");
  await capture("hud-"+t);
+ await checks("!!document.querySelector('.hud-agent[data-provider=grok]')");
+ await run(`rehearse.show(1),rehearse.prefs({agents:'all'}),
+   rehearse.data.sessions.push({agent:'grok-bot',key:'grok-bot:old',state:'closed'}),
+   rehearse.data.quotas.push({agent:'grok-bot',source:'fixture',observedAt:null,windows:[],error:'offline'}),rehearse.change()`,500);
+ await checks("!document.querySelector('.hud-agent:is([data-provider=grok],[data-provider=grok-bot])')");
+ await checks("document.querySelectorAll('.hud-agent[data-provider=grok-acp]').length===1");
+ await capture("cursor-"+t);
+ await run("rehearse.prefs({agents:'active'}),rehearse.show(3)",500);
  await tap(".hud-bell");await capture("bell-"+t);
  await tap(".hud-agent");await capture("detail-"+t);
  await checks("document.querySelector('.hud-group').textContent==='Needs you · 2' && document.querySelectorAll('.hud-detail .notify-attention').length===2");

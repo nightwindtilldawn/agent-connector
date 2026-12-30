@@ -3,6 +3,14 @@ import test from "node:test";
 import { providers, settingsRoutes } from "../web/src/settings-routes.ts";
 import { searchSettings } from "../web/src/settings-search.ts";
 
+test("Cursor and Grok Build resolve to the same managed integration and report", () => {
+  for (const name of ["Cursor", "Grok Build", "Cursor (Grok Build)"]) {
+    assert.equal(searchSettings(name).find((r) => r.id === "agents")?.title, "Cursor (Grok Build)");
+    assert.equal(searchSettings(name + " usage").find((r) => r.id === "usage")?.provider, "grok");
+    assert.equal(searchSettings(name + " startup")[0]?.target, "grok-configuration");
+  }
+});
+
 test("notifications find both styles and nested controls without changing the selected style", () => {
   for (const [query, target] of Object.entries({
     "Desktop waiting strip": "set-strip",

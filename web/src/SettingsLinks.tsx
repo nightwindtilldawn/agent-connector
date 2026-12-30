@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import { Button, ChevronRightIcon, Picker } from "./ui/index.ts";
 import { providers, type SettingsSection } from "./settings-routes.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { sourceForIntegration } from "./usage-sources.ts";
 
 const paths = {
   brand: "M2 12 8 2 14 12 8 22Z M10 12 16 2 22 12 16 22Z",
@@ -78,7 +79,7 @@ export function ProviderChoice({ all = false }: { all?: boolean }) {
     <Picker
       label="Provider"
       name="provider"
-      options={items.map(([id, label]) => ({ id, label, icon: id === "all" ? undefined : <AgentLogo size={18} agent={id} /> }))}
+      options={items.map(([id, label]) => ({ id, label, icon: id === "all" ? undefined : <AgentLogo size={18} agent={sourceForIntegration(id)} /> }))}
       value={provider}
       onChange={select}
     />
@@ -89,7 +90,7 @@ export function Jump({ to, mark, label, detail, agent }: { to: SettingsSection; 
   if (suspended && to === "usage") return null;
   return (
     <Button variant="quiet" className="settings-jump ui-row-link" data-return={to + "-" + (agent ?? "") + "-" + label} onClick={() => go(to, agent)}>
-      {mark ? <Mark name={mark} /> : agent ? <AgentLogo agent={agent} size={21} /> : null}
+      {mark ? <Mark name={mark} /> : agent ? <AgentLogo agent={sourceForIntegration(agent)} size={21} /> : null}
       <span>{label}</span>
       {detail && <small>{detail}</small>}
       <ChevronRightIcon />
