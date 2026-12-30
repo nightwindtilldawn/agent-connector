@@ -106,7 +106,7 @@ export async function measure(h: Harness, scenario: Scenario, leader: Leader): P
     if (!ran) await h.tick();
   }
   out.turns = counts(h, team.run.id).turnsUsed;
-  assert.deepEqual(wrong(h), [], "the invariants of a handoff hold in the evaluation's runs too");
+  assert.deepEqual(wrong(h, team.stamps), [], "the invariants of a handoff hold in the evaluation's runs too");
   return out;
 }
 

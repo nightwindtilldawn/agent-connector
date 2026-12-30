@@ -58,7 +58,7 @@ test("Reassignment: two requests for one task at once make one handoff, and one 
     assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM team_run_events WHERE run = ? AND action = 'set-agent'").get(team.run.id)?.n, 1);
     assert.equal((await taskOf(h, team, "x")).reservedFor, team.spare);
     await h.settle({ idleAdvances: 0 });
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, team.stamps), []);
   }, qualified()));
 
 for (const [name, policy, code] of [
@@ -78,7 +78,7 @@ for (const [name, policy, code] of [
       const answer = await directly(h, team.leader, await request(h, team, "x", team.spare));
       assert.equal(answer.how, code, JSON.stringify(answer.result));
       assert.equal(ledger(h), as, "nothing changed");
-      assert.deepEqual(wrong(h), []);
+      assert.deepEqual(wrong(h, team.stamps), []);
     }, qualified()));
 
 /** A plan for a workstream that is there: one task of so many parts. */
@@ -204,7 +204,7 @@ test("Reassignment: a leader moves only its own run's tasks, a session with work
     assert.deepEqual([countedIn(spare), countedIn(s.workA), countedIn(s.workB)], [[a.id], [a.id], [b.id]]);
     assert.deepEqual(JSON.parse(ofRun(h, b.id)).claims, JSON.parse(other).claims);
     assert.deepEqual(JSON.parse(ofRun(h, b.id)).tasks, JSON.parse(other).tasks);
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, stamps), []);
   }, qualified()));
 
 test("Reassignment: a former worker that writes without asking is told apart by the files: the successor is shown what changed since, and the task isn't completed over it unseen", () =>
@@ -230,8 +230,19 @@ test("Reassignment: a former worker that writes without asking is told apart by 
       "the late write is in the file: no claim check stops a process from writing",
     );
     // Every line still in the file was written under a claim that held then: what the ledger can check is in order.
-    // What it can't check is what is no longer there, and that is told by the measurement of the late turn.
-    assert.deepEqual(wrong(h), []);
+    // What it can't check is what is no longer there. The rehearsal knows it: exactly one write is lost, the
+    // successor's, and nothing else is wrong. The engine tells it by the measurement of the late turn.
+    const lost = team.stamps.filter((s) => s.session === team.spare);
+    assert.deepEqual(
+      lost.map((s) => s.part),
+      [1],
+    );
+    assert.deepEqual(
+      wrong(h, team.stamps).map((w) => /is in its file 0 times$/.test(w)),
+      [true],
+      "the check of the files sees the loss",
+    );
+    assert.deepEqual(wrong(h, team.stamps, lost), []);
     const seen: Array<AgentTask & { handoff?: HandoffReading }> = [];
     play(h, team.spare, async (turn) => void seen.push(...((await turn.call("list_tasks")).result.tasks as AgentTask[])));
     await wait(h, 2);
@@ -278,5 +289,8 @@ test("Reassignment: a former worker that writes without asking is told apart by 
         [team.spare, 2],
       ],
     );
-    assert.deepEqual(wrong(h), []);
+    // With the one loss taken into account, nothing else is wrong. Without it, the check says both what is gone and
+    // that it was done again.
+    assert.deepEqual(wrong(h, team.stamps, lost), []);
+    assert.equal(wrong(h, team.stamps).length, 2, JSON.stringify(wrong(h, team.stamps)));
   }, qualified()));

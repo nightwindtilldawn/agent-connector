@@ -89,7 +89,7 @@ test("Reassignment: a task held by a worker that is there goes to another sessio
         [team.spare, 2],
       ],
     );
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, team.stamps), []);
     assert.deepEqual(moved(numbers, counts(h, team.run.id)), []);
     assert.deepEqual(team.refused, []);
     // The owner's view names the handoff, and where it stands is read from the task: taken.
@@ -180,7 +180,7 @@ test("Reassignment: each thing that isn't as the request says refuses it, and a 
     const back = await directly(h, team.leader, { ...next, to: team.worker });
     assert.deepEqual([back.how, back.result.lacks], ["not-eligible", "was-removed"]);
     assert.equal(h.parts.db.prepare("SELECT count(*) AS n FROM team_handoffs").get()?.n, 1);
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, team.stamps), []);
   }, qualified()));
 
 /** A worker that takes its task, writes a part, and in its next turn says it waits on its tests. Then it is `then`. */
@@ -282,7 +282,7 @@ test("Reassignment: a wait that may still write and work that waits for its revi
     for (let minute = 0; minute < 12 && (await taskOf(h, team, "x")).status !== "done"; minute++) await wait(h, 1);
     const done = await taskOf(h, team, "x");
     assert.deepEqual([done.status, done.reviewer, done.claim?.session], ["done", team.reviewer, team.spare], JSON.stringify([done.listed, done.needsOwner]));
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, team.stamps), []);
   }, qualified()));
 
 test("Reassignment: a policy that was withdrawn, ran out, is paused, has no turns left or doesn't say the term allows none, and a refusal changes nothing", () =>
@@ -339,7 +339,7 @@ test("Reassignment: a policy that was withdrawn, ran out, is paused, has no turn
     assert.deepEqual([made.how, made.result?.policy], ["ok", 5], JSON.stringify(made.result));
     assert.deepEqual(moved(before, counts(h, run)), []);
     await h.settle({ idleAdvances: 0 });
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, team.stamps), []);
   }, qualified()));
 
 test("Reassignment: what a former worker sends after the handoff is refused and completes nothing, and a careful one writes nothing", () =>
@@ -398,7 +398,7 @@ test("Reassignment: what a former worker sends after the handoff is refused and 
     await nudge(h, team.spare);
     for (let minute = 0; minute < 15 && (await taskOf(h, team, "x")).status !== "done"; minute++) await wait(h, 1);
     assert.equal((await taskOf(h, team, "x")).status, "done");
-    assert.deepEqual(wrong(h), []);
+    assert.deepEqual(wrong(h, team.stamps), []);
     assert.deepEqual(
       (await h.owner.autonomy(team.run.id)).reassignments?.map((m) => m.state),
       ["taken"],

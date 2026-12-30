@@ -316,6 +316,9 @@ export function stampsIn(h: Harness, task: string): Stamp[] {
     });
 }
 
+/** Whether two stamps are of one and the same write. */
+const same = (a: Stamp, b: Stamp) => a.task === b.task && a.part === b.part && a.session === b.session && a.claim === b.claim && a.at === b.at;
+
 export interface StampingOptions {
   /** How many parts it writes in a turn (default 1): a faster worker writes more. */
   perTurn?: number;
@@ -383,6 +386,7 @@ export function stamping(stamps: Stamp[], refused: Handed["refused"], options: S
     const have = new Set(before.split("\n").flatMap((line) => (STAMP.test(line) ? [Number(STAMP.exec(line)?.[1])] : [])));
     const missing = task.acceptance.map((_, i) => i).filter((i) => !have.has(i));
     const lines: string[] = [];
+    const wrote: Stamp[] = [];
     const nth = worked.get(task.id) ?? 0;
     worked.set(task.id, nth + 1);
     const writes = options.pace ? options.pace(nth) : (options.perTurn ?? 1);
@@ -392,11 +396,13 @@ export function stamping(stamps: Stamp[], refused: Handed["refused"], options: S
     for (const part of missing.slice(0, writes)) {
       // The moment the line is in the file: writing takes the harness's time for a file, and nothing happens meanwhile.
       const stamp = { session: me, task: task.id, claim, part, at: Date.now() + WORK_MS };
-      stamps.push(stamp);
+      wrote.push(stamp);
       lines.push(stampLine(task, stamp));
     }
     const text = `${before}${lines.map((l) => `${l}\n`).join("")}`;
     turn.write(path, text);
+    // On record once it is in the file: a write that failed wrote nothing.
+    stamps.push(...wrote);
     believed.set(task.id, text);
     if (missing.length > lines.length) return;
     const proposed = await turn.call("report_progress", {
@@ -458,9 +464,16 @@ export function counts(h: Harness, run: string): Counts {
  *  - every line in a task's file was written by the session that held the task's active claim at that moment, and
  *    under that claim: nothing of a former worker's was written after its claim ended;
  *  - nobody reviewed a task it ever held, and the task's reviewer never held it;
- *  - every task of a run that isn't done names a session.
+ *  - every task of a run that isn't done names a session;
+ *  - the files hold exactly what the workers are on record as writing (`stamps`): every line that was written is still
+ *    there, once, no other line is, and no part was written twice. The lines that survive can't show that: a part that
+ *    was lost and done again leaves a whole file, one completion and claims in order;
+ *  - the file of a task that is done has each of its parts, once.
+ *
+ * `overwritten`: the writes a test itself had another process destroy, each named by the test. They must be gone from
+ * the file, and the parts they were may be written once more. Nothing else may be missing.
  */
-export function wrong(h: Harness): string[] {
+export function wrong(h: Harness, stamps: readonly Stamp[], overwritten: readonly Stamp[] = []): string[] {
   const { db } = h.parts;
   const out: string[] = [];
   const all = <T>(sql: string, ...args: Array<string | number>) => db.prepare(sql).all(...args) as T[];
@@ -521,11 +534,29 @@ export function wrong(h: Harness): string[] {
   ))
     if (Number(p.n) > Number(p.reassignments)) out.push(`${p.n} handoffs under a revision that allows ${p.reassignments}`);
 
-  const tasks = all<{ task: string; run: string; agent: string | null; reviewer: string | null; status: string }>(
-    "SELECT t.task, t.run, t.agent, t.reviewer, json_extract(w.body, '$.status') AS status FROM team_run_tasks t JOIN work_tasks w ON w.id = t.task",
+  const tasks = all<{ task: string; run: string; agent: string | null; reviewer: string | null; status: string; parts: number }>(
+    `SELECT t.task, t.run, t.agent, t.reviewer, json_extract(w.body, '$.status') AS status, json_array_length(w.body, '$.acceptance') AS parts
+      FROM team_run_tasks t JOIN work_tasks w ON w.id = t.task`,
   );
+  const line = (s: Stamp) => `part ${s.part} of ${short(s.task)}, written by ${short(s.session)} at ${s.at},`;
+  for (const s of overwritten) if (!stamps.some((x) => same(x, s))) out.push(`${line(s)} is said to be overwritten and isn't on record as written`);
+  for (const s of stamps) if (!tasks.some((t) => t.task === s.task)) out.push(`${line(s)} is of no run's task`);
   for (const t of tasks) {
-    for (const s of stampsIn(h, t.task)) {
+    const there = stampsIn(h, t.task);
+    const written = stamps.filter((s) => s.task === t.task);
+    const destroyed = (s: Stamp) => overwritten.some((x) => same(x, s));
+    for (const s of written) {
+      const n = there.filter((x) => same(x, s)).length;
+      if (destroyed(s) ? n > 0 : n !== 1) out.push(`${line(s)} is in its file ${n} times${destroyed(s) ? ", though it was overwritten" : ""}`);
+    }
+    for (const s of there) if (!written.some((x) => same(x, s))) out.push(`${line(s)} is in its file, and nobody is on record as writing it`);
+    for (let part = 0; part < Number(t.parts); part++) {
+      const times = written.filter((s) => s.part === part && !destroyed(s)).length;
+      if (times > 1) out.push(`part ${part} of ${short(t.task)} was written ${times} times`);
+      const n = there.filter((s) => s.part === part).length;
+      if (t.status === "done" && n !== 1) out.push(`${short(t.task)} is done, and part ${part} is in its file ${n} times`);
+    }
+    for (const s of there) {
       const c = claims.get(s.claim);
       if (!c || c.session !== s.session || c.task !== t.task)
         out.push(`a line of ${short(t.task)} says it was written by ${short(s.session)} under a claim that isn't its own`);

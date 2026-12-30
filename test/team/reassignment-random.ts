@@ -210,7 +210,7 @@ export async function sequence(h: Harness, p: Probes, seed: number): Promise<str
 
   /** What must hold after every event, whatever it was. */
   const check = async () => {
-    const bad = wrong(h);
+    const bad = wrong(h, team.stamps);
     if (bad.length) fail(bad.join("; "));
     const now = counts(h, run.id);
     if (now.turnLimit !== owner.limit) fail(`the turn limit is ${now.turnLimit}, and the owner set ${owner.limit}`);

@@ -20,10 +20,13 @@
 // opened, the policy written again, the run resumed, the limit raised), and the leader asks again with the same
 // request. Then, whatever the step and the fault: there is exactly one handoff, the task was never held by two
 // sessions and never left without a session, every line in its file was written under the claim that held it at that
-// moment, the task is done once or visibly waits for the owner, and nothing moved the run's limit or the policy's time.
+// moment, every line that was written is still there, no part was done twice, the task is done once or visibly waits
+// for the owner, and nothing moved the run's limit or the policy's time. That these checks see what they are for has
+// tests of its own (reassignment-checks.test.ts).
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { TeamTaskView } from "../../src/api-types.ts";
 import { HANDOFF_STEPS, HANDOFF_WRITE_STEPS, type HandoffStep } from "../../src/team-handoffs.ts";
 import { AgentGone } from "./agents.ts";
 import { type Harness, rehearse } from "./harness.ts";
@@ -93,7 +96,26 @@ export function expected(step: Step, fault: Fault): { first: string; made: boole
 const POLICY_MINUTES = 30;
 const count = (h: Harness, sql: string, ...args: string[]) => Number((h.parts.db.prepare(sql).get(...args) as { n: number }).n);
 
-async function scenario(h: Harness, p: Probes, step: Step, fault: Fault) {
+/**
+ * What is wrong with a task that isn't done when the waiting is over, or null: it is done, or a turn was cut off and it
+ * waits for the owner for that one reason, held by the session it names. An open task that names no reason is one that
+ * nobody will look at.
+ */
+export function unfinished(end: Pick<TeamTaskView, "status" | "needsOwner" | "claim" | "reservedFor">, cut: boolean): string | null {
+  if (end.status === "done") return null;
+  if (!end.needsOwner.length) return "it is open and names no reason for the owner";
+  if (!cut) return "it isn't done, and no turn was cut off";
+  if (end.needsOwner.join() !== "unassessed") return `it waits for the owner for ${end.needsOwner.join(", ")}`;
+  return end.claim?.session === end.reservedFor && end.claim?.state === "active" ? null : "the session it names doesn't hold it";
+}
+
+/** What a test of the checks themselves does to the files: right after the fault, or once it was put right. */
+export interface Planted {
+  afterFault?: (h: Harness, task: string) => void;
+  afterRecovery?: (h: Harness, task: string) => void;
+}
+
+export async function scenario(h: Harness, p: Probes, step: Step, fault: Fault, planted: Planted = {}) {
   const team: Handed = await handed(h, { standby: true, policy: { minutes: fault === "expired" ? POLICY_MINUTES : 600 } });
   const { spare, worker, run } = team;
   // The worker holds the task with its first part written, and does nothing more: the reason its leader moves the task.
@@ -176,6 +198,7 @@ async function scenario(h: Harness, p: Probes, step: Step, fault: Fault) {
     await h.stop();
     await h.start();
   }
+  planted.afterFault?.(h, x.task);
   const rows = () => count(h, "SELECT count(*) AS n FROM team_handoffs");
   /** How often the engine itself named another worker for the task: its own act, recorded as one. */
   const replacements = () => count(h, "SELECT count(*) AS n FROM team_autonomy_acts WHERE run = ? AND task = ? AND kind = 'replace-worker'", run.id, x.task);
@@ -187,7 +210,7 @@ async function scenario(h: Harness, p: Probes, step: Step, fault: Fault) {
   // ---- what follows by itself, with the fault still there ----
   await night(h, 3);
   if (!engines(step)) assert.equal(fired, true, `the handoff reached ${step}`);
-  assert.deepEqual(wrong(h), [], "while the fault lasts");
+  assert.deepEqual(wrong(h, team.stamps), [], "while the fault lasts");
   const meanwhile = await taskOf(h, team, "x");
   const made = rows() === 1;
   // One accountable session, or a visibly pending handoff: the former worker with its claim, or the successor named
@@ -246,6 +269,7 @@ async function scenario(h: Harness, p: Probes, step: Step, fault: Fault) {
     assert.deepEqual([again.how, made, (await taskOf(h, team, "x")).status], ["not-leading", true, "done"], JSON.stringify(again.result));
   }
   assert.equal(rows(), 1);
+  planted.afterRecovery?.(h, x.task);
 
   await night(h, 25, async () => {
     const now = await taskOf(h, team, "x");
@@ -261,12 +285,8 @@ async function scenario(h: Harness, p: Probes, step: Step, fault: Fault) {
     holder === spare || (holder === team.other && fault === "successor-drops" && replaced === 1),
     `the task names ${holder} after ${replaced} replacements`,
   );
-  if (end.status !== "done")
-    assert.ok(
-      cut && end.needsOwner.every((r) => r === "unassessed") && end.claim?.session === holder,
-      `not done: ${JSON.stringify([end.needsOwner, end.listed, end.claim, end.waits])}`,
-    );
-  assert.deepEqual(wrong(h), []);
+  assert.equal(unfinished(end, cut), null, JSON.stringify([end.needsOwner, end.listed, end.claim, end.waits]));
+  assert.deepEqual(wrong(h, team.stamps), []);
   // The engine's own acts on the task are its replacement of a successor that was gone, and nothing else.
   assert.equal(counts(h, run.id).acts - numbers.acts, replaced, "no act of the engine's own beside a replacement");
   assert.deepEqual(moved({ ...numbers, acts: numbers.acts + replaced }, counts(h, run.id), changed), []);

@@ -162,6 +162,24 @@ prevented. Two things are done about that:
 
 What stays open is in "What remains" below.
 
+## Going back to a checkpoint
+
+The owner can put an earlier ledger back ([ADR 0010](adr/0010-development-coordination.md)). Where that one is from before a
+handoff:
+
+- The handoff's record stays, as every act under a policy does. It still counts against what the owner allowed, and
+  the same request sent again is answered by it and hands nothing over a second time.
+- The policy is over. A new handoff is refused until the owner allows it again.
+- The former worker's claim, active in the checkpoint, ended since. It stays ended.
+- The task waits for the owner as an edited one ("task edited"), and nobody is offered it before the owner approves
+  it as it stands.
+- No file is touched. What the successor or the former worker wrote is still there.
+
+What does not come back is what the turns after the checkpoint were measured to change: those records belong to the
+session logs, which go back with the ledger. So a late write of the former worker that the engine had seen is not held
+against the completion any more. The owner's approval of the task after a restoration is where the files have to be
+looked at.
+
 ## What the owner sees
 
 The owner's view of a run's autonomy (`/api/v1/working-state/autonomy`) lists each handoff under `reassignments`,
@@ -183,9 +201,17 @@ and the time. The checks read the ledger **and the files**:
 - every handoff ended exactly the claim it names, at its own moment, and named exactly its successor;
 - every line in a task's file was written by the session that held the active claim at that moment, under that
   claim. Nothing of a former worker's was written after its claim ended;
+- every write a worker made is still in the file, once, and nothing is there that no worker wrote. A write that a
+  test destroys on purpose is named by that test;
+- a done task has each of its parts once;
 - nobody reviewed a task it ever held;
 - every open task names a session;
 - the turn limit and the policy changed only where the owner changed them.
+
+The checks are tested themselves (`test/team/reassignment-checks.test.ts`): a part lost when the engine starts again, a
+part lost after everything was put right, a line that is there twice, and an open task that gives the owner no reason
+are each planted, and each is seen. Going back to a checkpoint has its own rehearsals
+(`test/team/reassignment-restore.test.ts`), with and without a late write of the former worker.
 
 ### Fault injection at each step
 
