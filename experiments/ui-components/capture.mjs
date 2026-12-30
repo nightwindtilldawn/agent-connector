@@ -74,6 +74,8 @@ if(args["agents-only"]){
  for(let i=0;i<30;i++){
  const day=new Date();day.setDate(day.getDate()-i);
  if(agent==="deepseek"&&i===2)continue;
+ // Keep CLI history in the weekly report, outside today's Statistics comparison.
+ if(process.env.UI_PREVIEW_USAGE && agent==="grok" && i<2)continue;
  const model=agent==="grok"?(i%3===1?"gpt-5.4":"grok-4.7"):agent==="codex"?(i%3===1?"codex-review":"codex-preview"):agent==="deepseek"&&i===4?"deepseek-"+"extended-".repeat(14):agent+"-preview";
  insert.run(agent+":m:"+i,agent,model,+day,agent==="codex"?123456789+((i*129846321)%544000000):1000+((i*1349)%3700),agent==="codex"?i*192177:170*i);
  }
@@ -322,6 +324,7 @@ const quotas = new Quotas(
     synthetic("claude", { label: "owner@example.com", plan: "Max" }, Date.now() - 4 * 60_000, "Claude Code engine", "extraOff"),
     synthetic("codex", { label: "owner@example.com", plan: "Plus" }, Date.now() - 2 * 86_400_000, "Codex's last session"),
     synthetic("grok", { label: "owner@example.com" }, Date.now() - 60_000, "Grok CLI billing"),
+    ...(process.env.UI_PREVIEW_USAGE ? [synthetic("grok-bot", {}, null, "Grok Bot cache")] : []),
   ],
   dir,
 );

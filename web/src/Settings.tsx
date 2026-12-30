@@ -31,7 +31,7 @@ import { useReleaseClock } from "./useReleaseClock.ts";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
-import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { AGENTS, api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { NotificationSettings } from "./NotificationSettings.tsx";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
@@ -835,7 +835,7 @@ function Agents({
       onChanged={loadLaunchers}
     />
   );
-  const otherClients = (
+  const buildSetup = (
     <Disclosure summary="Setup instructions">
       <p>
         For a Team review, quit Agent Connector and run this from its project folder. Replace the folder with your project workspace, then restart the app after
@@ -843,7 +843,7 @@ function Agents({
       </p>
       <CopyField label="Team review" value={'node experiments/grok-acp/grok-setup.mjs review team --workspace "C:\\path\\to\\workspace"'} />
 
-      <CardHelp>Grok CLI and Grok Bot sessions and usage are read automatically. These clients are read-only.</CardHelp>
+      <CardHelp>Cursor uses the reviewed Grok Build installation. Choose a session type and model after review.</CardHelp>
     </Disclosure>
   );
   const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
@@ -943,7 +943,8 @@ function Agents({
     },
     {
       id: "grok",
-      title: "Grok Build",
+      title: AGENTS["grok-acp"].name,
+      short: AGENTS["grok-acp"].short,
       connection: grokRelease ? "Native · " + (grokRelease.selected ? "Selected" : "Setup required") : "History only",
       content: grokRelease ? (
         <NativeReleasePicker
@@ -954,7 +955,7 @@ function Agents({
           busy={selecting}
           setBusy={setSelecting}
           onChanged={loadLaunchers}
-          details={otherClients}
+          details={buildSetup}
         >
           {runningHelper && <Notice tone="info">Close the helper in Offline sessions before opening a hosted session.</Notice>}
           {!!extras.length && (
@@ -967,9 +968,9 @@ function Agents({
       ) : (
         <AgentCard
           agent="grok"
-          name="Grok Build"
+          name={AGENTS["grok-acp"].name}
           status="History only"
-          states={<StatusItem tone="success" label="Grok CLI and Grok Bot" value="Read automatically" />}
+          states={<StatusItem tone="off" label="Managed sessions" value="Unavailable here" />}
           details={launchers.some(grok) ? launchers.filter(grok).map(launch) : undefined}
         />
       ),
@@ -1234,7 +1235,7 @@ function NativeReleasePicker({
   const guided = agent === "antigravity" || agent === "muse";
   const [editingSetup, editSetup] = useState<string>();
   const settingUp = guided && !launcher && !enabled && !unknownStartup && (!available || editingSetup === revision);
-  const title = agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
+  const title = agent === "grok" ? AGENTS["grok-acp"].name : agent === "antigravity" ? "Antigravity" : agent === "muse" ? "Muse" : provider;
   return (
     <AgentPage
       agent={agent}
