@@ -1,0 +1,214 @@
+const { app, BrowserWindow, nativeTheme } = require("electron");
+const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { VIEWER_DIR: dir, VIEWER_LABEL: label, VIEWER_OUT: out, VIEWER_ORIGIN: origin, VIEWER_APP: bearer } = process.env;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+app.setPath("userData", join(dir, "profile"));
+app.whenReady().then(async () => {
+  const w = new BrowserWindow({ show: false, useContentSize: true, width: 1420, height: 910, webPreferences: { offscreen: true, backgroundThrottling: false } });
+  const web = w.webContents;
+  const run = code => web.executeJavaScript(code);
+  let writes = 0;
+  web.session.webRequest.onBeforeRequest((request, next) => {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/v1/knowledge/") && request.method !== "GET") {
+      // The existing Shared Memory panel posts its read-only list request.
+      const body = request.uploadData?.[0]?.bytes?.toString();
+      if (path !== "/api/v1/knowledge/session-memory" || !body || JSON.parse(body).action !== "list") writes++;
+    }
+    next({});
+  });
+  web.session.webRequest.onBeforeSendHeaders((request, next) => {
+    if (new URL(request.url).origin === origin) {
+      request.requestHeaders.Authorization = "Bearer " + bearer;
+
+    }
+    next({ requestHeaders: request.requestHeaders });
+  });
+  const wait = async code => {
+    for (let i = 0; i < 65; i++) {
+      if (await run("Boolean(" + code + ")")) return;
+      await sleep(80);
+    }
+    throw Error("Timed out waiting for " + code + "\n" + await run("document.body.innerText.slice(-1200)"));
+  };
+  const click = async query => {
+    await wait(query);
+    await run("("+query+").focus();("+query+").click();void 0");
+  };
+  const entry = "Array.from(document.querySelectorAll('#settings-panel button')).find(b=>b.innerText.includes('Memory viewer'))";
+  const mode = text => click("Array.from(document.querySelectorAll('.mx-modes button,.mx-modes label')).find(b=>b.innerText.trim()==="+JSON.stringify(text)+")");
+  const action = text => click("Array.from(document.querySelectorAll('.mx-work button')).find(b=>b.innerText.trim()==="+JSON.stringify(text)+")");
+  const contains = text => "document.querySelector('.mx-layout')?.innerText.includes("+JSON.stringify(text)+")";
+  for (const theme of ["light","dark"]) {
+    nativeTheme.themeSource = theme;
+    for (const [size,width,height,zoom] of [["wide",1420,910,1],["narrow",575,820,1],["125",1280,900,1.25],["150",1280,900,1.5],["compact",640,900,2],["zoom",1280,900,2]]) {
+      const shot = async name => {
+        await sleep(260);
+        const file = [label,theme,size,name].join("-");
+        const image = await web.capturePage();
+        writeFileSync(join(out,file+".png"),image.toPNG());
+        writeFileSync(join(out,file+".small.png"),image.resize({width:Math.min(930,image.getSize().width)}).toPNG());
+        const bad = await run("Array.from(document.querySelectorAll('.mx-layout,.mx-grid,.mx-work,.mx-rail,.mx-inspect,.mx-modes,.mx-leaf,.mx-hub,.memory-explorer .ui-dialog-body')).filter(el=>el.scrollWidth>el.clientWidth+2).map(el=>[el.className,el.scrollWidth,el.clientWidth])");
+        if (bad.length) throw Error(file+" overflow "+JSON.stringify(bad));
+        console.log(file);
+      };
+      w.setContentSize(width,height);
+      await w.loadURL(origin);
+      web.setZoomFactor(zoom);
+      await run("localStorage.setItem('theme','"+theme+"')");
+      await w.loadURL(origin);
+      await click("document.querySelector('[aria-label=Settings]')");
+      await click("document.querySelector('#settings-tab-knowledge')");
+      await wait("document.querySelector('.owner-records textarea')");
+      if (label === "before") { await shot("settings"); continue; }
+      await wait(entry);
+      await shot("settings");
+      // Opening a read-only view must not commit or discard an owner draft.
+      const draft = theme === "dark" && size === "zoom";
+      if (draft) await run(`const editor=document.querySelector('.owner-records textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,'Unsaved owner draft');
+        editor.dispatchEvent(new Event('input',{bubbles:true}));void 0`);
+      await click(entry);
+      await wait(contains("Linked records"));
+      await wait("Math.abs(document.querySelector('.memory-explorer').getBoundingClientRect().bottom-innerHeight)<2");
+      await shot("map");
+      if (size !== "wide") {
+        await run("document.querySelector('.mx-work').scrollIntoView({block:'start'})");
+        await shot("links");
+        await run("document.querySelector('.mx-inspect').scrollIntoView({block:'start'})");
+        await shot("inspector");
+        await run("document.querySelector('.mx-layout').scrollIntoView({block:'start'})");
+      }
+      await action("Project");
+      await wait(contains("Records on this page"));
+      await click("document.querySelector('[aria-label=\"Next map group\"]')");
+      await wait(contains("5–5 of 5"));
+      await action("Linked records");
+      await click("document.querySelector('.mx-work [aria-label=\"Zoom in\"]')");
+      await wait(contains("125%"));
+      await action("125%");
+      await run("window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true}));void 0");
+      await wait("document.activeElement?.type==='search'");
+      await mode("Reasoning");
+      await wait(contains("Cited by observation"));
+      await shot("reasoning");
+      await mode("History");
+      await wait(contains("Revision history"));
+      await shot("history");
+      await click("document.querySelector('.mx-event button')");
+      await wait(contains("A previous version of the owner record is still shared."));
+      await action("Compare revisions");
+      await wait("document.querySelector('.mx-comparison')");
+      if (size === "wide") await shot("compare");
+      await mode("Library");
+      await wait("document.querySelector('.mx-view-library')");
+      await shot("library");
+      await click("document.querySelectorAll('.mx-view-library .mx-list button')[1]");
+      await wait("document.querySelector('.mx-inspect')?.innerText.includes('independent review')");
+      await wait("document.activeElement === document.querySelectorAll('.mx-view-library .mx-list button')[1]");
+      // While the engine emits unrelated changes every 500ms, even a
+      // slower response must be displayed. Delay every read, not just one.
+      if (size === "wide") await run(`const network=window.fetch.bind(window);
+        window.fetch=async (...args)=>{const response=await network(...args);
+          if(String(args[0]).includes("/knowledge/viewer"))await new Promise(r=>setTimeout(r,1100));
+          return response;};void 0`);
+      await mode("Observations");
+      await wait(contains("Unverified"));
+      if(size==="wide")await run("window.fetch=network;void 0");
+      await mode("Shared preview");
+      await wait(contains("The shared copy stayed pinned."));
+      if (await run(contains("Corrections stay private")+" || "+contains("only the exact revision the owner shared"))) throw Error("Private wording in preview");
+      await shot("shared");
+      if(size==="wide"){
+        await mode("Memory map");
+        await action("Project");
+        await wait("document.querySelector('.mx-origin')?.innerText.includes('Reported grounds')");
+        // Return two identical responses, both invalidated in flight.
+        // Hold the next read to see if the old body is published.
+        await run(`const read=window.fetch.bind(window);window.viewerReads=0;
+          window.fetch=async (...a)=>{
+            if(!String(a[0]).includes('/knowledge/viewer'))return read(...a);
+            const index=++viewerReads;
+            const result=await read(...a);
+            if(index<=2){
+              const data=await result.json();
+              data.rows[0].body="Obsolete wording";
+              await new Promise(resolve=>window['finishOld'+index]=resolve);
+              return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
+            }
+            if(index===3){
+              await new Promise(resolve=>window.finishFailed=resolve);
+              return new Response("", {status:503});
+            }
+            if(index===4)await new Promise(resolve=>window.finishNew=resolve);
+            return result;
+          };void 0`);
+        const refresh = "document.querySelector('[aria-label=\"Refresh memory\"]')";
+        await click(refresh);
+        await wait("window.finishOld1");
+        await click(refresh);
+        await run("window.finishOld1()");
+        await wait("window.finishOld2");
+        await sleep(180);
+        if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
+        await run("document.dispatchEvent(new Event('visibilitychange'));window.finishOld2()");
+        await wait("window.finishFailed");
+        await sleep(180);
+        if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
+        await run("document.dispatchEvent(new Event('visibilitychange'));window.finishFailed()");
+        await wait("window.finishNew");
+        await sleep(180);
+        if(await run(contains("Memory is unavailable"))) throw Error("Published an invalidated error");
+        await run("window.finishNew();window.fetch=read;void 0");
+        await wait("!document.querySelector('[aria-label=\"Refresh memory\"]').disabled");
+        await mode("Library");
+      }
+      await mode("Owner records");
+      await wait(contains("Sessions can read"));
+      await run(`const filter=document.querySelector('.mx-layout input[type=search]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(filter,"Budget changes");
+        filter.dispatchEvent(new Event('input',{bubbles:true}));void 0;`);
+      await wait("document.querySelectorAll('.mx-list button').length===1");
+      await click("document.querySelector('.mx-list button')");
+      await wait("document.querySelector('.mx-inspect')?.innerText.includes('Budget changes')");
+      await mode("Shared preview");
+      await wait(contains("The shared copy stayed pinned."));
+      await mode("Owner records");
+      await wait(contains("Sessions can read"));
+      if (theme === "dark" && size === "zoom") {
+        writeFileSync(join(dir,"correct"),"");
+        await wait(contains("The next correction arrived automatically."));
+        // A temporary enrollment outage unmounts only the viewer. No
+        // orphaned dialogs or subscriptions may survive behind the editor.
+        await run(`const online=window.fetch.bind(window);window.outage=true;window.extraReads=0;
+          window.fetch=(...args)=>{
+            const url=String(args[0]);
+            if(url.includes('/knowledge/viewer'))window.extraReads++;
+            if(window.outage&&url.includes('/knowledge/enrollment'))return Promise.resolve(new Response('',{status:503}));
+            return online(...args);
+          };void 0`);
+        await wait("document.querySelector('.owner-records')?.closest('[hidden]')");
+        await wait("!document.querySelector('.mx-layout')");
+        await run("window.extraReads=0;window.outage=false");
+        await wait("!document.querySelector('.owner-records')?.closest('[hidden]') && "+entry);
+        await sleep(1800);
+        if(await run("window.extraReads || Array.from(document.querySelectorAll('#settings-panel button')).filter(b=>b.innerText.includes('Memory viewer')).length!==1"))throw Error("Viewer did not clean up on enrollment failure");
+        await run("window.fetch=online;void 0");
+        await click(entry);
+        await wait(contains("The next correction arrived automatically."));
+      }
+      await run("document.querySelector('.memory-explorer').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));void 0");
+      await wait("!document.querySelector('.mx-layout') && document.activeElement === "+entry);
+      if (draft) {
+        await wait("document.querySelector('.owner-records textarea')?.value==='Unsaved owner draft'");
+        await click("document.querySelector('[aria-label=\"Close settings\"]')");
+        await click("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='Keep editing')");
+        await wait("document.querySelector('.owner-records textarea')?.value==='Unsaved owner draft'");
+      }
+    }
+  }
+  if (writes) throw Error("Unexpected memory writes");
+  console.log("PASS",label);
+  app.exit(0);
+}).catch(error => { console.error(error); app.exit(1); });

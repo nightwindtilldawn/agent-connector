@@ -41,6 +41,22 @@ export class OwnerCuration {
     this.audit = new AuditLog(db);
   }
 
+  /** Combine the viewer's separate projections without changing the SQLite snapshot between reads. */
+  snapshot<T>(read: () => T): T {
+    return this.db.isTransaction ? read() : readTransaction(this.db, read);
+  }
+
+  hasEarlierShare(enrollment: string, item: string) {
+    if (!uuid(enrollment) || !uuid(item) || !this.enrollment.permits(enrollment)) throw unavailable();
+    return !!this.db
+      .prepare(`SELECT 1 FROM knowledge_revisions r
+      JOIN knowledge_session_records s ON s.revision=r.id AND s.enrollment=r.enrollment AND s.digest=r.digest
+      WHERE r.enrollment=? AND r.item=? AND r.body IS NOT NULL AND s.hidden=0 AND s.owner_action IS NOT NULL
+      AND EXISTS (SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=r.enrollment AND n.predecessor=r.id)
+      LIMIT 1`)
+      .get(enrollment, item);
+  }
+
   read(enrollment: string, item?: string | null, before?: string | null): KnowledgePage {
     return this.page(enrollment, item, before);
   }
@@ -68,19 +84,31 @@ export class OwnerCuration {
     args.push(...terms);
     // Terms are already ASCII-folded. Skip a full lower() pass for literal Han, digits and punctuation.
     const filters = terms.map((term) => (/[a-z]/.test(term) ? "AND instr(lower(r.body), ?) > 0" : "AND instr(r.body, ?) > 0"));
-    const visible = `FROM knowledge_revisions r WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
+    const visible = `WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
       AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)
       ${filters.join(" ")}`;
-    return readTransaction(this.db, () => {
+    return this.snapshot(() => {
       let position: number | null = null;
       if (before) {
-        const anchor = this.db.prepare(`SELECT r.rowid AS position ${visible} AND r.id=?`).get(...args, before);
+        const anchor = this.db.prepare(`SELECT r.rowid AS position FROM knowledge_revisions r ${visible} AND r.id=?`).get(...args, before);
         if (!anchor) throw new EnrollmentError("This page changed. Return to the latest page.");
         position = Number(anchor.position);
       }
+      // Browse backwards in display order and stop at 51. The enrollment
+      // indexes order by item or predecessor, so using them here sorts the
+      // entire project on each refresh. Keep indexed history and search.
+      // Bound even the last page by the active enrollment's insertion range.
+      // An enrollment cannot receive more rows after it is withdrawn.
+      const browse = !item && !terms.length;
+      const range = browse
+        ? this.db.prepare("SELECT min(rowid) lo, max(rowid) hi FROM knowledge_revisions INDEXED BY knowledge_item_history WHERE enrollment=?").get(enrollment)
+        : undefined;
+      const order = browse ? "NOT INDEXED" : "";
       const rows = this.db
-        .prepare(`SELECT ${columns} ${visible} AND (? IS NULL OR r.rowid < ?) ORDER BY r.rowid DESC LIMIT 51`)
-        .all(...args, position, position)
+        .prepare(
+          `SELECT ${columns} FROM knowledge_revisions r ${order} ${visible} ${range ? "AND r.rowid BETWEEN ? AND ?" : ""} ${before ? "AND r.rowid < ?" : ""} ORDER BY r.rowid DESC LIMIT 51`,
+        )
+        .all(...args, ...(range ? [range.lo, range.hi] : []), ...(before ? [position] : []))
         .map((row) => ({ ...row, sharedWithSessions: !!row.sharedWithSessions })) as unknown as KnowledgeRevision[];
       const more = rows.length > 50;
       if (more) rows.pop();
@@ -89,9 +117,9 @@ export class OwnerCuration {
   }
 
   /** Agent observations for the enrolled project, newest first. Excerpts are resolved from the cited revision at read time. */
-  candidates(enrollment: string, before?: string | null): CandidatePage {
+  candidates(enrollment: string, before?: string | null, item?: string): CandidatePage {
     if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
-    return readTransaction(this.db, () => {
+    return this.snapshot(() => {
       // Eligibility is read in the same snapshot as the rows, so a withdrawal committed elsewhere cannot slip between them.
       if (!this.enrollment.permits(enrollment)) throw unavailable();
       let position: number | null = null;
@@ -100,15 +128,22 @@ export class OwnerCuration {
         if (!anchor) throw new EnrollmentError("This page changed. Return to the latest page.");
         position = Number(anchor.position);
       }
+      // As for records, the page follows insertion order. The proposed_at
+      // index would sort and resolve citations beyond the current page.
+      const range = item
+        ? undefined
+        : this.db
+            .prepare("SELECT min(rowid) lo, max(rowid) hi FROM knowledge_candidates INDEXED BY knowledge_candidate_order WHERE enrollment=?")
+            .get(enrollment);
       const found = this.db
         .prepare(
           `SELECT c.id,c.status,c.author_unit AS author,c.item,c.revision,c.digest,c.span_start AS start,c.span_end AS end,c.proposed_at AS proposedAt,
             r.body,r.digest AS citedDigest,
             EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=c.enrollment AND n.predecessor=c.revision) AS superseded
-          FROM knowledge_candidates c LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
-          WHERE c.enrollment=? AND (? IS NULL OR c.rowid < ?) ORDER BY c.rowid DESC LIMIT 51`,
+          FROM knowledge_candidates c ${range ? "NOT INDEXED" : "INDEXED BY knowledge_candidate_order"} LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
+          WHERE c.enrollment=? ${range ? "AND c.rowid BETWEEN ? AND ?" : ""} ${before ? "AND c.rowid < ?" : ""} ${item ? "AND c.item=?" : ""} ORDER BY c.rowid DESC LIMIT 51`,
         )
-        .all(enrollment, position, position);
+        .all(enrollment, ...(range ? [range.lo, range.hi] : []), ...(before ? [position] : []), ...(item ? [item] : []));
       const more = found.length > 50;
       if (more) found.pop();
       const rows = found.map((c): KnowledgeCandidate => {
