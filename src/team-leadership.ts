@@ -68,6 +68,12 @@ export interface LeadershipDeps {
   offered: (agent: string, tool: string) => unknown;
   /** What each session's client reported of its tools lately. Without it nobody's tools are known, so nobody's are met. */
   readiness?: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
+  /**
+   * The same of one session's tool list, as it stands at this very moment and read without waiting
+   * (src/messaging/readiness.ts, `advertisedNow`). Asked inside the write that hands a run on: a list read before
+   * something else was waited for may be stale by then, or from before the tools changed. Without it nothing is known.
+   */
+  advertised?: (session: string) => SessionReadiness["advertised"] | undefined;
   /** The Capability Registry's record of how far an agent's clients got in listing tools on this computer. */
   recorded?: (agent: string) => RecordedToolStartup;
   /**
@@ -223,10 +229,20 @@ export class TeamLeadership {
    * Inside the write that gives a run, for a leader the engine names by itself: everything that can be read without
    * waiting, read again from the ledger as it is then. Answers the first requirement that isn't met, or null. Whether
    * the session is open, and where, is the designation's own reading in that same write (`openNow`).
+   *
+   * The tools are among them, and by more than what its client is given: what the client itself reported, as that
+   * stands in this write. The reading before it (`equipped`) was followed by other lookups that wait, and a report
+   * that went stale meanwhile, or a list from before the tools changed, is no evidence of what the client holds now.
    */
   recheck(target: LeadTarget, session: string, listed: boolean): LeadershipRequirement | null {
-    const read = [this.access(session), this.part(target), this.given(target, session), this.identity(target, session), this.free(target, session)];
+    const read = [this.access(session), this.part(target), this.equippedNow(target, session), this.identity(target, session), this.free(target, session)];
     return [...read, this.apart(target, session)].find((r) => r !== null && bars(r, listed)) ?? null;
+  }
+
+  /** The tools requirement without waiting: what its client is given, then what its client's report says at this moment. */
+  private equippedNow(target: LeadTarget, session: string): LeadershipRequirement {
+    const given = this.given(target, session);
+    return given.state === "met" ? this.listedBy(target, session, this.deps.advertised?.(session)) : given;
   }
 
   // ---- the whole reading ----
@@ -288,7 +304,12 @@ export class TeamLeadership {
         readiness = undefined;
       }
     }
-    const listed = readiness?.advertised;
+    return this.listedBy(target, session, readiness?.advertised);
+  }
+
+  /** What a reading of its client's reported tool list comes to for this run. It waits for nothing. */
+  private listedBy(target: LeadTarget, session: string, listed: SessionReadiness["advertised"] | undefined): LeadershipRequirement {
+    const agent = agentOf(session);
     if (listed?.state === false) return missing("tools", "Its client is connected and hasn't listed Agent Connector's tools.");
     if (listed?.state === true) {
       const lacks = this.tools(target).filter((tool) => !listed.tools?.includes(tool));

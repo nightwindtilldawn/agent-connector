@@ -359,8 +359,10 @@ export class TeamAutonomy {
   /**
    * Each run whose leader is gone and whose handoff waits, as the last pass found it: for the owner's view only. In
    * memory like the count it rests on, so a restart shows none until a pass has looked, and nothing is decided by it.
+   * Each is of the policy's revision and the leader's designation the pass went by. Under any other it says nothing:
+   * the owner who changed the policy isn't told what became of the one before, also not by a pass that ends late.
    */
-  private readonly handoffs = new Map<string, LeaderHandoff>();
+  private readonly handoffs = new Map<string, { revision: number; led: string; handoff: LeaderHandoff }>();
   /**
    * Headless sessions under a run's worker delegation (docs/team-headless-sessions.md), where the engine has that
    * part: set by whoever makes it (src/server.ts), since it is made after this. Without it nothing here changes: a
@@ -450,9 +452,10 @@ export class TeamAutonomy {
   view(run: string, now = this.clock()): AutonomyView {
     const row = this.newest(run);
     const why = this.stop(run, now);
-    // A handoff waits only under a policy that stands, and for the session that still leads.
-    const handoff = why === null ? this.handoffs.get(run) : undefined;
     const led = this.deps.runs.run(run);
+    // A handoff waits only under a policy that stands, as the revision and the designation it was found under.
+    const found = why === null ? this.handoffs.get(run) : undefined;
+    const handoff = found && found.revision === Number(row?.revision) && found.led === led?.leader ? found.handoff : undefined;
     // What a handoff of a workstream's run would give and end, for the owner to allow or not: its leader's role now.
     const lead = led?.leader && led.state !== "ended" ? this.deps.claims.scopedLead(led.leader) : null;
     const adoptions = adoptionsOf(this.db, run);
@@ -1209,8 +1212,10 @@ export class TeamAutonomy {
       this.handoffs.delete(run.id);
       return false;
     }
-    const waiting = (state: LeaderHandoff["state"], passedOver: LeaderHandoff["passedOver"] = [], held?: LeaderHandoff["held"]) =>
-      void this.handoffs.set(run.id, { leader: was, since: this.clock() - gone, state, passedOver, fresh: FRESH_LEADER, ...(held && { held }) });
+    const waiting = (state: LeaderHandoff["state"], passedOver: LeaderHandoff["passedOver"] = [], held?: LeaderHandoff["held"]) => {
+      const handoff = { leader: was, since: this.clock() - gone, state, passedOver, fresh: FRESH_LEADER, ...(held && { held }) };
+      this.handoffs.set(run.id, { revision: policy.revision, led, handoff });
+    };
     if (gone < policy.graceMs) {
       waiting("grace");
       return false;
@@ -1261,8 +1266,10 @@ export class TeamAutonomy {
           throw new ClaimError("stale", "The run changed.");
         // The role the owner allowed, as it is in this write. What is open under the leader is the grant's own check.
         if (within() === "role-changed") throw new ClaimError("stale", "The run changed.");
-        // The successor once more, from the ledger as it is in this write: what was read of it before took time, and
-        // access, a review taken or a part in another run may have changed since. It leaves the next its turn.
+        // The successor once more, as it is in this write: what was read of it before took time, and access, a review
+        // taken or a part in another run may have changed since. So may what its client reported of its tools: the
+        // leader was asked for after that list was read, which waits, and a report gone stale meanwhile or a list
+        // from before the tools changed hands the run to nobody. It leaves the next its turn.
         const lacks = this.deps.leadership.recheck(target, to, listed);
         if (lacks) {
           passedOver.push({ session: to, listed, lacks: [lacks] });
