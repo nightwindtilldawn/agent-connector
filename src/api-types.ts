@@ -25,6 +25,20 @@ export type ClaudeTaskView =
       observations: boolean;
     };
 
+/** A bounded desktop-only read. Shared rows deliberately omit owner actions and private history. */
+export type MemoryScope = "records" | "shared" | "observations";
+export interface MemoryQuery {
+  enrollment: string;
+  scope: MemoryScope;
+  before?: string;
+  selected?: string;
+  older?: string;
+}
+export type MemorySnapshot =
+  | { scope: "shared"; rows: SessionRecord[]; next: string | null }
+  | ({ scope: "records"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean; citations: CandidatePage } & KnowledgePage)
+  | ({ scope: "observations"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean } & CandidatePage);
+
 export interface KnowledgePage {
   rows: KnowledgeRevision[];
   next: string | null;

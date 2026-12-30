@@ -31,8 +31,11 @@ export interface NavTree {
 
 /** From this many sessions on, workstreams begin folded: the column is a list of workstreams first. */
 export const NAV_FOLD_FROM = 25;
-/** A branch lists this many sessions before "Show more". */
-export const NAV_BRANCH_SHOWN = 8;
+/** Apply the limit independently so one busy agent can't crowd another out of the workstream. */
+const PROVIDER_SHOWN = 5;
+export function listedSessions(sessions: readonly RosterSession[], selected: string | null, waiting: ReadonlySet<string>) {
+  return sessions.filter((s, i) => i < PROVIDER_SHOWN || s.session === selected || waiting.has(s.session));
+}
 
 const words = (query: string): string[] => query.toLowerCase().split(/\s+/).filter(Boolean);
 

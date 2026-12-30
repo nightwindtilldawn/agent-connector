@@ -1,3 +1,4 @@
+import { dragEdge, grabPoint } from "../../app/notification-drag.mjs";
 import {drawFlight} from "../../app/flight-view.mjs";
 import { sample } from "../notification-native/fixture.mjs";
 // No contact with any server. Even a new API call fails closed via CSP.
@@ -28,7 +29,7 @@ const d=window.rehearse={
  stream.dispatchEvent(new MessageEvent("domain",{data:JSON.stringify(event)}));
  status("Sample message · "+type);
  },
- resize(){room?.(d.limit,Math.max(180,document.querySelector(".demo-stage").clientWidth-48),"top")}
+ resize(){room?.(d.limit,Math.max(180,stage.clientWidth),pose()?.side);place()}
 };
 d.show(3);
 window.EventSource=class extends EventTarget{
@@ -46,29 +47,41 @@ window.agentConnector={displays:async()=>[{id:"1",label:"Sample display"}]};
 // Simulate moving the preview inside the stage. Native persistence and hit
 // testing use the separate Windows harness, never a browser pointer proxy.
 const root=document.getElementById("root");
-const stage=document.querySelector(".demo-stage");
-let drag=null;
-root.addEventListener("pointerdown",e=>{
- if(e.button!==0||!e.target.closest("[data-strip-grip]"))return;
- drag={x:e.clientX,y:e.clientY};
-});
-root.addEventListener("pointermove",e=>{
+const stage=document.getElementById("play");
+const saved=new Map();
+let pointer,drag;
+for (const type of ["pointerdown","pointermove"]) window.addEventListener(type,e=>{
+ if(e.isPrimary)pointer={x:e.clientX,y:e.clientY};
+},true);
+const pose=()=>drag??saved.get(d.layout?.style);
+function place(){
+ const p=pose();
+ if(!p){root.style.left=root.style.top="";return}
+ const a=stage.getBoundingClientRect(),b=root.getBoundingClientRect();
+ const grab=p.grab(b,d.layout.vertical);
+ const x=p.snap==="left"?0:p.snap==="right"?a.width-b.width:p.point.x-a.x-grab.x;
+ const y=p.snap==="top"?0:p.snap==="bottom"?a.height-b.height:p.point.y-a.y-grab.y;
+ root.style.left=(parseFloat(root.style.left)||0)+a.left-b.left+Math.max(0,Math.min(a.width-b.width,x))+"px";
+ root.style.top=(parseFloat(root.style.top)||0)+a.top-b.top+Math.max(0,Math.min(a.height-b.height,y))+"px";
+}
+function gesture(phase){
+ if(phase==="start"){
+   if(pointer)drag={point:pointer,grab:grabPoint(root.getBoundingClientRect(),pointer,d.layout.vertical),side:pose()?.side};
+   return;
+ }
  if(!drag)return;
- const box=root.getBoundingClientRect(),area=stage.getBoundingClientRect();
- const dx=Math.max(area.left-box.left,Math.min(area.right-box.right,e.clientX-drag.x));
- const dy=Math.max(area.top-box.top,Math.min(area.bottom-box.bottom,e.clientY-drag.y));
- root.style.left=(parseFloat(root.style.left)||0)+dx+"px";
- root.style.top=(parseFloat(root.style.top)||0)+dy+"px";
- root.style.position="relative";
- drag={x:e.clientX,y:e.clientY};
-});
-root.addEventListener("lostpointercapture",()=>{
- if(!drag)return;
- drag=null;
- const b=root.getBoundingClientRect(),a=stage.getBoundingClientRect();
- const [edge,gap]=Object.entries({top:b.top-a.top,right:a.right-b.right,bottom:a.bottom-b.bottom,left:b.left-a.left}).sort((x,y)=>x[1]-y[1])[0];
- if(d.layout.snap&&gap<24)window.strip.dock(edge);
-});
+ if(phase==="move"){
+   const snap=d.layout.snap?dragEdge(stage.getBoundingClientRect(),pointer,drag.snap):undefined;
+   Object.assign(drag,{point:pointer,snap,moved:true});
+   if(snap&&drag.side!==snap){drag.side=snap;d.resize()}
+ }else{
+   if(phase==="end"&&drag.moved)saved.set(d.layout.style,drag);
+   drag=null;
+   d.resize();
+ }
+ place();
+ positionFlight();
+}
 const sky=document.createElement("div");
 sky.style.cssText="position:fixed;pointer-events:none;overflow:hidden;z-index:1";
 sky.setAttribute("aria-hidden","true");
@@ -88,8 +101,21 @@ function positionFlight(){
 window.addEventListener("scroll",positionFlight,true);
 window.strip={
  onRoom(fn){room=fn;d.resize();return ()=>{room=null}},
- layout(l){if(!drag&&(l.style!==d.layout?.style||l.width!==d.layout?.width||l.height!==d.layout?.height||l.reset!==d.layout?.reset)){root.style.left=root.style.top=""}d.layout=l;positionFlight();document.getElementById("root").style.opacity=l.opacity/100},
+ layout(l){
+   const old=d.layout;
+   const reset=l.reset!==old?.reset||l.position!==old?.position||l.monitor!==old?.monitor;
+   if(reset)saved.clear();
+   d.layout=l;
+   if(reset||l.style!==old?.style){drag=null;d.resize()}else place();
+   positionFlight();root.style.opacity=l.opacity/100;
+ },
  open(key){d.opens.push(key);status("Workbench preview · "+key)},
- chime(){d.chimes++},drag(){},dock(edge){room?.(d.limit,Math.max(180,stage.clientWidth-48),edge)}
+ chime(){d.chimes++},drag:gesture,dock(edge){
+   const b=root.getBoundingClientRect();
+   const point={x:b.x+b.width/2,y:b.y+b.height/2};
+   drag=null;
+   saved.set(d.layout.style,{point,grab:grabPoint(b,point,d.layout.vertical),side:edge,snap:edge});
+   d.resize();
+ }
 };
 window.addEventListener("resize",d.resize);

@@ -36,6 +36,15 @@ test("a heading can take the focus once a control goes there, and is scrolled to
   assert.deepEqual(did, [["tabIndex", -1], ...arrived]);
 });
 
+test("continuing in a longer session list moves focus without scrolling past its heading unnecessarily", () => {
+  const { did, target } = element("BUTTON", 0);
+  arriveAt(target, "nearest");
+  assert.deepEqual(did, [
+    ["focus", { preventScroll: true }],
+    ["scroll", { block: "nearest", behavior: "instant" }],
+  ]);
+});
+
 test("a task's title keeps its place in the Tab order, and a task that was folded again is opened", () => {
   const details = { open: false };
   const { did, target } = element("SUMMARY", 0, details);

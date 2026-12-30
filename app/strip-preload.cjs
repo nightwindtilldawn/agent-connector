@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld("strip", {
       finished: Number(l?.finished) || 0,
       enabled: l?.enabled !== false,
       style: String(l?.style ?? ""),
+      vertical: l?.vertical === true,
+      renderedEdge: String(l?.renderedEdge ?? ""),
       // Keep a third entry only so main can reject oversized surface lists.
       surfaces: Array.isArray(l?.surfaces) ? l.surfaces.slice(0, 3).map((r) => ({ x: r?.x, y: r?.y, width: r?.width, height: r?.height })) : undefined,
       flight:

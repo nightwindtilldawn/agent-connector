@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useLayoutEffect } from "react";
+import { Fragment, createContext, useContext, useRef, useLayoutEffect } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS } from "./api.ts";
 import { clearFinished } from "./finished.ts";
@@ -18,6 +18,7 @@ export interface DockProps {
   events: Activity[];
   now: number;
   vertical: boolean;
+  horizontal?: boolean;
   width: number;
   height: number;
   stable: boolean;
@@ -40,15 +41,6 @@ export function Grip() {
           window.strip?.dock(edge);
         }
       }}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        window.strip?.drag("start");
-      }}
-      onPointerMove={(e) => {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) window.strip?.drag("move");
-      }}
-      onLostPointerCapture={() => window.strip?.drag("end")}
     >
       <svg viewBox="0 0 12 18" width="12" height="18" fill="currentColor" aria-hidden="true">
         {[3, 9, 15].map((y) => (
@@ -67,28 +59,57 @@ function open(key: string) {
   else window.location.href = "/?session=" + encodeURIComponent(key);
 }
 
-export function Rows({ rows, order }: { rows: Row[]; order?: string[] }) {
+const section = (r: Row) => ("what" in r ? "Needs you" : "at" in r ? "Finished" : "Working");
+
+export function Rows({ rows, order, grouped }: { rows: Row[]; order?: string[]; grouped?: boolean }) {
   const { prefs, now, stable, names } = useContext(Display)!;
   const last = useRef<string[]>([]);
   const keys = slots(
     rows.map((r) => r.key),
     stable ? last.current : null,
   );
+  // Keep headings in the same slots as the rows while a target is held.
+  // A stale title still reserves its height, but never labels the wrong session.
+  const headers = useRef(new Map<number, string>());
+  const groups = new Map<string, number>();
+  const starts = new Map<number, string>();
+  if (grouped) {
+    for (const [index, row] of rows.entries()) {
+      const kind = section(row);
+      if (!groups.has(kind)) starts.set(index, kind);
+      groups.set(kind, (groups.get(kind) ?? 0) + 1);
+    }
+  }
+  const headings = stable && last.current.length ? headers.current : starts;
+  // While slots are frozen, a changed status can put a question amongst
+  // finished rows. Preserve the headers' space without mislabelling a group.
+  const mixed =
+    grouped && (keys.some((key, i) => key !== rows[i]?.key) || headings.size !== starts.size || [...headings].some(([i, kind]) => starts.get(i) !== kind));
   useLayoutEffect(() => {
     last.current = order ?? keys;
+    headers.current = headings;
   });
   const byKey = new Map(rows.map((r) => [r.key, r]));
   return (
     <div className="notify-rows">
-      {(order ?? keys).map((key) => {
+      {(order ?? keys).map((key, index) => {
+        const kind = headings.get(index);
         const r = byKey.get(key);
+        const heading = kind && (
+          <h3 className="hud-group" data-waiting={!mixed && kind === "Needs you"} style={{ visibility: mixed && index !== 0 ? "hidden" : "visible" }}>
+            {mixed ? "Sessions" : kind} · {mixed ? rows.length : (groups.get(kind) ?? 0)}
+          </h3>
+        );
         if (!r)
           return (
-            <div key={key} className="notify-line">
-              <Button variant="quiet" className="notify-row" aria-disabled="true">
-                No longer active
-              </Button>
-            </div>
+            <Fragment key={key}>
+              {heading}
+              <div className="notify-line">
+                <Button variant="quiet" className="notify-row" aria-disabled="true">
+                  No longer active
+                </Button>
+              </div>
+            </Fragment>
           );
         const waiting = "what" in r;
         const full = names.get(key) ?? name(r.agent);
@@ -100,61 +121,71 @@ export function Rows({ rows, order }: { rows: Row[]; order?: string[] }) {
         const age = shortAge(waiting ? r.since : "at" in r ? r.at : 0, now);
         const label = [full, info, age, waiting && r.reason === "agent" && "Since last activity"].filter(Boolean).join(" · ");
         return (
-          <div key={key} className="notify-line">
-            <Button variant="quiet" className="notify-row" subject={key} title={label} aria-label={label} onClick={() => open(key)}>
-              <AgentLogo agent={r.agent} size={22} />
-              <span className="notify-copy">
-                <span className="notify-title">{title}</span>
-                <span className="notify-sub">
-                  {unknown && !prefs.privacy ? name(r.agent) + " · " : null}
-                  <span className={waiting && r.priority === 0 ? "notify-attention" : ""}>{reason}</span>
-                  {prefs.previews && !prefs.privacy && r.folder ? " · " + r.folder : ""}
+          <Fragment key={key}>
+            {heading}
+            <div className="notify-line" data-waiting={waiting || undefined}>
+              <Button variant="quiet" className="notify-row" subject={key} title={label} aria-label={label} onClick={() => open(key)}>
+                <AgentLogo agent={r.agent} size={22} />
+                <span className="notify-copy">
+                  <span className="notify-title">{title}</span>
+                  <span className="notify-sub">
+                    {unknown && !prefs.privacy ? name(r.agent) + " · " : null}
+                    <span className={waiting && (prefs.style === "hud" || r.priority === 0) ? "notify-attention" : ""}>{reason}</span>
+                    {prefs.previews && !prefs.privacy && r.folder ? " · " + r.folder : ""}
+                  </span>
                 </span>
-              </span>
-              {disambiguator && <span className="notify-id">{disambiguator}</span>}
-              <span className="notify-age">{age}</span>
-              <ChevronRightIcon />
-            </Button>
-            {"at" in r && (
-              <Button
-                variant="quiet"
-                className="notify-icon"
-                subject={key}
-                aria-label={"Clear finished reminder for " + title}
-                onClick={() => clearFinished([key])}
-              >
-                <CloseIcon />
+                {disambiguator && <span className="notify-id">{disambiguator}</span>}
+                <span className="notify-age">{age}</span>
+                <ChevronRightIcon />
               </Button>
-            )}
-          </div>
+              {"at" in r && (
+                <Button
+                  variant="quiet"
+                  className="notify-icon"
+                  subject={key}
+                  title="Dismiss reminder"
+                  aria-label={"Dismiss reminder for " + full}
+                  onClick={() => clearFinished([key])}
+                >
+                  <CloseIcon />
+                </Button>
+              )}
+            </div>
+          </Fragment>
         );
       })}
     </div>
   );
 }
 
-export function Allowances({ readings }: { readings: Notifications["readings"] }) {
+export function Allowances({ readings, compact }: { readings: Notifications["readings"]; compact?: boolean }) {
   if (!readings.length) return <p className="notify-empty">Allowances unavailable</p>;
   return (
     <div className="notify-allowances">
-      {readings.map(({ q, state }) => (
-        <div key={q.agent}>
-          <div className="notify-between">
-            <AgentLogo agent={q.agent} />
-            <strong>{name(q.agent)}</strong>
-            <span>{!state || state.kind === "unmeasured" ? "Unavailable" : ringPercent(state) + " left"}</span>
-          </div>
-          {state && state.kind === "balance" && <div>Balance against reference</div>}
-          {state &&
-            q.windows
-              .filter((w) => !w.id.startsWith("product:"))
-              .map((w) => (
-                <div key={w.id}>
-                  {w.name} · {percentText(remainingOf(w))} left{w.resetAt ? " · Resets " + resetsIn(w.resetAt) : ""}
+      {readings.map(({ q, state }) => {
+        const windows = q.windows.filter((w) => !w.id.startsWith("product:"));
+        const available = state && state.kind !== "unmeasured";
+        return (
+          <div key={q.agent}>
+            {(!compact || !available || state.kind === "balance") && (
+              <div className="notify-between">
+                <AgentLogo agent={q.agent} />
+                <strong>{name(q.agent)}</strong>
+                <span>{!state || state.kind === "unmeasured" ? "Unavailable" : ringPercent(state) + " left"}</span>
+              </div>
+            )}
+            {state && state.kind === "balance" && <div>Balance against reference</div>}
+            {available &&
+              windows.map((w) => (
+                <div className="notify-window" key={w.id}>
+                  <span>{w.name}</span>
+                  <strong>{percentText(remainingOf(w))} left</strong>
+                  {w.resetAt ? <span className="notify-reset">Resets {resetsIn(w.resetAt)}</span> : null}
                 </div>
               ))}
-        </div>
-      ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

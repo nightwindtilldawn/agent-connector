@@ -1,0 +1,70 @@
+/* The same mounted controls reflow as the dock turns. The strip's own
+   available width includes zoom and monitor limits, unlike the viewport
+   which still has the previous window dimensions during a drag. */
+.notify-traditional[data-horizontal="true"] .traditional-strip {
+  container: traditional-strip / inline-size;
+  max-inline-size: 100%;
+}
+
+/* Keep a complete session in each cell. A narrow screen wraps whole cells,
+   and the usual scrollable panel handles expanded and very long lists. */
+.notify-traditional[data-horizontal="true"] :is(.traditional-strip, .traditional-summary) > .notify-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
+  gap: var(--border-width);
+  overflow: clip;
+}
+
+/* Inset separators occupy the gaps only. Clip the first column's left
+   divider and the first row's top divider at the grid boundary. */
+.notify-traditional[data-horizontal="true"] .notify-line::before,
+.notify-traditional[data-horizontal="true"] .notify-line::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  background: var(--color-border-subtle);
+}
+.notify-traditional[data-horizontal="true"] .notify-line::before {
+  inset: var(--space-2) auto var(--space-2) calc(-1 * (var(--space-1) + var(--border-width)));
+  inline-size: var(--border-width);
+  block-size: auto;
+}
+.notify-traditional[data-horizontal="true"] .notify-line::after {
+  inset: calc(-1 * var(--border-width)) var(--space-2) auto;
+  block-size: var(--border-width);
+}
+.notify-traditional[data-horizontal="true"] .notify-alone .notify-line::before,
+.notify-traditional[data-horizontal="true"] .notify-alone .notify-line::after {
+  content: none;
+}
+
+@container traditional-strip (min-width: 608px) {
+  .traditional-summary:has(.notify-peers):has(.notify-remaining) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(336px, 1fr);
+  }
+  .traditional-summary > * {
+    grid-column: 1 / -1;
+  }
+  .traditional-summary .notify-peers {
+    grid-area: 1 / 1;
+  }
+  .traditional-summary .notify-remaining {
+    grid-area: 1 / 2;
+    border-inline-start-color: var(--color-border-subtle);
+  }
+  .traditional-summary .notify-remaining > span:first-child {
+    margin-inline: 0;
+  }
+  .traditional-summary .notify-allowances {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 288px), 1fr));
+  }
+}
+
+@media (forced-colors: active) {
+  .notify-traditional[data-horizontal="true"] .notify-line::before,
+  .notify-traditional[data-horizontal="true"] .notify-line::after {
+    background: CanvasText;
+  }
+}

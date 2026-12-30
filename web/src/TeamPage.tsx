@@ -225,6 +225,8 @@ type Props = {
   project: { id: string; name: string };
   /** What the workbench knows already: the board, the sessions, the owner's placements and the open requests. */
   context: Omit<TeamContext, "project">;
+  /** The Workbench's waiting list. Only sessions already in this project's roster get an indicator. */
+  waitingSessions?: ReadonlySet<string>;
   /** Engine change events: the page reads its data again on each. */
   changes: EventTarget;
   /** Whether the board has this task, in this project or moved out of it, so the page can offer to open it there. */
@@ -527,6 +529,7 @@ function Scroller({
 export function TeamPage({
   project,
   context,
+  waitingSessions,
   changes,
   hasTask,
   openTask,
@@ -1146,6 +1149,7 @@ export function TeamPage({
       )}
       <TeamRail
         roster={team}
+        waiting={sample || !waitingSessions ? new Set(data.permissions.map((p) => p.session)) : waitingSessions}
         headed={organized}
         place={{ ...place, stream: shown, session: only, agent: provider, group: provider === null ? null : (place.group ?? null) }}
         onPlace={setPlace}

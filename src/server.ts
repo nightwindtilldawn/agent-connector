@@ -51,6 +51,8 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import { SessionRecords } from "./knowledge/session-records.ts";
+import { memorySnapshot } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
@@ -319,6 +321,7 @@ export function startServer({
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const sharedRecords = sessionMemory ? new SessionRecords(db, knowledge) : undefined;
   // An approval of a deployment is for a plan the engine finds on record itself.
   const operations = new Operations(db, Date.now, deployments?.vouch);
   // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
@@ -383,6 +386,14 @@ export function startServer({
   const releaseOf = (launcher: SessionLauncher) => nativeReleases.find((r) => r.active() === launcher);
   const notify = () => {
     for (const res of streams) res.write(`event: change\ndata: ${Date.now()}\n\n`);
+  };
+  // Only the desktop viewer needs to invalidate pending projections. Keep
+  // generic traffic on the existing channel without exposing memory activity
+  // to paired browsers or introducing another event stream.
+  const desktopStreams = new WeakSet<ServerResponse>();
+  const memoryChanged = () => {
+    for (const res of streams) if (desktopStreams.has(res)) res.write("event: memory\ndata: changed\n\n");
+    notify();
   };
   engine.on("change", notify);
   requests.on("change", notify);
@@ -706,14 +717,14 @@ export function startServer({
                   res.once("close", onClose);
                   try {
                     if (res.destroyed) return;
-                    const answer = await claudeReadPilot.run(body, disconnected.signal, notify);
+                    const answer = await claudeReadPilot.run(body, disconnected.signal, memoryChanged);
                     return json(res, 200, answer);
                   } finally {
                     res.off("close", onClose);
                   }
                 }
                 claudeReadPilot.change(body);
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
               return json(res, 405, { error: "Unsupported method." });
@@ -727,8 +738,18 @@ export function startServer({
             try {
               const body = await readBody(req);
               const view = sessionMemory.owner(body);
-              if (body.action !== "list" && body.action !== "inspect") notify();
+              if (body.action !== "list" && body.action !== "inspect") memoryChanged();
               return json(res, 200, view);
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          if (path === "/api/v1/knowledge/viewer") {
+            if (!desktopOwner) return json(res, 403, { error: "Open the memory viewer in the desktop app." });
+            if (method !== "GET") return json(res, 405, { error: "Read only." });
+            try {
+              return json(res, 200, memorySnapshot(url.searchParams, curation, sharedRecords));
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
               throw error;
@@ -741,7 +762,7 @@ export function startServer({
               try {
                 const result = knowledge.change(body);
                 claudeReadPilot?.refreshScope();
-                notify();
+                memoryChanged();
                 return json(res, 200, result);
               } catch (error) {
                 if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
@@ -764,7 +785,7 @@ export function startServer({
               if (method === "POST") {
                 const { sharedSourceChanged } = curation.change(await readBody(req));
                 if (sharedSourceChanged) claudeReadPilot?.close();
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
             } catch (error) {
@@ -780,7 +801,7 @@ export function startServer({
                 const body = await readBody(req);
                 if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported observation action." });
                 curation.dismissCandidate(body);
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
             } catch (error) {
@@ -1402,6 +1423,7 @@ export function startServer({
         if (path === "/api/stream") {
           res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
           res.write("retry: 2000\n\n");
+          if (desktopOwner) desktopStreams.add(res);
           streams.add(res);
           req.on("close", () => streams.delete(res));
           return;
