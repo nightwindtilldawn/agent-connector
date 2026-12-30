@@ -68,19 +68,23 @@ export class OwnerCuration {
     args.push(...terms);
     // Terms are already ASCII-folded. Skip a full lower() pass for literal Han, digits and punctuation.
     const filters = terms.map((term) => (/[a-z]/.test(term) ? "AND instr(lower(r.body), ?) > 0" : "AND instr(r.body, ?) > 0"));
-    const visible = `FROM knowledge_revisions r WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
+    const visible = `WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
       AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)
       ${filters.join(" ")}`;
     return readTransaction(this.db, () => {
       let position: number | null = null;
       if (before) {
-        const anchor = this.db.prepare(`SELECT r.rowid AS position ${visible} AND r.id=?`).get(...args, before);
+        const anchor = this.db.prepare(`SELECT r.rowid AS position FROM knowledge_revisions r ${visible} AND r.id=?`).get(...args, before);
         if (!anchor) throw new EnrollmentError("This page changed. Return to the latest page.");
         position = Number(anchor.position);
       }
+      // Browse backwards in display order and stop at 51. The enrollment
+      // indexes order by item or predecessor, so using them here sorts the
+      // entire project on each refresh. Keep indexed history and search.
+      const order = item || terms.length ? "" : "NOT INDEXED";
       const rows = this.db
-        .prepare(`SELECT ${columns} ${visible} AND (? IS NULL OR r.rowid < ?) ORDER BY r.rowid DESC LIMIT 51`)
-        .all(...args, position, position)
+        .prepare(`SELECT ${columns} FROM knowledge_revisions r ${order} ${visible} ${before ? "AND r.rowid < ?" : ""} ORDER BY r.rowid DESC LIMIT 51`)
+        .all(...args, ...(before ? [position] : []))
         .map((row) => ({ ...row, sharedWithSessions: !!row.sharedWithSessions })) as unknown as KnowledgeRevision[];
       const more = rows.length > 50;
       if (more) rows.pop();
@@ -100,15 +104,17 @@ export class OwnerCuration {
         if (!anchor) throw new EnrollmentError("This page changed. Return to the latest page.");
         position = Number(anchor.position);
       }
+      // As for records, the page follows insertion order. The proposed_at
+      // index would sort and resolve citations beyond the current page.
       const found = this.db
         .prepare(
           `SELECT c.id,c.status,c.author_unit AS author,c.item,c.revision,c.digest,c.span_start AS start,c.span_end AS end,c.proposed_at AS proposedAt,
             r.body,r.digest AS citedDigest,
             EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=c.enrollment AND n.predecessor=c.revision) AS superseded
-          FROM knowledge_candidates c LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
-          WHERE c.enrollment=? AND (? IS NULL OR c.rowid < ?) ${item ? "AND c.item=?" : ""} ORDER BY c.rowid DESC LIMIT 51`,
+          FROM knowledge_candidates c NOT INDEXED LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
+          WHERE c.enrollment=? ${before ? "AND c.rowid < ?" : ""} ${item ? "AND c.item=?" : ""} ORDER BY c.rowid DESC LIMIT 51`,
         )
-        .all(enrollment, position, position, ...(item ? [item] : []));
+        .all(enrollment, ...(before ? [position] : []), ...(item ? [item] : []));
       const more = found.length > 50;
       if (more) found.pop();
       const rows = found.map((c): KnowledgeCandidate => {

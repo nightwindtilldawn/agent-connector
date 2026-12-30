@@ -118,6 +118,42 @@ test("current record, older pin, exact observation and deletion follow existing 
   registry.change({ action: "withdraw", id: enrollment });
   for (const scope of ["records", "shared", "observations"]) assert.throws(() => read(scope));
 });
+test("insertion order and exact record links survive pagination across mixed timestamps and enrollments", windows, (t) => {
+  const { db, enrollment, first, item, read, submit, owner } = fixture(t);
+  const other = submit("Separate item");
+  const otherRevision = owner.read(enrollment, other).rows[0];
+  const insert = db.prepare(
+    "INSERT INTO knowledge_candidates (id,enrollment,collection,audience,item,revision,digest,span_start,span_end,kind,author_unit,proposed_at) VALUES(?,?,?,?,?,?,?,0,6,'observation','Unit',?)",
+  );
+  const ids: string[] = [];
+  const matches: string[] = [];
+  const elsewhere = randomUUID();
+  for (let i = 0; i < 127; i++) {
+    const id = randomUUID(),
+      r = i % 2 ? first : otherRevision;
+    insert.run(id, enrollment, randomUUID(), randomUUID(), r.item, r.id, r.digest, 200 - i);
+    insert.run(randomUUID(), elsewhere, randomUUID(), randomUUID(), r.item, r.id, r.digest, 200 - i);
+    ids.unshift(id);
+    if (r.item === item) matches.unshift(id);
+  }
+  const records = read("records", { selected: item });
+  assert.equal(records.scope, "records");
+  assert.deepEqual(
+    records.citations.rows.map((r) => r.id),
+    matches.slice(0, 50),
+  );
+  assert.ok(records.citations.next);
+  const pageIds: string[] = [];
+  let before: string | null = null;
+  do {
+    const page = read("observations", before ? { before } : {});
+    assert.equal(page.scope, "observations");
+    pageIds.push(...page.rows.map((r) => r.id));
+    before = page.next;
+  } while (before && pageIds.length <= ids.length);
+  assert.equal(before, null);
+  assert.deepEqual(pageIds, ids);
+});
 test("page and revision cursors are bounded, scoped and never follow a different selection", windows, (t) => {
   const { submit, read, item, owner, enrollment, latest } = fixture(t);
   let predecessor = latest;
