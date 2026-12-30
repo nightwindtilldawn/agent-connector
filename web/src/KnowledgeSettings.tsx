@@ -90,7 +90,7 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
                 </div>
               </div>
               {view.active.available && !loadError && (
-                <MemoryEntry key={view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />
+                <MemoryEntry key={"viewer-" + view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />
               )}
               {!view.active.available && (
                 <Notice tone="warning">The original project is unavailable. Withdraw the enrollment to choose a project again.</Notice>

@@ -84,13 +84,18 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
       async (signal) => {
         const started = generation,
           at = Date.now();
-        const page = await api.memoryViewer(focus ? { ...query, selected: focus } : query, signal);
-        return { page, started, at };
+        try {
+          const page = await api.memoryViewer(focus ? { ...query, selected: focus } : query, signal);
+          return { page, started, at };
+        } catch (error) {
+          if (started === generation) throw error;
+          return { started, at };
+        }
       },
       ({ page, started, at }) => {
         // Only publish a read that began after the last invalidation. The
         // coalescer schedules another read even for repeated identical replies.
-        if (started !== generation) {
+        if (started !== generation || !page) {
           update((old) => (old?.page && !old.checking ? { ...old, checking: true } : old));
           return;
         }

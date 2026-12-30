@@ -137,7 +137,11 @@ app.whenReady().then(async () => {
               await new Promise(resolve=>window['finishOld'+index]=resolve);
               return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
             }
-            if(index===3)await new Promise(resolve=>window.finishNew=resolve);
+            if(index===3){
+              await new Promise(resolve=>window.finishFailed=resolve);
+              return new Response("", {status:503});
+            }
+            if(index===4)await new Promise(resolve=>window.finishNew=resolve);
             return result;
           };void 0`);
         const refresh = "document.querySelector('[aria-label=\"Refresh memory\"]')";
@@ -149,9 +153,13 @@ app.whenReady().then(async () => {
         await sleep(180);
         if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
         await run("document.dispatchEvent(new Event('visibilitychange'));window.finishOld2()");
-        await wait("window.finishNew");
+        await wait("window.finishFailed");
         await sleep(180);
         if(await run(contains("Obsolete wording"))) throw Error("Published a stale response");
+        await run("document.dispatchEvent(new Event('visibilitychange'));window.finishFailed()");
+        await wait("window.finishNew");
+        await sleep(180);
+        if(await run(contains("Memory is unavailable"))) throw Error("Published an invalidated error");
         await run("window.finishNew();window.fetch=read;void 0");
         await wait("!document.querySelector('[aria-label=\"Refresh memory\"]').disabled");
         await mode("Library");
@@ -170,6 +178,24 @@ app.whenReady().then(async () => {
       await wait(contains("Sessions can read"));
       if (theme === "dark" && size === "zoom") {
         writeFileSync(join(dir,"correct"),"");
+        await wait(contains("The next correction arrived automatically."));
+        // A temporary enrollment outage unmounts only the viewer. No
+        // orphaned dialogs or subscriptions may survive behind the editor.
+        await run(`const online=window.fetch.bind(window);window.outage=true;window.extraReads=0;
+          window.fetch=(...args)=>{
+            const url=String(args[0]);
+            if(url.includes('/knowledge/viewer'))window.extraReads++;
+            if(window.outage&&url.includes('/knowledge/enrollment'))return Promise.resolve(new Response('',{status:503}));
+            return online(...args);
+          };void 0`);
+        await wait("document.querySelector('.owner-records')?.closest('[hidden]')");
+        await wait("!document.querySelector('.mx-layout')");
+        await run("window.extraReads=0;window.outage=false");
+        await wait("!document.querySelector('.owner-records')?.closest('[hidden]') && "+entry);
+        await sleep(1800);
+        if(await run("window.extraReads || Array.from(document.querySelectorAll('#settings-panel button')).filter(b=>b.innerText.includes('Memory viewer')).length!==1"))throw Error("Viewer did not clean up on enrollment failure");
+        await run("window.fetch=online;void 0");
+        await click(entry);
         await wait(contains("The next correction arrived automatically."));
       }
       await run("document.querySelector('.memory-explorer').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));void 0");
