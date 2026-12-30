@@ -672,8 +672,12 @@ export class TeamWorkers {
           !this.db.prepare("SELECT 1 FROM team_worker_requests WHERE id=? AND run=?").get(input.id, input.run)
         )
           return deny();
-        if (row.action === "create") this.unoccupied(row);
-        else if (row.state !== "requested") return deny();
+        if (row.action === "create") {
+          // A session's creation isn't released while a resume of it is on its way to its client: that one answers
+          // first. One that is held as uncertain is the owner's to release like this one, in either order.
+          if (row.session && this.resumeOf(row.session)?.state === "opening") return deny();
+          this.unoccupied(row);
+        } else if (row.state !== "requested") return deny();
         this.transition(row.id, "released");
       });
     return this.view(input.run);
@@ -916,6 +920,9 @@ export class TeamWorkers {
             else return deny();
           } else {
             if (r.state !== "waiting" && r.state !== "assigned") return deny(a.headless ? "session-ended" : undefined);
+            // Read here, in the write that releases it: no session is ended from under a resume that is on its way to
+            // its client, or that the owner still has to look at (resumeOf).
+            this.taken(r.session);
             this.unoccupied(r);
             this.transition(r.id, "released");
           }
@@ -1071,6 +1078,30 @@ export class TeamWorkers {
     return this.wasResumed(r) ? { ...result(r), state: "resumed" } : result(r);
   }
 
+  /**
+   * A resume of this session that is on its way to its client (`opening`) or held as uncertain until the owner has
+   * looked (`quarantined`), other than `except`: one on its way first. Read from the ledger, so it holds across
+   * request ids, across the leader's requests and the engine's own, and across a restart. A leader's resume names the
+   * session by its creation, the engine's by the session itself.
+   *
+   * One resume of a session at a time: while there is one, no other is started, and the session's creation is not
+   * released from under it. Each of those asks this inside the write that decides.
+   */
+  private resumeOf(session: string, except = ""): Pick<Receipt, "id" | "state"> | undefined {
+    return this.db
+      .prepare(`SELECT q.id, q.state FROM team_worker_requests q WHERE q.action='create' AND q.state IN ('opening','quarantined') AND q.id<>?
+        AND (json_extract(q.payload,'$.resumes')=? OR json_extract(q.payload,'$.resumes') IN
+          (SELECT c.id FROM team_worker_requests c WHERE c.action='create' AND c.session=?))
+        ORDER BY q.state='opening' DESC LIMIT 1`)
+      .get(except, session, session) as Pick<Receipt, "id" | "state"> | undefined;
+  }
+
+  /** Why nothing is resumed or released while `resumeOf` finds one: it is under way, or the owner has to look first. */
+  private taken(session: string | null, except = "") {
+    const other = session ? this.resumeOf(session, except) : undefined;
+    if (other) return deny(other.state === "opening" ? "session-resuming" : "session-held");
+  }
+
   /** A headless session this grant started, by its creation's id: what a resume and an end are asked for. Nothing else is one. */
   private headlessOf(grant: Grant, creation?: string): Receipt {
     const r = this.receipt(creation ?? "");
@@ -1094,6 +1125,8 @@ export class TeamWorkers {
       const made = this.headlessOf(c.grant, a.resumes);
       if (made.state === "quarantined") return deny("session-held");
       if ((made.state !== "waiting" && made.state !== "assigned") || !made.session) return deny("session-ended");
+      // Another resume of it, under whichever request id and by whoever asked, is on its way or waits for the owner.
+      this.taken(made.session, id);
       const choice = this.choiceOf(made);
       const option = this.leases.get(c.grant.id)?.find(same(choice));
       if (!option) return deny("choice-unavailable");
@@ -1187,6 +1220,10 @@ export class TeamWorkers {
         if (prior.state === "reserved" || prior.state === "opening") return { outcome: "changed" };
         return no(this.wasResumed(prior) ? "already-resumed" : prior.state === "cancelled" ? "start-cancelled" : "start-uncertain");
       }
+      // The same for any other resume of this session: another round's, or a leader's own request for it (resumeOf).
+      // One on its way answers first. One held as uncertain is the owner's to look at before the client is started again.
+      const other = this.resumeOf(at.session, mine);
+      if (other) return other.state === "opening" ? { outcome: "changed" } : no("start-uncertain");
       const tries = before.filter((prior) => prior.id !== mine && prior.state === "refused").length;
       if (tries >= ROUND_TRIES) return no("start-refused");
       const grant = this.db
