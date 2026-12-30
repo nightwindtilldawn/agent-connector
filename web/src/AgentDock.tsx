@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS } from "./api.ts";
+import { AGENTS, defaultAgents, importedGrok } from "./api.ts";
 import { labels } from "./message-labels.ts";
 import { FLIGHT_MS, groupActivity, slots, type Notifications } from "./notification-model.ts";
 import { Allowances, Grip, Rows, type DockProps } from "./NotificationParts.tsx";
@@ -21,8 +21,8 @@ function roster(model: Notifications, events: DockProps["events"], all: boolean)
     agents.add(provider(event.to));
   }
   if (all) {
-    for (const key of Object.keys(AGENTS)) agents.add(key);
-    for (const session of model.sessions) agents.add(session.agent);
+    for (const key of defaultAgents) agents.add(key);
+    for (const session of model.sessions) if (session.state !== "closed" || !importedGrok(session.agent)) agents.add(session.agent);
   }
   return [...agents];
 }

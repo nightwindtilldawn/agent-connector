@@ -485,6 +485,9 @@ export const api = {
       text,
       expectedVersion,
     }),
+  memoryViewer: (query: import("../../src/api-types.ts").MemoryQuery, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").MemorySnapshot>("/api/v1/knowledge/viewer?" + new URLSearchParams({ ...query }), signal),
+  desktopSession: (signal: AbortSignal) => get<{ via: string }>("/api/v1/workbench/session", signal),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
@@ -614,7 +617,7 @@ export const api = {
 };
 
 /** Calls `onChange` whenever the engine says something changed. */
-export function subscribe(onChange: () => void, onDomain?: (data: string) => void, onDisconnect?: () => void): () => void {
+export function subscribe(onChange: () => void, onDomain?: (data: string) => void, onDisconnect?: () => void, onMemory?: () => void): () => void {
   // An event stream can't send headers: the bind value goes in its address (to this engine only).
   const source = new EventSource(`/api/stream?bind=${bindValue()}`);
   // EventSource cannot expose the HTTP status. Recheck the credential when the stream closes,
@@ -624,6 +627,7 @@ export function subscribe(onChange: () => void, onDomain?: (data: string) => voi
     void signedIn().catch(() => {});
   });
   if (onDomain) source.addEventListener("domain", (event) => onDomain(event.data));
+  if (onMemory) source.addEventListener("memory", onMemory);
   source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();
@@ -663,8 +667,8 @@ export const AGENTS: Record<string, AgentInfo> = {
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
   "grok-acp": {
-    name: "Grok Build",
-    short: "Build",
+    name: "Cursor (Grok Build)",
+    short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
     statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
@@ -673,6 +677,11 @@ export const AGENTS: Record<string, AgentInfo> = {
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
+
+// Keep imported sources addressable by their original keys, without reserving
+// permanent slots for them on the dashboard.
+export const importedGrok = (id: string) => id === "grok" || id === "grok-bot";
+export const defaultAgents = Object.keys(AGENTS).filter((id) => !importedGrok(id));
 
 export function sessionReportsTokens(s: Session) {
   const mode = AGENTS[s.agent]?.tokens;

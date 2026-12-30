@@ -3,7 +3,7 @@ import { AGENTS } from "./api.ts";
 export const providers = [
   ["claude", "Claude Code"],
   ["codex", "Codex"],
-  ["grok", "Grok Build"],
+  ["grok", AGENTS["grok-acp"].name],
   ["deepseek", "DeepSeek"],
   ["antigravity", "Antigravity"],
   ["muse", "Muse"],
@@ -77,7 +77,7 @@ export const settingsRoutes = [
     group: "Management",
     title: "Knowledge",
     summary: "Project memory, access and records",
-    terms: "share policy enrollment permissions evidence observations task",
+    terms: "share policy enrollment permissions evidence observations task memory viewer map reasoning library history",
   },
   {
     id: "capabilities",

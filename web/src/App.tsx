@@ -235,18 +235,23 @@ export function App() {
     [changes, signals],
   );
 
-  const limits = usePlanLimits(changes);
+  const limits = usePlanLimits(changes, sessions);
 
   // Refresh when the engine says something changed, at most every 500 ms.
   useEffect(() => {
     let timer: number | undefined;
-    const unsubscribe = subscribe(() => {
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        changes.dispatchEvent(new Event("change"));
-      }, 500);
-    }, signals.receive);
+    const unsubscribe = subscribe(
+      () => {
+        if (timer !== undefined) return;
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          changes.dispatchEvent(new Event("change"));
+        }, 500);
+      },
+      signals.receive,
+      undefined,
+      () => changes.dispatchEvent(new Event("memory")),
+    );
     const clock = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
       unsubscribe();
@@ -413,6 +418,7 @@ export function App() {
     <div className={inWorkspace || view === "usage" ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
       <TopBar
         quotas={limits.rings}
+        onOpenUsage={(source) => openSettings("usage", false, source)}
         today={today}
         waiting={waitingNow}
         onOpenWaiting={openSession}

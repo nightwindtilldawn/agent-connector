@@ -3,7 +3,7 @@ import { AccountSummary, costsFor, costText } from "./UsageAccount.tsx";
 import { UsageChart, type Metric } from "./UsageChart.tsx";
 import "./usage-report.css";
 import type { AgentUsage as Usage, ModelUsage, NativeReleaseView } from "../../src/api-types.ts";
-import type { QuotaReading } from "./api.ts";
+import { AGENTS, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
 import { aggregate, amount, series } from "./agent-usage.ts";
@@ -147,7 +147,7 @@ export function UsageCard({
     <>
       <Button className="agent-usage" data-usage-source={sourceLabel ? agent : undefined} ref={trigger} onClick={onOpen}>
         <span>
-          <strong>{sourceLabel ?? (agent === "grok-acp" ? "API usage · Build" : "API usage")}</strong>
+          <strong>{sourceLabel ?? (agent === "grok-acp" ? "API usage · Cursor" : "API usage")}</strong>
           {!sourceLabel && <small>{filter ? label(filter, usageModels(usage, agent, filter)) : "All models"}</small>}
         </span>
         <Trend rows={rows} />
@@ -178,7 +178,9 @@ type ReportProps = { agent: string; weeklyAllowance?: NativeReleaseView["weeklyA
 export function UsageReport(props: ReportProps) {
   const [source, choose] = useState(props.agent);
   const [cliFilter, setCliFilter] = useState("");
-  if (props.agent !== "grok-acp") return <SourceReport {...props} />;
+  const { usage } = useContext(UsageContext);
+  const cli = usage?.models.some((m) => m.agent === "grok") || usage?.charges.some((c) => c.integration === "grok");
+  if (props.agent !== "grok-acp" || (!cli && source !== "grok")) return <SourceReport {...props} />;
   return (
     <>
       <div className="agent-heading usage-source">
@@ -187,7 +189,7 @@ export function UsageReport(props: ReportProps) {
           label="Usage source"
           value={source}
           options={[
-            ["grok-acp", "Grok Build"],
+            ["grok-acp", AGENTS["grok-acp"].short],
             ["grok", "Grok CLI"],
           ]}
           onChange={choose}
@@ -219,9 +221,7 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
       />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
-        {agent === "grok-acp" && (
-          <CardHelp>Only reported turns from managed Build sessions are counted. Earlier sessions may be missing. Grok CLI history is separate.</CardHelp>
-        )}
+        {agent === "grok-acp" && <CardHelp>Only reported turns from managed Grok Build sessions are counted. Earlier sessions may be missing.</CardHelp>}
         <div className="usage-heading">
           <h4>Token usage</h4>
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}

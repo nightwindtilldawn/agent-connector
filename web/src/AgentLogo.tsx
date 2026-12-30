@@ -10,6 +10,7 @@ import claude from "./assets/logos/claude.png";
 import chatgpt from "./assets/logos/chatgpt.png";
 import deepseek from "./assets/logos/deepseek.png";
 import grok from "./assets/logos/grok.png";
+import cursor from "./assets/logos/cursor.png";
 import grokBot from "./assets/logos/grok-bot.png";
 import { AGENTS, type Session } from "./api.ts";
 
@@ -24,7 +25,7 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   codex: { src: chatgpt, tint: "#10a37f" },
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },
-  "grok-acp": { src: grok, tint: "var(--text)" },
+  "grok-acp": { src: cursor },
   "grok-bot": { src: grokBot },
   antigravity: { src: antigravity },
   "antigravity-cli": { src: antigravity },

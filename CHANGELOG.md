@@ -16,6 +16,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
   sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
 
+- A read-only Memory viewer under Settings → Knowledge in the desktop app. Explore an enrolled project’s records, trace citations and corrections, compare revisions and preview the exact Shared Memory set. The open viewer refreshes automatically.
+
 - **[Floating notifications](docs/notification-design.md).** Switch between the Traditional waiting strip and Agent HUD in Settings → Notifications. Both open sessions in the Workbench, respect privacy settings and keep the waiting shortcut available. The HUD shows remaining allowances and recent message activity separately from requests that need your attention.
 
 - **A project coordinator with authority (in development, [ADR 0012](docs/adr/0012-project-coordinator-and-team-conversation.md); off until an owner appoints one and writes an authority).** A new role, "Project coordinator with authority", and one tool for it, `team_coordinate`. The designation alone allows nothing. The owner writes an authority in the desktop app: an objective, the workstreams it covers, which powers, until when (5 minutes to a day) and how many acts. Inside it the coordinator can create a workstream, name or replace a workstream's leader from a list the owner gave, start a run, move unused turns between runs, approve a workstream's plan, set which workstream goes first, add or remove one dependency between tasks, and escalate to the owner. Every act names what the coordinator read and is refused when that is stale, is recorded with its reason, and is never recorded as the owner's. Workstreams go on as they were without a coordinator and when one is removed.
@@ -1042,6 +1044,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- The toolbar and notification dock show Cursor (Grok Build) in place of inactive Grok CLI and Grok Bot readings. Open Usage → Allowances → Other Grok accounts for those readings. Imported conversations and usage keep their original source.
 
 - **Settings search.** Ctrl K finds controls, integration setup, spending rules and reports by public labels. Arrow keys move between results and Enter opens the first match from the search field. Plan limits distinguishes reported allowance from the waiting strip preference.
 

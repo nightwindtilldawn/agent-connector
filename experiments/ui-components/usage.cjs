@@ -99,11 +99,11 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     }else await click(q(".manage-back"));
     await wait(q(".usage-totals"));
     await check(id+"-activity");
-    await click(button("Grok Build",".usage-shell"));
+    await click(button("Cursor (Grok Build)",".usage-shell"));
     await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('300')");
     await check(id+"-build");
     await click(q('.manage-back'));
-    await wait("document.activeElement?.textContent.includes('Grok Build')");
+    await wait("document.activeElement?.textContent.includes('Cursor (Grok Build)')");
     const cli=button("Grok CLI",".usage-shell");
     await run(cli+".scrollIntoView({block:'center'});void 0");
     const cliScroll=await run(q(".settings-panel")+".scrollTop");
@@ -123,7 +123,11 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await run(q('.usage-shell [aria-checked=true]')+".focus()");
     keyboard("Right");
     await wait(q(".usage-shell .limits-agent"));
+    await wait(q(".usage-shell .limits")+"?.innerText.includes('Other Grok accounts')");
+    await click(q(".usage-shell .limits details summary"));
+    await wait(text+"?.includes('Grok CLI') && "+text+".includes('SuperGrok · Bot')");
     await check(id+"-allowances");
+    await run(q('.usage-shell [aria-checked=true]')+".focus()");
     keyboard("Right");
     await wait(q(".usage-budget"));
     await check(id+"-budget");
@@ -138,6 +142,8 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         await run('window.usageCase="'+mode+'"');
         await click(q('.usage-page [aria-label="Refresh usage"]'));
         await wait(text+"?.includes('"+proof+"')");
+        if(mode==="empty" && await run("!!document.querySelector('.agent-usage:is([data-usage-source=grok],[data-usage-source=grok-bot])')"))
+          throw Error("Unused Grok sources appeared as empty cards");
         await check(id+"-"+mode);
       }
     }
@@ -169,6 +175,21 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(button("Discard","dialog[open]"));
       await wait("!"+q(".settings-frame")+" && "+period+"?.selectedIndex===0");
       console.log("Native Back and Forward preserved the billing draft through Stay and Discard");
+    }
+    if(width===1280){
+      await run("window.usageCase=undefined");
+      const ring=q('.topbar [data-agent="grok-acp"] .ring-hit');
+      await wait(ring);
+      if(await run("!!document.querySelector('.topbar :is([data-agent=grok],[data-agent=grok-bot])')"))
+        throw Error("Inactive Grok sources took toolbar slots");
+      await click(ring);
+      await wait(q(".ring-popover")+"?.innerText.includes('Cursor (Grok Build)')");
+      if(theme==="light" && await run("document.querySelector('#stats-agents')?.parentElement.innerText.includes('Grok CLI')"))
+        throw Error("Empty CLI row shown in the current Statistics comparison");
+      await shot(label+"-"+id+"-cursor");
+      await click(button("View Cursor usage",".ring-popover"));
+      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('300')");
+      await click(q('[aria-label="Close settings"]'));
     }
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");
     console.log("Usage checks passed",id);
