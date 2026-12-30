@@ -1424,6 +1424,8 @@ test("a project of hundreds of sessions is drawn as a column of workstreams: ses
   const late = rail({ session: "codex:s-7-13" }, true, new Set(["claude:s-7-14", "codex:s-7-13", "unlisted:other"]));
   assert.equal(late.rows, 14);
   assert.equal((late.html.match(/ui-dot--warning/g) ?? []).length, 2);
+  assert.equal((late.html.match(/Waiting · Worker"/g) ?? []).length, 2);
+  assert.doesNotMatch(late.html, /Waiting · Worker · Available/);
   assert.equal((late.html.match(/aria-pressed="true"/g) ?? []).length, 1);
   assert.match(text(late.html), /Show 1 more/);
   assert.match(text(late.html), /Show 2 more/);

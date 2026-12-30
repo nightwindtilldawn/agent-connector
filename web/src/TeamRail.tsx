@@ -127,7 +127,6 @@ export function TeamRail({
     : (place.group ?? place.stream ?? null);
   const at = { searching: tree.searching, pressed, selected, sessions: roster.sessions.length };
   const part = (s: RosterSession) => (s.session === coordinator ? "Coordinator" : s.role);
-  const does = (s: RosterSession) => [part(s), s.activity, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].filter(Boolean).join(" · ");
 
   const sessionsOf = (b: NavBranch) => {
     const stream = b.workstream ? b.id : null;
@@ -191,7 +190,10 @@ export function TeamRail({
             <div className="team-rail-members" role="group" aria-label={`${name} sessions in ${b.name}`}>
               {shown.map((s) => {
                 const waits = waiting.has(s.session);
-                const detail = headed ? does(s) : `${part(s)} · ${s.activity}`;
+                // Waiting replaces the generic "Available" status. Keep any actual assignment or lost connection.
+                const activity = waits && s.state === "open" && s.activity === presenceName(s.state) ? "" : s.activity;
+                const detail = [part(s), activity].filter(Boolean).join(" · ");
+                const description = [detail, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].join(" · ");
                 return (
                   <ListRow
                     key={s.session}
@@ -203,7 +205,7 @@ export function TeamRail({
                     }}
                     level="item"
                     mark={
-                      <span className="team-rail-presence" role="img" aria-label={presenceName(s.state)}>
+                      <span className="team-rail-presence" role="img" aria-hidden={waits || undefined} aria-label={presenceName(s.state)}>
                         <StatusDot tone={waits ? "warning" : DOT[s.state]} />
                       </span>
                     }
@@ -216,13 +218,13 @@ export function TeamRail({
                     help={
                       waits ? (
                         <>
-                          <span className="team-rail-waiting">Waiting</span> · {does(s)}
+                          <span className="team-rail-waiting">Waiting</span> · {description}
                         </>
                       ) : (
-                        does(s)
+                        description
                       )
                     }
-                    title={`${s.name}\n${waits ? "Waiting · " : ""}${detail}`}
+                    title={`${s.name}\n${waits ? "Waiting · " : ""}${headed ? description : detail}`}
                     selected={place.session === s.session}
                     onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
                     end={
