@@ -107,6 +107,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
   took.push(await search("stream 17 codex part 2"));
   await wait(`document.querySelectorAll(".team-rail .team-rail-sessions .ui-list-row-main .team-name").length === 2`, "the two sessions the search found");
   const found = await listed();
+  check(await run(says("2 of 7", ".team-rail-provider")), "A filtered group should show the matches and the full conversation size");
   check(found.every((f) => f.name.includes("Review part 2")), `The search found: ${found.map((f) => f.name).join(" | ")}`);
   check(found[0].mark && found[1].mark && found[0].mark !== found[1].mark, `Two sessions of one name aren't told apart: ${JSON.stringify(found)}`);
   check(found.every((f) => twins.some((key) => idOf(key).startsWith(f.mark))), `What tells them apart isn't the start of their ids: ${JSON.stringify(found)}`);

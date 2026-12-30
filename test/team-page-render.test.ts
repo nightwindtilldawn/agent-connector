@@ -1410,6 +1410,9 @@ test("a project of hundreds of sessions is drawn as a column of workstreams: ses
   const all = rail({});
   assert.equal((all.html.match(/aria-label="Show the 15 sessions of Stream \d\d"/g) ?? []).length, 40);
   assert.equal(all.rows, 2);
+  const folded = rail({}, true, new Set(["claude:s-7-14", "codex:s-7-13", "codex:s-8-13", "absent:other"]));
+  assert.equal(folded.rows, 2);
+  assert.deepEqual(text(folded.html).match(/Waiting · \d+/g), ["Waiting · 2", "Waiting · 1"]);
   assert.match(all.html, /type="search"/);
   // Two loose sessions and five from each provider in the selected workstream, in either organization mode.
   const picked = rail({ stream: "w7" });

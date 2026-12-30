@@ -7,6 +7,7 @@
 // A workstream is one line: its name, and at the line's end how it stands, how many things in it wait for the owner
 // and the fold. The project and the search stand over the list and stay there while it scrolls.
 import { type ReactNode, useId, useRef, useState } from "react";
+import { arriveAt } from "./team-jump.ts";
 import { branchOpen, listedSessions, type NavBranch, navTree } from "./team-nav.ts";
 import type { RoomPlace } from "./team-room.ts";
 import { presenceName, type Roster, type RosterSession, type RosterWorkstream } from "./team-roster.ts";
@@ -156,14 +157,14 @@ export function TeamRail({
               </span>
             }
             label={<span>{name}</span>}
-            title={`${name} · ${count}\nShow as one conversation, each line under its session`}
+            title={`${name} · ${count}\n${total === 1 ? "Show this session’s conversation" : "Show as one conversation, each line under its session"}`}
             selected={chosen}
             onSelect={() => onPlace({ stream: chosen ? place.stream : stream, session: null, agent: chosen ? null : agent, group: chosen ? null : b.id })}
             end={
               total > 1 && (
                 <>
                   <span className="team-rail-state" title={count}>
-                    {total}
+                    {sessions.length < total ? `${sessions.length} of ${total}` : total}
                     <span className="sr-only"> sessions</span>
                   </span>
                   {pending > 0 && (
@@ -193,14 +194,14 @@ export function TeamRail({
                 // Waiting replaces the generic "Available" status. Keep any actual assignment or lost connection.
                 const activity = waits && s.state === "open" && s.activity === presenceName(s.state) ? "" : s.activity;
                 const detail = [part(s), activity].filter(Boolean).join(" · ");
-                const description = [detail, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].join(" · ");
+                const description = [detail, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].filter(Boolean).join(" · ");
                 return (
                   <ListRow
                     key={s.session}
                     ref={(button) => {
                       if (button && reveal.current === s.session) {
                         reveal.current = null;
-                        button.focus();
+                        arriveAt(button, "nearest");
                       }
                     }}
                     level="item"
@@ -326,7 +327,6 @@ export function TeamRail({
                 <>
                   {stands(roster.all.note, roster.all)}
                   {roster.all.needs > 0 && <Badge tone="warning">{roster.all.needs}</Badge>}
-                  {foldSlot}
                 </>
               }
             />
@@ -335,6 +335,8 @@ export function TeamRail({
             const w = b.workstream;
             if (!w) return null;
             const open = branchOpen(b, at);
+            // Team needs count decisions, not sessions. Keep the two counts separate when the sessions are folded.
+            const pending = open ? 0 : b.providers.reduce((sum, p) => sum + p.sessions.filter((s) => waiting.has(s.session)).length, 0);
             const note = streamNote(w);
             return (
               <div key={b.id} className="team-rail-group" data-stream={b.id}>
@@ -343,6 +345,14 @@ export function TeamRail({
                     level="section"
                     mark={w.tasks.total ? <ProgressRing value={w.tasks.done} max={w.tasks.total} /> : <span className="team-hash">#</span>}
                     label={<span>{w.name}</span>}
+                    help={
+                      pending > 0 && (
+                        <span className="team-rail-waiting">
+                          Waiting · {pending}
+                          <span className="sr-only">{pending === 1 ? " session" : " sessions"}</span>
+                        </span>
+                      )
+                    }
                     title={[note, w.purpose].filter(Boolean).join("\n") || undefined}
                     selected={place.stream === w.id && place.session === null && !place.agent}
                     onSelect={() => onPlace({ stream: place.stream === w.id && place.session === null && !place.agent ? null : w.id, session: null })}

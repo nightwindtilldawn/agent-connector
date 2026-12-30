@@ -20,7 +20,8 @@ shows and who the composer writes to. It never changes who leads anything.
 The tree is searchable by a session's name, its agent, its role and the start of its id. From 25 sessions it folds.
 Each agent has a heading, even for one session. Each agent starts with up to five sessions
 per workstream plus any selected or waiting sessions beyond those five. “Show more” expands only that group.
-A folded agent shows how many of its sessions are waiting for you. A search reveals all matches without changing
+A folded agent or workstream shows how many of its sessions are waiting for you. This count is separate from
+the workstream's Team decisions. Search shows the number of matching sessions out of the total and reveals all matches without changing
 your folds. Choosing the agent still opens its full conversation in that workstream. Two sessions with
 the same name are told apart by the start of their ids, which never changes
 (`web/src/team-nav.ts`, `web/src/TeamRail.tsx`).
