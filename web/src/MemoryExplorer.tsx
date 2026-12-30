@@ -58,8 +58,9 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
     const invalidate = () => {
       generation++;
     };
+    // Unrelated changes queue the next read without invalidating this one.
+    // An actual memory change must also fence off the in-flight response.
     const schedule = () => {
-      invalidate();
       if (document.hidden || timer !== undefined) return;
       timer = window.setTimeout(() => {
         timer = undefined;
@@ -69,10 +70,15 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
     // Coalesce engine traffic. Revalidate folder identity periodically even
     // when no ledger event arrives. No reads continue after closing.
     const interval = window.setInterval(schedule, 15000);
+    const changed = () => {
+      invalidate();
+      schedule();
+    };
     changes.addEventListener("change", schedule);
-    document.addEventListener("visibilitychange", schedule);
+    changes.addEventListener("memory", changed);
+    document.addEventListener("visibilitychange", changed);
     let focus = query.selected;
-    events.addEventListener("change", invalidate);
+    events.addEventListener("invalidate", invalidate);
     const stop = watchQuery(
       events,
       async (signal) => {
@@ -99,8 +105,9 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
       window.clearInterval(interval);
       window.clearTimeout(timer);
       changes.removeEventListener("change", schedule);
-      document.removeEventListener("visibilitychange", schedule);
-      events.removeEventListener("change", invalidate);
+      changes.removeEventListener("memory", changed);
+      document.removeEventListener("visibilitychange", changed);
+      events.removeEventListener("invalidate", invalidate);
       stop();
     };
   }, [changes, query, events]);
@@ -110,7 +117,10 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
   return {
     result: result?.query === query || sameList ? result : undefined,
     pending: result?.query !== query,
-    refresh: () => events.dispatchEvent(new Event("change")),
+    refresh: () => {
+      events.dispatchEvent(new Event("invalidate"));
+      events.dispatchEvent(new Event("change"));
+    },
   };
 }
 
@@ -257,7 +267,7 @@ function Inspector({
           Reported by <bdi>{row.author}</bdi>
         </p>
       )}
-      {hasEarlierShare && !row.shared && <Notice tone="warning">Another revision of this record is still shared.</Notice>}
+      {hasEarlierShare && !row.shared && <Notice tone="warning">A previous version of the owner record is still shared.</Notice>}
       <Actions peers>
         {tab !== "map" && <Button onClick={() => show("map")}>Show on map</Button>}
         {tab !== "reason" && (

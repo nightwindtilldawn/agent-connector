@@ -92,7 +92,7 @@ app.whenReady().then(async () => {
       await wait(contains("Revision history"));
       await shot("history");
       await click("document.querySelector('.mx-event button')");
-      await wait(contains("Another revision of this record is still shared."));
+      await wait(contains("A previous version of the owner record is still shared."));
       await action("Compare revisions");
       await wait("document.querySelector('.mx-comparison')");
       if (size === "wide") await shot("compare");
@@ -102,8 +102,15 @@ app.whenReady().then(async () => {
       await click("document.querySelectorAll('.mx-view-library .mx-list button')[1]");
       await wait("document.querySelector('.mx-inspect')?.innerText.includes('independent review')");
       await wait("document.activeElement === document.querySelectorAll('.mx-view-library .mx-list button')[1]");
+      // While the engine emits unrelated changes every 500ms, even a
+      // slower response must be displayed. Delay every read, not just one.
+      if (size === "wide") await run(`const network=window.fetch.bind(window);
+        window.fetch=async (...args)=>{const response=await network(...args);
+          if(String(args[0]).includes("/knowledge/viewer"))await new Promise(r=>setTimeout(r,1100));
+          return response;};void 0`);
       await mode("Observations");
       await wait(contains("Unverified"));
+      if(size==="wide")await run("window.fetch=network;void 0");
       await mode("Shared preview");
       await wait(contains("The shared copy stayed pinned."));
       if (await run(contains("Corrections stay private")+" || "+contains("only the exact revision the owner shared"))) throw Error("Private wording in preview");

@@ -65,6 +65,43 @@ test("viewer is desktop-only and rejects mutations, anonymous and paired access"
   assert.match(await res.text(), /Private correction/);
   assert.equal((await fetch(url.replace("records", "unknown"), wb())).status, 409);
   assert.equal((await fetch(url.replace(enrollment, randomUUID()), wb())).status, 409);
+
+  // A mutation fences off outstanding desktop reads. The paired stream
+  // receives only the same generic notification it did before.
+  const signal = AbortSignal.timeout(15000);
+  const stream = base + "/api/stream";
+  const desktop = await fetch(stream, wb({ signal }));
+  const paired = await fetch(stream + "?bind=" + bind, { headers, signal });
+  const readChange = async (response: Response) => {
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let events = "";
+    try {
+      while (!events.includes("event: change\n")) {
+        const { done, value } = await reader.read();
+        assert.equal(done, false);
+        events += decoder.decode(value, { stream: true });
+      }
+      return events;
+    } finally {
+      await reader.cancel();
+    }
+  };
+  const item = randomUUID();
+  const saved = await fetch(
+    base + "/api/v1/knowledge/records",
+    wb({
+      method: "POST",
+      headers: { origin: base },
+      body: JSON.stringify({ action: "submit", id: item, item, enrollment, body: "Synthetic notification", predecessor: null }),
+    }),
+  );
+  assert.equal(saved.status, 200);
+  const [appEvents, pairedEvents] = await Promise.all([readChange(desktop), readChange(paired)]);
+  assert.match(appEvents, /event: memory\ndata: changed\n\nevent: change/);
+  assert.doesNotMatch(pairedEvents, /event: memory/);
+  assert.ok(!appEvents.includes(item) && !appEvents.includes("Synthetic notification"));
 });
 test("the shared preview never reads successor bodies, review material, action IDs or hidden rows", windows, (t) => {
   const { db, read, enrollment, first, shared, item } = fixture(t);
@@ -107,6 +144,7 @@ test("current record, older pin, exact observation and deletion follow existing 
   const candidates = read("observations");
   assert.equal(candidates.scope, "observations");
   assert.equal(candidates.rows[0].current, false);
+  assert.equal(candidates.hasEarlierShare, true);
   assert.ok(connections(candidates, memoryRows(candidates)[0], versions).some((l) => l.row?.id === item));
   db.prepare("UPDATE knowledge_candidates SET digest=NULL WHERE id=?").run(cid);
   const invalid = read("observations");
