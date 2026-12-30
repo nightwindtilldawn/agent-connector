@@ -18,7 +18,9 @@ Test the built strip against disposable fixtures with isolated storage and a fak
 
 The Traditional strip is the original default. The existing background choice hides it when the Workbench has focus. Any activity also shows it in front of the Workbench. Always visible adds an idle state and a disconnected status. The compact counter opens the list. Working and Finished expand in place. The local finished list has individual and group dismissal. Neither changes a request. The shortcut still follows the current priority even when visible order is temporarily frozen.
 
-Select an agent on the HUD to see its sessions, allowances and recent activity. Select the bell to list only waiting sessions. Escape closes details. Use arrow keys on the grip to dock, or drag it to a screen edge. Auto layout follows that edge. Choosing a monitor or corner replaces custom placements. A disconnected screen temporarily falls back to an available work area. Reset returns both styles to their defaults without changing the shortcut.
+Select an agent on the HUD to see its sessions, allowances and recent activity. Select the bell to list only waiting sessions. Escape closes details. Drag from anywhere on the bar, including a session or agent. A primary press becomes a drag after six screen pixels of movement. Releasing a drag never activates the original control. Scrollbars and the HUD's separate detail card keep their usual behavior. Starting a drag on the bar folds an open detail card so the card cannot push the bar away from the pointer. Use arrow keys on the grip to dock with the keyboard.
+
+With edge snapping on, move the pointer to a side to see a vertical layout or to the top or bottom to see a horizontal layout while still holding the button. Moving away keeps the last orientation. Traditional starts as a list and reflows upright session labels into columns where space permits. The HUD respects an explicit Horizontal or Vertical setting. Choose Auto for both directions. Choosing a monitor or corner replaces custom placements. A disconnected screen temporarily falls back to an available work area. Reset returns both styles to their defaults without changing the shortcut.
 
 Privacy hides session names, identifiers and project names. Session ordinals use the same map for the list and for both ends of a communication. The preview switch hides extra context such as tool and folder names. Quiet hours use local time and suppress communication activity and the optional notification sound. Equal start and end times mean all day. The desktop chime is opt-in, for new waiting sessions only, at most once per five seconds. Reset can reveal names again and asks first.
 
@@ -81,6 +83,25 @@ The typography and shades use the app's shared roles. The grip, accurate session
 The HUD sample includes the additional renderer for the curve, including the five-second grace period after the last animation. Both modes took zero idle snapshot reads. Traditional coalesced 96 burst pairs into 20 reads and HUD coalesced 97 into 19. The previous strip was measured on an earlier run.
 
 The native run used Windows messages on a disposable desktop. Monitor topology and cursor positions were simulated. No physical display unplug, system-wide shortcut registration, audible sound check, exclusive fullscreen game, production restart or live provider was exercised.
+
+## Reading the HUD
+
+Each amber badge and **Needs you** count refers to sessions. Every waiting row has an accent and a text reason, including questions and plans. A session with several requests still appears once. Active and finished sessions remain separate. When live updates would move a target under a pointer, the list temporarily uses a neutral heading and retains the positions until the interaction ends.
+
+The whole finished row highlights on hover. Its primary action opens the session. The × dismisses only the reminder. These are separate keyboard stops. The activity list shows the recorded message status, **From** and **To**, with the provider and session on separate lines. Same-provider endpoints keep full labels. For other pairs, **Full session names** appears only if a label is clipped. Privacy mode keeps the private labels. Each measured limit has its own remaining percentage and reset time when available.
+
+[Grouped sessions](screenshots/notifications/hud-grouped.png) · [Ten waiting sessions](screenshots/notifications/hud-questions.png) · [Recent activity](screenshots/notifications/hud-endpoints.png) · [Dismiss a reminder](screenshots/notifications/hud-dismiss.png)
+
+## Dragging either style
+
+| Traditional before docking | Top or bottom edge |
+| --- | --- |
+| ![Light list](screenshots/notifications/drag-before-light.png) | ![Light horizontal sessions](screenshots/notifications/drag-across-light.png) |
+| ![Dark list](screenshots/notifications/drag-before-dark.png) | ![Dark horizontal sessions](screenshots/notifications/drag-across-dark.png) |
+
+[HUD before dragging](screenshots/notifications/drag-before-hud.png) · [Held against the side](screenshots/notifications/drag-held-hud.png) · [Five sessions held at the top](screenshots/notifications/drag-held-traditional.png) · [Narrow layout at 200%](screenshots/notifications/drag-wrap.png)
+
+The pointer enters the edge zone at 24 device-independent pixels and leaves at 44. At corners a competing edge must be over 10 pixels closer to take over within that zone. Changing window dimensions cannot itself trigger another turn. The desktop owns the cursor, work area, input shape and saved anchors. The renderer reports the edge it drew so a release during reflow can use the final bar size. Position files store each style separately. An interrupted gesture discards the preview.
 
 ## Gallery
 

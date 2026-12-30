@@ -36,21 +36,64 @@ function Ring({ state }: { state?: RingState | null }) {
   );
 }
 
+function Exchange({ route, names }: { route: Routes[number]; names: Map<string, string> }) {
+  const [expanded, expand] = useState(false);
+  const endpoints = [route.from, route.to].map((key) => {
+    const agent = provider(key);
+    const prefix = name(agent) + " · ";
+    const full = names.get(key) ?? "";
+    return { agent, label: full.startsWith(prefix) ? full.slice(prefix.length) : full || "Session" };
+  });
+  const ambiguous = endpoints[0].agent === endpoints[1].agent;
+  const container = useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a renamed session can overflow without changing the two-line box.
+  useLayoutEffect(() => {
+    const el = container.current;
+    if (!el || expanded || ambiguous) return;
+    const labels = Array.from(el.querySelectorAll<HTMLElement>(".hud-session"));
+    const measure = () => setClipped(labels.some((node) => node.scrollHeight > node.clientHeight + 1));
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const node of labels) observer.observe(node);
+    return () => observer.disconnect();
+  }, [expanded, ambiguous, names]);
+  return (
+    <div className="hud-exchange" ref={container}>
+      <strong className={route.state === "failed" ? "tone-danger" : undefined}>
+        {labels[route.state]}
+        {route.count > 1 && " × " + route.count}
+      </strong>
+      {endpoints.map(({ agent, label }, index) => (
+        <div className="hud-endpoint" key={index ? "to" : "from"}>
+          <span>{index ? "To" : "From"}</span>
+          <div>
+            <div className="hud-provider">
+              <AgentLogo agent={agent} size={17} />
+              {name(agent)}
+            </div>
+            <div className="hud-session" data-full={expanded || ambiguous}>
+              {label}
+            </div>
+          </div>
+        </div>
+      ))}
+      {!ambiguous && (expanded || clipped) && (
+        <Button variant="quiet" size="sm" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          {expanded ? "Shorten names" : "Full session names"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function Recent({ routes, names }: { routes: Routes; names: Map<string, string> }) {
   if (!routes.length) return null;
   return (
     <section className="hud-recent">
       <h3>Recent activity</h3>
-      {routes.map((r) => (
-        <div key={r.id}>
-          <div>
-            {names.get(r.from)} → {names.get(r.to)}
-          </div>
-          <span className={r.state === "failed" ? "tone-danger" : undefined}>
-            {labels[r.state]}
-            {r.count > 1 && " × " + r.count}
-          </span>
-        </div>
+      {routes.map((route) => (
+        <Exchange key={route.id} route={route} names={names} />
       ))}
     </section>
   );
@@ -74,7 +117,7 @@ function Bell() {
   );
 }
 
-export function AgentDock(props: DockProps) {
+export function AgentDock(props: DockProps & { movingCard: boolean }) {
   const { model, prefs, events, now, vertical, width, height, stable, edge } = props;
   // Empty string is the unified inbox. Null closes detail.
   const [selected, select] = useState<string | null>(null);
@@ -128,7 +171,10 @@ export function AgentDock(props: DockProps) {
   const extent = agents.length * step;
   const roomW = width,
     roomH = height;
-  const expanded = selected !== null;
+  useLayoutEffect(() => {
+    if (props.movingCard) select(null);
+  }, [props.movingCard]);
+  const expanded = selected !== null && !props.movingCard;
   const side = vertical && roomW >= cross + gap + 250;
   const length = Math.min(vertical ? roomH : roomW, extent + 87);
   const cardWidth = Math.min(314, side ? roomW - cross - gap : roomW);
@@ -245,9 +291,9 @@ export function AgentDock(props: DockProps) {
             </Actions>
           </header>
           <div className="hud-body">
-            <Rows key={selected} rows={rows} />
+            <Rows key={selected} rows={rows} grouped={!!selected} />
             {!rows.length && <EmptyState>{selected ? "No current activity" : "Nothing waiting"}</EmptyState>}
-            {selected && prefs.indicators && <Allowances readings={readings} />}
+            {selected && prefs.indicators && <Allowances readings={readings} compact />}
             {selected && <Recent routes={links(selected)} names={names} />}
           </div>
         </section>

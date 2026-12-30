@@ -32,6 +32,14 @@ Use ui-inspector for a 20 px inset and 12 px vertical rhythm, ui-subsection for 
 
 Use the standard 28 px control height, compact 24 px where space is constrained, 32 px for main peer actions. Use the existing 8 or 12 px control padding. Peers may grow vertically together. Put short options in Segmented, explanatory alternatives in RadioChoices or ChoiceList and a long candidate set in Picker. Keep native radio selection distinct from an immediate command. For list rows supply subject, discriminating secondary text, optional status and an independent end action. Keep the full path selectable in a CopyField under a disclosure. EmptyState replaces an empty list. Errors use Notice or FieldMessage alongside the recovery control. Dialog provides the name, scrollable body and footer. Keep the cancel action first and reserve danger fill for the final destructive action.
 
+### Rows with a secondary action
+
+When a row opens an item and a trailing control acts on the same item, extend the subtle hover or focus-within background across the whole row, including the trailing control. Keep one outer radius and the same inset on both ends. Show a distinct local hover, pressed state and visible keyboard focus on the specific control. Keep the primary label readable while pointing at either action. Do not apply a shared action highlight to unrelated controls or a whole group.
+
+Use sibling controls with separate accessible names, hit targets and tab stops. The primary target fills the row up to the secondary target. Each activation performs only its own action. For example, a finished session opens its conversation, while its × dismisses only that reminder. Name the icon action and identify the affected item for assistive technology. Keep the target at least 24 × 24 CSS pixels. Preserve the distinct focus indicator in forced colors.
+
+Review the row at both targets in light and dark themes and with a long label at narrow width. Check for gaps in the shared highlight, a visible change of target, and independent pointer and keyboard activation. An icon tooltip must describe the secondary action without covering the row label.
+
 ### Settings density and window controls
 
 - Put a single preference in a SettingRow. Combine related choices in a section. Give a page to several related sections or a substantial workflow. A single command such as signing out paired browsers belongs beside access controls, with its own explicit confirmation.
