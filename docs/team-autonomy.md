@@ -230,7 +230,9 @@ Readings are made again at the last moment. The successor's tool list is asked f
 gone leader once more after it: one that came back keeps its run. And everything that can be read without waiting is
 read again inside the write that gives the run. What the successor's client reported of its tools is part of that, so
 a report that went stale while the leader was asked for, or a list from before the tools changed, gives no run. Nor is
-a session named that lost its access, took a review or joined another run meanwhile.
+a session named that lost its access, took a review or joined another run meanwhile. A session the owner didn't list
+must also still know the run's work in that write: if its only connection ended meanwhile, such as a task the owner
+gave to another, nobody is named and the next pass reads the order anew.
 
 The successor continues the same run. The approved plan, the tasks and who is named for each, every claim, review
 and open finding, the turns used and the turn limit, the policy's end and its count of acts all stay as they are.
