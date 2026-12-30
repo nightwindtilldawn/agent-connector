@@ -1,31 +1,45 @@
 // Plan limits: how much of each agent's usage windows is spent and when they reset.
 import { useEffect, useState } from "react";
-import { limitLevel, quotaName, resetsIn } from "./activity.ts";
+import { dashboardReadings, limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow } from "./api.ts";
+import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow, type Session } from "./api.ts";
 import { formatMoney, shownBalances } from "./money.ts";
 import { percentText, remainingOf } from "./ring.ts";
-import { RefreshButton, Notice, ProgressBar, Spinner } from "./ui/index.ts";
+import { Disclosure, RefreshButton, Notice, ProgressBar, Spinner } from "./ui/index.ts";
 import { useUsage, type UsageRead } from "./usageRead.ts";
 
 const readLimits = (signal: AbortSignal, refresh: boolean) => (refresh ? api.refreshQuotas() : api.quotas(signal));
 
 /** The panels share a single read with the top bar. A failed request leaves the
  * last snapshot in the dated panel, but no out-of-date percentages in the bar. */
-export function usePlanLimits(changes: EventTarget) {
+export function usePlanLimits(changes: EventTarget, sessions: Session[]) {
   const { value, updatedAt, failure, loading, activity, request } = useUsage(changes, readLimits);
   const quotas = value ?? [];
+  const { main, other } = dashboardReadings(quotas, sessions);
   const cause = failure?.cause;
   const reason =
     cause instanceof ApiReadError || cause instanceof ApiWriteError
       ? `The engine returned HTTP ${cause.status}.`
       : "Check the engine connection and try again.";
   const rings: QuotaReading[] = failure
-    ? quotas.map(({ agent }) => ({ agent, windows: [], observedAt: null, source: "", error: `Could not load plan limits. ${reason}` }))
-    : quotas;
+    ? main.map(({ agent }) => ({ agent, windows: [], observedAt: null, source: "", error: `Could not load plan limits. ${reason}` }))
+    : main;
   // Retry a failed GET with a GET. Only an explicit provider refresh can POST.
   const refresh = !failure || failure.refresh;
-  return { rings, quotas, reread: () => request?.(), updatedAt, loading, activity, unavailable: !!failure, reason, refresh, onRead: () => request?.(refresh) };
+  return {
+    rings,
+    quotas,
+    main,
+    other,
+    reread: () => request?.(),
+    updatedAt,
+    loading,
+    activity,
+    unavailable: !!failure,
+    reason,
+    refresh,
+    onRead: () => request?.(refresh),
+  };
 }
 
 // A reset invalidates this window only. Never extrapolate a fresh allowance
@@ -79,6 +93,8 @@ function Bar({ w, compact, stale }: { w: QuotaWindow; compact: boolean; stale: b
 
 export function LimitsPanel({
   quotas,
+  main = quotas,
+  other = [],
   onRead,
   inspector = false,
   loading,
@@ -89,6 +105,8 @@ export function LimitsPanel({
   reason,
 }: {
   quotas: QuotaReading[];
+  main?: QuotaReading[];
+  other?: QuotaReading[];
   onRead: () => void;
   inspector?: boolean;
   loading: boolean;
@@ -120,34 +138,47 @@ export function LimitsPanel({
       ) : (
         <>
           {!first && <p className="muted small">Read from engine {time}</p>}
-          {!quotas.length && <p className="muted small">No plan limits available.</p>}
+          {!main.length && <p className="muted small">No plan limits available.</p>}
         </>
       )}
-      {quotas.map((q) => (
-        <div key={q.agent} className="limits-agent">
-          <div className="limits-who">
-            <AgentLogo agent={q.agent} size={18} />
-            <strong>{quotaName(q.agent)}</strong>
-            {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
-          </div>
-          <LimitRows windows={q.windows} stale={unavailable || !!q.error} />
-          {!!q.balances?.length && <small className="muted">Balance</small>}
-          {shownBalances(q).map((b) => (
-            <div key={b.id} className="limit-head balance">
-              <span>{b.label}</span>
-              <strong>{formatMoney(b.amount, b.currency)}</strong>
-            </div>
+      {main.map((q) => (
+        <PlanReading key={q.agent} q={q} unavailable={unavailable} />
+      ))}
+      {!!other.length && (
+        <Disclosure summary="Other Grok accounts" meta={other.some((q) => q.error) ? "Refresh failed" : undefined}>
+          {other.map((q) => (
+            <PlanReading key={q.agent} q={q} unavailable={unavailable} />
           ))}
-          {q.notice && <p className="muted small">{q.notice}</p>}
-          {q.error && <Notice tone="danger">{q.windows.length || q.balances?.length ? `Showing older numbers. ${q.error}` : q.error}</Notice>}
-          {!q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
-          {q.observedAt != null && (
-            <p className="muted small" title={q.source}>
-              Checked {new Date(q.observedAt).toLocaleString()}
-            </p>
-          )}
+        </Disclosure>
+      )}
+    </section>
+  );
+}
+
+function PlanReading({ q, unavailable }: { q: QuotaReading; unavailable: boolean }) {
+  return (
+    <div className="limits-agent">
+      <div className="limits-who">
+        <AgentLogo agent={q.agent} size={18} />
+        <strong>{quotaName(q.agent)}</strong>
+        {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
+      </div>
+      <LimitRows windows={q.windows} stale={unavailable || !!q.error} />
+      {!!q.balances?.length && <small className="muted">Balance</small>}
+      {shownBalances(q).map((b) => (
+        <div key={b.id} className="limit-head balance">
+          <span>{b.label}</span>
+          <strong>{formatMoney(b.amount, b.currency)}</strong>
         </div>
       ))}
-    </section>
+      {q.notice && <p className="muted small">{q.notice}</p>}
+      {q.error && <Notice tone="danger">{q.windows.length || q.balances?.length ? `Showing older numbers. ${q.error}` : q.error}</Notice>}
+      {!q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
+      {q.observedAt != null && (
+        <p className="muted small" title={q.source}>
+          Checked {new Date(q.observedAt).toLocaleString()}
+        </p>
+      )}
+    </div>
   );
 }

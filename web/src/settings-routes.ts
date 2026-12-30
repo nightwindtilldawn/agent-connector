@@ -3,7 +3,7 @@ import { AGENTS } from "./api.ts";
 export const providers = [
   ["claude", "Claude Code"],
   ["codex", "Codex"],
-  ["grok", "Grok Build"],
+  ["grok", AGENTS["grok-acp"].name],
   ["deepseek", "DeepSeek"],
   ["antigravity", "Antigravity"],
   ["muse", "Muse"],

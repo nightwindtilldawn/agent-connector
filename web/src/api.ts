@@ -667,8 +667,8 @@ export const AGENTS: Record<string, AgentInfo> = {
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
   "grok-acp": {
-    name: "Grok Build",
-    short: "Build",
+    name: "Cursor (Grok Build)",
+    short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
     statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
@@ -677,6 +677,11 @@ export const AGENTS: Record<string, AgentInfo> = {
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
+
+// Keep imported sources addressable by their original keys, without reserving
+// permanent slots for them on the dashboard.
+export const importedGrok = (id: string) => id === "grok" || id === "grok-bot";
+export const defaultAgents = Object.keys(AGENTS).filter((id) => !importedGrok(id));
 
 export function sessionReportsTokens(s: Session) {
   const mode = AGENTS[s.agent]?.tokens;

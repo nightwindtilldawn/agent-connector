@@ -235,7 +235,7 @@ export function App() {
     [changes, signals],
   );
 
-  const limits = usePlanLimits(changes);
+  const limits = usePlanLimits(changes, sessions);
 
   // Refresh when the engine says something changed, at most every 500 ms.
   useEffect(() => {
@@ -418,6 +418,7 @@ export function App() {
     <div className={inWorkspace || view === "usage" ? "app workspace-open" : "app"} data-compact-details={(!inWorkspace && showDetails) || undefined}>
       <TopBar
         quotas={limits.rings}
+        onOpenUsage={(source) => openSettings("usage", false, source)}
         today={today}
         waiting={waitingNow}
         onOpenWaiting={openSession}
