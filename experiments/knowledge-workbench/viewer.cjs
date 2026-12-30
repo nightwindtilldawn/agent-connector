@@ -64,6 +64,11 @@ app.whenReady().then(async () => {
       if (label === "before") { await shot("settings"); continue; }
       await wait(entry);
       await shot("settings");
+      // Opening a read-only view must not commit or discard an owner draft.
+      const draft = theme === "dark" && size === "zoom";
+      if (draft) await run(`const editor=document.querySelector('.owner-records textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,'Unsaved owner draft');
+        editor.dispatchEvent(new Event('input',{bubbles:true}));void 0`);
       await click(entry);
       await wait(contains("Linked records"));
       await wait("Math.abs(document.querySelector('.memory-explorer').getBoundingClientRect().bottom-innerHeight)<2");
@@ -169,6 +174,12 @@ app.whenReady().then(async () => {
       }
       await run("document.querySelector('.memory-explorer').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));void 0");
       await wait("!document.querySelector('.mx-layout') && document.activeElement === "+entry);
+      if (draft) {
+        await wait("document.querySelector('.owner-records textarea')?.value==='Unsaved owner draft'");
+        await click("document.querySelector('[aria-label=\"Close settings\"]')");
+        await click("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='Keep editing')");
+        await wait("document.querySelector('.owner-records textarea')?.value==='Unsaved owner draft'");
+      }
     }
   }
   if (writes) throw Error("Unexpected memory writes");

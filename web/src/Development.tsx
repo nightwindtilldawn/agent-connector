@@ -122,6 +122,7 @@ function useDevelopment(project: string, changes: EventTarget): { view: Shown | 
 }
 
 interface Place {
+  inInspector?: boolean;
   project: string;
   name: string;
   changes: EventTarget;
@@ -130,11 +131,31 @@ interface Place {
 }
 
 /** The three lines, and the way to the rest. */
-export function Development({ heading: Heading = "h2", ...place }: Place & { heading?: "h2" | "h3" }) {
+export function Development(props: Place & { heading?: "h2" | "h3" }) {
+  return <ProjectDevelopment key={props.project} {...props} />;
+}
+
+function ProjectDevelopment({ heading: Heading = "h2", ...place }: Place & { heading?: "h2" | "h3" }) {
+  const editor = useState<SettingsDraft | null>(null);
+  const acting = useActing(place.changes);
   const { view, problem } = useDevelopment(place.project, place.changes);
   const [open, setOpen] = useState(false);
   if (problem === "missing" || (!view && !problem)) return null;
   const waiting = view ? proposed(view).length : 0;
+  const panel = (
+    <Dialog open={open} wide title={`Development · ${place.name}`} onClose={() => setOpen(false)}>
+      {view && (
+        <DevelopmentPanel
+          editor={editor}
+          acting={acting}
+          view={view}
+          stale={problem === "unread"}
+          {...place}
+          openSession={leaving(place.openSession, () => setOpen(false))}
+        />
+      )}
+    </Dialog>
+  );
   return (
     <section className="dev-overview" aria-label="Development">
       <Heading>Development</Heading>
@@ -155,21 +176,8 @@ export function Development({ heading: Heading = "h2", ...place }: Place & { hea
           {view?.settings.mode === "off" ? "Set up development…" : "Open development…"}
         </Button>
       </Actions>
-      {/* In the page itself: the Workbench's own rules for what is in its panels aren't for this. */}
-      {createPortal(
-        <Dialog open={open} wide title={`Development · ${place.name}`} onClose={() => setOpen(false)}>
-          {view && (
-            <DevelopmentPanel
-              key={place.project}
-              view={view}
-              stale={problem === "unread"}
-              {...place}
-              openSession={leaving(place.openSession, () => setOpen(false))}
-            />
-          )}
-        </Dialog>,
-        document.body,
-      )}
+      {/* The inspector keeps its nested dialog and focus when docking or becoming a drawer. */}
+      {place.inInspector ? panel : createPortal(panel, document.body)}
     </section>
   );
 }
@@ -185,7 +193,9 @@ interface Part extends Place, Acting {
   view: Shown;
 }
 
-function DevelopmentPanel({ view, stale, ...place }: Place & { view: Shown; stale: boolean }) {
+type Editor = [SettingsDraft | null, React.Dispatch<React.SetStateAction<SettingsDraft | null>>];
+
+function DevelopmentPanel({ view, stale, editor, acting, ...place }: Place & { view: Shown; stale: boolean; editor: Editor; acting: Acting }) {
   const off = view.settings.mode === "off";
   const [tab, setTab] = useState<Tab>(off ? "settings" : proposed(view).length ? "integration" : "branches");
   // This installation's own project shows its deployments, whatever is set here.
@@ -200,7 +210,6 @@ function DevelopmentPanel({ view, stale, ...place }: Place & { view: Shown; stal
       ),
     [place.project, place.changes],
   );
-  const acting = useActing(place.changes);
   const part = { view, ...place, ...acting };
   const tabs: Array<readonly [Tab, string]> = [
     ["branches", "Branches"],
@@ -220,7 +229,7 @@ function DevelopmentPanel({ view, stale, ...place }: Place & { view: Shown; stal
       {tab === "branches" && (off ? <SwitchedOff to={() => setTab("settings")} /> : <Branches {...part} />)}
       {tab === "integration" && (off ? <SwitchedOff to={() => setTab("settings")} /> : <Integrations {...part} />)}
       {tab === "deployments" && <Deployments changes={place.changes} nameOf={place.nameOf} {...acting} />}
-      {tab === "settings" && <SettingsForm {...part} />}
+      {tab === "settings" && <SettingsForm {...part} editor={editor} />}
     </div>
   );
 }
@@ -531,9 +540,9 @@ function Resolution({ r, canChange, nameOf, busy, said, act }: { r: ResolutionVi
   );
 }
 
-function SettingsForm({ view, project, busy, said, act }: Part) {
+function SettingsForm({ view, project, busy, said, act, editor }: Part & { editor: Editor }) {
   const { project: _, revision, ...saved } = view.settings;
-  const [draft, change] = useState<SettingsDraft | null>(null);
+  const [draft, change] = editor;
   const s = draft?.now ?? saved;
   const set = (part: Partial<DevelopmentSettings>) => change({ from: draft?.from ?? revision, now: { ...s, ...part } });
   // What was just saved may not be in the view yet: only a later revision is somebody else's.
@@ -615,7 +624,7 @@ function SettingsForm({ view, project, busy, said, act }: Part) {
       className="ui-stack"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!draft || problem || off) return;
+        if (!draft || problem || off || moved) return;
         // What is written while this is on its way stays, and is the next change.
         const save = async () => {
           const { result } = await api.saveDevelopment(project, s, draft.from);
@@ -695,7 +704,7 @@ function SettingsForm({ view, project, busy, said, act }: Part) {
       {draft && (
         <Actions align="end">
           <Button onClick={() => change(null)}>Discard</Button>
-          <Button type="submit" variant="primary" busy={busy === "settings"} disabled={!!problem || moved}>
+          <Button type="submit" variant="primary" busy={busy === "settings"} disabled={!!problem || moved || off}>
             Save
           </Button>
         </Actions>
