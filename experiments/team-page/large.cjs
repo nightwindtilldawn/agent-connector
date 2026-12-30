@@ -4,7 +4,7 @@
 // sessions of one agent in its workstream. What is checked: the column is a list of workstreams until the owner opens
 // one, a search finds a session by workstream, agent, name and id, two sessions of one name are told apart by their
 // ids, and a message goes to the one session the composer names and to no other, also from an agent's group.
-module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, type, button, labelled, says, composer, sleep, THEMES }) => {
+module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, tap, type, button, labelled, says, composer, sleep, THEMES }) => {
   const STREAMS = 40;
   const EACH = 15;
   const wide = [1440, 900];
@@ -107,6 +107,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
   took.push(await search("stream 17 codex part 2"));
   await wait(`document.querySelectorAll(".team-rail .team-rail-sessions .ui-list-row-main .team-name").length === 2`, "the two sessions the search found");
   const found = await listed();
+  check(await run(says("2 of 7", ".team-rail-provider")), "A filtered group should show the matches and the full conversation size");
   check(found.every((f) => f.name.includes("Review part 2")), `The search found: ${found.map((f) => f.name).join(" | ")}`);
   check(found[0].mark && found[1].mark && found[0].mark !== found[1].mark, `Two sessions of one name aren't told apart: ${JSON.stringify(found)}`);
   check(found.every((f) => twins.some((key) => idOf(key).startsWith(f.mark))), `What tells them apart isn't the start of their ids: ${JSON.stringify(found)}`);
@@ -195,6 +196,38 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, f
       await wait(`${FOLDED} > 0`, "the room in the other theme");
       await wait(says("Codex", ".team-main h1"), "the agent's sessions as one conversation");
     }
+    // Keep the chosen workstream in view at both ends of the inline rail's width range.
+    await unfold();
+    for (const [width, rail] of [[1520, 280], [1000, 220]]) {
+      await size([width, 1040]);
+      await sleep(200);
+      await wait(`[...${group}.querySelectorAll("img")].every(i => i.complete && i.naturalWidth)`, "loaded agent marks");
+      await run(`(() => {
+        const stream = ${group}, body = stream.closest(".team-rail-body");
+        // A simulated click can scroll the outer shell. Keep the project header and composer in the frame.
+        for (let node = body.parentElement; node; node = node.parentElement) node.scrollTop = 0;
+        body.scrollTop += stream.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      })()`);
+      await sleep(300);
+      const actual = await run('document.querySelector(".team-rail").offsetWidth');
+      check(await run('document.querySelector(".team-rail-head").getBoundingClientRect().top >= 0'), "The project heading scrolled out of view");
+      check(actual === rail, `Expected a ${rail}px column, got ${actual}px`);
+      await fits(`large-rail-${theme}-${rail}`);
+      await shot(`large-rail-${theme}-${rail}`);
+    }
+    await size(wide);
+    // The preview limit is local to one agent. Enter reveals the first omitted session and keeps keyboard focus there.
+    const members = (i) => `${group}.querySelectorAll(".team-rail-members")[${i}]`;
+    const rows = (i) => `${members(i)}.querySelectorAll(".ui-list-row-main")`;
+    check(await run(`${rows(0)}.length === 5 && ${rows(1)}.length === 5`), "Each agent should start with its own five sessions");
+    await run(`${members(0)}.querySelector("button[aria-label^='Show 3 more']").focus()`);
+    await tap("Enter", "\r");
+    await wait(`${rows(0)}.length === 8 && document.activeElement === ${rows(0)}[5]`, "focus on the first newly shown session");
+    check(await run(`${rows(1)}.length === 5`), "Expanding one agent expanded another");
+    await search("stream 17");
+    await wait(`${rows(1)}.length === 7`, "search showing all sessions of the other agent");
+    await search("");
+    await wait(`${rows(0)}.length === 8 && ${rows(1)}.length === 5`, "the same agent expanded after search");
     // Wide, then enlarged, then narrow with the column opened over the conversation.
     for (const factor of [1, 1.5, 2]) {
       await zoom(factor);

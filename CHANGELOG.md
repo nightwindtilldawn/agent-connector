@@ -13,13 +13,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- The HUD highlights every waiting session, groups it by what needs attention and shows message endpoints on separate lines. Finished reminders have distinct open and dismiss controls within one highlighted row.
-
-- Drag either floating notification bar from a session, agent or empty space. Traditional and the automatic HUD turn at screen edges while you hold the button. Clicks and keyboard docking still work.
+- Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
+  sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
 
 - A read-only Memory viewer under Settings → Knowledge in the desktop app. Explore an enrolled project’s records, trace citations and corrections, compare revisions and preview the exact Shared Memory set. The open viewer refreshes automatically.
 
 - **[Floating notifications](docs/notification-design.md).** Switch between the Traditional waiting strip and Agent HUD in Settings → Notifications. Both open sessions in the Workbench, respect privacy settings and keep the waiting shortcut available. The HUD shows remaining allowances and recent message activity separately from requests that need your attention.
+
+- The HUD highlights every waiting session, groups it by what needs attention and shows message endpoints on separate lines. Finished reminders have distinct open and dismiss controls within one highlighted row.
+
+- Drag either floating notification bar from a session, agent or empty space. Traditional and the automatic HUD turn at screen edges while you hold the button. Clicks and keyboard docking still work.
 
 - **A project coordinator with authority (in development, [ADR 0012](docs/adr/0012-project-coordinator-and-team-conversation.md); off until an owner appoints one and writes an authority).** A new role, "Project coordinator with authority", and one tool for it, `team_coordinate`. The designation alone allows nothing. The owner writes an authority in the desktop app: an objective, the workstreams it covers, which powers, until when (5 minutes to a day) and how many acts. Inside it the coordinator can create a workstream, name or replace a workstream's leader from a list the owner gave, start a run, move unused turns between runs, approve a workstream's plan, set which workstream goes first, add or remove one dependency between tasks, and escalate to the owner. Every act names what the coordinator read and is refused when that is stale, is recorded with its reason, and is never recorded as the owner's. Workstreams go on as they were without a coordinator and when one is removed.
 - Turns only move. A coordinator can't raise what a project may use: a move debits the giving run first, leaves it what it used, and the project's total is the same before and after. Only the owner raises a limit, also by accepting an escalation. Where a project runs its workstreams independently, the owner's own limit edit now names the limit and the turns version the page showed, so an edit opened before a move is never applied after it. The owner can move turns between runs too, and can pause or resume every run of one project.
