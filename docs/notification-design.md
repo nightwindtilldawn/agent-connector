@@ -84,6 +84,14 @@ The HUD sample includes the additional renderer for the curve, including the fiv
 
 The native run used Windows messages on a disposable desktop. Monitor topology and cursor positions were simulated. No physical display unplug, system-wide shortcut registration, audible sound check, exclusive fullscreen game, production restart or live provider was exercised.
 
+## Reading the HUD
+
+Each amber badge and **Needs you** count refers to sessions. Every waiting row has an accent and a text reason, including questions and plans. A session with several requests still appears once. Active and finished sessions remain separate. When live updates would move a target under a pointer, the list temporarily uses a neutral heading and retains the positions until the interaction ends.
+
+The whole finished row highlights on hover. Its primary action opens the session. The × dismisses only the reminder. These are separate keyboard stops. The activity list shows the recorded message status, **From** and **To**, with the provider and session on separate lines. Same-provider endpoints keep full labels. For other pairs, **Full session names** appears only if a label is clipped. Privacy mode keeps the private labels. Each measured limit has its own remaining percentage and reset time when available.
+
+[Grouped sessions](screenshots/notifications/hud-grouped.png) · [Ten waiting sessions](screenshots/notifications/hud-questions.png) · [Recent activity](screenshots/notifications/hud-endpoints.png) · [Dismiss a reminder](screenshots/notifications/hud-dismiss.png)
+
 ## Dragging either style
 
 | Traditional before docking | Top or bottom edge |

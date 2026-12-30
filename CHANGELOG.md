@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- The HUD highlights every waiting session, groups it by what needs attention and shows message endpoints on separate lines. Finished reminders have distinct open and dismiss controls within one highlighted row.
+
 - Drag either floating notification bar from a session, agent or empty space. Traditional and the automatic HUD turn at screen edges while you hold the button. Clicks and keyboard docking still work.
 
 - **[Floating notifications](docs/notification-design.md).** Switch between the Traditional waiting strip and Agent HUD in Settings → Notifications. Both open sessions in the Workbench, respect privacy settings and keep the waiting shortcut available. The HUD shows remaining allowances and recent message activity separately from requests that need your attention.

@@ -39,6 +39,20 @@ app.whenReady().then(async()=>{
  await capture("hud-"+t);
  await tap(".hud-bell");await capture("bell-"+t);
  await tap(".hud-agent");await capture("detail-"+t);
+ await checks("document.querySelector('.hud-group').textContent==='Needs you · 2' && document.querySelectorAll('.hud-detail .notify-attention').length===2");
+ await checks("document.querySelector('.notify-allowances').textContent.split('66%').length===2");
+ await checks("!document.querySelector('.notify-line:has(.notify-icon)').hasAttribute('data-waiting')");
+ // Compare the same row under each target, including the reminder action.
+ w.debugger.attach("1.3");
+ for (const [target,file] of [[".notify-row","open"],[".notify-icon","dismiss"]]) {
+   const b=await rect(".hud-detail .notify-line:has(.notify-icon) "+target);
+   await w.debugger.sendCommand("Input.dispatchMouseEvent",{type:"mouseMoved",x:b.x+b.width/2,y:b.y+b.height/2});
+   await wait(200);
+   await checks("getComputedStyle(document.querySelector('.hud-detail .notify-line:has(.notify-icon)')).backgroundColor!=='rgba(0, 0, 0, 0)'");
+   await capture("row-"+file+"-"+t,".hud-detail");
+ }
+ await w.debugger.sendCommand("Input.dispatchMouseEvent",{type:"mouseMoved",x:2,y:2});
+ w.debugger.detach();
  await run("rehearse.prefs({orientation:'vertical'})");
  await capture("vertical-"+t);
  await run("rehearse.prefs({style:'traditional',orientation:'horizontal'})");
@@ -95,15 +109,35 @@ app.whenReady().then(async()=>{
  await run("rehearse.reconnect()",380);
  await checks("window.stripFirst && rehearse.connections===1");
  await run("rehearse.show(3)",450);
+ await run("rehearse.data.sessions[3].title='Check what else can run simultaneously without interrupting the current session or changing its limits',rehearse.change()",470);
  await run("rehearse.prefs({style:'hud',orientation:'horizontal'}),rehearse.send('observed','demo',0,3)",510);
  await capture("flight");
  await run("rehearse.send('queued','second',0,1),rehearse.send('failed','third',0,2)");
  await tap(".hud-agent");await capture("messages");
  await checks("rehearse.layout.count===3 && rehearse.connections===1");
- await run("rehearse.prefs({style:'traditional'})");await run("rehearse.prefs({style:'hud',privacy:true})");
+ await checks("document.querySelectorAll('.hud-exchange').length===3 && document.querySelectorAll('.hud-endpoint').length===6");
+ await checks("document.querySelector('.hud-recent').textContent.includes('Failed') && !document.querySelector('.hud-recent').textContent.includes('→')");
+ await run("document.querySelector('.hud-recent').scrollIntoView({block:'end'})");
+ await capture("activity-breakdown",".hud-detail");
+ await tap(".hud-exchange button");
+ await checks("document.querySelector('.hud-exchange button').getAttribute('aria-expanded')==='true'");
+ await run("document.querySelector('.hud-recent').scrollIntoView({block:'end'})");
+ await capture("names-expanded",".hud-detail");
+ await run("rehearse.prefs({style:'traditional'})");await run("rehearse.prefs({style:'hud',privacy:true,orientation:'horizontal'})");
  await tap(".hud-agent");
  await checks("!document.querySelector('#root').innerHTML.match(/Northwind|checklist|archive|sample-0|project plan/i)");
+ await checks("!document.querySelector('#root').innerHTML.includes('simultaneously')");
  await run("rehearse.prefs({style:'traditional',privacy:false})");
+ await run("rehearse.show(52)",480);
+ await run("rehearse.prefs({style:'hud'})",240);
+ await tap('.hud-agent[data-provider=deepseek]');
+ await checks("document.querySelectorAll('.hud-detail .notify-attention').length===10 && document.querySelector('.hud-group').textContent==='Needs you · 10'");
+ await checks("document.querySelector('.hud-detail .notify-attention').textContent==='Question'");
+ await capture("many-questions",".hud-detail");
+ await tap('.hud-agent[data-provider=unknown]');
+ await checks("document.querySelectorAll('.hud-detail .notify-attention').length===10");
+ await run("rehearse.show(3)",490);
+ await run("rehearse.prefs({style:'traditional'})");
  const dock=key=>run(`document.querySelector('[data-strip-grip]').dispatchEvent(new KeyboardEvent('keydown',{key:'Arrow${key}',bubbles:true}))`,240);
  win.setContentSize(1480,860);
  await dock("Up");
