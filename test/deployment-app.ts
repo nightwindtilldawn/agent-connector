@@ -2,6 +2,7 @@
 // a ledger, the engine's lock, server.json and an answer over HTTP. Everything is in a temporary folder with a data
 // folder of its own, and its engines are real processes that are ended with the test.
 import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,15 +42,21 @@ export function openDb(file: string) {
   return db;
 }
 `;
+/** While this file is in the data folder, an engine that has the folder stays there, with its ledger not open yet. */
+export const HOLD = "hold.txt";
+const HOLDS = "It has the data folder and is held there.";
 const MAIN = `import { createServer } from "node:http";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite"; import { openDb } from "./db.ts";
 const data = process.env.AGENT_CONNECTOR_DATA!;
 const lock = new DatabaseSync(join(data, "engine-lock.sqlite"));
 lock.exec("BEGIN EXCLUSIVE");
-const slow = join(data, "slow.txt"); // how long this one takes to open its ledger
-if (existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readFileSync(slow, "utf8")));
+const hold = join(data, "${HOLD}");
+if (existsSync(hold)) {
+  writeSync(2, "${HOLDS}\\n"); // at once: nothing else is sent while this waits
+  for (const end = Date.now() + 60_000; existsSync(hold) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
 const db = openDb(join(data, "ledger.db"));
 const instance = String(Math.random());
 const server = createServer((_, res) => res.end(JSON.stringify({ name: "mini", pid: process.pid, instance })));
@@ -83,6 +90,12 @@ export async function packagesOf(into: string) {
 /** Starts and ends engines quickly, and knows only its own. */
 export class TestHost implements Host {
   readonly started: ChildProcess[] = [];
+  /**
+   * "holding": an engine says that it has the data folder and is held there (HOLD). "waiting": a start goes on waiting
+   * though the engine it started has ended. A test waits for these. It must not ask for the lock again and again to see
+   * whether an engine has it: `held` takes the lock for a moment, and an engine that asks for it just then ends.
+   */
+  readonly events = new EventEmitter<{ holding: []; waiting: [] }>();
   readonly folder: string;
   private readonly dataDir: string;
   constructor(dataDir: string, folder: string) {
@@ -116,8 +129,17 @@ export class TestHost implements Host {
     (child.stderr as unknown as { unref(): void }).unref();
     this.started.push(child);
     let said = "";
-    child.stderr!.on("data", (d) => (said += d));
-    const ended = () => (child.exitCode === null ? null : (/Error: (.+)/.exec(said)?.[1] ?? "The version ended before it answered."));
+    child.stderr!.on("data", (d) => {
+      const before = said.includes(HOLDS);
+      said += d;
+      if (!before && said.includes(HOLDS)) this.events.emit("holding");
+    });
+    let asked = 0;
+    const ended = () => {
+      if (child.exitCode === null) return null;
+      if (++asked === 2) this.events.emit("waiting");
+      return /Error: (.+)/.exec(said)?.[1] ?? "The version ended before it answered.";
+    };
     await answered(this.dataDir, ended, 20_000, 25);
   }
 }
@@ -163,9 +185,11 @@ export function application(scope: { after(fn: () => void): void }, repo: Repo, 
   scope.after(() => {
     const named = readServerFile(dataDir);
     if (named && alive(named.pid)) process.kill(named.pid);
-    for (const c of host.started) if (c.exitCode === null) c.kill();
-    // Its files are free only once it is gone.
-    for (const end = Date.now() + 5000; named && alive(named.pid) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    const own = host.started.filter((c) => c.exitCode === null);
+    for (const c of own) c.kill();
+    // Their files are free only once they are gone, also those of one that never came to write server.json.
+    const pids = [named?.pid, ...own.map((c) => c.pid)].filter((pid) => pid !== undefined);
+    for (const end = Date.now() + 5000; pids.some(alive) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   });
   const history = new DeploymentHistory(dataDir);
   scope.after(() => history.close());
