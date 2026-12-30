@@ -41,6 +41,36 @@ const WHY: Record<Exclude<AutonomyView["why"], null>, string> = {
   "acts-used": "Everything you allowed has been used. The run waits for you again.",
 };
 
+/**
+ * How it stands in a word or two, the same wherever it is said: over the panel before it is opened, by the run's own
+ * numbers (`TeamRunRecord.autonomy`), and in it. One that is paused goes on once the run does, and one whose steps are
+ * used or whose time passed is over: none of the three is "Off", which is what the owner never allowed or took back.
+ * Undefined where the engine doesn't say.
+ */
+export function autonomyState(why: AutonomyView["why"] | undefined): { label: string; tone: "info" | "warning" | "neutral" } | null {
+  if (why === undefined) return null;
+  if (why === null) return { label: "Allowed", tone: "info" };
+  if (why === "paused") return { label: "Paused", tone: "warning" };
+  if (why === "acts-used") return { label: "Used up", tone: "warning" };
+  if (why === "expired") return { label: "Time passed", tone: "warning" };
+  return { label: why === "withdrawn" ? "Withdrawn" : why === "run-ended" ? "Run ended" : "Off", tone: "neutral" };
+}
+
+/**
+ * The sessions a run would pass to, in the order they are tried, each with why it would be passed over now, or null
+ * where the engine gave no reading or it passes to nobody. The order is the engine's own, never the page's.
+ */
+export function successionLines(view: AutonomyView, name: (session: string) => string): string[] | null {
+  const order = view.succession?.order;
+  if (!order?.length) return null;
+  return order.map((c, i) => {
+    const why =
+      c.lacks.map((l) => l.says).join(" ") ||
+      (c.presence === "gone" ? "It is closed now." : c.presence === "unknown" ? "Whether it is open can't be told now." : "");
+    return `${i + 1}. ${name(c.session)}${c.listed ? "" : " (knows the work)"}: ${why || "could lead now."}`;
+  });
+}
+
 /** One line on how it stands now. `time` writes a moment as the page does. */
 export function autonomyStatus(view: AutonomyView, time: (at: number) => string): { tone: "info" | "warning" | "neutral"; text: string } {
   if (view.stands && view.policy)

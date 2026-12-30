@@ -23,6 +23,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   CLEARABLE_REASONS,
+  type HeldWith,
   type LeaderItem,
   type LeaderUntold,
   NEEDS_OWNER_REASONS,
@@ -47,11 +48,11 @@ import type { Asked, Owed, Stop } from "./team-owes.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import {
+  arbitrationOf,
   dismissedWhole,
   type LeaderRounds,
   lastHeldReview,
   leadersRound,
-  openArbitration,
   progressOf,
   roundOf,
   standingHold,
@@ -2709,6 +2710,13 @@ export class TeamWork {
           ? task.dependencies.find((d) => (this.host.task(d)?.status ?? "cancelled") === "cancelled")
           : undefined;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
+      const arbitration = arbitrationOf(this.db, row.task, this.host.clock());
+      const hold = running && t?.approved && task.status === "open" ? standingHold(this.db, row.task) : null;
+      const heldWith: HeldWith = needsOwner.includes("disagreement")
+        ? "with-owner"
+        : arbitration?.state === "open" && arbitration.current
+          ? "with-arbiter"
+          : "with-leader";
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
         // Whatever it was listed for, and also once it is edited: until its part is there again, no session can do anything with it.
@@ -2720,14 +2728,7 @@ export class TeamWork {
         if (adrift) return now("scope-unavailable", task.updatedAt);
         if (edited) return now("task-edited", task.updatedAt);
         // Held after review rounds without progress (src/team-review-rounds.ts). `last`: whose it is to end now.
-        const hold = standingHold(this.db, row.task);
-        if (hold)
-          return {
-            id: `held:${hold.held}`,
-            reason: "no-progress",
-            at: hold.at,
-            last: needsOwner.includes("disagreement") ? "with-owner" : openArbitration(this.db, row.task) ? "with-arbiter" : "with-leader",
-          };
+        if (hold) return { id: `held:${hold.held}`, reason: "no-progress", at: hold.at, last: heldWith };
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
@@ -2811,6 +2812,12 @@ export class TeamWork {
           ...(background && { background: { kind: background.kind, note: background.note, until: background.until } }),
           folder: waited === "folder-unread" || shown?.reason === "folder-unread" ? this.folderBlock(row.agent) : null,
           listed: shown,
+          // The leader's only while it is there to be told: with none, or one that isn't told, nobody but the owner acts.
+          ...(hold &&
+            shown?.reason === "no-progress" && {
+              hold: { at: hold.at, rounds: hold.rounds, with: heldWith === "with-leader" && (!t?.leader || shown.leaderUntold) ? "with-owner" : heldWith },
+            }),
+          ...(arbitration && { arbitration }),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal

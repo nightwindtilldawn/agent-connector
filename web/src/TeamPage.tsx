@@ -57,6 +57,7 @@ import {
   adriftAs,
   advised,
   agentOf,
+  arbitrationAs,
   asideAs,
   blockedAs,
   blockedForOwner,
@@ -87,6 +88,7 @@ import {
   leaderLabel,
   leaderMode,
   leaderState,
+  heldByOthers,
   loopLines,
   markSaid,
   marksOf,
@@ -1610,7 +1612,7 @@ export function TeamPage({
         {data.run && data.run.state !== "ended" && !sample && (
           <TeamAutonomy
             key={`autonomy:${data.run.id}`}
-            run={{ id: data.run.id }}
+            run={{ id: data.run.id, autonomy: data.run.autonomy }}
             // Whoever leads the run now isn't offered as its own stand-in.
             sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
             nameOf={nameOf}
@@ -2462,6 +2464,9 @@ function TaskRow({
   const acts = taskActs(data, task);
   const turn = lastTurn(data, task);
   const stopped = stoppedAs(data, task);
+  const others = heldByOthers(data, task);
+  const arbitration = arbitrationAs(data, task);
+  const ruled = workOf(data, task)?.arbitration;
   const aside = runOpen(data) ? asideAs(data, task) : null;
   const notTold = leaderUntold(data, task);
   const found = foundOn(data, task);
@@ -2478,7 +2483,8 @@ function TaskRow({
   const reasons = [
     ...marks,
     ...whyYours(data, task).filter((why) => !marks.includes(why)),
-    ...(stopped ? [stopped.says] : []),
+    // One that is held for its leader or an arbiter isn't the owner's to decide yet: said apart, below.
+    ...(stopped && !others ? [stopped.says] : []),
     ...(aside ? [aside.says] : []),
     ...(notTold ? [notTold] : []),
   ];
@@ -2592,6 +2598,9 @@ function TaskRow({
           </ul>
         </div>
       )}
+      {others && stopped && <p className="team-meta">{stopped.says}</p>}
+      {arbitration && <p className="team-meta">{arbitration}</p>}
+      {ruled?.summary && <Said by={sessionName(data, ruled.arbiter)}>{ruled.summary}</Said>}
       {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
       {task.column === "blocked" && task.holder && <p className="team-meta">{blockedAs(data, task)}</p>}
       {turn && (

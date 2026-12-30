@@ -335,6 +335,11 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
 - **While the run goes on.** The overview has a "Without asking" section. Opened, it reads how the policy stands,
   what it allows, and each step taken under it with Agent Connector's reason. The owner can change it, name
   stand-ins for a worker and for the leader, or withdraw it.
+- **How it stands, in one word.** "Allowed", "Paused" (the run is paused, and it goes on when the run does), "Used up"
+  (every step was taken), "Time passed", "Withdrawn", "Run ended", or "Off" where nothing was ever allowed. The word
+  is there before the section is opened: the runs' answer carries it (`autonomy` below).
+- **The order.** Once somebody is named to lead next, the section lists whom the run would pass to, in the order they
+  are tried, and what each lacks now. In the form the order is the one the boxes were ticked in, and it is shown.
 - **Who may lead next.** Under the standby list the form has one more box, "Then a session that knows the run's
   work", off unless ticked. A ticked standby that couldn't lead now is said under the list, with what it lacks,
   while it can still be changed.
@@ -363,6 +368,22 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   changes nothing.
 
 Allowing and changing work in the desktop app only, as the engine says where it refuses. Withdrawing works anywhere.
+
+### What the page reads
+
+For whoever draws this next. Each of these is the engine's own word, so a page never has to work it out:
+
+| Field | Where | What it says |
+| --- | --- | --- |
+| `autonomy` | Each run of `/working-state/runs` | `why` (null while it allows something), `revision`, `until`, `actsUsed`, `actsMax`. Null: nothing was ever allowed. It names no session |
+| `leads` | `/working-state/autonomy` | Who leads, whether that session is `here`, `gone` or `unknown`, and when it was asked (`readAt`). Null: nobody leads. Absent: the run has ended, or this reader isn't told of that session |
+| `succession` | The same | `order`: whom the run would pass to, in the order they are tried, each with `listed` (the owner's standby, or one that knows the work), `presence` and `lacks`. `off` says why it passes to nobody, `held` why nobody could be named now. Only with a policy that wasn't withdrawn and isn't past its time |
+| `handoff` | The same | A handoff that waits, as the last pass found it, with when that was (`readAt`). It is left out as soon as the leader is there again, before the next pass |
+| `hold` | Each task of `/working-state/runs` (`work`) | A task held after review rounds without progress: since when, after how many rounds, and `with`: whose step it is ([Review rounds](team-review-rounds.md)) |
+| `arbitration` | The same | The latest arbitration asked for on the task, open or over |
+
+`leads` and `succession` are asked for when the route is read. They decide nothing: the handover asks everything
+again when its time comes. A browser is told of no session it doesn't see elsewhere.
 
 ## Where it is
 

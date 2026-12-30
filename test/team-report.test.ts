@@ -132,7 +132,7 @@ test("a task the run's leader asked to adopt and the engine left where it is wai
   const report = teamReport(ledger(), deps, "p", 12);
   // Only what still waits: not what was adopted, and not a question that ended by itself.
   assert.deepEqual(report.forOwner, [{ run: "A", task: "t-out", key: NOT_ADOPTED, title: "Task t-out", reasons: ["changes-requested", "holder-outside"] }]);
-  assert.match(report.text, /## Waits for you\n\n- not adopted "Task t-out": changes-requested, holder-outside\n/);
+  assert.match(report.text, /## Waits for you\n\n- not adopted "Task t-out": changes requested, holder outside\n/);
   const agents = teamReport(ledger(), deps, "p", 12, { agents: true });
   assert.deepEqual(agents.forOwner, []);
   assert.doesNotMatch(agents.text, /not adopted/);

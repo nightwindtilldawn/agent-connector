@@ -27,7 +27,7 @@ import {
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
-import { agentOf, runProgress, taskNeeds, teamShown } from "./team-view.ts";
+import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -704,12 +704,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
             if (latest.planBlocked || latest.planStalled) attention.push("Plan blocked");
             if (latest.turnsUsed >= latest.turnLimit) attention.push("Turn limit reached");
           }
-          if (scopeTasks.some((t) => t.blocker || t.column === "blocked")) attention.push("Blocked work");
-          if (
-            scopeTasks.some((t) => t.needsOwner.length || t.proposal || t.asks) ||
-            (latest && latest.state !== "ended" && runProgress(latest, scopeTasks).exceptions)
-          )
-            attention.push("Task decision");
+          // By the same rule as the workstream's own "Needs you": work that a reviewer, the leader or an arbiter has
+          // now isn't the owner's, though it is proposed or held.
+          const of = { run: latest, tasks: scopeTasks, taskStates: latest && statesOf(latest), sessions: [], workstreams: [] };
+          const kinds = new Set(scopeTasks.flatMap((t) => taskNeeds(of, t)));
+          if (kinds.delete("blocker")) attention.push("Blocked work");
+          if (kinds.size) attention.push("Task decision");
           return { scope: id, run: latest, tasks: scopeTasks, attention };
         })
       : undefined,

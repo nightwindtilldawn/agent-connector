@@ -159,9 +159,13 @@ test("Team autonomy: with no policy the engine does nothing by itself, and the l
     h.agents.close(team.worker);
     await approveNow(h, run);
     await wait(h, 30);
-    const { work } = await shown(h, team);
+    const { work, run: listed } = await shown(h, team);
     assert.deepEqual([work("a").reservedFor, work("a").listed?.reason], [team.worker, "unassignable"]);
-    assert.deepEqual(await h.owner.autonomy(run.id), { run: run.id, policy: null, stands: false, why: "none", actsUsed: 0, acts: [] });
+    // It says who leads and that this session is there, and names nobody the run would pass to.
+    const { leads, ...rest } = await h.owner.autonomy(run.id);
+    assert.deepEqual(rest, { run: run.id, policy: null, stands: false, why: "none", actsUsed: 0, acts: [] });
+    assert.deepEqual([leads?.session, leads?.presence], [team.leader, "here"]);
+    assert.equal(listed.autonomy, null, "the list of runs says that nothing was ever allowed");
     assert.equal(h.parts.tools.get("team_run"), undefined);
     assert.equal(Number((h.parts.db.prepare("SELECT count(*) AS n FROM work_claims WHERE session = ?").get(spare) as { n: number }).n), 0);
   }));
@@ -177,6 +181,9 @@ test("Team autonomy: a worker that is gone is replaced from the owner's list, an
     h.agents.close(team.worker);
     await approveNow(h, run);
     assert.deepEqual([(await shown(h, team)).work("a").listed?.reason, (await h.owner.autonomy(run.id)).acts.length], ["unassignable", 0]);
+    // The list of runs says how it stands in the policy's own numbers, and names no session.
+    const { policy } = await h.owner.autonomy(run.id);
+    assert.deepEqual((await shown(h, team)).run.autonomy, { why: null, revision: 1, until: policy?.until, actsUsed: 0, actsMax: policy?.actsMax });
     await wait(h, 1);
     assert.equal((await h.owner.autonomy(run.id)).acts.length, 0, "not before the owner's grace period is over");
     await wait(h, 40);
@@ -891,7 +898,7 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       }
       assert.deepEqual(
         [...new Set(named)].sort(),
-        ["board", "organization", "plans", "report", "wakes"],
+        ["autonomy", "board", "organization", "plans", "report", "wakes"],
         "which of these answers name the leader changed: check each is still read here",
       );
       // An action's answer: the owner sets the run's limit to what it is, and is answered the run with its leader.

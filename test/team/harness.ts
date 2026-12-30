@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
-import type { NeedsOwnerReason, TeamPlan, TeamRun, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
+import type { NeedsOwnerReason, TeamPlan, TeamRun, TeamRunRecord, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
 import type { DeploymentsPage } from "../../src/deployment/page.ts";
 import { Billing } from "../../src/billing.ts";
 import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
@@ -55,7 +55,8 @@ export interface EngineParts extends ComposedParts {
 }
 
 /** A run as the owner's page is given it. */
-export type ShownRun = TeamRun & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[]; planStalled: { session: string; at: number } | null };
+export type ShownRun = TeamRun &
+  Pick<TeamRunRecord, "autonomy"> & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[]; planStalled: { session: string; at: number } | null };
 
 export interface OwnerAction {
   phase: "setup" | "run";

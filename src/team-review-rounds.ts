@@ -17,7 +17,7 @@
 // (src/team-review-rounds-schema.ts).
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { TeamRun } from "./api-types.ts";
+import type { TaskArbitration, TeamRun } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { sessionKey } from "./messaging/principal.ts";
 import type { TeamAutonomy } from "./team-autonomy.ts";
@@ -232,6 +232,37 @@ export function openArbitration(db: Db, task: string): { id: string; session: st
     | { id: string; session: string; lapses_at: number }
     | undefined;
   return row ? { id: row.id, session: row.session, lapsesAt: Number(row.lapses_at) } : null;
+}
+
+/**
+ * The latest arbitration asked for on a task, as it stands at `now`, for the owner's view. One whose hold is over or
+ * whose time has passed is over already, though the record of that is written when the rounds are next looked at
+ * (`settle`): a page that still named its arbiter as the one everybody waits for would be wrong until then.
+ */
+export function arbitrationOf(db: Db, task: string, now: number): TaskArbitration | null {
+  const a = db.prepare("SELECT * FROM team_arbitrations WHERE task = ? ORDER BY asked_at DESC, id DESC LIMIT 1").get(task) as unknown as
+    | (Arbitration & { reason: string | null; ended_at: number | null })
+    | undefined;
+  if (!a) return null;
+  const hold = standingHold(db, task);
+  const current = hold?.id === a.hold;
+  const over = a.state !== "open" ? null : !current || hold.state !== "held" ? "hold-ended" : now >= Number(a.lapses_at) ? "lapsed" : null;
+  const ruling = (JSON.parse(a.ruling ?? "[]") as Array<{ ruling: string }>).map((f) => f.ruling);
+  return {
+    id: a.id,
+    arbiter: a.session,
+    askedBy: a.asked_by,
+    why: a.why,
+    askedAt: Number(a.asked_at),
+    lapsesAt: Number(a.lapses_at),
+    state: over ? "ended" : a.state,
+    current,
+    endedAt: over === "lapsed" ? Number(a.lapses_at) : a.ended_at === null ? null : Number(a.ended_at),
+    ended: over ?? ((a.reason as TaskArbitration["ended"]) || null),
+    upheld: ruling.filter((r) => r === "upheld").length,
+    dismissed: ruling.filter((r) => r === "dismissed").length,
+    summary: a.summary,
+  };
 }
 
 // ---- what a leader and an arbiter may ask ----

@@ -5,7 +5,7 @@
 //
 // It is a read. It decides nothing, writes nothing, and grades nobody: every line is a fact from a record, and what an
 // agent said is marked as said. What waits for the owner comes first, since that is what the owner can act on.
-import type { HeadlessRuns, HeadlessState, TeamReport, TeamReportRun, TeamReportTask, TeamRun, TeamRunRecord, TeamTaskView } from "./api-types.ts";
+import type { HeadlessRuns, HeadlessState, HeldWith, TeamReport, TeamReportRun, TeamReportTask, TeamRun, TeamRunRecord, TeamTaskView } from "./api-types.ts";
 import { TEAM_REPORT_SCHEMA } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { AutonomyAct, AutonomyView } from "./team-autonomy.ts";
@@ -67,12 +67,22 @@ export function heldWords(where: string, why: TeamReport["held"][number]["why"],
     : { says: `${where}: every turn of its limit is used (${turns.used} of ${turns.limit}) and work is left.`, can: "It goes on when you raise the limit." };
 }
 
-/** Whether a task is one the owner can act on: not done, and marked or listed for the owner. */
-export const waitsForOwner = (t: { status: string; needsOwner: readonly string[]; listed: unknown }) =>
-  t.status !== "done" && (t.needsOwner.length > 0 || t.listed !== null);
+/**
+ * Whether a task is one that waits for the owner: not done, and marked or listed for the owner. One that is held while
+ * its leader or an arbiter is at it is listed too, and it isn't the owner's yet.
+ */
+export const waitsForOwner = (t: { status: string; needsOwner: readonly string[]; listed: unknown; heldWith?: HeldWith }) =>
+  t.status !== "done" && (t.needsOwner.length > 0 || (t.listed !== null && (t.heldWith ?? "with-owner") === "with-owner"));
 
-/** A task that isn't done and is marked or listed for the owner, with why: the reasons are the engine's own codes. */
-export const ownerWaitWords = (w: { key: string; title: string; reasons: readonly string[] }) => `${w.key} ${JSON.stringify(w.title)}: ${w.reasons.join(", ")}`;
+/** Whose step a held task waits for, where it isn't the owner's. */
+const HELD_WORDS: Partial<Record<HeldWith, string>> = {
+  "with-leader": "held after review rounds without progress: its leader is asked",
+  "with-arbiter": "held after review rounds without progress: an arbiter is asked",
+};
+
+/** A task that isn't done and is marked or listed for the owner, with why: the engine's own codes, written as words. */
+export const ownerWaitWords = (w: { key: string; title: string; reasons: readonly string[] }) =>
+  `${w.key} ${JSON.stringify(w.title)}: ${w.reasons.map((r) => r.replaceAll("-", " ")).join(", ")}`;
 
 /** Why a task waits for the owner, as the report's list of what waits has it: its marks, then what it is listed for. */
 export const ownerReasons = (t: { needsOwner: readonly string[]; listed: { reason: string } | null }): string[] => [
@@ -166,6 +176,7 @@ function taskOf(t: TeamTaskView, here: boolean, seen: (session: string | null) =
     completed: t.completed,
     needsOwner: t.needsOwner,
     listed: t.listed ? { reason: t.listed.reason, at: t.listed.at } : null,
+    ...(t.hold && { heldWith: t.hold.with }),
     ...(t.background && { background: t.background }),
   };
 }
@@ -331,7 +342,7 @@ export function reportText(r: Omit<TeamReport, "text">): string {
           : task.needsOwner.length
             ? `waits for you: ${task.needsOwner.join(", ")}`
             : task.listed
-              ? `listed: ${task.listed.reason}`
+              ? ((task.heldWith && HELD_WORDS[task.heldWith]) ?? `listed: ${task.listed.reason}`)
               : task.background
                 ? `its worker waits on ${task.background.kind} until ${iso(task.background.until).slice(11, 16)}Z`
                 : task.status;

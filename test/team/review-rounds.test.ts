@@ -5,6 +5,7 @@
 import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { waitsForOwner } from "../../src/team-report.ts";
 import { ReviewRounds } from "../../src/team-review-rounds.ts";
 import { roleTemplates } from "../../src/working-roles.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
@@ -173,6 +174,9 @@ test("Review rounds, on: two rounds without progress hold the task for its leade
     assert.deepEqual([sentBack(h), holds(h)], [4, ["held"]]);
     let b = (await shown(h, team)).work("b");
     assert.deepEqual([b.needsOwner, b.listed?.reason, b.listed?.last], [[], "no-progress", "with-leader"]);
+    // The owner's view says whose step it is, and that no arbiter was asked: it is listed, and waits for no owner.
+    assert.deepEqual([b.hold?.with, b.hold?.rounds, b.hold?.at, b.arbitration], ["with-leader", 2, b.listed?.at, undefined]);
+    assert.equal(waitsForOwner({ ...b, heldWith: b.hold?.with }), false);
     await wait(h, 6);
     assert.equal(sentBack(h), 4, "no fifth round while it is held");
     // The reviewer's own call to take another review of it is refused, and it is shown none to take.
@@ -221,6 +225,14 @@ test("Review rounds, on: two rounds without progress hold the task for its leade
     assert.deepEqual([came(again), came(asked)], ["no-way", "ok"]);
     b = (await shown(h, team)).work("b");
     assert.deepEqual([b.needsOwner, b.listed?.reason, b.listed?.last], [[], "no-progress", "with-arbiter"]);
+    // And who was asked, by whom, why and until when.
+    assert.equal(b.hold?.with, "with-arbiter");
+    assert.deepEqual(
+      [b.arbitration?.state, b.arbitration?.current, b.arbitration?.arbiter, b.arbitration?.askedBy, b.arbitration?.why, b.arbitration?.endedAt],
+      ["open", true, arbiter, team.leader, "The same finding comes back.", null],
+    );
+    assert.ok(b.arbitration && b.arbitration.lapsesAt > b.arbitration.askedAt);
+    assert.equal(waitsForOwner({ ...b, heldWith: b.hold?.with }), false);
 
     // The arbiter reads what it is asked: the criteria as the owner approved them, the disputed verdict, the work.
     const [shownIt] = await asks(h, arbiter, async () => {}, [["team_run", { action: "arbitrations" }]]);
@@ -260,7 +272,13 @@ test("Review rounds, on: two rounds without progress hold the task for its leade
     // The ruling approved nothing and completed nothing: the task is open, the same work waits, and its reviewer was
     // asked for a review of it again.
     assert.equal(count(h, "SELECT count(*) AS n FROM work_reviews WHERE session = ?", arbiter), 0);
-    assert.equal((await shown(h, team)).work("b").status, "open");
+    b = (await shown(h, team)).work("b");
+    assert.equal(b.status, "open");
+    // The hold is over, and the ruling stays readable with its counts and the arbiter's own summary.
+    assert.deepEqual(
+      [b.hold, b.arbitration?.state, b.arbitration?.upheld, b.arbitration?.dismissed, b.arbitration?.summary, b.arbitration?.ended],
+      [undefined, "ruled", 0, 1, "Nothing supports the finding.", null],
+    );
     assert.equal(verdicts(h).length, before);
     assert.ok(askedAgain > 0, "the reviewer is asked again");
     // The reviewer reviews it fairly this time. Its own verdict, and no ruling, completes the task.
@@ -599,6 +617,8 @@ test("Review rounds, escalation while an arbiter is asked: the request ends with
     assert.deepEqual(none.result.arbitrations, []);
     const b = (await shown(h, team)).work("b");
     assert.deepEqual([holds(h), b.needsOwner, b.listed?.last], [["escalated:owner"], ["disagreement"], "with-owner"]);
+    assert.deepEqual([b.hold?.with, b.arbitration?.state, b.arbitration?.ended], ["with-owner", "ended", "escalated"]);
+    assert.equal(waitsForOwner({ ...b, heldWith: b.hold?.with }), true);
     await wait(h, 5);
     assert.equal(sentBack(h), 4);
   }));

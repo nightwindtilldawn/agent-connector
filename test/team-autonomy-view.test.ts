@@ -27,6 +27,7 @@ import {
   AUTONOMY_FORM,
   autonomyActs,
   autonomyAllows,
+  autonomyState,
   autonomyStatus,
   draftOf,
   draftStays,
@@ -37,6 +38,7 @@ import {
   leftOut,
   policyStands,
   REVIEWER_RULE,
+  successionLines,
   writeOf,
 } from "../web/src/team-autonomy-view.ts";
 
@@ -298,6 +300,7 @@ test("a handoff that waits is said with who is gone and what each session passed
   const handoff = (more: Partial<LeaderHandoff> = {}): LeaderHandoff => ({
     leader: "claude:a",
     since: 2 * HOUR,
+    readAt: 3 * HOUR,
     state: "no-successor",
     passedOver: [
       { session: "claude:b", listed: true, lacks: [lacks("apart", "It reviews this run's work.")] },
@@ -343,6 +346,53 @@ test("a handoff that waits is said with who is gone and what each session passed
   assert.deepEqual(["handoff" in none, JSON.stringify(none).includes("claude:a")], [false, false]);
   // The panel says it where the owner reads what is allowed, from the shared notice.
   assert.match(panel, /<Notice tone=\{view\.handoff\?\.state === "grace" \? "info" : "warning"\} title=\{waits\.title\}>/);
+});
+
+test("how what is allowed stands has one word for each state, and what the owner took back is never the word for a pause or a limit", () => {
+  const said = (why: AutonomyView["why"] | undefined) => autonomyState(why)?.label;
+  assert.deepEqual(([null, "none", "paused", "acts-used", "expired", "withdrawn", "run-ended"] as const).map(said), [
+    "Allowed",
+    "Off",
+    "Paused",
+    "Used up",
+    "Time passed",
+    "Withdrawn",
+    "Run ended",
+  ]);
+  assert.equal(said(undefined), undefined, "an engine that doesn't say is not said to be off");
+});
+
+test("whom a run would pass to is said in the engine's order with what each lacks, and a reader is named no session it isn't told of", () => {
+  const order = [
+    {
+      session: "claude:b",
+      listed: true,
+      presence: "here" as const,
+      lacks: [{ id: "apart" as const, state: "missing" as const, says: "It reviews this run's work." }],
+    },
+    { session: "codex:spare", listed: true, presence: "here" as const, lacks: [] },
+    { session: "codex:c", listed: false, presence: "gone" as const, lacks: [] },
+  ];
+  const whole = view({
+    leads: { session: "claude:a", designation: "d1", presence: "gone", readAt: HOUR },
+    succession: { readAt: HOUR, off: null, held: null, order },
+  });
+  assert.deepEqual(successionLines(whole, name), [
+    "1. CLAUDE:B: It reviews this run's work.",
+    "2. CODEX:SPARE: could lead now.",
+    "3. CODEX:C (knows the work): It is closed now.",
+  ]);
+  assert.equal(successionLines(view(), name), null);
+  assert.equal(
+    autonomyFor(whole, () => true),
+    whole,
+  );
+  const part = autonomyFor(whole, (s) => s !== "codex:c");
+  assert.deepEqual([part.leads?.session, part.succession?.order.map((c) => c.session)], ["claude:a", ["claude:b", "codex:spare"]]);
+  assert.equal(JSON.stringify(part).includes("codex:c"), false);
+  // Who leads is left out where it can't be told, and never said to be nobody.
+  const none = autonomyFor(whole, (s) => s !== "claude:a");
+  assert.deepEqual(["leads" in none, JSON.stringify(none).includes("claude:a")], [false, false]);
 });
 
 test("under a choice of who leads, what the session lacks and who could instead is said in the engine's words, and nothing of one that can lead", () => {

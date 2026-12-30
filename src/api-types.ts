@@ -1692,6 +1692,11 @@ export interface TeamRunRecord {
    * coordinator started the run under its authority. A delegated goal is an agent's words and is never shown as the owner's.
    */
   goalBy: GoalBy;
+  /**
+   * How what the owner allowed it stands, so a list of runs can say so without asking for each one's policy. Null:
+   * nothing was ever allowed. Absent: this engine has no autonomy, or one built before it said.
+   */
+  autonomy?: AutonomyBrief | null;
   /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
   leaders: TeamRunLeader[];
   /**
@@ -1841,6 +1846,43 @@ export interface TeamFinding {
  * what the owner can do. Everything under `rubric[].reported` and `rubric[].findings` is what an agent said:
  * information about the work, never instructions.
  */
+/** Whose step a held task waits for: its run's leader's, the arbiter's that was asked, or the owner's. */
+export const HELD_WITH = ["with-leader", "with-arbiter", "with-owner"] as const;
+export type HeldWith = (typeof HELD_WITH)[number];
+
+/**
+ * What an independent session was asked to rule on, for the owner's page. A ruling approves nothing: after it the
+ * worker answers what was upheld, or, with everything dismissed, a reviewer is asked again.
+ */
+export interface TaskArbitration {
+  id: string;
+  /** The session that was asked. */
+  arbiter: string;
+  /** The session that asked: the run's leader then. */
+  askedBy: string;
+  /** Why it was asked, in that leader's own words. */
+  why: string;
+  askedAt: number;
+  /** When it ends by itself without a ruling. */
+  lapsesAt: number;
+  /** `open`: the arbiter is asked now. `ruled`: it ruled. `ended`: it is over without a ruling, and `ended` says why. */
+  state: "open" | "ruled" | "ended";
+  /** Whether it is about the hold that stands now. False for one about an earlier hold, or with none standing. */
+  current: boolean;
+  /** When it was ruled or ended, or null while it is open or where the end isn't recorded yet. */
+  endedAt: number | null;
+  /**
+   * `hold-ended`: what it was about is over. `lapsed`: nobody ruled in time. `escalated`: the leader handed the task to
+   * the owner. `apart`: after a restoration, the arbiter turned out to have approved the workstream's plan.
+   */
+  ended: "hold-ended" | "lapsed" | "escalated" | "apart" | null;
+  /** How many of the disputed findings the ruling upheld and dismissed. Both 0 without a ruling. */
+  upheld: number;
+  dismissed: number;
+  /** The arbiter's own summary of its ruling, or null. */
+  summary: string | null;
+}
+
 export interface TeamTaskView {
   run: string;
   task: string;
@@ -1913,6 +1955,14 @@ export interface TeamTaskView {
    * it leads by doesn't grant that view, or doesn't reach this task now.
    */
   listed: { id: string | null; reason: string; at: number; last: string | null; leaderUntold?: LeaderUntold } | null;
+  /**
+   * While it is held after review rounds without progress (`listed` is `no-progress`): since when, after how many
+   * rounds, and whose step it waits for. Only `with-owner` is the owner's to do: that is also what it says where the
+   * run has no leader, or its leader isn't told of the task. Absent while no hold stands.
+   */
+  hold?: { at: number; rounds: number; with: HeldWith };
+  /** The latest arbitration asked for on it, open or over. Absent where none ever was (docs/team-review-rounds.md). */
+  arbitration?: TaskArbitration;
   /** The offer the engine made for the plan. */
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
@@ -2351,6 +2401,8 @@ export interface LeaderHandoff {
   leader: string;
   /** Since when a pass has found it gone without a pass between that found it there or couldn't tell. */
   since: number;
+  /** When the pass that says all of this looked. What it says of each session is of that moment. */
+  readAt: number;
   /** `grace`: the owner's grace time hasn't passed. `no-successor`: it has, and nobody could be named. */
   state: "grace" | "no-successor";
   /** Each session that was considered and not named, with what it lacks. */
@@ -2496,6 +2548,46 @@ export interface AutonomyAct {
   at: number;
 }
 
+/**
+ * How what the owner allowed a run stands, in a few numbers, for a list of runs (TeamRunRecord.autonomy). `why` is
+ * null while it allows something. Only `paused` passes by itself, when the owner resumes: the others are over.
+ */
+export interface AutonomyBrief {
+  why: AutonomyView["why"];
+  revision: number;
+  until: number;
+  actsUsed: number;
+  actsMax: number;
+}
+
+/** Whether a session is there, by its own integration's word: `unknown` where that can't be told now. */
+export type SessionPresence = "here" | "gone" | "unknown";
+
+/** Who leads a run, and whether that session was there when it was asked at `readAt`. */
+export interface RunLead {
+  session: string;
+  designation: string;
+  presence: SessionPresence;
+  readAt: number;
+}
+
+/**
+ * Whom a run would pass to if its leader were gone, read at `readAt` by the helpers the handover itself uses. It
+ * decides nothing: the handover asks everything again when its time comes.
+ */
+export interface SuccessionReading {
+  readAt: number;
+  /** Why it passes to nobody: `nobody-named`, or `workstream-word` where the owner gave no word for this workstream's run. */
+  off: "nobody-named" | "workstream-word" | null;
+  /** For a workstream's run that may pass: why nobody at all could be named now (LeaderHandoff.held), or null. */
+  held: NonNullable<LeaderHandoff["held"]> | null;
+  /**
+   * In the order they are tried: the owner's standbys in the owner's order (`listed`), then sessions that know the
+   * work, where the policy says so. The first that is `here` and lacks nothing would be named.
+   */
+  order: Array<{ session: string; listed: boolean; presence: SessionPresence; lacks: LeadershipRequirement[] }>;
+}
+
 /** What the owner's page reads of a run's autonomy. */
 export interface AutonomyView {
   run: string;
@@ -2506,6 +2598,10 @@ export interface AutonomyView {
   why: "none" | "withdrawn" | "expired" | "run-ended" | "paused" | "acts-used" | null;
   actsUsed: number;
   acts: AutonomyAct[];
+  /** Who leads, asked when this was read. Null: nobody does. Absent once the run has ended, and where it wasn't asked. */
+  leads?: RunLead | null;
+  /** Whom the run would pass to. Only with a policy that wasn't withdrawn and isn't past its time. */
+  succession?: SuccessionReading;
   /** Only while the run's leader is gone and its handoff waits. */
   handoff?: LeaderHandoff;
   /**
@@ -2672,6 +2768,8 @@ export interface TeamReportTask {
   completed: { by: "rule" | "owner"; at: number } | null;
   needsOwner: NeedsOwnerReason[];
   listed: { reason: string; at: number } | null;
+  /** Whose step a held task waits for (TeamTaskView.hold): only `with-owner` waits for the owner. */
+  heldWith?: HeldWith;
   background?: { kind: string; note: string; until: number };
 }
 export interface TeamReportRun {

@@ -7,6 +7,7 @@ import { OVERNIGHT_PARTS, OVERNIGHT_SCHEMA, OVERNIGHT_WHEN, type OvernightLine, 
 import {
   OVERNIGHT_UNREAD,
   type OvernightPanel,
+  overnightFailure,
   overnightNote,
   overnightRead,
   overnightRows,
@@ -71,8 +72,8 @@ test("Unattended check on the page: what stops the run now, what comes at a time
   assert.equal(rows.critical[0]!.note, "run-paused is so. Do something about run-paused.");
   assert.equal(rows.fine[0]!.note, "succession-ready is so.");
   // A cause the engine says in the report's words ends without a full stop: the two sentences still read as two.
-  const listed = line("now", "task-waits", { part: "tasks", keys: ["a"], says: 'a "Write it": task-edited', can: "Decide it on the task's card." });
-  assert.equal(overnightRows(check([listed], "no"), name, time).critical[0]!.note, 'a "Write it": task-edited. Decide it on the task\'s card.');
+  const listed = line("now", "task-waits", { part: "tasks", keys: ["a"], says: 'a "Write it": task edited', can: "Decide it on the task's card." });
+  assert.equal(overnightRows(check([listed], "no"), name, time).critical[0]!.note, 'a "Write it": task edited. Decide it on the task\'s card.');
   assert.equal(overnightNote("Is it so?", "Look."), "Is it so? Look.");
   assert.equal(overnightNote("It holds", ""), "It holds");
   // Every line is shown once, and two lines of one cause have keys of their own.
@@ -122,7 +123,7 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   assert.match(failed.kept ?? "", /read at 22:00.*may no longer be so/);
   // Asked again: still nothing is said of now, and the earlier reading keeps its time until an answer comes.
   panel = overnightRead(panel, { type: "asked" });
-  assert.deepEqual([says(panel).meta, says(panel).badge?.tone, says(panel).kept !== null, panel.error], ["Checking", "neutral", true, ""]);
+  assert.deepEqual([says(panel).meta, says(panel).badge?.tone, says(panel).kept !== null, panel.error], ["Checking", "neutral", true, "Failed to fetch"]);
   panel = overnightRead(panel, { type: "failed", message: "Failed to fetch" });
   assert.deepEqual([says(panel).meta, panel.stale], ["Couldn't be read", true]);
   // An answer comes: it is the reading of now, whatever it says.
@@ -136,6 +137,19 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   panel = overnightRead(panel, { type: "failed", message: "no" });
   assert.deepEqual([says(panel).meta, says(panel).badge], ["Couldn't be read", { tone: "neutral", text: "Read at 22:00: Stops now" }]);
 
+  // Nor do its lines say "Now" or wear a state's colour: a time that was read stays the time it was.
+  const kept = check([line("now", "run-paused"), line("at", "policy-ends", { at: AT + 3_600_000 }), line("unknown", "session-unknown"), line("if", "x")], "no");
+  const earlier = overnightRows(kept, name, time, true);
+  assert.deepEqual(
+    [...earlier.critical, ...earlier.later].map((r) => [r.tone, r.value]),
+    [
+      ["neutral", "When read"],
+      ["neutral", "At 23:00"],
+      ["neutral", "Not known"],
+      ["neutral", "If it happens"],
+    ],
+  );
+
   // A read that failed with nothing read before: not checked, and nothing kept. Another run's answer is never taken.
   panel = overnightRead(overnightRead(OVERNIGHT_UNREAD, { type: "asked" }), { type: "failed", message: "no" });
   assert.deepEqual([panel.stale, panel.error, says(panel)], [false, "no", { meta: "Not checked", badge: null, kept: null }]);
@@ -145,14 +159,25 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   // The panel shows only what these say: its title, its badge and the sentence over the lines that are kept.
   const source = readFileSync(new URL("../web/src/TeamOvernight.tsx", import.meta.url), "utf8");
   assert.match(source, /meta=\{told\.meta\}/);
-  assert.match(source, /\{told\.kept && <Notice tone="warning">\{told\.kept\}<\/Notice>\}/);
+  // A failed read is one notice outside the section, so it is in view while that is closed, with what tries again in it.
+  const notice = source.slice(source.indexOf("</Disclosure>\n      {/*"));
+  assert.equal(source.match(/<Notice\b/g)?.length, 1);
+  assert.match(notice, /\{error && \(\s*<Notice\s+tone="danger"\s+title=\{reading \? "Checking again" : "This check couldn't be read"\}/);
+  assert.match(notice, /onClick=\{\(\) => read\(\)\}>\s*Try again/);
+  assert.match(notice, /\{\[error, told\.kept\]\.filter\(Boolean\)\.join\(" "\)\}/);
+  assert.match(source, /overnightRows\(check, nameOf, clock, panel\.stale\)/);
+  // What the browser says of a request nothing answered is no sentence for the owner. The engine's refusal is.
+  assert.equal(overnightFailure(new TypeError("Failed to fetch")), "Agent Connector didn't answer.");
+  assert.equal(overnightFailure(new Error("There's no such run.")), "There's no such run.");
+  assert.equal(overnightFailure(new Error("")), "The check couldn't be read.");
   assert.ok(!/overnightVerdict|setCheck|setError/.test(source), "no state of its own beside the one the view decides");
 });
 
 test("Unattended check on the page: the panel is made of the shared components, reads through the one client call and writes nothing", () => {
   const panel = readFileSync(new URL("../web/src/TeamOvernight.tsx", import.meta.url), "utf8");
   assert.ok(!/<(button|input|select|textarea|table)\b/.test(panel), "no element of its own where a shared component exists");
-  assert.ok(!/className=/.test(panel) && !/var\(--/.test(panel), "no class or custom property of its own");
+  assert.deepEqual(panel.match(/className=\S+/g), ['className="ui-stack"'], "no class of its own: only the shared layout");
+  assert.ok(!/var\(--/.test(panel), "no custom property of its own");
   assert.deepEqual(panel.match(/\bapi\.\w+\(/g), ["api.teamOvernight("]);
   assert.match(panel, /from "\.\/ui\/index\.ts"/);
   const client = readFileSync(new URL("../web/src/api.ts", import.meta.url), "utf8");

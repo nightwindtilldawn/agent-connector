@@ -893,6 +893,8 @@ export function startServer({
                 ...run,
                 ...(includeHistory && { latestPlan: teamPlans?.latestPlan(run.id) ?? null }),
                 ...teamRuns.record(run.id),
+                // How what it may do without asking stands: the numbers alone, by the policy's own reading.
+                ...(teamAutonomy && { autonomy: teamAutonomy.brief(run.id) }),
                 tasks: teamRuns.tasks(run.id),
                 work: workClaims?.runTasks(run.id) ?? [],
                 leaderLacks: teamRuns.leaderLacks(run.id),
@@ -1038,7 +1040,7 @@ export function startServer({
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "GET") {
             const run = url.searchParams.get("run");
             if (!run) return json(res, 400, { error: "Name a run." });
-            return json(res, 200, autonomyFor(teamAutonomy.view(run), toldOf(desktopOwner)));
+            return json(res, 200, autonomyFor(await teamAutonomy.shown(run), toldOf(desktopOwner)));
           }
           // The readiness check for leaving a run unattended (docs/team-overnight.md): a read beside the run's policy,
           // with the same rules as that read. A browser is named no session it isn't told of.
@@ -1053,7 +1055,10 @@ export function startServer({
               const body = await readBody(req);
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
-              return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
+              const written = teamAutonomy.owner(body);
+              // It is written by now: a session that can't be asked afterwards doesn't make that a failure.
+              const view = await teamAutonomy.shown(written.run).catch(() => written);
+              return json(res, 200, { ok: true, result: autonomyFor(view, toldOf(desktopOwner)) });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;

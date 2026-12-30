@@ -3,12 +3,14 @@
 // shows and asks, and decides nothing. Allowing is the desktop app's alone, as the engine says. The project's report
 // is beside it (TeamReport.tsx).
 import { useEffect, useRef, useState } from "react";
+import type { AutonomyBrief } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import {
   type AutonomyDraft,
   AUTONOMY_FORM,
   autonomyActs,
   autonomyAllows,
+  autonomyState,
   autonomyStatus,
   draftOf,
   draftStays,
@@ -18,6 +20,7 @@ import {
   leftOut,
   policyStands,
   REVIEWER_RULE,
+  successionLines,
   writeOf,
 } from "./team-autonomy-view.ts";
 import { clock } from "./team-view.ts";
@@ -25,7 +28,8 @@ import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, Fi
 
 type View = Awaited<ReturnType<typeof api.teamAutonomy>>;
 type Props = {
-  run: { id: string };
+  /** `autonomy`: how what it may do stands, as the runs' answer has it, so it can be said before this is opened. */
+  run: { id: string; autonomy?: AutonomyBrief | null };
   /** The project's sessions the owner can name, and how each is written. */
   sessions: readonly string[];
   nameOf: (session: string) => string;
@@ -107,6 +111,15 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   });
   const policy = view?.policy ?? null;
   const status = view && autonomyStatus(view, clock);
+  // Before it is opened, by the run's own numbers, which are read with the page. A run that says null was never allowed anything.
+  const brief = run.autonomy;
+  const state = autonomyState(view ? view.why : brief === null ? "none" : brief?.why);
+  const order = view && successionLines(view, nameOf);
+  // Once it is read, it is read again when those numbers say it stands otherwise: the run was paused, or its time passed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of what the run says asks for another read
+  useEffect(() => {
+    if (view && brief && (brief.why !== view.why || brief.revision !== view.policy?.revision)) void refresh();
+  }, [brief?.why, brief?.revision]);
   // A form changed over a policy that stood is dropped once that policy is withdrawn or its time passes: saving it
   // would put back everything that ended. The form then opens empty, and the engine refuses the earlier one anyway.
   const stands = policyStands(policy, Date.now());
@@ -128,7 +141,7 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   const offered = (list: "workers" | "standby") => [...sessions, ...form[list].filter((s) => !sessions.includes(s))];
   return (
     <div ref={box} style={{ overflowWrap: "anywhere" }}>
-      <Disclosure section summary="Without asking" meta={view ? (view.stands ? "Allowed" : "Off") : "Desktop owner"}>
+      <Disclosure section summary="Without asking" meta={state?.label ?? "Not read yet"}>
         <CardHelp>
           Off until you allow it. What you allow has an end, and each step taken under it is listed here. The run's turn limit stays yours to set, and nothing
           here spends anything: each provider's own billing settings still decide that.
@@ -143,10 +156,20 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
           <>
             <CardSection>
               <strong>
-                <Badge tone={status.tone === "info" ? "info" : status.tone === "warning" ? "warning" : "neutral"}>{view.stands ? "Allowed" : "Off"}</Badge>
+                <Badge tone={state?.tone ?? "neutral"}>{state?.label}</Badge>
               </strong>
               <CardHelp>{status.text}</CardHelp>
               {policy && view.stands && autonomyAllows(policy, nameOf, scoped).map((line) => <CardHelp key={line}>{line}</CardHelp>)}
+              {order && (
+                <>
+                  <CardHelp>If the leader is gone, tried in this order:</CardHelp>
+                  <ul className="team-reasons">
+                    {order.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
               {waits && (
                 <Notice tone={view.handoff?.state === "grace" ? "info" : "warning"} title={waits.title}>
                   {/* Each session that was passed over on a line of its own, as the page lists reasons elsewhere, and
@@ -253,10 +276,12 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                 )}
                 {offered("standby").length > 0 && (
                   <>
-                    <CardHelp>May lead if the leader is gone, in this order:</CardHelp>
+                    <CardHelp>May lead if the leader is gone, in the order you tick them:</CardHelp>
                     {offered("standby").map((s) => (
                       <Checkbox key={`s:${s}`} label={nameOf(s)} checked={form.standby.includes(s)} onChange={(e) => toggle("standby", s, e.target.checked)} />
                     ))}
+                    {/* The boxes stand in the page's order: the order they are tried in is the one they were ticked in. */}
+                    {form.standby.length > 1 && <CardHelp>{form.standby.map((s, i) => `${i + 1}. ${nameOf(s)}`).join("\u2002")}</CardHelp>}
                     {/* One that couldn't lead now is passed over when the time comes: said while it can still be changed. */}
                     {form.standby.map((s) => (
                       <CanLead key={`can:${s}`} of={{ run: run.id }} session={s} nameOf={nameOf} />

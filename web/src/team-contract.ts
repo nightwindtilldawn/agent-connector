@@ -518,7 +518,7 @@ export interface TeamPageData {
    * The project's run that hasn't ended, or its latest ended one, or null when it never had one. With the engine's own
    * record of who led it and when, and of who is in it now, where this engine answers that.
    */
-  run: (TeamRun & Partial<Pick<TeamRunRecord, "leaders" | "sessions">>) | null;
+  run: (TeamRun & Partial<Pick<TeamRunRecord, "leaders" | "sessions" | "autonomy">>) | null;
   /** The part of the project the open run is led for, as the engine says: one workstream, or null for all of it. Null itself with no open run, and when the engine doesn't say. */
   runScope: { workstream: string | null } | null;
   /** Why no plan can be asked of the open run's leader, by the engine's code and in its words, or null. */

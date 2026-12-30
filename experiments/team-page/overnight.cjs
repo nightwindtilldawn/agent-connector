@@ -198,11 +198,33 @@ module.exports = async (tools) => {
   same(await meta(), "Couldn't be read", "The section's state after a check that failed over one that was read");
   same(await badge(), ["Read", "neutral", false], "The state beside Check again after a failed check: the earlier reading with its time, in no state's colour");
   check(await run(`/^Read at .+: Stops now$/.test(${SECTION}.querySelector(".ui-actions .ui-badge").textContent.trim())`), "The earlier reading isn't said with its time and what it read");
-  check(await run(`${ROOT}.querySelector(":scope > .ui-notice--warning")?.textContent.includes("It may no longer be so.") ?? false`), "The lines that are kept aren't said to be an earlier reading");
+  const failure = await run(`${refusal}.textContent`);
+  check(/didn't answer\. What is listed here was read at .+ and may no longer be so\./.test(failure), `The failure and what is kept in spite of it aren't one message: ${failure}`);
+  check(await run(`${ROOT}.querySelectorAll(":scope > .ui-notice").length === 1`), "A failed check is said in more than one notice");
+  check((await lines(ROOT)).every((l) => l.tone === "neutral") && !(await run(`[...${ROOT}.querySelectorAll(".ui-status-value")].some((v) => v.textContent.trim() === "Now")`)), "An earlier reading still says what is so now");
   check(await run(`!${AGAIN}.disabled`), "Check again can't be pressed after a failed check");
+  // The notice stands clear of what is above and below it.
+  const gaps = await run(`(() => { const [n, l] = [${refusal}, ${ROOT}.querySelector(":scope > .ui-status-list")].map((e) => e.getBoundingClientRect()); return [n.top - ${SECTION}.getBoundingClientRect().bottom, l.top - n.bottom]; })()`);
+  check(gaps.every((g) => g >= 8), `The failure touches what is beside it: ${JSON.stringify(gaps)}`);
   await pictured("check-failed", SECTION);
   await opened(false);
   await pictured("check-failed-closed", SECTION);
+
+  // ---- tried again from the notice, with the section closed and the keyboard: it stays while it is read, a second
+  // failure leaves the focus where it is, and an answer takes the notice away and leaves the focus on the heading ----
+  const RETRY = `[...(${refusal}?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === "Try again")`;
+  await focused();
+  await run(`${RETRY}.focus(); void 0`);
+  await tap("Enter", "\r");
+  await sleep(400);
+  await wait(`${RETRY} && ${RETRY}.getAttribute("aria-busy") !== "true"`, "the check tried again, and refused again");
+  check(await run(`document.activeElement === ${RETRY}`), "A second failure takes the focus from Try again");
+  await answers("engine");
+  await tap("Enter", "\r");
+  await wait(`${ROOT} && !${refusal}`, "the notice gone once the check was read");
+  await sleep(200);
+  check(await run(`document.activeElement === ${SECTION}.querySelector(":scope > summary")`), "The focus isn't on the section's heading after Try again was answered");
+  same(await meta(), "Stops now", "The section's state once Try again was answered");
 
   // ---- still being read: nothing is listed, and nothing is said to be fine ----
   await answers("waits");

@@ -51,7 +51,8 @@ export interface OvernightPanel {
 export const OVERNIGHT_UNREAD: OvernightPanel = { check: undefined, reading: false, error: "", stale: false };
 
 /**
- * The panel after one thing happened to its read. `asked`: a read began. `answered`: the engine's answer came, and is
+ * The panel after one thing happened to its read. `asked`: a read began, and an earlier failure is said until this one
+ * is answered, so what tries again stays where it was pressed. `answered`: the engine's answer came, and is
  * the reading of now. `failed`: no answer came: what was read before is kept and is stale from here on, until an
  * answer comes. `dropped`: an answer came that isn't this run's, and nothing of it is taken.
  */
@@ -59,15 +60,20 @@ export function overnightRead(
   panel: OvernightPanel,
   event: { type: "asked" } | { type: "answered"; check: OvernightReadiness } | { type: "failed"; message: string } | { type: "dropped" },
 ): OvernightPanel {
-  if (event.type === "asked") return { ...panel, reading: true, error: "" };
+  if (event.type === "asked") return { ...panel, reading: true };
   if (event.type === "answered") return { check: event.check, reading: false, error: "", stale: false };
   if (event.type === "failed") return { ...panel, reading: false, error: event.message, stale: panel.check !== undefined };
   return { ...panel, reading: false };
 }
 
+/** Why a read failed, in words: a request that got no answer at all fails with the browser's own, which say nothing here. */
+export const overnightFailure = (error: unknown): string =>
+  error instanceof TypeError ? "Agent Connector didn't answer." : error instanceof Error && error.message ? error.message : "The check couldn't be read.";
+
 /**
  * What the panel says of its own reading: the words beside its title (`meta`, in view while it is closed), the state
- * beside "Check again" (`badge`), and a sentence over the lines where they are an earlier reading (`kept`).
+ * beside "Check again" (`badge`), and a sentence over the lines where they are an earlier reading (`kept`). It stands
+ * in the one notice of a failed read, beside what tries again, so both are in view while the section is closed.
  *
  * After a read that failed, nothing is said of now: the title says that the check couldn't be read, and what is kept
  * is said as what was read at its time, without the colour of a state, so an earlier "nothing stops it" never reads
@@ -85,7 +91,7 @@ export function overnightShown(
   return {
     meta: panel.reading ? "Checking" : "Couldn't be read",
     badge: { tone: "neutral", text: `Read at ${at}: ${verdict.text}` },
-    kept: `What is listed here is what the check read at ${at}, before it couldn't be read. It may no longer be so.`,
+    kept: `What is listed here was read at ${at} and may no longer be so.`,
   };
 }
 
@@ -96,7 +102,7 @@ export function overnightShown(
  */
 export const overnightNote = (says: string, can: string) => (can ? `${/[.!?]$/.test(says) ? says : `${says}.`} ${can}` : says);
 
-function row(line: OvernightLine, index: number, name: (session: string) => string, time: (at: number) => string): OvernightRow {
+function row(line: OvernightLine, index: number, name: (session: string) => string, time: (at: number) => string, stale: boolean): OvernightRow {
   const about = [
     PART[line.part],
     ...(line.keys?.length ? [line.keys.join(", ")] : []),
@@ -105,7 +111,9 @@ function row(line: OvernightLine, index: number, name: (session: string) => stri
   ];
   const value =
     line.when === "now"
-      ? "Now"
+      ? stale
+        ? "When read"
+        : "Now"
       : line.when === "at" && line.at !== undefined
         ? `At ${time(line.at)}`
         : line.when === "if"
@@ -113,20 +121,22 @@ function row(line: OvernightLine, index: number, name: (session: string) => stri
           : line.when === "unknown"
             ? "Not known"
             : "Fine";
-  return { key: `${index}:${line.id}`, tone: TONE[line.when], label: about.join(" · "), value, note: overnightNote(line.says, line.can) };
+  return { key: `${index}:${line.id}`, tone: stale ? "neutral" : TONE[line.when], label: about.join(" · "), value, note: overnightNote(line.says, line.can) };
 }
 
 /**
  * The lines in three groups, each in the engine's order. `critical` is always shown: what stops the run now, what
  * comes at a known time, and what couldn't be determined. `later` would stop it only if something happens. `fine`
- * was looked at and stops nothing.
+ * was looked at and stops nothing. In an earlier reading kept over a failed one (`stale`) no line says "Now" or has
+ * the colour of a state.
  */
 export function overnightRows(
   check: OvernightReadiness,
   name: (session: string) => string,
   time: (at: number) => string,
+  stale = false,
 ): { critical: OvernightRow[]; later: OvernightRow[]; fine: OvernightRow[] } {
-  const rows = check.lines.map((line, i) => ({ line, row: row(line, i, name, time) }));
+  const rows = check.lines.map((line, i) => ({ line, row: row(line, i, name, time, stale) }));
   const of = (...when: OvernightLine["when"][]) => rows.filter((r) => when.includes(r.line.when)).map((r) => r.row);
   return { critical: of("now", "at", "unknown"), later: of("if"), fine: of("holds") };
 }

@@ -113,8 +113,9 @@ Three places, and no other:
 - **The owner's Team page**, for a run that hasn't ended: "Before you leave", between "Without asking" and the
   report. What stops the run now, what comes by the clock and what couldn't be told are always shown. What would
   stop it if it happened, and what was looked at, open on request. "Check again" reads it again. Where that read
-  fails, the title says "Couldn't be read". What was read before stays, marked as what the check read at its time,
-  and is never shown as the state of now.
+  fails, the title says "Couldn't be read", and one notice says why, with "Try again" in it, also while the section
+  is closed. What was read before stays, said as what was read at its time: no line of it says "Now" or has the
+  colour of a state.
 - **The route above**, beside the run's other routes and under their rules: the desktop app and the owner's signed-in
   browser. A browser is told a session's identity only where the page it reads may show that session. A run that
   doesn't exist answers 404.

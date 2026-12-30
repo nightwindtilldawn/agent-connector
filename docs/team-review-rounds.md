@@ -193,7 +193,14 @@ Who is or was an arbiter of a run is one read: `SELECT DISTINCT session FROM tea
 - The autonomy form has "Let the leader manage review rounds" and, with it on, "Hold a task after … rounds".
 - What a policy allows says either that the leader manages review rounds, with the number, or that two change
   requests in a row wait for the owner.
-- A held task is listed as "Held: no progress".
+- A held task says whose step it is: "Held for its leader", "Held for an arbiter", or "Held: no progress" once it is the
+  owner's. Only the last is under "Needs you" and counts as waiting for the owner in the morning report and in "Before
+  you leave". It is the owner's from the start where the run has no leader or its leader isn't told of the task.
+- The task's row says how its latest arbitration stands: who asked whom and until when, how many findings were upheld
+  and dismissed, or why it ended without a ruling. The arbiter's own summary is shown as said by it.
+
+The engine says both on the task (`hold` and `arbitration` in `TeamTaskView`). An arbitration whose time has passed is
+said as `lapsed` from that moment, also before the engine has written its end.
 
 The page decides nothing. It shows what the engine says.
 

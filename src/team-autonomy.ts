@@ -36,12 +36,14 @@ import {
   AUTONOMY_ACTS,
   type AutonomyAct,
   type AutonomyActKind,
+  type AutonomyBrief,
   type AutonomyPolicy,
   type AutonomyView,
   type LeaderHandoff,
   type LeadershipRequirement,
   REVIEWER_RULES,
   type ReviewerRule,
+  type SessionPresence,
   SUCCESSION_RULES,
   type TaskHandoff,
   type TeamTaskView,
@@ -179,7 +181,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
-export type Presence = "here" | "gone" | "unknown";
+export type Presence = SessionPresence;
 
 export interface TeamAutonomyDeps {
   runs: Pick<TeamRuns, "run" | "setAgent" | "setReviewer" | "pausedAll">;
@@ -232,7 +234,10 @@ export function autonomyFor(view: AutonomyView, visible: (session: string) => bo
   const hidden = (v: unknown): v is string => typeof v === "string" && v.includes(":") && !visible(v);
   const waits = view.handoff ? [view.handoff.leader, ...view.handoff.passedOver.map((p) => p.session)] : [];
   const moved = (view.reassignments ?? []).flatMap((m) => [m.by, m.from, m.to]);
+  const order = view.succession?.order ?? [];
   const unseen = [
+    view.leads?.session,
+    ...order.map((c) => c.session),
     ...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []),
     ...view.acts.flatMap((a) => Object.values(a.detail)),
     ...waits,
@@ -241,10 +246,13 @@ export function autonomyFor(view: AutonomyView, visible: (session: string) => bo
   ].some(hidden);
   if (!unseen) return view;
   // A handoff that waits for a leader this reader isn't told of is not told either. One it is told of names no such session.
-  const { handoff, reassignments, ...rest } = view;
+  // Nor who leads, where that is such a session: absent, as where it wasn't asked, and never null, which says nobody does.
+  const { handoff, reassignments, leads, succession, ...rest } = view;
   const told = (s: string | null) => (hidden(s) ? null : s);
   return {
     ...rest,
+    ...(leads !== undefined && !hidden(leads?.session) && { leads }),
+    ...(succession && { succession: { ...succession, order: order.filter((c) => visible(c.session)) } }),
     // A leader's reason is an agent's words and could name anybody: a reader that isn't told of every session isn't given it.
     ...(reassignments && { reassignments: reassignments.map((m) => ({ ...m, by: told(m.by), from: told(m.from), to: told(m.to), reason: null })) }),
     policy: view.policy && { ...view.policy, workers: view.policy.workers.filter(visible), standby: view.policy.standby.filter(visible) },
@@ -471,6 +479,43 @@ export class TeamAutonomy {
       ...(lead && { scoped: { workstream: lead.scope, role: lead.role, label: lead.label, actions: lead.actions } }),
       ...(adoptions.length > 0 && { adoptions }),
       ...(moved.length > 0 && { reassignments: moved }),
+    };
+  }
+
+  /** How what the owner allowed a run stands, for a list of runs: read from the ledger alone, and it names no session. */
+  brief(run: string, now = this.clock()): AutonomyBrief | null {
+    const row = this.newest(run);
+    if (!row) return null;
+    const revision = Number(row.revision);
+    return { why: this.stop(run, now), revision, until: Number(row.until), actsUsed: this.used(run, revision), actsMax: Number(row.acts_max) };
+  }
+
+  /**
+   * The owner's view with what takes asking: whether the run's leader is there now, and whom the run would pass to,
+   * in the order that is tried. A reading that decides nothing. What the last pass found of a leader that was gone is
+   * left out once that leader is there again: until the next pass it would say what isn't so any more.
+   */
+  async shown(run: string): Promise<AutonomyView> {
+    const led = this.deps.runs.run(run);
+    if (!led || led.state === "ended") return this.view(run);
+    const session = led.leader ? led.leaderSession : null;
+    const presence = session ? await this.deps.presence(session) : null;
+    const readAt = this.clock();
+    const row = this.newest(run);
+    // A policy that is paused or whose steps are used keeps its order: the owner can let it go on.
+    const why = this.stop(run, readAt);
+    const policy = row && (why === null || why === "paused" || why === "acts-used") ? policyOf(row) : null;
+    const next = policy && (await this.succession(run, policy));
+    // Read last, with nothing more to wait for. What was asked is told only of the leader and the policy it was asked of.
+    const view = this.view(run);
+    const now = this.deps.runs.run(run);
+    if (now?.leader !== led.leader || now.leaderSession !== led.leaderSession || now.state === "ended") return view;
+    const { handoff, ...rest } = view;
+    return {
+      ...rest,
+      leads: session && led.leader && presence ? { session, designation: led.leader, presence, readAt } : null,
+      ...(next && view.policy?.revision === policy.revision && { succession: { readAt, off: next.off, held: next.held, order: next.candidates } }),
+      ...(handoff && presence !== "here" && { handoff }),
     };
   }
 
@@ -913,6 +958,27 @@ export class TeamAutonomy {
   }
 
   /**
+   * Whom a run would pass to under a policy if its leader were gone, in the order the handover tries them, read as
+   * things are now. One reading for the owner's view (`shown`) and the readiness check (`unattended`), so the two
+   * can't say different things of the same moment.
+   */
+  private async succession(runId: string, policy: AutonomyPolicy): Promise<Unattended["succession"] | null> {
+    const run = this.deps.runs.run(runId);
+    const scope = this.scopeOf(runId);
+    if (!run || scope === undefined) return null;
+    // Whether it passes to anybody is the acts' own question (`hands`). Which of its two halves says no is for the owner to read.
+    const off = hands(policy, scope) ? null : policy.standby.length === 0 && policy.succession !== "familiar" ? "nobody-named" : "workstream-word";
+    const target = { project: run.project, scope, run: run.id };
+    const candidates: Unattended["succession"]["candidates"] = [];
+    if (!off)
+      for (const [session, listed] of this.successionOrder(run.id, policy)) {
+        if (session === run.leaderSession) continue;
+        candidates.push({ session, listed, ...(await this.considered(target, session, listed)) });
+      }
+    return { off, held: !off && run.leader ? this.heldBy(run.leader, scope ? policy.workstreamHandoff : null) : null, candidates };
+  }
+
+  /**
    * What the policy that stands would do for a run left unattended, read as things are now: who would be handed the
    * run if its leader were gone, and for each task the engine acts on by itself who could stand in for its worker
    * and who could review it. Null where no policy stands: then nothing is done without asking.
@@ -931,16 +997,8 @@ export class TeamAutonomy {
     const asked = new Map<string, Promise<Presence>>();
     const presence = (session: string) => asked.get(session) ?? asked.set(session, this.deps.presence(session)).get(session)!;
 
-    const terms = scope ? policy.workstreamHandoff : null;
-    // Whether it passes to anybody is the acts' own question (`hands`). Which of its two halves says no is for the owner to read.
-    const off = hands(policy, scope) ? null : policy.standby.length === 0 && policy.succession !== "familiar" ? "nobody-named" : "workstream-word";
-    const target = { project: run.project, scope, run: run.id };
-    const candidates: Unattended["succession"]["candidates"] = [];
-    if (!off)
-      for (const [session, listed] of this.successionOrder(run.id, policy)) {
-        if (session === run.leaderSession) continue;
-        candidates.push({ session, listed, ...(await this.considered(target, session, listed)) });
-      }
+    const succession = await this.succession(runId, policy);
+    if (!succession) return null;
 
     const tasks: Unattended["tasks"] = [];
     for (const shown of this.deps.claims.runTasks(runId)) {
@@ -962,7 +1020,7 @@ export class TeamAutonomy {
     }
     return {
       revision: policy.revision,
-      succession: { off, held: !off && run.leader ? this.heldBy(run.leader, terms) : null, candidates },
+      succession,
       tasks,
     };
   }
@@ -1213,7 +1271,8 @@ export class TeamAutonomy {
       return false;
     }
     const waiting = (state: LeaderHandoff["state"], passedOver: LeaderHandoff["passedOver"] = [], held?: LeaderHandoff["held"]) => {
-      const handoff = { leader: was, since: this.clock() - gone, state, passedOver, fresh: FRESH_LEADER, ...(held && { held }) };
+      const readAt = this.clock();
+      const handoff = { leader: was, since: readAt - gone, readAt, state, passedOver, fresh: FRESH_LEADER, ...(held && { held }) };
       this.handoffs.set(run.id, { revision: policy.revision, led, handoff });
     };
     if (gone < policy.graceMs) {

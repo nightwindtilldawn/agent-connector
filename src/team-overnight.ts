@@ -310,7 +310,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   /** The tasks said as held by a gone session whose claim is kept: said once, there. */
   const keptGone = new Set<string>();
   for (const t of open)
-    if (waitsForOwner(t))
+    if (waitsForOwner({ ...t, heldWith: t.hold?.with }))
       line("tasks", "now", "task-waits", ownerWaitWords({ key: t.key, title: t.title, reasons: ownerReasons(t) }), "Decide it on the task's card.", {
         keys: [t.key],
       });

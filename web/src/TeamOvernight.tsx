@@ -3,9 +3,9 @@
 // again. What stops the run now, what comes at a known time and what couldn't be determined stay in view. The rest
 // opens on request. Reading it changes nothing and allows nothing. Where a read fails over an earlier answer, the
 // title says that it couldn't be read, and what is kept is said as what was read at its time, never as the state of now.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api.ts";
-import { OVERNIGHT_UNREAD, type OvernightPanel, overnightRead, overnightRows, overnightShown } from "./team-overnight-view.ts";
+import { OVERNIGHT_UNREAD, type OvernightPanel, overnightFailure, overnightRead, overnightRows, overnightShown } from "./team-overnight-view.ts";
 import { clock } from "./team-view.ts";
 import { Actions, Badge, Button, CardHelp, Disclosure, Notice, StatusItem, StatusList } from "./ui/index.ts";
 
@@ -21,7 +21,7 @@ export function TeamOvernight({ run, nameOf }: { run: string; nameOf: (session: 
       after(next.run === run ? { type: "answered", check: next } : { type: "dropped" });
     } catch (e) {
       // What was read before stays, as what was read before: nothing of it is said of now (overnightShown).
-      after({ type: "failed", message: (e as Error).message });
+      after({ type: "failed", message: overnightFailure(e) });
     }
   };
   // Read once for the run it is shown for. The owner asks again with the button: nothing is watched in between.
@@ -33,8 +33,15 @@ export function TeamOvernight({ run, nameOf }: { run: string; nameOf: (session: 
       shown = false;
     };
   }, [run]);
+  // The notice of a failed read goes with an answer, and "Try again" with it: the keyboard goes on from the section's heading.
+  const box = useRef<HTMLDivElement>(null);
+  const failed = useRef(false);
+  useEffect(() => {
+    if (failed.current && !error && document.activeElement === document.body) box.current?.querySelector("summary")?.focus({ preventScroll: true });
+    failed.current = !!error;
+  }, [error]);
   const told = overnightShown(panel, clock);
-  const rows = check && overnightRows(check, nameOf, clock);
+  const rows = check && overnightRows(check, nameOf, clock, panel.stale);
   const list = (of: NonNullable<typeof rows>["critical"]) => (
     <StatusList wrap>
       {of.map((r) => (
@@ -43,7 +50,7 @@ export function TeamOvernight({ run, nameOf }: { run: string; nameOf: (session: 
     </StatusList>
   );
   return (
-    <div style={{ overflowWrap: "anywhere" }}>
+    <div ref={box} className="ui-stack" style={{ overflowWrap: "anywhere" }}>
       <Disclosure section summary="Before you leave" meta={told.meta}>
         <CardHelp>
           Whether this run would go on by itself, and what would stop it first. It is a reading of this moment from the engine's own rules: it changes nothing,
@@ -70,8 +77,20 @@ export function TeamOvernight({ run, nameOf }: { run: string; nameOf: (session: 
           </Disclosure>
         )}
       </Disclosure>
-      {error && <Notice tone="danger">{error}</Notice>}
-      {told.kept && <Notice tone="warning">{told.kept}</Notice>}
+      {/* The failure, what is kept in spite of it, and the way out of it are one message, in view while the section is closed. */}
+      {error && (
+        <Notice
+          tone="danger"
+          title={reading ? "Checking again" : "This check couldn't be read"}
+          actions={
+            <Button busy={reading} size="sm" subject="unattended check" onClick={() => read()}>
+              Try again
+            </Button>
+          }
+        >
+          {[error, told.kept].filter(Boolean).join(" ")}
+        </Notice>
+      )}
       {rows && rows.critical.length > 0 && list(rows.critical)}
     </div>
   );
