@@ -393,6 +393,9 @@ export function teamWorld(
         ),
       );
     },
+    // The same of one session at the moment a run is handed on.
+    advertised: (session) =>
+      players.some((p) => `${titles[p][0]}:${p}` === session && reported.has(p)) ? { state: true, tools: [...tools.keys()] } : undefined,
     claims,
     access: (session) => {
       const split = session.indexOf(":");

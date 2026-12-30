@@ -56,6 +56,8 @@ function world() {
           return is.silent.has(key) ? [] : [[key, { advertised: LISTED, ...is.readiness.get(key) } as SessionReadiness]];
         }),
       ),
+    // The same list, as it stands at the moment of the write that hands a run on.
+    advertised: (key) => (is.silent.has(key) ? undefined : (is.readiness.get(key)?.advertised ?? LISTED)),
     recorded: (agent) => is.recorded.get(agent) ?? { status: "unknown" },
     arbitrates: (run, session) => is.arbitrates.has(`${run} ${session}`),
   });

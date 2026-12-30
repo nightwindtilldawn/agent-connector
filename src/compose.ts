@@ -18,7 +18,7 @@ import { ownCalls, TurnChanges } from "./turn-changes.ts";
 import { WorkspaceSnapshots } from "./workspace-snapshots.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
 import { listedTools, offeredTool } from "./messaging/agent-api.ts";
-import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
+import { advertisedNow, Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { AuditLog } from "./messaging/audit.ts";
@@ -446,6 +446,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     presence,
     offered,
     readiness: (sessions) => readinessOf(readinessDeps, sessions),
+    // The same evidence of one session's tool list at this very moment, for the write that hands a run on.
+    advertised: (session) => {
+      const { agent, sessionId } = namedOnly(session);
+      return advertisedNow(readinessDeps, { agent, sessionId, workspace: null, listed: true });
+    },
     recorded: (agent) => recordedToolStartup(registry, agent),
     // Who arbitrates, or arbitrated, a dispute over a run's work never leads it (ADR 0011, decisions 2 and 4): read
     // from the arbitrations' own record, whatever became of each.

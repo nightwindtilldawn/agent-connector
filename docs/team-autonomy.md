@@ -220,10 +220,11 @@ whose client hasn't reported the current tool list is passed over and shown as s
 because it knows the work, whatever isn't known now counts as missing: the engine names nobody on a guess. One that
 falls short leaves the next its turn.
 
-Two readings are made again at the last moment. The successor's tool list is asked for once more as the last thing
-before the write, after every other lookup: a list that went out of date meanwhile gives no run. And everything that
-can be read without waiting is read once more inside the write that gives the run, so a session that lost its
-access, took a review or joined another run meanwhile isn't named.
+Readings are made again at the last moment. The successor's tool list is asked for once more before the write, and the
+gone leader once more after it: one that came back keeps its run. And everything that can be read without waiting is
+read again inside the write that gives the run. What the successor's client reported of its tools is part of that, so
+a report that went stale while the leader was asked for, or a list from before the tools changed, gives no run. Nor is
+a session named that lost its access, took a review or joined another run meanwhile.
 
 The successor continues the same run. The approved plan, the tasks and who is named for each, every claim, review
 and open finding, the turns used and the turn limit, the policy's end and its count of acts all stay as they are.
@@ -260,7 +261,9 @@ owner. The policy view says so while it lasts (`handoff`): who leads and is gone
 still runs (`grace`) or nobody could be named (`no-successor`), each session that was passed over with what it
 lacks, `held` where a workstream's run is held whoever would be named, and `fresh: "not-authorized"`. A policy has
 no term that allows creating a leader, and a [worker delegation](team-workers.md) is not one: the run's leader asks
-for it, for workers, and a restart ends it. The handoff view is kept in memory like the grace count. After a restart
+for it, for workers, and a restart ends it. What it says is of the policy revision and the leader it was found under:
+once the owner writes another policy, nothing of the one before is shown, also by a pass that was still looking. The
+handoff view is kept in memory like the grace count. After a restart
 it is absent until a pass has looked.
 
 ## What it never does

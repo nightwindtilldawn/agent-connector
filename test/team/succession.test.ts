@@ -521,6 +521,121 @@ test("Succession: a client's tool list is read once more as the last thing befor
     assert.deepEqual([(await shown(h, team)).run.leaderSession, leading(h, team.project)], [second, 1]);
   }));
 
+test("Succession: a client's tool list that goes out of date while the gone leader is asked for once more hands the run to nobody on it, and leaves the next its turn", () =>
+  rehearse(async (h) => {
+    const { team, second, plan } = await staffed(h);
+    const spare = await another(h, STEADY, THIRD, "Standby leader", leader({ plan }));
+    const run = await leaderGone(h, team, { graceMinutes: 1, standby: [spare], succession: "familiar" });
+    const leadership = h.parts.teamLeadership;
+    const target = { project: team.project, scope: "", run: run.id };
+    const real = leadership.equipped.bind(leadership);
+    const autonomy = h.parts.teamAutonomy as unknown as { deps: { presence(session: string): Promise<string> } };
+    const presence = autonomy.deps.presence;
+    // The standby reports just before the engine's last look at its list, so the list is current then by a hair: a
+    // report counts for 90 seconds (src/messaging/readiness.ts). The leader is then asked for once more, and that
+    // takes the hair.
+    let read = 0;
+    let last = false;
+    const states: string[] = [];
+    leadership.equipped = async (t, session, known) => {
+      if (session !== spare || ++read !== 2) return real(t, session, known);
+      await h.agents.heartbeat(true);
+      h.advance(89_900);
+      const now = await real(t, session, known);
+      states.push(now.state);
+      last = true;
+      return now;
+    };
+    autonomy.deps.presence = async (session) => {
+      const said = await presence(session);
+      if (session === team.leader && last) {
+        last = false;
+        // Every other client goes on reporting: only the standby's list goes out of date.
+        h.agents.reporting(spare, "nothing");
+        h.advance(200);
+        await h.agents.heartbeat(true);
+        states.push((await real(target, spare)).state, (await real(target, second)).state);
+      }
+      return said;
+    };
+    for (let i = 0; i < 10 && !(await h.owner.autonomy(run.id)).acts.length; i++) await wait(h, 1);
+    assert.deepEqual(states, ["met", "unknown", "met"], "the standby's is current at the last look and not at the write; the next one's is");
+    const view = await h.owner.autonomy(run.id);
+    assert.deepEqual(
+      view.acts.map((a) => [a.kind, a.detail.to, a.detail.chosen]),
+      [["failover", second, "familiar"]],
+    );
+    assert.equal(count(h, "SELECT count(*) AS n FROM work_designations WHERE session = ?", spare), 0, "nothing was written for the standby");
+    assert.deepEqual([(await shown(h, team)).run.leaderSession, leading(h, team.project)], [second, 1]);
+  }));
+
+test("Succession: with nobody else to name, a tool list from before the tools changed is refused in the write itself, the run waits for the owner with the reason, and a new list hands it on", () =>
+  rehearse(async (h) => {
+    const { team, plan } = await staffed(h);
+    // The standby's client keeps the list it first took, from before the run and what it may do without asking.
+    const spare = h.agents.open(STEADY.id, THIRD, { workspace: h.project, title: "Standby leader", script: leader({ plan }) });
+    h.agents.reporting(spare, "first-list");
+    await h.agents.heartbeat(true);
+    await h.tick();
+    const run = await leaderGone(h, team, { graceMinutes: 1, standby: [spare] });
+    // Every look at its list before the write said that it was current, as when the tools change just after.
+    const leadership = h.parts.teamLeadership;
+    const real = leadership.equipped.bind(leadership);
+    leadership.equipped = async (t, session, known) => (session === spare ? { id: "tools", state: "met", says: "" } : real(t, session, known));
+    await wait(h, 6);
+    const held = await h.owner.autonomy(run.id);
+    assert.deepEqual([held.acts, held.handoff?.state, (await shown(h, team)).run.leaderSession], [[], "no-successor", team.leader]);
+    const lacks = held.handoff?.passedOver.find((p) => p.session === spare)?.lacks ?? [];
+    assert.deepEqual(
+      lacks.map((l) => [l.id, l.state]),
+      [["tools", "unknown"]],
+    );
+    assert.match(lacks[0].says, /hasn't reported the tool list as it is now/);
+    assert.equal(count(h, "SELECT count(*) AS n FROM work_designations WHERE session = ?", spare), 0);
+    // Its client lists the tools again: the run passes to it.
+    leadership.equipped = real;
+    h.agents.reporting(spare, "current");
+    for (let i = 0; i < 8 && !(await h.owner.autonomy(run.id)).acts.length; i++) await wait(h, 1);
+    assert.deepEqual([(await shown(h, team)).run.leaderSession, leading(h, team.project)], [spare, 1]);
+  }));
+
+test("Succession: what a waiting handoff says is of the policy it was found under, so the owner who changed that policy is shown nothing of the one before, also by a pass that ends late", () =>
+  rehearse(async (h) => {
+    const { team, plan } = await staffed(h);
+    const spare = await another(h, STEADY, THIRD, "Standby leader", leader({ plan }));
+    h.agents.reporting(spare, "nothing");
+    const run = await leaderGone(h, team, { graceMinutes: 1, standby: [spare] });
+    await wait(h, 4);
+    const before = await h.owner.autonomy(run.id);
+    assert.deepEqual([before.policy?.revision, before.handoff?.state, before.handoff?.passedOver.map((p) => p.session)], [1, "no-successor", [spare]]);
+    const set = (revision: number, standby: string[]) =>
+      h.parts.teamAutonomy.owner({ action: "set", run: run.id, standing: true, minutes: null, graceMinutes: 1, revision, standby, succession: "listed" });
+    // The owner takes the standby back: this policy hands the run to nobody, and nobody was passed over under it.
+    const after = set(1, []);
+    assert.deepEqual([after.policy?.revision, after.stands, after.handoff], [2, true, undefined]);
+    assert.equal((await h.owner.autonomy(run.id)).handoff, undefined);
+    // Listed again, and taken back while a pass is asking about it: what that pass comes to is of the policy before.
+    set(2, [spare]);
+    const autonomy = h.parts.teamAutonomy as unknown as { deps: { presence(session: string): Promise<string> } };
+    const presence = autonomy.deps.presence;
+    let changed = 0;
+    autonomy.deps.presence = async (session) => {
+      const said = await presence(session);
+      if (session === spare && !changed++) set(3, []);
+      return said;
+    };
+    await h.parts.teamAutonomy.pass();
+    assert.equal(changed > 0, true, "the policy changed while the pass was asking");
+    const late = await h.owner.autonomy(run.id);
+    assert.deepEqual([late.policy?.revision, late.handoff, late.acts], [4, undefined, []]);
+    // Under a policy that lists it once more, the next pass says what it finds.
+    autonomy.deps.presence = presence;
+    set(4, [spare]);
+    await wait(h, 4);
+    const now = await h.owner.autonomy(run.id);
+    assert.deepEqual([now.policy?.revision, now.handoff?.state, now.handoff?.passedOver.map((p) => p.session)], [5, "no-successor", [spare]]);
+  }));
+
 test("Leadership: the owner reads whether a session could lead, what it lacks and who could instead, and naming a leader stays the owner's", () =>
   rehearse(async (h) => {
     const { team, second } = await staffed(h);
