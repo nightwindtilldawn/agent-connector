@@ -2386,7 +2386,7 @@ test("a lost save reply is reconciled only by a readable, matching successor, wi
   assert.ok(pending.unconfirmed);
   assert.equal(pending.refused, null);
   const next = saved(4, "Revised");
-  for (const other of [null, base, saved(4, "Other"), saved(5, "Revised"), { ...next, unreadable: true }]) {
+  for (const other of [null, base, saved(4, "Other"), saved(5, "Revised"), { ...next, unreadable: true as const }]) {
     drafts.step("p", { type: "read" }, other);
     assert.equal(drafts.get("p"), pending);
   }
