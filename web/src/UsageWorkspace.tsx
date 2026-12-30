@@ -1,6 +1,6 @@
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { NativeReleaseView } from "../../src/api-types.ts";
-import { AGENTS, api } from "./api.ts";
+import { AGENTS, api, defaultAgents } from "./api.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { Period, SourceReport, UsageCard, UsageContext } from "./AgentUsage.tsx";
 import { LimitsPanel, type usePlanLimits } from "./Limits.tsx";
@@ -128,7 +128,7 @@ function Activity({
   const read = useCallback(
     async (signal: AbortSignal) => {
       const edges = usageEdges(days, new Date(today));
-      return { edges, ...usageSources(Object.keys(AGENTS), await api.agentUsage(edges, signal)) };
+      return { edges, ...usageSources(defaultAgents, await api.agentUsage(edges, signal)) };
     },
     [days, today],
   );
@@ -197,7 +197,7 @@ function Activity({
               </CardHelp>
             </>
           )}
-          {(current?.ids ?? Object.keys(AGENTS)).map((id) => (
+          {(current?.ids ?? defaultAgents).map((id) => (
             <UsageCard
               key={id}
               sourceLabel={

@@ -4,24 +4,28 @@
 // experiments/development/rollback.ts.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as wait } from "node:timers/promises";
 import { carryOut, recover, settleAsItIs } from "../src/deployment/carry.ts";
 import * as gate from "../src/deployment/gate.ts";
 import { type PlanBody, planDeployment, planRestoration } from "../src/deployment/plan.ts";
-import { application, installed } from "./deployment-app.ts";
+import { application, HOLD, installed } from "./deployment-app.ts";
 import { tempDir } from "./temp-dir.ts";
 
 const body = (p: { body: unknown }) => p.body as PlanBody;
 
 type App = ReturnType<typeof installed>;
-/** Carries a plan out in a program of its own that is killed at one point. */
+/** Carries a plan out in a program of its own that is killed at one point. One that doesn't get there is ended, and said. */
 async function cut(a: Omit<App, "versions">, plan: string, point: string) {
-  const child = fork(join(import.meta.dirname, "deployment-cut.ts"), [a.folder, a.dataDir, plan, point], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const child = fork(join(import.meta.dirname, "deployment-cut.ts"), [a.folder, a.dataDir, plan, point], {
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+    timeout: 120_000,
+  });
   await new Promise((done) => child.once("exit", done));
+  assert.equal(child.killed, false, `it didn't come to "${point}" in time`);
   assert.ok(a.history.running(), "it was cut short");
 }
 
@@ -438,11 +442,17 @@ test("an engine that a killed command had started, and that is still coming up, 
   const a = installed(t);
   await a.host.start();
   const plan = await planDeployment(a.history, a.ask, a.versions.two);
-  writeFileSync(join(a.dataDir, "slow.txt"), "1500");
+  writeFileSync(join(a.dataDir, HOLD), "");
   await cut(a, plan.id, "start: the gate is open");
   const left = a.host.start();
-  while (!gate.held(a.dataDir)) await wait(10);
-  const settled = (await recover(a.carry))!;
+  // By its own word, and not longer than `left` waits for it: that one says why the engine ended, or that it took too long.
+  await Promise.race([left, once(a.host.events, "holding")]);
+  assert.ok(gate.held(a.dataDir), "it has the folder");
+  assert.equal(await a.host.running(), null, "and answers nobody yet");
+  // It comes up only when the second one has ended and is waited past, or when that failed: then what is settled says why.
+  const comesUp = () => rmSync(join(a.dataDir, HOLD), { force: true });
+  a.host.events.once("waiting", comesUp);
+  const settled = (await recover(a.carry).finally(comesUp))!;
   await left;
   assert.deepEqual([settled.state, settled.detail], ["done", null]);
   assert.equal((await a.host.running())?.pid, a.host.started.at(-2)!.pid, "the first of the two");

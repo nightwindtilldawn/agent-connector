@@ -29,6 +29,7 @@ import {
   autonomyAllows,
   autonomyStatus,
   draftOf,
+  draftStays,
   firstPolicy,
   handoffLines,
   leaderAdoptions,
@@ -271,6 +272,25 @@ test("what a list leaves out is said with its number, and reads right when it is
   // Each of the panel's three lists says what it leaves out this way, and none writes "are" after a number of its own.
   assert.equal(panel.match(/<CardHelp>\{leftOut\(/g)?.length, 3);
   assert.doesNotMatch(panel, /ACTS_SHOWN\} [a-z ]+ are /);
+});
+
+test("choices that weren't saved stay over a plain re-read, and never over a change of the policy, of whether it stands, or of the role a handoff would give", () => {
+  const scoped = { workstream: "ws1", role: "lead-role", label: "Workstream leader", actions: ["propose", "offer"] };
+  const before = view({ scoped });
+  assert.equal(draftStays(before, view({ scoped: { ...scoped, actions: ["offer", "propose"] }, actsUsed: 4 })), true, "the same role, and one more step taken");
+  assert.equal(draftStays(view(), view()), true, "a run of no workstream");
+  for (const [after, says] of [
+    [view({ scoped, policy: policy({ revision: 3 }) }), "another revision"],
+    [view({ scoped, policy: null }), "no policy"],
+    [view({ scoped, stands: false, why: "paused" }), "it no longer stands"],
+    [view({ scoped: { ...scoped, role: "another" } }), "another role"],
+    [view({ scoped: { ...scoped, actions: ["propose", "offer", "assign"] } }), "a wider role"],
+    [view({ scoped: { ...scoped, actions: ["propose"] } }), "a narrower role"],
+    [view(), "no role to hand on"],
+  ] as const)
+    assert.equal(draftStays(before, after), false, says);
+  assert.equal(draftStays(undefined, view({ scoped })), false, "nothing was read before");
+  assert.match(panel, /if \(changed \|\| !draftStays\(view, next\)\) setDraft\(undefined\);/);
 });
 
 test("a handoff that waits is said with who is gone and what each session passed over lacks, and a reader is named no session it isn't told of", () => {

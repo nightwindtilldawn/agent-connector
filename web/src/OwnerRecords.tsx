@@ -1,11 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
+import type { LeaveGuard } from "./Settings.tsx";
 import type { KnowledgeRevision } from "../../src/api-types.ts";
 import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
+import { Actions, Button, Dialog, Disclosure, Notice } from "./ui/index.ts";
 
-export function OwnerRecords({ enrollment, changes, intake }: { enrollment: string; changes: EventTarget; intake?: { id: string; name: string } }) {
+export function OwnerRecords({
+  enrollment,
+  changes,
+  intake,
+  guard,
+  dialogHost,
+}: {
+  dialogHost: HTMLDivElement | null;
+  guard: Ref<LeaveGuard>;
+  enrollment: string;
+  changes: EventTarget;
+  intake?: { id: string; name: string };
+}) {
   const [destination, setDestination] = useState("");
   const [before, setBefore] = useState<string>();
   const [older, setOlder] = useState<string>();
@@ -21,6 +35,14 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retryId, setRetryId] = useState(() => crypto.randomUUID());
+  const [leave, ask] = useState<() => void>();
+  const dirty = body !== (selected?.body ?? "") || !!grounds;
+  function beforeLeaving(proceed: () => void) {
+    if (dirty) ask(() => proceed);
+    else proceed();
+  }
+  useImperativeHandle(guard, () => beforeLeaving);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
     return watchQuery(
@@ -37,6 +59,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         setNextHistory(revisions.next);
         setLoadError("");
         if (selected && !older && !revisions.rows.length) {
+          ask(undefined);
           setSelected(null);
           setBody("");
           setGrounds("");
@@ -49,6 +72,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         setRows([]);
         setHistory([]);
         if (!isTransientReadError(failure)) {
+          ask(undefined);
           setBody("");
           setGrounds("");
           setSelected(null);
@@ -72,6 +96,12 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
     setError("");
     setRetryId(crypto.randomUUID());
   }
+  function page(cursor?: string) {
+    beforeLeaving(() => {
+      edit(null);
+      setBefore(cursor);
+    });
+  }
   async function save(deleting = false) {
     if (busy || (deleting && !selected)) return;
     setBusy(true);
@@ -88,6 +118,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         body,
         grounds,
       });
+      ask(undefined);
       edit(null);
       setVersion((v) => v + 1);
     } catch (e) {
@@ -117,24 +148,12 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       {(before || nextRecords) && (
         <Actions>
           {before && (
-            <Button
-              type="button"
-              onClick={() => {
-                edit(null);
-                setBefore(undefined);
-              }}
-            >
+            <Button type="button" onClick={() => page()}>
               Latest records
             </Button>
           )}
           {nextRecords && (
-            <Button
-              type="button"
-              onClick={() => {
-                edit(null);
-                setBefore(nextRecords);
-              }}
-            >
+            <Button type="button" onClick={() => page(nextRecords)}>
               Older records
             </Button>
           )}
@@ -153,7 +172,15 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       {rows.length > 0 && (
         <label className="ui-field">
           Recent records
-          <select className="ui-input" value={selected?.item ?? ""} disabled={busy} onChange={(e) => edit(rows.find((r) => r.item === e.target.value) ?? null)}>
+          <select
+            className="ui-input"
+            value={selected?.item ?? ""}
+            disabled={busy}
+            onChange={(e) => {
+              const row = rows.find((r) => r.item === e.target.value) ?? null;
+              beforeLeaving(() => edit(row));
+            }}
+          >
             <option value="">New submission</option>
             {rows.map((row) => (
               <option key={row.item} value={row.item}>
@@ -287,6 +314,32 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         </Notice>
       )}
       {error && <Notice tone="danger">{error}</Notice>}
+      {dialogHost &&
+        leave &&
+        createPortal(
+          <Dialog
+            open
+            title="Discard unsaved changes?"
+            onClose={() => ask(undefined)}
+            footer={
+              <Actions>
+                <Button onClick={() => ask(undefined)}>Keep editing</Button>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    ask(undefined);
+                    leave();
+                  }}
+                >
+                  Discard changes
+                </Button>
+              </Actions>
+            }
+          >
+            {busy ? "Leaving won’t cancel the request in progress." : "Unsaved edits to the excerpt or correction reason will be lost."}
+          </Dialog>,
+          dialogHost,
+        )}
     </section>
   );
 }

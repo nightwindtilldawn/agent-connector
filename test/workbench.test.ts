@@ -268,6 +268,10 @@ test("operations show their exact scope, and only the desktop app's page offers 
   const shown = (canApprove: boolean, problem: string | null = null) => ({ view: { canApprove, open: [request, approved], closed: [closed] }, problem });
   const render = (operations: object) => renderToStaticMarkup(createElement(OperationsPanel, { changes: new EventTarget(), operations }));
 
+  const pending = render({ ...shown(true), busy: { id: request.id, action: "decline" } });
+  assert.match(pending, /<button[^>]*aria-busy="true"[^>]*><span[^>]*><\/span>Decline<\/button>/);
+  assert.match(pending, /<button[^>]*disabled=""[^>]*>Approve this run<\/button>/);
+  assert.match(pending, /<button[^>]*disabled=""[^>]*>Revoke approval<\/button>/);
   const app = render(shown(true));
   for (const text of ["Approve this run", "Decline", "Revoke approval", request.id, request.digest, "abc123", request.billing, "it lasts 1 h", "Earlier (1)"])
     assert.ok(app.includes(text), text);

@@ -58,7 +58,7 @@ Keep the seven Settings destinations under two headings. **Preferences** contain
 | Decision | Authoritative destination | Keep separate |
 | --- | --- | --- |
 | Appearance, conversation display and width | General, with the actual browser or desktop scope shown | A session override and the inherited value |
-| Waiting strip, position and shortcut | Notifications | The shortcut remains available when the strip is off. |
+| [Traditional strip and Agent HUD](notification-design.md), position and shortcut | Notifications | The shortcut remains available when floating notifications are off. |
 | Browser access | Access & Security, in one row | Confirm signing out all paired browsers. Keep cancellation safe. |
 | Connection, qualified installation and startup | Integrations, in the provider's setup | Filesystem trust, billing consent and launch are separate decisions. Selecting a release does not start it. |
 | Model for a new session | New session where supported | A model bound to a qualified installation, a model offered now and a model seen in past usage mean different things. |

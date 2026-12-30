@@ -221,6 +221,9 @@ app
     if (themed.some(Boolean)) throw Error("Evidence search theme mismatch: " + JSON.stringify(themed));
     const note = "Synthetic control observation 轮询仅限本地。" + "测试说明。".repeat(14) + "Cache_ID 保留 30 秒。";
     await input(".owner-records textarea", note);
+    await click(`document.querySelector('[aria-label="Close settings"]')`);
+    await click(button("Keep editing"));
+    await wait("document.querySelector('.owner-records textarea').value === " + JSON.stringify(note));
     await click(button("Save submission"));
     await wait("document.querySelector('.owner-records select')?.options.length===2");
     await input(".evidence-search input", "CONTROL", "HTMLInputElement");
@@ -272,6 +275,10 @@ app
     await wait("!(" + button("Apply correction") + ").disabled");
     await run("window.failedRead = '/api/v1/knowledge/enrollment'");
     await wait("document.querySelector('.owner-records')?.closest('[hidden]')");
+    await click(`document.querySelector('[aria-label="Close settings"]')`);
+    await wait("document.querySelector('.settings dialog[open]')");
+    if (!(await run("(" + button("Keep editing") + ").getClientRects().length"))) throw Error("The draft confirmation is hidden during an enrollment outage.");
+    await click(button("Keep editing"));
     await run("window.failedRead = ''");
     await wait("document.querySelector('.owner-records') && !document.querySelector('.owner-records').closest('[hidden]')");
     await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
