@@ -201,6 +201,8 @@ export class TeamWorkers {
   private readonly now: () => number;
   private readonly leases = new Map<string, Lease[]>();
   private readonly dispatching = new Set<string>();
+  /** Sessions whose adapter is being told that they were ended (end-session) and hasn't answered: none is taken up meanwhile. */
+  private readonly ending = new Set<string>();
   /** One check of a grant's choices at a time (resume). */
   private readonly resuming = new Map<string, Promise<void>>();
   /** When a grant whose choices couldn't all be asked about is asked about again. */
@@ -673,9 +675,10 @@ export class TeamWorkers {
         )
           return deny();
         if (row.action === "create") {
-          // A session's creation isn't released while a resume of it is on its way to its client: that one answers
-          // first. One that is held as uncertain is the owner's to release like this one, in either order.
-          if (row.session && this.resumeOf(row.session)?.state === "opening") return deny();
+          // A session's creation isn't released while a resume of it has not come back from its client: that one
+          // answers first, also where it was cancelled or its delegation ended meanwhile (unsettled). One that is
+          // held as uncertain and has settled is the owner's to release like this one, in either order.
+          if (row.session && this.unsettled(row.session)) return deny();
           this.unoccupied(row);
         } else if (row.state !== "requested") return deny();
         this.transition(row.id, "released");
@@ -929,13 +932,19 @@ export class TeamWorkers {
           return result(this.transition(id, a.action === "cancel" ? "cancelled" : "released"));
         });
         // Its place is given back by now, whatever its client answers: an adapter that keeps something going for a
-        // session between deliveries is told to stop it. The conversation itself stays the owner's.
-        if (a.headless && a.action === "retire" && worker.session)
-          await this.leases
-            .get(worker.permission ?? "")
-            ?.find(same(this.choiceOf(worker)))
-            ?.start.headless?.end(worker.session)
-            .catch(() => {});
+        // session between deliveries is told to stop it. The conversation itself stays the owner's. Until its client
+        // has answered that, the engine takes the session up for nobody (reviewerRound): one adapter call for it at a time.
+        const told = a.headless && a.action === "retire" && worker.session ? this.leases.get(worker.permission ?? "")?.find(same(this.choiceOf(worker))) : null;
+        if (told?.start.headless && worker.session) {
+          this.ending.add(worker.session);
+          try {
+            await told.start.headless.end(worker.session);
+          } catch {
+            /* Best effort: its place is given back whatever its client answers. */
+          } finally {
+            this.ending.delete(worker.session);
+          }
+        }
         return ended;
       } catch (error) {
         this.write(() => {
@@ -1088,12 +1097,28 @@ export class TeamWorkers {
    * released from under it. Each of those asks this inside the write that decides.
    */
   private resumeOf(session: string, except = ""): Pick<Receipt, "id" | "state"> | undefined {
+    return this.resumesOf(session, except)[0];
+  }
+
+  /** Every such resume of the session, one on its way first. */
+  private resumesOf(session: string, except = ""): Array<Pick<Receipt, "id" | "state">> {
     return this.db
       .prepare(`SELECT q.id, q.state FROM team_worker_requests q WHERE q.action='create' AND q.state IN ('opening','quarantined') AND q.id<>?
         AND (json_extract(q.payload,'$.resumes')=? OR json_extract(q.payload,'$.resumes') IN
           (SELECT c.id FROM team_worker_requests c WHERE c.action='create' AND c.session=?))
-        ORDER BY q.state='opening' DESC LIMIT 1`)
-      .get(except, session, session) as Pick<Receipt, "id" | "state"> | undefined;
+        ORDER BY q.state='opening' DESC`)
+      .all(except, session, session) as Array<Pick<Receipt, "id" | "state">>;
+  }
+
+  /**
+   * Whether a resume of this session has not come back from its client. `opening` says so by the ledger. One that
+   * this engine is still dispatching says so whatever the ledger has made of it since: the leader's cancel of the
+   * resume, or the end of its delegation, holds it as uncertain (`quarantined`) while its client is still being
+   * reached. Until the adapter's call has settled, the owner releases neither the resume (`dispatching`, by its own
+   * id) nor the session's creation (here).
+   */
+  private unsettled(session: string): boolean {
+    return this.resumesOf(session).some((r) => r.state === "opening" || this.dispatching.has(r.id));
   }
 
   /** Why nothing is resumed or released while `resumeOf` finds one: it is under way, or the owner has to look first. */
@@ -1241,8 +1266,8 @@ export class TeamWorkers {
       // It stands in the ledger and the engine holds nothing for it: after a restart, until the leader's next call.
       const held = this.leases.get(grant.id);
       if (!held) return no("grant-inactive");
-      // There now: nothing to take up again.
-      if (!this.deps.unavailableNow(at.session)) return { outcome: "changed" };
+      // There now: nothing to take up again. Or its client is still being told that a leader ended it: that answers first.
+      if (!this.deps.unavailableNow(at.session) || this.ending.has(at.session)) return { outcome: "changed" };
       // Only a choice of the session's own adapter can take it up, and only as the owner reviewed that choice.
       const fitting = held.filter((lease) => lease.id === providerOf(at.session));
       let reason = fitting.length ? "no-capability" : "choice-unavailable";

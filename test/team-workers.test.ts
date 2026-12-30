@@ -71,6 +71,7 @@ async function setup(named = false, more: string[] = [], ledger = ":memory:") {
       ends: [] as string[],
       kept: new Set<string>(),
       resume: async (_id: string): Promise<void> => {},
+      end: async (_id: string): Promise<void> => {},
     },
   };
   const headless: NativeHeadless = {
@@ -94,6 +95,7 @@ async function setup(named = false, more: string[] = [], ledger = ":memory:") {
     },
     async end(id) {
       status.headless.ends.push(id);
+      await status.headless.end(id);
     },
   };
   const clock = () => status.now;
@@ -2198,6 +2200,137 @@ test("while a resume is on its way to its client the session is not ended, relea
   assert.deepEqual((await t.act({ action: "list" })).limits, { simultaneous: 1, total: 4, open: 1, started: 2 });
   assert.equal((await t.ask("resume-session", other, "r2", { creation: held.id })).code, "session-held");
   assert.deepEqual([t.status.headless.resumes, t.status.headless.ends], [["fresh"], []]);
+});
+
+// A resume that was held as uncertain while its client was still being reached (review round 2): the ledger says
+// `quarantined`, and the adapter's call hasn't come back. Until it has, nothing of that session is released.
+
+/** A headless session whose resume `r1` reached its client after the last check and hasn't been answered: `taken` answers it. */
+async function midResume() {
+  const s = await setup();
+  s.status.headless.declared = true;
+  const grant = await s.grant({ total: 4 });
+  const made = await s.ask("start-session", grant, "start");
+  const started = Promise.withResolvers<void>();
+  const taken = Promise.withResolvers<void>();
+  s.status.headless.resume = () => {
+    started.resolve();
+    return taken.promise;
+  };
+  const pending = s.ask("resume-session", grant, "r1", { creation: made.id });
+  await started.promise;
+  const replay = await s.ask("resume-session", grant, "r1", { creation: made.id });
+  assert.deepEqual([stateOf(s, replay.id), stateOf(s, made.id)], ["opening", "waiting"]);
+  const release = (id: string) => s.workers.owner({ action: "resolve", run: s.scope.run, id });
+  const held = () => s.db.prepare(`SELECT count(*) n FROM team_worker_requests WHERE state IN ('opening','waiting','assigned','quarantined')`).get()?.n;
+  return { s, grant, made, replay, taken, pending, release, held };
+}
+
+test("a resume the leader cancelled while its client was being reached keeps the owner from releasing its session until the client has answered", async () => {
+  const { s, grant, made, replay, taken, pending, release, held } = await midResume();
+  // The leader's cancel of the resume itself holds it as uncertain. Its client is still being reached.
+  assert.equal((await s.act({ action: "cancel", grant, creation: replay.id })).state, "cancelled");
+  assert.equal(stateOf(s, replay.id), "quarantined");
+  // The owner's release, of the session's creation and of the attempt, waits for the client's answer.
+  await assert.rejects(release(made.id));
+  await assert.rejects(release(replay.id));
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id)], ["waiting", "quarantined"]);
+  // And the leader neither ends the session nor takes it up under another id.
+  assert.equal((await s.ask("end-session", grant, "e1", { creation: made.id })).code, "session-held");
+  assert.equal((await s.ask("resume-session", grant, "r2", { creation: made.id })).code, "session-held");
+  assert.deepEqual([stateOf(s, made.id), s.status.headless.resumes, s.status.headless.ends], ["waiting", ["fresh"], []]);
+
+  // The client answered. The attempt stays held: it was cancelled, so nobody says it was made.
+  taken.resolve();
+  assert.equal((await pending).state, "quarantined");
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id)], ["waiting", "quarantined"]);
+  // Now the owner releases the attempt, a new request takes the session up, and the owner's release of the session
+  // goes through as it did before.
+  await release(replay.id);
+  s.status.headless.resume = async () => {};
+  assert.equal((await s.ask("resume-session", grant, "r3", { creation: made.id })).state, "resumed");
+  await release(made.id);
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id), held()], ["released", "released", 0]);
+  assert.deepEqual([s.status.headless.resumes, s.status.headless.ends], [["fresh", "fresh"], []]);
+});
+
+test("a resume whose delegation the owner revoked while its client was being reached keeps its session from being released until the client has answered", async () => {
+  const { s, grant, made, replay, taken, pending, release, held } = await midResume();
+  // Storage holds what the revoked delegation had under way: the session's creation and the resume on its way.
+  await s.workers.owner({ action: "revoke", grant, run: s.scope.run });
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id)], ["quarantined", "quarantined"]);
+  // Its client is still being reached: the owner releases neither yet.
+  await assert.rejects(release(made.id));
+  await assert.rejects(release(replay.id));
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id), held()], ["quarantined", "quarantined", 2]);
+
+  // The client answered: the attempt stays held, and both are the owner's to release, the session first here.
+  taken.resolve();
+  assert.equal((await pending).state, "quarantined");
+  await release(made.id);
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id), held()], ["released", "quarantined", 1]);
+  await release(replay.id);
+  assert.deepEqual([stateOf(s, made.id), stateOf(s, replay.id), held()], ["released", "released", 0]);
+  assert.deepEqual([s.status.headless.resumes, s.status.headless.ends], [["fresh"], []]);
+});
+
+test("the engine's own resume of a session, held while its client was being reached, keeps the owner from releasing that session until the client has answered", async () => {
+  // As two tests further on: the session a leader started for one task is the reviewer named for another task.
+  const s = await setup(false, ["second"]);
+  s.status.headless.declared = true;
+  const grant = await s.grant({ reuse: [], total: 4 });
+  const made = await s.ask("start-session", grant, "start");
+  await s.apply({ kind: "grant", session: "sample:fresh", role: "reviewer" });
+  s.runs.setReviewer("second", "sample:fresh");
+  const other = await s.grant({ reuse: [], simultaneous: 2, total: 4 }, "second");
+  const started = Promise.withResolvers<void>();
+  const taken = Promise.withResolvers<void>();
+  s.status.headless.resume = () => {
+    started.resolve();
+    return taken.promise;
+  };
+  const pending = s.workers.reviewerRound({ run: s.scope.run, task: "second", session: "sample:fresh", proposal: "p1" }, () => true);
+  await started.promise;
+  // The delegation the engine's resume went by is revoked: the resume is held, and the session's creation is another's.
+  await s.workers.owner({ action: "revoke", grant: other, run: s.scope.run });
+  const resume = s.db.prepare("SELECT id, state FROM team_worker_requests WHERE caller='engine'").get();
+  assert.deepEqual([resume?.state, stateOf(s, made.id)], ["quarantined", "waiting"]);
+  const release = (id: string) => s.workers.owner({ action: "resolve", run: s.scope.run, id });
+  await assert.rejects(release(made.id));
+  assert.equal(stateOf(s, made.id), "waiting");
+  taken.resolve();
+  assert.deepEqual(await pending, { outcome: "not-resumed", reason: "start-uncertain" });
+  await release(made.id);
+  assert.equal(stateOf(s, made.id), "released");
+});
+
+test("a session whose client is being told that it ended is not taken up by the engine until that client has answered", async () => {
+  // The same two tasks: the leader ends the session it started, which another task names as its reviewer.
+  const s = await setup(false, ["second"]);
+  s.status.headless.declared = true;
+  const grant = await s.grant({ reuse: [], total: 4 });
+  const made = await s.ask("start-session", grant, "start");
+  await s.apply({ kind: "grant", session: "sample:fresh", role: "reviewer" });
+  s.runs.setReviewer("second", "sample:fresh");
+  await s.grant({ reuse: [], simultaneous: 2, total: 4 }, "second");
+  const round = () => s.workers.reviewerRound({ run: s.scope.run, task: "second", session: "sample:fresh", proposal: "p1" }, () => true);
+  const telling = Promise.withResolvers<void>();
+  const told = Promise.withResolvers<void>();
+  s.status.headless.end = () => {
+    telling.resolve();
+    return told.promise;
+  };
+  const ending = s.ask("end-session", grant, "e1", { creation: made.id });
+  await telling.promise;
+  // Its place is given back already, and its client hasn't answered: the engine's round does nothing meanwhile.
+  assert.equal(stateOf(s, made.id), "released");
+  assert.deepEqual(await round(), { outcome: "changed" });
+  assert.deepEqual([s.status.headless.resumes, s.noted("reviewer-round")], [[], []]);
+  told.resolve();
+  assert.equal((await ending).state, "released");
+  // The conversation is still the owner's and still the other task's reviewer: taken up for that task as before.
+  assert.deepEqual(await round(), { outcome: "resumed" });
+  assert.deepEqual([s.status.headless.resumes, s.status.headless.ends], [["fresh"], ["fresh"]]);
 });
 
 test("the engine takes no reviewer's session up while another resume of that session is on its way or held as uncertain, whichever round or request began it", async () => {
