@@ -6,6 +6,7 @@ import { setStripPrefs } from "./stripPrefs.ts";
 import { stripView, MAX_STRIP_ROWS } from "./waiting.ts";
 import { Allowances, Grip, Rows, type DockProps } from "./NotificationParts.tsx";
 import { Button, CheckIcon, ChevronDownIcon, MinusIcon, RefreshIcon } from "./ui/index.ts";
+import "./traditional-horizontal.css";
 
 export function Counter({ model: { waiting, working, done }, prefs }: DockProps) {
   const label = waiting.length
@@ -34,7 +35,7 @@ export function Counter({ model: { waiting, working, done }, prefs }: DockProps)
   );
 }
 
-export function TraditionalStrip({ model: { waiting, working, done, readings }, prefs, stable }: DockProps) {
+export function TraditionalStrip({ model: { waiting, working, done, readings }, prefs, stable, horizontal, width }: DockProps) {
   const [{ expanded }, setExpanded] = useState({ expanded: false });
   const [section, setSection] = useState<"working" | "finished" | "limits" | null>(null);
   const view = stripView(waiting.length, prefs.mode, prefs.manual);
@@ -79,8 +80,11 @@ export function TraditionalStrip({ model: { waiting, working, done, readings }, 
   const any = working.length + done.length > 0;
   const summaries = any || section === "working" || section === "finished";
   const limits = (!standalone || summaries) && prefs.showLimits && (readings.length > 0 || section === "limits");
+  // Size from the reserved slots, so arrivals and departures under the pointer
+  // don't reflow the grid. At the largest setting 1200 CSS px fills 1440 DIPs.
+  const span = Math.min(width, 1200, order.length < 2 ? 356 : Math.max(640, order.length * 288));
   return (
-    <>
+    <div className="traditional-strip" style={horizontal ? { inlineSize: `calc(${span}px - 2 * var(--border-width))` } : undefined}>
       {standalone ? (
         <div className="notify-head notify-alone">
           <Grip />
@@ -97,62 +101,64 @@ export function TraditionalStrip({ model: { waiting, working, done, readings }, 
       )}
       {!standalone && <Rows rows={waiting} order={order} />}
       {more && reveal}
-      {peer && summaries && (
-        <div className="notify-peers">
-          {prefs.showWorking && (
-            <Button variant="quiet" aria-expanded={section === "working"} onClick={() => toggle("working")}>
-              <RefreshIcon />
-              {working.length} working
-            </Button>
-          )}
-          {prefs.showFinished && (
-            <Button variant="quiet" aria-expanded={section === "finished"} onClick={() => toggle("finished")}>
-              <CheckIcon />
-              {done.length} finished
-            </Button>
-          )}
-        </div>
-      )}
-      {section === "working" && prefs.showWorking && (working.length ? <Rows rows={working} /> : <p className="notify-empty">No sessions working</p>)}
-      {section === "finished" &&
-        prefs.showFinished &&
-        (done.length ? (
+      <div className="traditional-summary">
+        {peer && summaries && (
+          <div className="notify-peers">
+            {prefs.showWorking && (
+              <Button variant="quiet" aria-expanded={section === "working"} onClick={() => toggle("working")}>
+                <RefreshIcon />
+                {working.length} working
+              </Button>
+            )}
+            {prefs.showFinished && (
+              <Button variant="quiet" aria-expanded={section === "finished"} onClick={() => toggle("finished")}>
+                <CheckIcon />
+                {done.length} finished
+              </Button>
+            )}
+          </div>
+        )}
+        {section === "working" && prefs.showWorking && (working.length ? <Rows rows={working} /> : <p className="notify-empty">No sessions working</p>)}
+        {section === "finished" &&
+          prefs.showFinished &&
+          (done.length ? (
+            <>
+              <Rows rows={done} />
+              <Button
+                className="notify-more"
+                variant="quiet"
+                subject={JSON.stringify(done.map((r) => [r.key, r.at]))}
+                onClick={() => clearFinished(done.map((r) => r.key))}
+              >
+                Clear all finished
+              </Button>
+            </>
+          ) : (
+            <p className="notify-empty">No finished turns</p>
+          ))}
+        {limits && (
           <>
-            <Rows rows={done} />
             <Button
-              className="notify-more"
               variant="quiet"
-              subject={JSON.stringify(done.map((r) => [r.key, r.at]))}
-              onClick={() => clearFinished(done.map((r) => r.key))}
+              className="notify-remaining"
+              aria-expanded={section === "limits"}
+              aria-label="Remaining allowances"
+              onClick={() => toggle("limits")}
             >
-              Clear all finished
+              <span>Remaining</span>
+              {readings.slice(0, 3).map(({ q, state }) => (
+                <span key={q.agent} className={state?.kind === "limit" ? state.level : ""}>
+                  <AgentLogo agent={q.agent} size={16} />
+                  {state ? ringPercent(state) : "—"}
+                </span>
+              ))}
+              {readings.length > 3 && <span>+{readings.length - 3}</span>}
             </Button>
+            {section === "limits" && <Allowances readings={readings} />}
           </>
-        ) : (
-          <p className="notify-empty">No finished turns</p>
-        ))}
-      {limits && (
-        <>
-          <Button
-            variant="quiet"
-            className="notify-remaining"
-            aria-expanded={section === "limits"}
-            aria-label="Remaining allowances"
-            onClick={() => toggle("limits")}
-          >
-            <span>Remaining</span>
-            {readings.slice(0, 3).map(({ q, state }) => (
-              <span key={q.agent} className={state?.kind === "limit" ? state.level : ""}>
-                <AgentLogo agent={q.agent} size={16} />
-                {state ? ringPercent(state) : "—"}
-              </span>
-            ))}
-            {readings.length > 3 && <span>+{readings.length - 3}</span>}
-          </Button>
-          {section === "limits" && <Allowances readings={readings} />}
-        </>
-      )}
+        )}
+      </div>
       {!more && omitted > 0 && reveal}
-    </>
+    </div>
   );
 }
