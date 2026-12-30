@@ -321,7 +321,6 @@ test("a held task is under Needs you only once it is the owner's step, and an it
     id: "a1",
     arbiter: "codex:sample-auth",
     askedBy: "claude:lead",
-    why: "The same finding comes back.",
     askedAt: 1,
     lapsesAt: 2,
     state: "ended",
@@ -338,6 +337,9 @@ test("a held task is under Needs you only once it is the owner's step, and an it
     /1 upheld, 0 dismissed\. A ruling approves nothing\./,
   );
   assert.equal(arbitrationAs(data, task), null);
+  const open = { arbitration: { ...arbitration, state: "open" as const, endedAt: null, ended: null } };
+  assert.match(arbitrationAs(held({ ...open, hold: { at: 1, rounds: 2, with: "with-arbiter" } }), task)!, /asked Codex · Auth to rule on it/);
+  assert.match(arbitrationAs(held({ ...open, hold: { at: 1, rounds: 2, with: "with-owner" } }), task)!, /was asked to rule on it, and can't/);
   // The strip shows an item beside the leader's name: it carries the session the item is about.
   const blocked = needs(data, null).find((n) => n.id === "blocker:t-upload")!;
   assert.equal(needSession(data, blocked), data.tasks.find((t) => t.id === "t-upload")!.holder);

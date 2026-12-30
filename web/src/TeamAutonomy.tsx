@@ -32,12 +32,16 @@ type Props = {
   run: { id: string; autonomy?: AutonomyBrief | null };
   /** The project's sessions the owner can name, and how each is written. */
   sessions: readonly string[];
+  /** Who leads and which sessions are open, as the page has it now: a change of it asks for another read. */
+  presences: string;
   nameOf: (session: string) => string;
   disabled?: boolean;
   onChange?: () => void;
 };
 
 const ACTS_SHOWN = 12;
+/** How often an open section is read again by itself. */
+const REREAD = 30_000;
 
 type Reading = Awaited<ReturnType<typeof api.teamLeadership>>;
 
@@ -75,22 +79,28 @@ export function TeamAutonomy(props: Props) {
   return <Panel key={props.run.id} {...props} />;
 }
 
-function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
+function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) {
   const [view, setView] = useState<View>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // What the owner changed in the form, with whether the policy it was opened over stood then.
   const [edited, setDraft] = useState<{ form: AutonomyDraft; over: boolean }>();
+  // The latest that was asked. An answer to anything before it is out of date and is dropped.
+  const asked = useRef(0);
+  const take = (next: View, changed: boolean) => {
+    setView(next);
+    // A plain re-read of the same policy is not a discard. Never carry choices over a change of authority.
+    if (changed || !draftStays(view, next)) setDraft(undefined);
+  };
   const act = async (work: () => Promise<View>, changed = true) => {
     if (busy) return;
+    asked.current++;
     setBusy(true);
     setError("");
     try {
       const next = await work();
       if (next.run !== run.id) return;
-      setView(next);
-      // A plain re-read of the same policy is not a discard. Never carry choices over a change of authority.
-      if (changed || !draftStays(view, next)) setDraft(undefined);
+      take(next, changed);
       if (changed) onChange?.();
     } catch (e) {
       setError((e as Error).message);
@@ -99,12 +109,25 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
     }
   };
   const refresh = () => act(() => api.teamAutonomy(run.id), false);
+  // Read again by itself: nothing is disabled meanwhile, and one that fails leaves what is shown for the next.
+  const again = async () => {
+    if (busy) return;
+    const mine = ++asked.current;
+    const next = await api.teamAutonomy(run.id).catch(() => null);
+    if (next && mine === asked.current && next.run === run.id) take(next, false);
+  };
+  const latest = useRef(again);
+  useEffect(() => {
+    latest.current = again;
+  });
+  const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const details = box.current?.querySelector("details");
     if (!details) return;
     const toggled = () => {
-      if (details.open && !view && !busy) void refresh();
+      setOpen(details.open);
+      if (details.open) void (view ? again() : refresh());
     };
     details.addEventListener("toggle", toggled);
     return () => details.removeEventListener("toggle", toggled);
@@ -115,11 +138,19 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
   const brief = run.autonomy;
   const state = autonomyState(view ? view.why : brief === null ? "none" : brief?.why);
   const order = view && successionLines(view, nameOf);
-  // Once it is read, it is read again when those numbers say it stands otherwise: the run was paused, or its time passed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of what the run says asks for another read
+  // Once it is read, it is read again when the page learns that it stands otherwise: the run was paused, its time
+  // passed, a step was taken, another session leads, or a session opened or closed.
+  const told = JSON.stringify([brief?.why, brief?.revision, brief?.actsUsed, presences]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of what the page was told asks for another read
   useEffect(() => {
-    if (view && brief && (brief.why !== view.why || brief.revision !== view.policy?.revision)) void refresh();
-  }, [brief?.why, brief?.revision]);
+    if (view) void again();
+  }, [told]);
+  // What a gone leader's handoff says also changes with time alone, of which the page is told nothing.
+  useEffect(() => {
+    if (!open) return;
+    const timer = setInterval(() => void latest.current(), REREAD);
+    return () => clearInterval(timer);
+  }, [open]);
   // A form changed over a policy that stood is dropped once that policy is withdrawn or its time passes: saving it
   // would put back everything that ended. The form then opens empty, and the engine refuses the earlier one anyway.
   const stands = policyStands(policy, Date.now());

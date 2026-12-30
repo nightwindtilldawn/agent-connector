@@ -690,6 +690,33 @@ test("Succession: what a waiting handoff says is of the policy it was found unde
     assert.deepEqual([now.policy?.revision, now.handoff?.state, now.handoff?.passedOver.map((p) => p.session)], [5, "no-successor", [spare]]);
   }));
 
+test("Succession: what the page is told holds together when the leader returns or the owner withdraws while the standbys are being asked", () =>
+  rehearse(async (h) => {
+    const { team, second } = await staffed(h);
+    const run = await leaderGone(h, team, { graceMinutes: 30, succession: "familiar" });
+    for (let i = 0; i < 8 && !(await h.owner.autonomy(run.id)).handoff; i++) await wait(h, 1);
+    const before = await h.owner.autonomy(run.id);
+    assert.deepEqual([before.leads?.presence, before.handoff?.state], ["gone", "grace"]);
+    assert.ok(before.succession?.order.some((c) => c.session === second));
+    // Something happens while the first of them is asked, which takes time.
+    const autonomy = h.parts.teamAutonomy as unknown as { considered(...args: unknown[]): Promise<unknown> };
+    const real = autonomy.considered.bind(autonomy);
+    const during = (what: () => unknown) => {
+      autonomy.considered = async (...args) => {
+        const answer = await real(...args);
+        autonomy.considered = real;
+        await what();
+        return answer;
+      };
+    };
+    during(() => h.agents.reopen(team.leader));
+    const back = await h.owner.autonomy(run.id);
+    assert.deepEqual([back.leads?.presence, back.handoff], ["here", undefined]);
+    during(() => h.owner.withdrawAutonomy(run.id, 1));
+    const after = await h.owner.autonomy(run.id);
+    assert.deepEqual([after.why, after.policy?.revision, after.succession], ["withdrawn", 1, undefined], "nobody is next in line for a run nothing passes on");
+  }));
+
 test("Leadership: the owner reads whether a session could lead, what it lacks and who could instead, and naming a leader stays the owner's", () =>
   rehearse(async (h) => {
     const { team, second } = await staffed(h);

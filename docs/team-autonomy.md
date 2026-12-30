@@ -384,8 +384,11 @@ For whoever draws this next. Each of these is the engine's own word, so a page n
 | `hold` | Each task of `/working-state/runs` (`work`) | A task held after review rounds without progress: since when, after how many rounds, and `with`: whose step it is ([Review rounds](team-review-rounds.md)) |
 | `arbitration` | The same | The latest arbitration asked for on the task, open or over |
 
-`leads` and `succession` are asked for when the route is read. They decide nothing: the handover asks everything
-again when its time comes. A browser is told of no session it doesn't see elsewhere.
+`leads` and `succession` are asked for when the route is read, the leader last. They decide nothing: the handover
+asks everything again when its time comes. A page has to read them again itself, since the engine says nothing when a
+session opens or closes or a time runs out: the section does it when it is opened, when the page's own data says that
+something changed, and every 30 seconds while it is open. A browser is told of no session it doesn't see elsewhere,
+and isn't given an arbiter's `summary` where one with a part in the task is a session it isn't told of.
 
 ## Where it is
 

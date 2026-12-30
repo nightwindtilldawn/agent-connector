@@ -10,7 +10,7 @@ import { ReviewRounds } from "../../src/team-review-rounds.ts";
 import { roleTemplates } from "../../src/working-roles.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { SECOND, verdicts } from "./checks.ts";
-import { type Harness, ROUTED, rehearse, STEADY } from "./harness.ts";
+import { browserPage, type Harness, ROUTED, rehearse, STEADY } from "./harness.ts";
 import { leader, reviewer, worker, workFile } from "./scripts.ts";
 import { finish, GOAL, setUpTeam, shown, type Team, teamPlan } from "./team.ts";
 
@@ -225,11 +225,11 @@ test("Review rounds, on: two rounds without progress hold the task for its leade
     assert.deepEqual([came(again), came(asked)], ["no-way", "ok"]);
     b = (await shown(h, team)).work("b");
     assert.deepEqual([b.needsOwner, b.listed?.reason, b.listed?.last], [[], "no-progress", "with-arbiter"]);
-    // And who was asked, by whom, why and until when.
+    // And who was asked, by whom and until when.
     assert.equal(b.hold?.with, "with-arbiter");
     assert.deepEqual(
-      [b.arbitration?.state, b.arbitration?.current, b.arbitration?.arbiter, b.arbitration?.askedBy, b.arbitration?.why, b.arbitration?.endedAt],
-      ["open", true, arbiter, team.leader, "The same finding comes back.", null],
+      [b.arbitration?.state, b.arbitration?.current, b.arbitration?.arbiter, b.arbitration?.askedBy, b.arbitration?.endedAt],
+      ["open", true, arbiter, team.leader, null],
     );
     assert.ok(b.arbitration && b.arbitration.lapsesAt > b.arbitration.askedAt);
     assert.equal(waitsForOwner({ ...b, heldWith: b.hold?.with }), false);
@@ -279,6 +279,22 @@ test("Review rounds, on: two rounds without progress hold the task for its leade
       [b.hold, b.arbitration?.state, b.arbitration?.upheld, b.arbitration?.dismissed, b.arbitration?.summary, b.arbitration?.ended],
       [undefined, "ruled", 0, 1, "Nothing supports the finding.", null],
     );
+    // A browser that isn't told of the arbiter's session is given the ruling's counts and not the arbiter's words.
+    const browser = await browserPage(h);
+    const inBrowser = async () => {
+      const { body } = await browser("GET", `/api/v1/working-state/runs?project=${encodeURIComponent(team.project)}`);
+      const seen = body.runs[0].work.find((w: any) => w.task === b.task).arbitration;
+      return [seen.state, seen.dismissed, seen.summary, seen.arbiter === arbiter];
+    };
+    assert.deepEqual(await inBrowser(), ["ruled", 1, "Nothing supports the finding.", true]);
+    const its = h.parts.integrations.get(arbiter.split(":")[0]) as { workbench?: { desktopOnly?: boolean } };
+    const was = its.workbench;
+    its.workbench = { ...was, desktopOnly: true };
+    try {
+      assert.deepEqual(await inBrowser(), ["ruled", 1, null, false]);
+    } finally {
+      its.workbench = was;
+    }
     assert.equal(verdicts(h).length, before);
     assert.ok(askedAgain > 0, "the reviewer is asked again");
     // The reviewer reviews it fairly this time. Its own verdict, and no ruling, completes the task.
@@ -621,6 +637,39 @@ test("Review rounds, escalation while an arbiter is asked: the request ends with
     assert.equal(waitsForOwner({ ...b, heldWith: b.hold?.with }), true);
     await wait(h, 5);
     assert.equal(sentBack(h), 4);
+  }));
+
+test("Review rounds, the policy withdrawn while an arbiter is asked: the hold is the owner's at once, said once, and a pause leaves it with the arbiter", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false, worker: { sloppyFirst: [] } });
+    h.agents.script(team.reviewer, insisting({ insists: true }));
+    const leads = leader({ plan: (goal) => teamPlan(goal, team) });
+    const arbiter = await another(h, team, THIRD, "Arbiter", async () => {}, [ARBITER]);
+    const run = await begin(h, team, ALLOWED);
+    await wait(h, 25);
+    const [asked] = await asks(h, team.leader, leads, [step(h, team, "arbitrate", { arbiter })]);
+    assert.equal(came(asked), "ok");
+    const reads = async () => {
+      const b = (await shown(h, team)).work("b");
+      const check = (await h.parts.overnight(run.id))!;
+      return {
+        with: b.hold?.with,
+        owners: waitsForOwner({ ...b, heldWith: b.hold?.with }),
+        lines: check.lines.filter((l) => l.keys?.includes("b") && ["task-waits", "review-held"].includes(l.id)).map((l) => l.id),
+      };
+    };
+    assert.deepEqual(await reads(), { with: "with-arbiter", owners: false, lines: ["review-held"] });
+    // A pause passes by itself, and takes nothing from whoever is asked.
+    await h.owner.pauseRun(run.id);
+    assert.deepEqual(await reads(), { with: "with-arbiter", owners: false, lines: ["review-held"] });
+    await h.workbench("POST", "/api/v1/working-state/runs", { action: "resume", run: run.id });
+    // Nobody may rule from the moment the owner withdraws: said then, and not only once the engine has marked the task.
+    await h.owner.withdrawAutonomy(run.id, 1);
+    assert.deepEqual((await shown(h, team)).work("b").needsOwner, [], "no pass has looked at it yet");
+    assert.deepEqual(await reads(), { with: "with-owner", owners: true, lines: ["task-waits"] });
+    await wait(h, 1);
+    assert.deepEqual((await shown(h, team)).work("b").needsOwner, ["disagreement"]);
+    assert.deepEqual(await reads(), { with: "with-owner", owners: true, lines: ["task-waits"] });
   }));
 
 test("Review rounds, an arbiter is held to the project's review separation: where a review must come from another agent than the work, so must a ruling", () =>

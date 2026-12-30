@@ -17,7 +17,7 @@
 // (src/team-review-rounds-schema.ts).
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { TaskArbitration, TeamRun } from "./api-types.ts";
+import type { TaskArbitration, TeamRun, TeamTaskView } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { sessionKey } from "./messaging/principal.ts";
 import type { TeamAutonomy } from "./team-autonomy.ts";
@@ -252,7 +252,6 @@ export function arbitrationOf(db: Db, task: string, now: number): TaskArbitratio
     id: a.id,
     arbiter: a.session,
     askedBy: a.asked_by,
-    why: a.why,
     askedAt: Number(a.asked_at),
     lapsesAt: Number(a.lapses_at),
     state: over ? "ended" : a.state,
@@ -263,6 +262,17 @@ export function arbitrationOf(db: Db, task: string, now: number): TaskArbitratio
     dismissed: ruling.filter((r) => r === "dismissed").length,
     summary: a.summary,
   };
+}
+
+/**
+ * A task as one reader is told of it: an arbiter's summary is an agent's words and could name anybody, so a reader that
+ * isn't told of every session with a part in the task isn't given it. That there was a ruling, and its counts, stay.
+ */
+export function rulingFor(task: TeamTaskView, visible: (session: string) => boolean): TeamTaskView {
+  const a = task.arbitration;
+  if (!a?.summary) return task;
+  const about = [a.arbiter, a.askedBy, task.reservedFor, task.reviewer, task.claim?.session];
+  return about.every((s) => !s || visible(s)) ? task : { ...task, arbitration: { ...a, summary: null } };
 }
 
 // ---- what a leader and an arbiter may ask ----

@@ -590,6 +590,27 @@ export class Owner {
   }
 }
 
+/** A browser page signed in through the app's own pairing: an owner's page, and not the desktop app. */
+export async function browserPage(h: Harness) {
+  const bind = "b".repeat(64);
+  const { body: link } = await h.workbench("POST", "/api/v1/workbench/pair-codes");
+  const paired = await fetch(`${h.url}/api/v1/workbench/pair`, {
+    method: "POST",
+    headers: { origin: h.url, "content-type": "application/json" },
+    body: JSON.stringify({ code: link.code, bind }),
+  });
+  if (paired.status !== 200) throw new Error(`The browser wasn't signed in: ${paired.status}`);
+  const cookie = String(paired.headers.get("set-cookie")).split(";")[0];
+  return async (method: "GET" | "POST", path: string, body?: unknown) => {
+    const res = await fetch(`${h.url}${path}`, {
+      method,
+      headers: { cookie, "x-workbench-bind": bind, origin: h.url, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+}
+
 /** The engine's own log lines are not this test's output. */
 export async function quietly<T>(run: () => Promise<T>): Promise<T> {
   const log = console.log;

@@ -56,6 +56,7 @@ import { memorySnapshot } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
+import { rulingFor } from "./team-review-rounds.ts";
 import { agentsLeftBehind, leadingRefusal, sessionInLedger, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
@@ -902,6 +903,7 @@ export function startServer({
             if (!scoped && execution?.mode === "workstreams")
               return json(res, 409, { error: "Update the Team page to see this project's independent workstreams." });
             const includeHistory = scoped && !!execution?.revision;
+            const visible = toldOf(desktopOwner);
             const answer = {
               ...(scoped && execution && { execution }),
               // What the project's open runs may use together, and the version of that: a limit edit or a move names
@@ -917,7 +919,7 @@ export function startServer({
                 // How what it may do without asking stands: the numbers alone, by the policy's own reading.
                 ...(teamAutonomy && { autonomy: teamAutonomy.brief(run.id) }),
                 tasks: teamRuns.tasks(run.id),
-                work: workClaims?.runTasks(run.id) ?? [],
+                work: (workClaims?.runTasks(run.id) ?? []).map((task) => rulingFor(task, visible)),
                 leaderLacks: teamRuns.leaderLacks(run.id),
                 planBlocked: teamRuns.planBlocked(run.id),
                 planStalled: workClaims?.planStalled(run.id) ?? null,

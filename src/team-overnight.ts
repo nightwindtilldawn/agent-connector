@@ -422,7 +422,8 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   }
   for (const t of open) {
     const hold = deps.hold(t.task);
-    if (!hold || hold.state !== "held") continue; // one handed to the owner is among what waits for the owner
+    // One that is the owner's, handed over or with nothing that lets the leader manage it, is among what waits for the owner.
+    if (!hold || hold.state !== "held" || t.hold?.with === "with-owner") continue;
     const asks = deps.arbitration(t.task);
     line(
       "reviews",

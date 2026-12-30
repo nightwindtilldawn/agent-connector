@@ -2712,11 +2712,14 @@ export class TeamWork {
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
       const arbitration = arbitrationOf(this.db, row.task, this.host.clock());
       const hold = running && t?.approved && task.status === "open" ? standingHold(this.db, row.task) : null;
-      const heldWith: HeldWith = needsOwner.includes("disagreement")
-        ? "with-owner"
-        : arbitration?.state === "open" && arbitration.current
-          ? "with-arbiter"
-          : "with-leader";
+      // With no policy that lets the leader manage rounds (withdrawn, past its time, its steps used) nobody but the
+      // owner can end the hold, from that moment: the engine marks the task when it next looks at it.
+      const heldWith: HeldWith =
+        needsOwner.includes("disagreement") || (hold && this.leaderRounds(hold.run) === null)
+          ? "with-owner"
+          : arbitration?.state === "open" && arbitration.current
+            ? "with-arbiter"
+            : "with-leader";
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
         // Whatever it was listed for, and also once it is edited: until its part is there again, no session can do anything with it.

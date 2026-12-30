@@ -966,9 +966,13 @@ export function heldTaskAs(data: RunData, task: TeamTask): { label: string; says
  * own summary isn't in it: that is an agent's text, and is shown as said by it.
  */
 export function arbitrationAs(data: RunData & Pick<TeamPageData, "sessions">, task: TeamTask): string | null {
-  const a = workOf(data, task)?.arbitration;
+  const work = workOf(data, task);
+  const a = work?.arbitration;
   if (!a) return null;
   const arbiter = sessionName(data, a.arbiter);
+  // Still open, and the hold is the owner's: what let the leader manage it has ended, so no ruling would be taken.
+  if (a.state === "open" && a.current && work.hold?.with === "with-owner")
+    return `${arbiter} was asked to rule on it, and can't: nothing lets this run's leader manage its review rounds now.`;
   if (a.state === "open") return `${sessionName(data, a.askedBy)} asked ${arbiter} to rule on it at ${moment(a.askedAt)}. It has until ${moment(a.lapsesAt)}.`;
   if (a.state === "ruled")
     return `${arbiter} ruled${a.endedAt === null ? "" : ` at ${moment(a.endedAt)}`}: ${a.upheld} upheld, ${a.dismissed} dismissed. A ruling approves nothing.`;

@@ -1619,6 +1619,7 @@ export function TeamPage({
             run={{ id: data.run.id, autonomy: data.run.autonomy }}
             // Whoever leads the run now isn't offered as its own stand-in.
             sessions={data.sessions.filter((s) => s.session !== data.leader?.session).map((s) => s.session)}
+            presences={JSON.stringify([data.leader?.designation, data.sessions.map((s) => [s.session, s.open])])}
             nameOf={nameOf}
             disabled={fresh !== "current" || sending.busy !== null}
             onChange={() => refresh.dispatchEvent(new Event("change"))}

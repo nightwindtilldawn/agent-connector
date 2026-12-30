@@ -498,15 +498,22 @@ export class TeamAutonomy {
   async shown(run: string): Promise<AutonomyView> {
     const led = this.deps.runs.run(run);
     if (!led || led.state === "ended") return this.view(run);
+    // A policy that is paused or whose steps are used keeps its order: the owner can let it go on.
+    const keeps = (at: number) => {
+      const why = this.stop(run, at);
+      const row = why === null || why === "paused" || why === "acts-used" ? this.newest(run) : undefined;
+      return row ? policyOf(row) : null;
+    };
+    const orderAt = this.clock();
+    const policy = keeps(orderAt);
+    const next = policy && (await this.succession(run, policy));
+    // The leader is asked for last: asking the others takes time, and one that came back in it isn't gone.
     const session = led.leader ? led.leaderSession : null;
     const presence = session ? await this.deps.presence(session) : null;
+    // Read with nothing more to wait for. What was asked is told only of the leader and the policy it was asked of,
+    // and the order only while that policy still keeps one: a withdrawal leaves the revision as it was.
     const readAt = this.clock();
-    const row = this.newest(run);
-    // A policy that is paused or whose steps are used keeps its order: the owner can let it go on.
-    const why = this.stop(run, readAt);
-    const policy = row && (why === null || why === "paused" || why === "acts-used") ? policyOf(row) : null;
-    const next = policy && (await this.succession(run, policy));
-    // Read last, with nothing more to wait for. What was asked is told only of the leader and the policy it was asked of.
+    const kept = keeps(readAt);
     const view = this.view(run);
     const now = this.deps.runs.run(run);
     if (now?.leader !== led.leader || now.leaderSession !== led.leaderSession || now.state === "ended") return view;
@@ -514,7 +521,7 @@ export class TeamAutonomy {
     return {
       ...rest,
       leads: session && led.leader && presence ? { session, designation: led.leader, presence, readAt } : null,
-      ...(next && view.policy?.revision === policy.revision && { succession: { readAt, off: next.off, held: next.held, order: next.candidates } }),
+      ...(next && kept?.revision === policy.revision && { succession: { readAt: orderAt, off: next.off, held: next.held, order: next.candidates } }),
       ...(handoff && presence !== "here" && { handoff }),
     };
   }

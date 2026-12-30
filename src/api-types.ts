@@ -1874,8 +1874,6 @@ export interface TaskArbitration {
   arbiter: string;
   /** The session that asked: the run's leader then. */
   askedBy: string;
-  /** Why it was asked, in that leader's own words. */
-  why: string;
   askedAt: number;
   /** When it ends by itself without a ruling. */
   lapsesAt: number;
@@ -1893,7 +1891,7 @@ export interface TaskArbitration {
   /** How many of the disputed findings the ruling upheld and dismissed. Both 0 without a ruling. */
   upheld: number;
   dismissed: number;
-  /** The arbiter's own summary of its ruling, or null. */
+  /** The arbiter's own summary of its ruling, or null: also for a reader that isn't told of every session it is about. */
   summary: string | null;
 }
 

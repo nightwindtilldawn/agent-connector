@@ -9,7 +9,7 @@ import { agentsLeftBehind, sessionInLedger } from "../../src/team-runs.ts";
 import { askBefore } from "../../src/transaction.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { deciders, SECOND, verdicts, VERDICTS, whenAsked } from "./checks.ts";
-import { type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
+import { browserPage, type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
 import { leader, reviewer, type TurnsSeen, worker } from "./scripts.ts";
 import { approvePlan, finish, GOAL, problems, setUpTeam, shown, type Team, teamPlan } from "./team.ts";
 
@@ -742,28 +742,6 @@ function presenceAs(h: Harness, answer: (session: string) => Presence | undefine
   deps.presence = async (session) => (await answer(session)) ?? real(session);
 }
 
-/** A browser page signed in through the app's own pairing: an owner's page, and not the desktop app. */
-async function page(h: Harness) {
-  const bind = "b".repeat(64);
-  const { body: link } = await h.workbench("POST", "/api/v1/workbench/pair-codes");
-  const paired = await fetch(`${h.url}/api/v1/workbench/pair`, {
-    method: "POST",
-    headers: { origin: h.url, "content-type": "application/json" },
-    body: JSON.stringify({ code: link.code, bind }),
-  });
-  assert.equal(paired.status, 200);
-  const cookie = String(paired.headers.get("set-cookie")).split(";")[0];
-  const ask = async (method: "GET" | "POST", path: string, body?: unknown) => {
-    const res = await fetch(`${h.url}${path}`, {
-      method,
-      headers: { cookie, "x-workbench-bind": bind, origin: h.url, "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    return { status: res.status, body: (await res.json()) as Record<string, any> };
-  };
-  return ask;
-}
-
 test("Team autonomy: a form opened before a withdrawal, or before the time ran out, puts nothing back", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });
@@ -854,7 +832,7 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     const path = "/api/v1/working-state/autonomy";
 
     // A browser page reads the policy and can withdraw it. It can't write one, and can't start a run with one.
-    const browser = await page(h);
+    const browser = await browserPage(h);
     assert.equal((await browser("GET", `${path}?run=${run.id}`)).body.policy.revision, 1);
     assert.equal((await browser("POST", path, { action: "set", run: run.id, standing: true, revision: 1, ...policy, actsMax: 200 })).status, 403);
     assert.equal((await h.owner.autonomy(run.id)).policy?.actsMax, 40);
