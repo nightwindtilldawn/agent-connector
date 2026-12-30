@@ -166,7 +166,7 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
           ))}
           {view && (
             <ClaudeTaskSettings
-              key={view.active?.available ? view.active.id : "no-project"}
+              key={view.active?.id ?? "no-project"}
               draft={taskDraft}
               changes={changes}
               enrollment={view.active?.available ? view.active.id : null}

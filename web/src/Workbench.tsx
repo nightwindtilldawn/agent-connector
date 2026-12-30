@@ -470,16 +470,15 @@ export function Workspace({
     if (!local) notify("");
     try {
       const done = (await run()) as { result?: { state?: string; reason?: string } };
-      if (!local && origin !== binding.current) return;
       const refusal = notApplied(done?.result ?? {});
       if (local) local(refusal);
       else if (refusal) notify(refusal);
-      else {
+      else if (origin === binding.current) {
         notify("Changes saved.");
         popup("");
       }
     } catch (error) {
-      if (local || origin === binding.current) (local ?? notify)(error instanceof Error ? error.message : "Could not apply that change.");
+      (local ?? notify)(error instanceof Error ? error.message : "Could not apply that change.");
     } finally {
       changes.dispatchEvent(new Event("change"));
     }

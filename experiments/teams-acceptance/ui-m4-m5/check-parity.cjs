@@ -590,7 +590,7 @@ app
       }, "a missing recipient stays visible and cannot be submitted", offerForm.trim(), key);
       await page.c(() => window.restoreList());
       await poke();
-      await page.wait((s) => !document.querySelector(s)?.disabled, "the selected session is listed again", offerForm + "option:checked");
+      await page.wait((s, key) => document.querySelector(s)?.value === key && !document.querySelector(s).disabled, "the exact recipient is listed again", offerForm + "option:checked", key);
     };
     await hideRecipient(a, AUTHOR);
     const unoffered = await find("w6-offer");
@@ -693,24 +693,29 @@ app
     await synthetic.decisions();
     await b.click("dialog[open] summary", "Offer this task to a session");
     await b.choose(offerForm + "select", HANDOFF);
-    // Hold one response outside the fake board, then reopen the same task before it arrives.
-    await b.c(() => {
-      const normal = window.fetch;
-      window.fetch = (...args) => {
-        if (args[0] !== "/api/v1/working-state/offers" || args[1]?.method !== "POST") return normal(...args);
-        window.fetch = normal;
-        return new Promise(resolve => { window.finishOffer = () => resolve(Response.json({ ok: true, result: { state: "pending" } })); });
-      };
-    });
-    await b.click(offerForm + "button", "Offer");
-    await hideRecipient(b, HANDOFF);
-    await synthetic.close();
-    await synthetic.decisions();
-    await b.click("dialog[open] summary", "Offer this task to a session");
-    await b.choose(offerForm + "select", HANDOFF);
-    await b.c(() => window.finishOffer());
-    await pause(170);
-    check(await b.c((s) => document.querySelector(s)?.value, offerForm + "select") === HANDOFF, "a delayed offer leaves a reopened editor intact");
+    // Reopening the same task must survive the old response, without hiding a failure.
+    for (const outcome of ["success", "refusal", "error"]) {
+      await b.c((outcome) => {
+        const normal = window.fetch;
+        window.fetch = (...args) => {
+          if (args[0] !== "/api/v1/working-state/offers" || args[1]?.method !== "POST") return normal(...args);
+          window.fetch = normal;
+          const result = outcome === "refusal" ? { state: "ended", reason: "late-refusal" } : { state: "pending" };
+          const reply = outcome === "error" ? Response.json({ error: "late error" }, { status: 409 }) : Response.json({ ok: true, result });
+          return new Promise(resolve => { window.finishOffer = () => resolve(reply); });
+        };
+      }, outcome);
+      await b.click(offerForm + "button", "Offer");
+      if (outcome === "success") await hideRecipient(b, HANDOFF);
+      await synthetic.close();
+      await synthetic.decisions();
+      await b.click("dialog[open] summary", "Offer this task to a session");
+      await b.choose(offerForm + "select", HANDOFF);
+      await b.c(() => window.finishOffer());
+      if (outcome === "success") await pause(170);
+      else await b.wait((text) => document.querySelector('.pad[role="status"]')?.textContent.includes(text), "a late " + outcome + " is reported on the page", "late " + outcome);
+      check(await b.c((s) => document.querySelector(s)?.value, offerForm + "select") === HANDOFF, "a delayed " + outcome + " leaves a reopened editor intact");
+    }
     await b.click(offerForm + "button", "Offer");
     await b.wait(closed, "an offer made closes the dialog");
     await b.wait(detailsSay, "and the reservation is shown", "Pending reservation");

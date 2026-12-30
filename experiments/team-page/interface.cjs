@@ -329,6 +329,31 @@ module.exports = async function checkInterface({ ask, open, load, run, wait, che
   await show("lead", "light");
   const labels = await run('Array.from(document.querySelectorAll(".row-title"), e => e.textContent)');
   for (const name of Object.values(aliases)) check(labels.includes(name), "missing or repeated cue in " + name);
+  // A menu press must reach the other menu's outside-click listener, never the row sorter.
+  const menuPoints = await run(`[...document.querySelectorAll(".sidebar .session-node[data-sort-id] > .row-wrap .item-menu-button")].map(button => {
+    const r = button.getBoundingClientRect(), x = Math.round(r.left+r.width/2), y = Math.round(r.top+r.height/2);
+    return button.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+  }).filter(Boolean)`);
+  check(menuPoints.length >= 2, "two visible session menus");
+  const pressAt = (type, p) => wc.sendInputEvent({ type, ...p, button: "left", clickCount: 1 });
+  for (const p of [menuPoints.at(-1), menuPoints[0]]) {
+    pressAt("mouseDown", p);
+    pressAt("mouseUp", p);
+    await wait(el(".sidebar [role=menu]"), "session actions opened");
+  }
+  check(await run('document.querySelectorAll(".sidebar [role=menu]").length === 1'), "another row left stale session actions open");
+  await key("Escape");
+  const order = '[...document.querySelectorAll(".sidebar [data-sort-id]")].map(e => e.dataset.sortId).join("|")';
+  const beforeSlip = await run(order);
+  const trigger = menuPoints[0], slipped = { ...trigger, y: trigger.y + 8 };
+  pressAt("mouseDown", trigger);
+  wc.sendInputEvent({ type: "mouseMove", ...slipped, modifiers: ["leftButtonDown"], button: "left" });
+  await sleep(100);
+  const sorting = await run('document.documentElement.classList.contains("sorting")');
+  pressAt("mouseUp", slipped);
+  await wait(el(".sidebar [role=menu]"), "a small slip still opens session actions");
+  check(!sorting && await run(order) === beforeSlip, "session actions started a reorder");
+  await key("Escape");
   await size([390, 800]);
   await focus(".pane-tools button:first-child");
   await key("Space");

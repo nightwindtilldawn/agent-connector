@@ -344,6 +344,19 @@ app
       if (observations) {
         await click(allow);
         await wait(allow + ".checked");
+        // Same enrollment, temporarily unavailable folder. Preserve text but not consent.
+        await run(`window.fetch = async (url, options) => {
+          const reply = await realFetch(url, options);
+          if (String(url) !== '/api/v1/knowledge/enrollment' || !reply.ok) return reply;
+          const page = await reply.json();
+          page.active.available = false;
+          return Response.json(page);
+        }; void 0;`);
+        await wait("!document.querySelector('.claude-task textarea') && document.querySelector('.settings').textContent.includes('original project is unavailable')");
+        await run("window.fetch = realFetch; void 0;");
+        await wait("document.querySelector('.claude-task textarea')?.value === 'Synthetic memory task' && !("+allow+").checked");
+        await click(allow);
+        await wait(allow + ".checked");
       } else if (await run("!!(" + allow + ")")) throw Error("A read-only engine offered observations.");
       await click(button("Authorize and run this task"));
       const answer = "document.querySelector('[aria-label=\"Claude task result\"]')?.textContent";
