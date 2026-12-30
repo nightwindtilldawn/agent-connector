@@ -110,6 +110,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
+- Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
+- Development keeps unfinished branch and check edits across tabs and reopening. Overview keeps an unfinished workstream name. Refreshing an unchanged Team policy keeps the edited duration.
+- Returning to a conversation shows the latest reply status, including a late refusal. Switching conversations never resends the reply.
+- Knowledge asks before discarding an unsaved excerpt or correction reason when navigating away or switching records.
+
 - **A test of deployment recovery no longer fails or hangs at random.** It asked for the engine's lock every 10 ms to see whether an engine had it, and now and then took it in the moment the engine wanted it. The engine ended, and the test waited for it without an end, once until a CI job's 30-minute limit. It now waits for the engine's own word, and every wait in it ends. Only tests changed.
 - In a narrow window the value beside a long label, such as "Passed", no longer breaks into single letters in lists that show their values in full.
 - **A dialog never reaches beside the title bar.** In a short or zoomed window (720 by 480 at 100 to 200 percent) a tall dialog's upper edge lay beside the app's title bar: a press on its Close moved the window instead, and Windows' own buttons were drawn over its corner. A dialog (the shared `.ui-dialog`) is now never taller than what the title bar leaves, and no part of it moves the window. Found by asking Windows what is under each control (`experiments/team-page/desktop.cjs`, [On the desktop](docs/team-conversation.md#on-the-desktop)).

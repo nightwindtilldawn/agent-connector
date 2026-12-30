@@ -8,7 +8,7 @@ import type { PlanView } from "../../src/deployment/types.ts";
 import { api, ApiReadError, timeAgo } from "./api.ts";
 import { PlanDetails } from "./Deployments.tsx";
 import { refused } from "./organization.ts";
-import { Notice } from "./ui/index.ts";
+import { Actions, Button, Notice, RefreshButton } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 const STATES: Record<OperationState, string> = {
@@ -27,8 +27,12 @@ const duration = (ms: number) => {
 };
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-type Act = (run: () => Promise<unknown>) => void;
+type Decision = Parameters<typeof api.decideOperation>[1];
+type Act = (request: OperationRequestView, action: Decision) => void;
 export interface Operations {
+  busy: { id: string; action: Decision } | null;
+  said: string;
+  decide: Act;
   /** As last read. */
   view: OperationsView | null;
   /** Why the last read failed. `missing`: the engine is from before this, and has no such route. */
@@ -38,12 +42,42 @@ export interface Operations {
 export function useOperations(changes: EventTarget): Operations {
   const [view, setView] = useState<OperationsView | null>(null);
   const [problem, setProblem] = useState<Operations["problem"]>(null);
+  // Keep the existing single decision lock across closing and reopening the panel.
+  const phase = useRef<"writing" | "refreshing" | null>(null);
+  const [busy, setBusy] = useState<Operations["busy"]>(null);
+  const [said, say] = useState("");
+  /** Sends one decision, once. What is shown is read again whatever the answer. */
+  async function decide(request: OperationRequestView, action: Decision) {
+    if (phase.current) return;
+    phase.current = "writing";
+    setBusy({ id: request.id, action });
+    say("");
+    const report = (text: string) => say(`Request ${request.id.slice(0, 8)} · ${text}`);
+    try {
+      const state = ((await api.decideOperation(request, action)) as { result?: { state?: OperationState } }).result?.state;
+      report(state ? `${STATES[state]}.` : "Your decision is recorded.");
+    } catch (error) {
+      report(
+        refused(error)
+          ? `Nothing changed. ${error.message}`
+          : "The engine didn’t answer, so your decision may or may not be recorded. Check the request before you decide again.",
+      );
+    } finally {
+      phase.current = "refreshing";
+      changes.dispatchEvent(new Event("change"));
+    }
+  }
   useEffect(
     () =>
       watchQuery(
         changes,
-        (signal) => api.operations(signal),
-        (result) => {
+        // A read already in flight when the decision finished cannot settle it.
+        async (signal) => ({ refresh: phase.current === "refreshing", result: await api.operations(signal) }),
+        ({ result, refresh }) => {
+          if (refresh) {
+            phase.current = null;
+            setBusy(null);
+          }
           setProblem(null);
           setView(result);
         },
@@ -51,7 +85,7 @@ export function useOperations(changes: EventTarget): Operations {
       ),
     [changes],
   );
-  return { view, problem };
+  return { view, problem, busy, said, decide };
 }
 export const pendingOperations = ({ view }: Operations) => view?.open.filter((r) => r.state === "pending").length ?? 0;
 /** Whether there is anything to show: open or earlier operations, or that they can't be read. */
@@ -59,27 +93,7 @@ export const hasOperations = ({ view, problem }: Operations) => (view ? view.ope
 
 /** The operations in the Workbench, with what came of the last decision made there. */
 export function OperationsPanel({ changes, operations }: { changes: EventTarget; operations: Operations }) {
-  const [said, say] = useState("");
-  const busy = useRef(false);
-  /** Sends one decision, once. What is shown is read again whatever the answer. */
-  async function decide(run: () => Promise<unknown>) {
-    if (busy.current) return;
-    busy.current = true;
-    say("");
-    try {
-      const state = ((await run()) as { result?: { state?: OperationState } }).result?.state;
-      say(state ? `${STATES[state]}.` : "Your decision is recorded.");
-    } catch (error) {
-      say(
-        refused(error)
-          ? `Nothing changed. ${error.message}`
-          : "The engine didn’t answer, so your decision may or may not be recorded. Check the request before you decide again.",
-      );
-    } finally {
-      busy.current = false;
-      changes.dispatchEvent(new Event("change"));
-    }
-  }
+  const { said } = operations;
   return (
     <>
       {said && (
@@ -96,12 +110,13 @@ export function OperationsPanel({ changes, operations }: { changes: EventTarget;
           {operations.problem ? "Couldn’t refresh. No operation was waiting for you when they were last read." : "No operation is waiting for you."}
         </p>
       )}
-      <OperationList operations={operations} act={decide} />
+      {operations.problem && operations.busy && <RefreshButton label="Refresh operations" onClick={() => changes.dispatchEvent(new Event("change"))} />}
+      <OperationList operations={operations} />
     </>
   );
 }
 
-function OperationList({ operations: { view, problem }, act }: { operations: Operations; act: Act }) {
+function OperationList({ operations: { view, problem, busy, decide } }: { operations: Operations }) {
   const failed = !!problem;
   if (!view) return null;
   if (view.open.length === 0 && view.closed.length === 0) return null;
@@ -110,7 +125,7 @@ function OperationList({ operations: { view, problem }, act }: { operations: Ope
       <h3>Operations that need your approval</h3>
       {failed && <p className="board-notice">Couldn’t refresh these. What’s shown may be out of date.</p>}
       {view.open.map((r) => (
-        <OpenOperation key={r.id} r={r} canApprove={view.canApprove} act={act} />
+        <OpenOperation key={r.id} r={r} canApprove={view.canApprove} act={decide} busy={busy} />
       ))}
       {view.closed.length > 0 && (
         <details>
@@ -132,7 +147,15 @@ function OperationList({ operations: { view, problem }, act }: { operations: Ope
 /** Operations whose request names a plan the engine worked out and keeps itself (docs/operation-authorization.md). */
 const PLANNED = new Set(["deployment", "restoration"]);
 
-function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApprove: boolean; act: Act }) {
+function OpenOperation({ r, canApprove, act, busy }: { r: OperationRequestView; canApprove: boolean; act: Act; busy: Operations["busy"] }) {
+  const decision = (action: Decision, label: string) => {
+    const sending = busy?.id === r.id && busy.action === action;
+    return (
+      <Button wrap subject={JSON.stringify([r.id, r.digest, action])} busy={sending} disabled={!!busy && !sending} onClick={() => act(r, action)}>
+        {label}
+      </Button>
+    );
+  };
   const pending = r.state === "pending";
   const planned = PLANNED.has(r.operation);
   const digest = r.binds.find((b) => b.name === "plan")?.value;
@@ -197,24 +220,10 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
             : "The program that asked reported the revision and digests. Compare them with the plan you were given."}
         </p>
       </details>
-      <div className="board-actions">
-        {pending ? (
-          <>
-            {canApprove && seen && (
-              <button type="button" className="set-button" onClick={() => act(() => api.decideOperation(r, "approve"))}>
-                {planned ? "Approve this plan" : "Approve this run"}
-              </button>
-            )}
-            <button type="button" className="set-button" onClick={() => act(() => api.decideOperation(r, "decline"))}>
-              Decline
-            </button>
-          </>
-        ) : (
-          <button type="button" className="set-button" onClick={() => act(() => api.decideOperation(r, "revoke"))}>
-            Revoke approval
-          </button>
-        )}
-      </div>
+      <Actions peers>
+        {pending && canApprove && seen && decision("approve", planned ? "Approve this plan" : "Approve this run")}
+        {pending ? decision("decline", "Decline") : decision("revoke", "Revoke approval")}
+      </Actions>
       {pending && canApprove && <div className="board-meta muted">Approve only a request you expect: its number must match the one the program printed.</div>}
       {pending && !canApprove && <div className="board-meta muted">To approve this, open the Workbench in the Agent Connector app.</div>}
     </article>

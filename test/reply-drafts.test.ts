@@ -54,6 +54,8 @@ test("a direct reply sends just its words and clears only the submitted edit, ev
     const restored = reload();
     assert.equal(memory.size, 0);
     assert.deepEqual(restored.get(key), drafts.get(key));
+    assert.deepEqual(drafts.receipt(key), { id: "reply-1", state: "waiting" });
+    assert.equal(restored.receipt(key), undefined);
     assert.equal(restored.get("sample:two").text, "another session");
   }
 });
@@ -109,4 +111,63 @@ test("an uncertain send is still visible when returning to that session, until a
   assert.equal(drafts.get(key).error, undefined);
   drafts.keepForReload();
   assert.deepEqual(JSON.parse(memory.get("agent-connector.reload-drafts")!), { "sample:two": "elsewhere" });
+});
+
+test("a late refusal stays with the original conversation and cannot interfere with a new send", async () => {
+  const { drafts } = windowDrafts();
+  let posts = 0;
+  const post = Promise.withResolvers<Response>();
+  globalThis.fetch = async () => (++posts === 1 ? Response.json({ id: "first" }) : post.promise);
+  drafts.edit(key, "one");
+  await drafts.send(key, drafts.get(key));
+  const first = drafts.receipt(key);
+  assert.ok(first?.state === "waiting");
+  assert.equal(drafts.receipt("sample:two"), undefined);
+  drafts.edit(key, "two");
+  const second = drafts.send(key, drafts.get(key));
+  const refused = { id: "first", state: "refused", reason: "Stopped" } as const;
+  drafts.updateReceipt(key, first, refused);
+  assert.equal(drafts.receipt(key), refused);
+  post.resolve(Response.json({ id: "second" }));
+  assert.equal(await second, "second");
+  assert.equal(drafts.get(key).text, "");
+  const latest = drafts.receipt(key);
+  assert.ok(latest?.state === "waiting" && latest.id === "second");
+  drafts.updateReceipt(key, first, refused);
+  drafts.updateReceipt(key, latest, refused);
+  assert.equal(drafts.receipt(key), latest);
+  drafts.edit(key, "three");
+  drafts.updateReceipt(key, latest, null);
+  assert.equal(drafts.receipt(key), undefined);
+  assert.equal(drafts.get(key).text, "three");
+  assert.equal(posts, 2);
+});
+
+test("a Stop hold follows its session through switches and clears only on a new run", async () => {
+  const { drafts, reload } = windowDrafts();
+  const other = "sample:two";
+  let posts = 0;
+  globalThis.fetch = async () => {
+    posts++;
+    return Response.json({ id: "sent" });
+  };
+  drafts.hold(key, "Continue in the terminal");
+  drafts.edit(key, "afterwards");
+  drafts.observeHolds([{ key: other, state: "idle" }]);
+  drafts.observeHolds([{ key, state: "running" }]);
+  assert.equal(drafts.held(key), "Continue in the terminal");
+  assert.equal(drafts.held(other), undefined);
+  assert.equal(await drafts.send(key, drafts.get(key)), null);
+  assert.equal(posts, 0);
+  drafts.keepForReload();
+  assert.equal(reload().held(key), undefined);
+  drafts.observeHolds([{ key, state: "idle" }]);
+  drafts.observeHolds([{ key: other, state: "running" }]);
+  assert.ok(drafts.held(key));
+  drafts.observeHolds([{ key, state: "running" }]);
+  assert.equal(drafts.held(key), undefined);
+  assert.equal(drafts.get(key).text, "afterwards");
+  assert.equal(posts, 0);
+  assert.equal(await drafts.send(key, drafts.get(key)), "sent");
+  assert.equal(posts, 1);
 });

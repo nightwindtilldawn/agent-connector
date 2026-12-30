@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Ref } from "react";
+import type { LeaveGuard } from "./Settings.tsx";
 import { Confirm } from "./settingsParts.tsx";
 import { RefreshButton, Button, Notice, SettingsGroup } from "./ui/index.ts";
 import { api, isTransientReadError } from "./api.ts";
@@ -10,7 +11,9 @@ import { AgentObservations } from "./AgentObservations.tsx";
 import { SessionMemory } from "./SessionMemory.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
-export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
+export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; guard: Ref<LeaveGuard> }) {
+  // The editor stays mounted but hidden during a read outage. Its confirmation must stay visible.
+  const [dialogHost, setDialogHost] = useState<HTMLDivElement | null>(null);
   const [view, setView] = useState<EnrollmentView | null>(null);
   const [root, setRoot] = useState("");
   const [busy, setBusy] = useState(false);
@@ -68,7 +71,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
   }
 
   return (
-    <div className="ui-page knowledge-page">
+    <div className="ui-page knowledge-page" ref={setDialogHost}>
       <SettingsGroup
         id="knowledge-enrollment"
         title="Project enrollment"
@@ -107,6 +110,8 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
               )}
               {view.active.available && (
                 <OwnerRecords
+                  dialogHost={dialogHost}
+                  guard={guard}
                   changes={changes}
                   key={view.active.id}
                   enrollment={view.active.id}

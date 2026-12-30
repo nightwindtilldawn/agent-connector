@@ -15,7 +15,7 @@
   font-size: 14px;
   line-height: 1.48;
 }
-@scope (.workspaceRoot) {
+@scope (.workspaceRoot) to (.dev-overview dialog) {
 .wb,
 .stage,
 .rail,
