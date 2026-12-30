@@ -222,7 +222,7 @@ function Strip() {
   const traffic = hud && prefs.enabled && !quiet ? events : [];
   const active = traffic.some((e) => now - e.received < FLIGHT_MS);
   const visible = prefs.enabled && (prefs.showWhen === "pinned" || waiting.length + working.length + done.length > 0 || active);
-  useNotificationDrag(box, visible, prefs.style);
+  const movingCard = useNotificationDrag(box, visible, prefs.style);
   const mini = hud ? prefs.minimized : prefs.manual ? prefs.manual === "collapsed" : prefs.mode === "compact";
   const zoom = prefs.size === "large" ? 1.2 : prefs.size === "small" ? 0.9 : 1;
   const width = Math.floor(room.width / zoom),
@@ -246,7 +246,7 @@ function Strip() {
       const bounds = el?.getBoundingClientRect();
       const parts = el?.querySelectorAll(".hud-bar,.hud-detail");
       const surfaces =
-        bounds && parts?.length === 2
+        !movingCard && bounds && parts?.length === 2
           ? Array.from(parts, (part) => {
               const r = part.getBoundingClientRect();
               return { x: r.x - bounds.x, y: r.y - bounds.y, width: r.width, height: r.height };
@@ -302,7 +302,7 @@ function Strip() {
       motion.removeEventListener("change", resize);
       contrast.removeEventListener("change", resize);
     };
-  }, [waiting, working, done, visible, prefs, stable, active, props, zoom, room.edge, hud, mini, vertical]);
+  }, [waiting, working, done, visible, prefs, stable, active, props, zoom, room.edge, hud, mini, vertical, movingCard]);
   const previous = useRef<Set<string> | null>(null);
   useEffect(() => {
     const keys = waiting.map((r) => r.key);
@@ -336,7 +336,7 @@ function Strip() {
         ) : mini ? (
           <Counter {...props} />
         ) : hud ? (
-          <AgentDock {...props} />
+          <AgentDock {...props} movingCard={movingCard} />
         ) : (
           <TraditionalStrip {...props} />
         )}

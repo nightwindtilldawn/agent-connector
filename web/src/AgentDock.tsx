@@ -74,7 +74,7 @@ function Bell() {
   );
 }
 
-export function AgentDock(props: DockProps) {
+export function AgentDock(props: DockProps & { movingCard: boolean }) {
   const { model, prefs, events, now, vertical, width, height, stable, edge } = props;
   // Empty string is the unified inbox. Null closes detail.
   const [selected, select] = useState<string | null>(null);
@@ -128,7 +128,10 @@ export function AgentDock(props: DockProps) {
   const extent = agents.length * step;
   const roomW = width,
     roomH = height;
-  const expanded = selected !== null;
+  useLayoutEffect(() => {
+    if (props.movingCard) select(null);
+  }, [props.movingCard]);
+  const expanded = selected !== null && !props.movingCard;
   const side = vertical && roomW >= cross + gap + 250;
   const length = Math.min(vertical ? roomH : roomW, extent + 87);
   const cardWidth = Math.min(314, side ? roomW - cross - gap : roomW);

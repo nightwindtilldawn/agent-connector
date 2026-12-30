@@ -58,6 +58,30 @@ module.exports = async function heldDrag({ strip, area, settings, run, hit, drag
       await sleep(120);
     };
 
+    if (hud) {
+      // Open a card first. On a short display it cannot fit either above or
+      // below a centred rail. Crossing the midpoint must not displace it.
+      const click = await press();
+      await release(click.start, click.p);
+      await until(() => run('!!document.querySelector(".hud-detail")'), "open detail before dragging");
+      const held = await press();
+      let previous;
+      for (const dy of [-1, 0]) {
+        const p = { x: middle.x + 100, y: middle.y + dy };
+        await send(p, "move");
+        await until(() => run('!document.querySelector(".hud-detail")'), "fold detail on drag");
+        await sleep(150);
+        const over = await point(style);
+        assert.ok(Math.abs(over.x - p.x) <= 2 && Math.abs(over.y - p.y) <= 2, "open card displaced pressed action");
+        if (previous) assert.ok(Math.abs(previous.y - bounds().y) <= 2, "jump at screen midpoint");
+        previous = bounds();
+      }
+      await release(held.start, await point(style));
+      await noClick();
+      assert.deepEqual(bounds(), previous, "open detail drag jumped after release");
+      log("Open detail folded and pressed agent stayed under pointer through midpoint and release.");
+    }
+
     // Release on the very button that started the drag. A release outside
     // it could hide a missing click guard.
     const simple = await press();

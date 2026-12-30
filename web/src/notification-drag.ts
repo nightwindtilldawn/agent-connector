@@ -1,4 +1,5 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 
 const threshold = 6;
 
@@ -6,6 +7,7 @@ const threshold = 6;
  * this becomes a drag, so an ordinary click still targets the native button.
  * The outer panel survives a reflow, even when the original row goes away. */
 export function useNotificationDrag(ref: RefObject<HTMLDivElement | null>, visible: boolean, style: string) {
+  const [movingCard, setMovingCard] = useState(false);
   useLayoutEffect(() => {
     const panel = ref.current;
     if (!panel || !visible) return;
@@ -17,6 +19,7 @@ export function useNotificationDrag(ref: RefObject<HTMLDivElement | null>, visib
       if (!press) return;
       const { id } = press;
       press = null;
+      if (moved) setMovingCard(false);
       delete panel.dataset.dragging;
       if (panel.hasPointerCapture(id)) panel.releasePointerCapture(id);
       window.strip?.drag(phase);
@@ -48,6 +51,9 @@ export function useNotificationDrag(ref: RefObject<HTMLDivElement | null>, visib
           moved = true;
           panel.dataset.dragging = "true";
           panel.setPointerCapture(e.pointerId);
+          // A tall card can force a jump when it flips around the rail.
+          // Report the bare rail before the first move reaches main.
+          if (panel.querySelector(".hud-detail")) flushSync(() => setMovingCard(true));
         }
         window.strip?.drag("move");
       },
@@ -92,4 +98,5 @@ export function useNotificationDrag(ref: RefObject<HTMLDivElement | null>, visib
       finish("cancel");
     };
   }, [ref, visible, style]);
+  return movingCard;
 }
