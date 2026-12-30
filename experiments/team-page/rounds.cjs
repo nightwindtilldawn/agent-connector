@@ -77,7 +77,7 @@ module.exports = async (tools) => {
       "The rounds listed after two rounds",
     );
     // The owner isn't asked: the leader manages the rounds, and nothing waits.
-    check((await badge(FORM)) !== "Held: no progress", "A task whose round made progress is shown as held");
+    check(!(await badge(FORM)).startsWith("Held"), "A task whose round made progress is shown as held");
     // The row opens and shuts with the keyboard.
     await focused();
     await run(`${head(FORM)}.focus(); void 0`);
@@ -98,7 +98,9 @@ module.exports = async (tools) => {
   same(held.needsOwner, [], "A task held for its leader is marked as the owner's");
   await listed(FORM, 4);
   if (!pictures) {
-    await wait(`${task(FORM)}?.querySelector(".team-task-summary .ui-badge")?.textContent.trim() === "Held: no progress"`, "the hold, on the task's row");
+    await wait(`${task(FORM)}?.querySelector(".team-task-summary .ui-badge")?.textContent.trim() === "Held for its leader"`, "the hold, on the task's row, with whose step it is");
+    // It isn't the owner's yet: nothing of it is among what the owner decides.
+    check(!(await run(`${task(FORM)}.textContent.includes("Yours to decide")`)), "A task held for its leader is said to be the owner's to decide");
     same((await rounds(FORM)).map((r) => r[1]), ["Asked for changes · first review", ...Array(3).fill("Asked for changes · same reviewer session")], "The rounds listed for a task that is held");
     check(await run(`${task(FORM)}.textContent.includes("Its review rounds stopped making progress, so nobody is asked for another.")`), "The row doesn't say why the task is held");
   }
@@ -110,7 +112,10 @@ module.exports = async (tools) => {
   check(Boolean(asked.arbitration), `The leader's request to the arbiter: ${JSON.stringify(asked)}`);
   same((await ask({ step: "rounds-task", key: "form" })).listed, { reason: "no-progress", last: "with-arbiter" }, "The task while an arbiter is asked");
   await sleep(900);
-  if (!pictures) same(await badge(FORM), "Held: no progress", "The task's state while an arbiter is asked");
+  if (!pictures) {
+    same(await badge(FORM), "Held for an arbiter", "The task's state while an arbiter is asked");
+    check(await run(`/ to rule on it at .* It has until /.test(${task(FORM)}.textContent)`), "The row doesn't say who was asked to rule, and until when");
+  }
   await shown("arbiter", FORM);
 
   // ---- the ruling dismisses the finding: the hold ends, nothing is approved, and the reviewer is asked again ----
@@ -119,7 +124,8 @@ module.exports = async (tools) => {
   const after = await ask({ step: "rounds-task", key: "form" });
   same([after.listed, after.status, after.rounds.length], [null, "open", 4], "The task after the ruling: not held, not done, and no round more");
   if (!pictures) {
-    await wait(`${task(FORM)}?.querySelector(".team-task-summary .ui-badge")?.textContent.trim() !== "Held: no progress"`, "the hold gone from the task's row");
+    await wait(`${task(FORM)}?.querySelector(".team-task-summary .ui-badge")?.textContent.trim().startsWith("Held") === false`, "the hold gone from the task's row");
+    check(await run(`${task(FORM)}.textContent.includes("0 upheld, 1 dismissed. A ruling approves nothing.")`), "The row doesn't say what was ruled");
     same((await rounds(FORM)).length, 4, "The rounds listed after a ruling");
   } else await sleep(900);
   await shown("ruled", FORM);

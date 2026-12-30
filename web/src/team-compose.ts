@@ -27,7 +27,7 @@ import {
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
-import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
+import { agentOf, runProgress, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -709,7 +709,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
           const of = { run: latest, tasks: scopeTasks, taskStates: latest && statesOf(latest), sessions: [], workstreams: [] };
           const kinds = new Set(scopeTasks.flatMap((t) => taskNeeds(of, t)));
           if (kinds.delete("blocker")) attention.push("Blocked work");
-          if (kinds.size) attention.push("Task decision");
+          // An engine that doesn't say where a run's tasks stand: what was set aside or changed is the owner's to look at.
+          const untold = latest && latest.state !== "ended" && !latest.work && runProgress(latest, scopeTasks).exceptions;
+          if (kinds.size || untold) attention.push("Task decision");
           return { scope: id, run: latest, tasks: scopeTasks, attention };
         })
       : undefined,

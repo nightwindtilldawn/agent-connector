@@ -378,9 +378,9 @@ test("whom a run would pass to is said in the engine's order with what each lack
     succession: { readAt: HOUR, off: null, held: null, order },
   });
   assert.deepEqual(successionLines(whole, name), [
-    "1. CLAUDE:B: It reviews this run's work.",
-    "2. CODEX:SPARE: could lead now.",
-    "3. CODEX:C (knows the work): It is closed now.",
+    "CLAUDE:B: It reviews this run's work.",
+    "CODEX:SPARE: could lead now.",
+    "CODEX:C (knows the work): It is closed now.",
   ]);
   assert.equal(successionLines(view(), name), null);
   assert.equal(

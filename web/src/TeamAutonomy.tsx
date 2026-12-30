@@ -160,14 +160,15 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
               </strong>
               <CardHelp>{status.text}</CardHelp>
               {policy && view.stands && autonomyAllows(policy, nameOf, scoped).map((line) => <CardHelp key={line}>{line}</CardHelp>)}
-              {order && (
+              {/* Once they were tried, the notice below says the same of each of them. */}
+              {order && view.handoff?.state !== "no-successor" && (
                 <>
                   <CardHelp>If the leader is gone, tried in this order:</CardHelp>
-                  <ul className="team-reasons">
+                  <ol className="team-reasons">
                     {order.map((line) => (
                       <li key={line}>{line}</li>
                     ))}
-                  </ul>
+                  </ol>
                 </>
               )}
               {waits && (

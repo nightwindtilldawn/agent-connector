@@ -109,7 +109,7 @@ function StreamList({ data, rows, open }: { data: TeamPageData; rows: NonNullabl
   return (
     <Card title="Project summary" label="Workstreams">
       <ul className="team-streams">
-        {listed.map(({ scope, run, tasks, progress }) => {
+        {listed.map(({ scope, run, tasks, progress, attention }) => {
           const name = streamName(data, scope);
           const leader = data.execution?.targets.find((t) => t.scope === scope)?.session;
           const active = run && run.state !== "ended";
@@ -126,7 +126,7 @@ function StreamList({ data, rows, open }: { data: TeamPageData; rows: NonNullabl
                     ? "At limit"
                     : progress.blocked
                       ? "Blocked"
-                      : progress.exceptions
+                      : attention.includes("Task decision")
                         ? "Needs you"
                         : run.latestPlan?.state === "proposed"
                           ? "Plan waiting"

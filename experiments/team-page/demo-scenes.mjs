@@ -448,7 +448,7 @@ export function demoSections(parts) {
       title: "Decision 4: review rounds, progress, the hold, the arbiter and the ruling",
       source: "ADR 0011 decision 4 · docs/team-review-rounds.md",
       what: "With “review rounds” in a run's policy, two change requests in a row no longer wait for you by themselves. The engine measures each round from the task's own records: a finding the reviewer closed, a criterion newly shown met with evidence, or new evidence for an open finding. After the number of rounds you set (2 to 5) in a row without any of that, the task is held. The leader may then ask an arbiter, a session that had no part in the task and leads nothing in the run. The arbiter upholds or dismisses each blocking finding, with evidence for a dismissal.",
-      sees: "In the policy form: “Let the leader manage review rounds” and “Hold a task after … rounds”. In a task's row under “Tasks and rubrics”: its rounds, oldest first, once there are two; the badge “Held: no progress”; and under “Needs you” why nobody is asked for another round.",
+      sees: "In the policy form: “Let the leader manage review rounds” and “Hold a task after … rounds”. In a task's row under “Tasks and rubrics”: its rounds, oldest first, once there are two; the badge “Held for its leader” or “Held for an arbiter”, with who was asked to rule and until when; and under “Needs you” only what has become yours.",
       yours: "The number of rounds, and every task that is held if no arbiter is asked. A ruling approves nothing, completes nothing and changes no acceptance criterion: completion is still confirmed as before.",
       off: "Off until a run's policy says it. Without it the earlier rule stands: two change requests in a row wait for you.",
       scenes: [

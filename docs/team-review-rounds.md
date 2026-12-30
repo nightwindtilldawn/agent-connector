@@ -88,7 +88,7 @@ stands:
 - `review_task` refuses to take a review of the task (`review-held`);
 - the leader is told by the wake-up for a task nobody goes on with (`task-stalled`), and `list_tasks` shows it under
   `needsAttention` with `reason: "no-progress"` and `next: "review-rounds"`;
-- the Team page lists the task as "Held: no progress".
+- the Team page says that the task is held, and whose step it is ("On the Team page" below).
 
 A hold stops standing when the leader ends it (below), when the claim ends, when the owner names another reviewer,
 when the owner lets the round go on, or when the run ends. Nothing has to be undone for any of these.

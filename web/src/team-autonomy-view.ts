@@ -63,11 +63,11 @@ export function autonomyState(why: AutonomyView["why"] | undefined): { label: st
 export function successionLines(view: AutonomyView, name: (session: string) => string): string[] | null {
   const order = view.succession?.order;
   if (!order?.length) return null;
-  return order.map((c, i) => {
+  return order.map((c) => {
     const why =
       c.lacks.map((l) => l.says).join(" ") ||
       (c.presence === "gone" ? "It is closed now." : c.presence === "unknown" ? "Whether it is open can't be told now." : "");
-    return `${i + 1}. ${name(c.session)}${c.listed ? "" : " (knows the work)"}: ${why || "could lead now."}`;
+    return `${name(c.session)}${c.listed ? "" : " (knows the work)"}: ${why || "could lead now."}`;
   });
 }
 

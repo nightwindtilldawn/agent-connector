@@ -387,6 +387,7 @@
 .team-rubric > li > span { display: block; }
 .team-rubric .ui-badge { vertical-align: baseline; }
 .team .team-reasons { padding-left: var(--space-5); list-style: disc; font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team ol.team-reasons { list-style: decimal; }
 .team .team-plan-tasks { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; font-size: var(--font-size-md); }
 .team-plan-tasks > li > :is(.team-agent-text, .team-meta) { display: block; }
 
