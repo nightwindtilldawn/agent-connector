@@ -617,6 +617,10 @@ export function composeEngine({
           return led?.scope ? { id: led.scope, name: teamPlans.workstreams(led.project).find((w) => w.id === led.scope)?.name ?? null } : null;
         },
         pausedAll: () => teamRuns.pausedAll().paused,
+        equipped: async (id, session, known) => {
+          const led = teamLeadership.targetOf(id);
+          return led && teamLeadership.equipped(led, session, known);
+        },
         tasks: (id) => workClaims.runTasks(id),
         planWaits: (id) => !!teamPlans.waitingFor(id),
         autonomy: teamAutonomy,

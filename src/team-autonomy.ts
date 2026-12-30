@@ -320,13 +320,25 @@ export interface Unattended {
     /** The session that holds it or is named for it, or null. `holds`: it has a live claim, which is never taken away. */
     worker: string | null;
     holds: boolean;
-    /** The listed sessions that could be named for it now in the named worker's place. */
+    /**
+     * Its claim is one the engine doesn't end under this policy (`keptClaim`): while it stands nobody is named in the
+     * holder's place, whoever is listed, so a holder that is gone leaves the task where it is.
+     */
+    kept: boolean;
+    /** The listed sessions that could be named for it now in the named worker's place. For a claim that is kept: once it has ended. */
     replacements: string[];
     reviewer: string | null;
     /** The sessions that could be named to review it now, other than its named reviewer. Empty where the policy names no reviewers. */
     reviewers: string[];
   }>;
 }
+
+/**
+ * Whether a task is held by a claim this policy doesn't let the engine end. A claim that stands is never taken away,
+ * and a gone worker's is ended only where the owner allowed that: until it ends or lapses, nobody else is named.
+ */
+const keptClaim = (policy: Pick<AutonomyPolicy, "endGoneClaims">, shown: Pick<TeamTaskView, "claim">) =>
+  shown.claim?.state === "active" && !policy.endGoneClaims;
 
 /** The listings a task has when its named worker stopped before holding it, or after its claim ended. */
 const workerStopped = (listed: NonNullable<TeamTaskView["listed"]>) =>
@@ -939,6 +951,7 @@ export class TeamAutonomy {
         key: shown.key,
         worker: holds ? (shown.claim?.session ?? null) : named,
         holds,
+        kept: keptClaim(policy, shown),
         replacements,
         reviewer: shown.reviewer,
         reviewers: policy.reviewers === "off" ? [] : (await this.reviewerPool(run, policy, shown, shown.reviewer, presence)).map((c) => c.session),
@@ -953,7 +966,7 @@ export class TeamAutonomy {
 
   private async replaceWorker(run: { id: string; project: string }, policy: AutonomyPolicy, shown: TeamTaskView, wakes: TeamWake[]): Promise<boolean> {
     const named = shown.reservedFor;
-    if (shown.claim?.state === "active") return policy.endGoneClaims && this.endGoneClaim(run, policy, shown, shown.claim, wakes);
+    if (shown.claim?.state === "active") return !keptClaim(policy, shown) && this.endGoneClaim(run, policy, shown, shown.claim, wakes);
     if (!named) return false;
     // Something waits for it as this task's worker: the task stopped at it, or what asks it for the task can't reach it.
     const waits = (t: TeamTaskView, w: TeamWake[]) => (!!t.listed && workerStopped(t.listed)) || !!this.heldFor(w, named, t.task, ASKED_OF_WORKER);

@@ -510,6 +510,10 @@ export function teamWorld(
           return led?.scope ? { id: led.scope, name: plans.workstreams(led.project).find((w) => w.id === led.scope)?.name ?? null } : null;
         },
         pausedAll: () => runs.pausedAll().paused,
+        equipped: async (id, session, known) => {
+          const led = leadership.targetOf(id);
+          return led && leadership.equipped(led, session, known);
+        },
         tasks: (id) => claims.runTasks(id),
         planWaits: (id) => !!plans.waitingFor(id),
         autonomy,

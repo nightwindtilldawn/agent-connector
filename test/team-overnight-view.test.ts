@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { OVERNIGHT_PARTS, OVERNIGHT_SCHEMA, OVERNIGHT_WHEN, type OvernightLine, type OvernightReadiness } from "../src/api-types.ts";
-import { overnightNote, overnightRows, overnightVerdict } from "../web/src/team-overnight-view.ts";
+import {
+  OVERNIGHT_UNREAD,
+  type OvernightPanel,
+  overnightNote,
+  overnightRead,
+  overnightRows,
+  overnightShown,
+  overnightVerdict,
+} from "../web/src/team-overnight-view.ts";
 
 const AT = Date.UTC(2026, 11, 29, 22, 0, 0);
 const line = (when: OvernightLine["when"], id: string, more: Partial<OvernightLine> = {}): OvernightLine => ({
@@ -91,6 +99,54 @@ test("Unattended check on the page: the state is said in words, and every time a
     }
   // A session the reader isn't told of comes without a name, and the line is there all the same.
   assert.equal(overnightRows(check([line("now", "leader-gone", { part: "leading" })], "no"), name, time).critical[0]!.label, "Leader");
+});
+
+test("Unattended check on the page: after a read that failed, an earlier answer is said as what was read at its time, never as the state of now", () => {
+  const says = (panel: OvernightPanel) => overnightShown(panel, time);
+  const fine = check([], "yes");
+  let panel = overnightRead(OVERNIGHT_UNREAD, { type: "asked" });
+  assert.deepEqual(says(panel), { meta: "Checking", badge: null, kept: null });
+  panel = overnightRead(panel, { type: "answered", check: fine });
+  assert.deepEqual(
+    [panel.stale, says(panel)],
+    [false, { meta: "Nothing stops it now", badge: { tone: "success", text: "Nothing stops it now at 22:00" }, kept: null }],
+  );
+
+  // "Check again" fails. The answer is kept, and neither the title, which is all that is in view while the section
+  // is closed, nor the state beside the button says "nothing stops it now" as of this moment.
+  panel = overnightRead(overnightRead(panel, { type: "asked" }), { type: "failed", message: "Failed to fetch" });
+  const failed = says(panel);
+  assert.deepEqual([panel.check, panel.error, panel.stale, panel.reading], [fine, "Failed to fetch", true, false]);
+  assert.equal(failed.meta, "Couldn't be read");
+  assert.deepEqual(failed.badge, { tone: "neutral", text: "Read at 22:00: Nothing stops it now" });
+  assert.match(failed.kept ?? "", /read at 22:00.*may no longer be so/);
+  // Asked again: still nothing is said of now, and the earlier reading keeps its time until an answer comes.
+  panel = overnightRead(panel, { type: "asked" });
+  assert.deepEqual([says(panel).meta, says(panel).badge?.tone, says(panel).kept !== null, panel.error], ["Checking", "neutral", true, ""]);
+  panel = overnightRead(panel, { type: "failed", message: "Failed to fetch" });
+  assert.deepEqual([says(panel).meta, panel.stale], ["Couldn't be read", true]);
+  // An answer comes: it is the reading of now, whatever it says.
+  const stops = check([line("now", "run-paused")], "no");
+  panel = overnightRead(overnightRead(panel, { type: "asked" }), { type: "answered", check: stops });
+  assert.deepEqual(
+    [panel.stale, panel.error, says(panel)],
+    [false, "", { meta: "Stops now", badge: { tone: "danger", text: "Stops now at 22:00" }, kept: null }],
+  );
+  // An earlier "stops now" is no more the state of now than an earlier "nothing stops it".
+  panel = overnightRead(panel, { type: "failed", message: "no" });
+  assert.deepEqual([says(panel).meta, says(panel).badge], ["Couldn't be read", { tone: "neutral", text: "Read at 22:00: Stops now" }]);
+
+  // A read that failed with nothing read before: not checked, and nothing kept. Another run's answer is never taken.
+  panel = overnightRead(overnightRead(OVERNIGHT_UNREAD, { type: "asked" }), { type: "failed", message: "no" });
+  assert.deepEqual([panel.stale, panel.error, says(panel)], [false, "no", { meta: "Not checked", badge: null, kept: null }]);
+  panel = overnightRead(overnightRead(OVERNIGHT_UNREAD, { type: "asked" }), { type: "dropped" });
+  assert.deepEqual([panel, says(panel).meta], [OVERNIGHT_UNREAD, "Not checked"]);
+
+  // The panel shows only what these say: its title, its badge and the sentence over the lines that are kept.
+  const source = readFileSync(new URL("../web/src/TeamOvernight.tsx", import.meta.url), "utf8");
+  assert.match(source, /meta=\{told\.meta\}/);
+  assert.match(source, /\{told\.kept && <Notice tone="warning">\{told\.kept\}<\/Notice>\}/);
+  assert.ok(!/overnightVerdict|setCheck|setError/.test(source), "no state of its own beside the one the view decides");
 });
 
 test("Unattended check on the page: the panel is made of the shared components, reads through the one client call and writes nothing", () => {

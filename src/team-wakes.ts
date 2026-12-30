@@ -90,6 +90,22 @@ const TOOL = "list_tasks";
 const NO_TURN = "team-wakes:no-turn";
 
 /**
+ * What a session's reported readiness says of the one tool a wake-up asks it to call, with one of the engine's own
+ * sentences. `missing` only for a known no: its relay started and never connected, it hasn't listed the tools, or its
+ * current list doesn't have this one. `met` for a current list that has it. `unknown` for everything else: nothing
+ * reported for the session, or a list that went stale. A wake-up is held only by the known no (`toolless`). The
+ * readiness check for leaving a run unattended reads the same answer and says the unknown as not determined
+ * (src/team-overnight.ts).
+ */
+export function readsTasks(now: SessionReadiness | undefined): { state: "met" | "missing" | "unknown"; says: string } {
+  if (!now) return { state: "unknown", says: "Nothing is reported of its client." };
+  if (now.connected.state === false) return { state: "missing", says: "Its client started Agent Connector's tools and never connected to them." };
+  if (now.advertised.state === false) return { state: "missing", says: "Its client is connected and hasn't listed Agent Connector's tools." };
+  if (now.advertised.state !== true) return { state: "unknown", says: now.advertised.reason ?? "Its client hasn't reported the tool list as it is now." };
+  return now.advertised.tools?.includes(TOOL) ? { state: "met", says: "" } : { state: "missing", says: `The tool list its client reported has no ${TOOL}.` };
+}
+
+/**
  * Whether a cause still stands for this recipient now: for one that asks for something, whether the tool it asks for
  * would let the session do it at this moment (teamStands, src/team-work.ts). Null: not at this moment, or it can't be
  * told, and it isn't over. That cause keeps waiting and is asked about again; only `false` ends it.
@@ -1453,9 +1469,7 @@ export class TeamWakes {
   private async toolless(to: { agent: string; sessionId: string }, workspace: string | null): Promise<boolean> {
     try {
       const known = await this.deps.readiness?.([{ ...to, workspace, listed: true }]);
-      const now = known?.get(`${to.agent}:${to.sessionId}`);
-      if (!now) return false;
-      return now.connected.state === false || now.advertised.state === false || (now.advertised.state === true && !now.advertised.tools?.includes(TOOL));
+      return readsTasks(known?.get(`${to.agent}:${to.sessionId}`)).state === "missing";
     } catch {
       return false;
     }

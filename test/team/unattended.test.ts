@@ -312,3 +312,113 @@ test("Unattended check: a workstream's leader reads its own run's part with its 
     // A workstream's run is handed on only on the owner's word for it, which Billing's policy doesn't have.
     assert.equal(lineOf(checkB, "succession-off")?.when, "if");
   }));
+
+/** The first test's team and policy: a standby that may lead and may stand in, and a worker's claim that may not be ended. */
+async function standing(h: Harness) {
+  const team = await setUpTeam(h, { firstContactApproval: false, worker: { runsTests: { a: 60 } } });
+  const standby = await another(h, team, SECOND, "Standby");
+  return { team, standby, ...(await begin(h, team, { minutes: 600, workers: [standby], reviewers: "any", standby: [standby], reviewRounds: 2 })) };
+}
+
+test("Unattended check: a wake-up that may or may not have arrived stops the run until it is settled, and is no line once it is", () =>
+  rehearse(async (h) => {
+    const { team, run, approve } = await standing(h);
+    // The worker's client takes its wake-up in a way nobody can tell: it may have arrived or not.
+    h.agents.faults.onDispatch = (session) => (session === team.worker ? "uncertain" : "take");
+    await approve();
+    const wake = (await h.owner.wakes(run.id)).find((w) => w.recipient === team.worker);
+    assert.deepEqual([wake?.state, wake?.settledAt], ["uncertain", null]);
+    assert.equal((await shown(h, team)).work("a").claim ?? null, null, "task a is offered, and nobody holds it");
+
+    // Nothing more is sent to that session until it reads its tasks or the owner dismisses the wake-up: said first,
+    // as what stops the run now, each time it is read, and reading it changes nothing. The worker's client is one that
+    // is tied to its session by its first call, which it never made: whether it has its tools isn't known either.
+    const before = ledger(h);
+    for (let i = 0; i < 2; i++) {
+      const c = await check(h, run.id);
+      const line = lineOf(c, "wake-uncertain");
+      assert.deepEqual(
+        [c.goesOn, c.first?.id, line?.when, line?.session, line?.keys],
+        ["no", "wake-uncertain", "now", team.worker, ["a"]],
+        JSON.stringify(c.lines),
+      );
+      assert.deepEqual([ids(c, "unknown"), lineOf(c, "session-tools-unknown")?.session], [["session-tools-unknown"], team.worker]);
+    }
+    assert.deepEqual(ledger(h), before);
+
+    // Delivery works again and the owner dismisses it: what it stood for is sent again, the worker takes its task,
+    // and the check has no such line. What was dismissed is history.
+    h.agents.faults.onDispatch = undefined;
+    await h.owner.dismissWake(wake!.id);
+    await h.settle();
+    assert.equal((await shown(h, team)).work("a").claim?.session, team.worker);
+    const c = await check(h, run.id);
+    assert.deepEqual([c.goesOn, lineOf(c, "wake-uncertain"), ids(c, "now"), ids(c, "unknown")], ["yes", undefined, [], []], JSON.stringify(c.lines));
+  }));
+
+test("Unattended check: a session whose client no longer says which tools it has is said as not determined, not as fine", () =>
+  rehearse(async (h) => {
+    const { team, run, approve } = await standing(h);
+    await approve();
+    const { teamLeadership } = h.parts;
+    const equipped = async () => (await teamLeadership.equipped(teamLeadership.targetOf(run.id)!, team.leader)).state;
+    assert.deepEqual([await equipped(), (await check(h, run.id)).goesOn], ["met", "yes"]);
+
+    // The leader's relay reports nothing more, as when it isn't connected while the session stays open, and what it
+    // reported goes stale. The engine itself can no longer tell whether the leader has its tools.
+    h.agents.reporting(team.leader, "nothing");
+    h.advance(95_000);
+    await h.agents.heartbeat(true);
+    assert.equal(await equipped(), "unknown");
+    let c = await check(h, run.id);
+    const line = lineOf(c, "session-tools-unknown");
+    assert.deepEqual([c.goesOn, ids(c, "now"), line?.when, line?.session], ["unknown", [], "unknown", team.leader], JSON.stringify(c.lines));
+
+    // It reports again: nothing is undetermined.
+    h.agents.reporting(team.leader, "current");
+    await h.agents.heartbeat(true);
+    c = await check(h, run.id);
+    assert.deepEqual([await equipped(), c.goesOn, ids(c, "unknown")], ["met", "yes", []]);
+  }));
+
+test("Unattended check: a gone worker's task that it still holds waits for the owner where its claim may not be ended, and its other tasks don't", () =>
+  rehearse(async (h) => {
+    const { team, standby, run, approve } = await standing(h);
+    await approve();
+    const board = await shown(h, team);
+    assert.deepEqual(
+      ["a", "b", "c"].map((k) => board.work(k).claim?.session ?? null),
+      [team.worker, null, null],
+    );
+
+    // The worker's session ends while it holds task a. Read before the engine's next pass: the policy lists somebody
+    // who could stand in, and doesn't allow ending a gone worker's claim. So nobody is named for task a, which stops
+    // there. Tasks b and c it holds nothing of: for them another session can be named.
+    h.agents.close(team.worker);
+    const read = async () => {
+      const c = await check(h, run.id);
+      return { c, kept: lineOf(c, "claim-kept-gone"), gone: lineOf(c, "session-gone") };
+    };
+    let { c, kept, gone } = await read();
+    assert.deepEqual([c.goesOn, c.first?.id, ids(c, "now")], ["no", "claim-kept-gone", ["claim-kept-gone"]], JSON.stringify(c.lines));
+    assert.deepEqual([kept?.keys, kept?.session], [["a"], team.worker]);
+    assert.deepEqual([gone?.when, gone?.keys, gone?.session], ["if", ["b", "c"], team.worker]);
+    assert.doesNotMatch(JSON.stringify([kept, lineOf(c, "claims-kept")]), /name another for its tasks once/);
+    assert.equal(lineOf(c, "claims-kept"), undefined, "the claim that is kept is said once, as what stops the run now");
+
+    // A pass later a wake-up waits for the closed session as well. The task's own line is still there.
+    await h.tick();
+    ({ c, kept } = await read());
+    assert.deepEqual([c.goesOn, kept?.when, kept?.keys], ["no", "now", ["a"]]);
+
+    // The owner lets a gone worker's claim be ended: the task is one the engine can name another for.
+    await h.owner.setAutonomy(run.id, 1, { minutes: 600, workers: [standby], reviewers: "any", standby: [standby], reviewRounds: 2, endGoneClaims: true });
+    ({ c, kept, gone } = await read());
+    assert.deepEqual([kept, gone?.when, gone?.keys], [undefined, "if", ["a", "b", "c"]]);
+
+    // And with the session back, nothing is said of it being gone.
+    h.agents.reopen(team.worker);
+    await h.tick();
+    ({ c, kept, gone } = await read());
+    assert.deepEqual([kept, gone], [undefined, undefined]);
+  }));
