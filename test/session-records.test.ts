@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
+import { repeatedFinding, usefulFinding } from "../src/knowledge/contribution-checkpoints.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { SessionRecords } from "../src/knowledge/session-records.ts";
 import { Projects } from "../src/messaging/projects.ts";
@@ -120,6 +121,31 @@ test("stale approval and dismissal cannot revive or revoke a replacement pin", w
   assert.throws(() => store.hide(id, revision, digest, a), EnrollmentError);
   assert.equal(store.page(id).rows[0].shareId, b);
   assert.equal(store.get(id, revision, digest).body, "pin");
+});
+
+test("checkpoint comparison preserves changed conditions and evidence must describe an observation", () => {
+  const body = "When the count is >= 3 the queue will accept the next new request.";
+  const previous = [body];
+  assert.equal(repeatedFinding(body.replace("will", "will also"), previous), true);
+  for (const variant of [body.replace("will", "will not"), body.replace(">=", "<"), body.replace("3", "4")])
+    assert.equal(repeatedFinding(variant, previous), false);
+  assert.equal(usefulFinding(body, "Queue tests: all tests passed."), false);
+  assert.equal(usefulFinding(body, "Queue tests: one request accepted at the threshold."), true);
+});
+
+test("checkpoint comparison sees shared pins but cannot reveal private owner records or revive a dismissed request", windows, (t) => {
+  const { store, id, submit } = setup(t);
+  const body = "The synthetic queue cancels an outstanding timer on disconnect.";
+  const grounds = "Queue rehearsal: disconnect left no outstanding timer.";
+  const item = submit(body);
+  const put = () => store.contribute(id, "test:one", "attempt", body, grounds, "discovery");
+  const a = put();
+  assert.ok("revision" in a, "unshared matching owner text must be invisible");
+  store.hide(id, a.revision, a.digest, a.revision);
+  assert.throws(put, EnrollmentError);
+  store.share(id, item, sha(body), randomUUID());
+  assert.deepEqual(store.contribute(id, "test:two", "other", body, grounds, "task"), { skipped: true });
+  assert.equal(store.page(id).rows.length, 1);
 });
 
 test("contributions are unverified and isolated from curation and pilot collections, even after retries", windows, (t) => {
