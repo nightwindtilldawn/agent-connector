@@ -89,7 +89,7 @@ export class OwnerCuration {
   }
 
   /** Agent observations for the enrolled project, newest first. Excerpts are resolved from the cited revision at read time. */
-  candidates(enrollment: string, before?: string | null): CandidatePage {
+  candidates(enrollment: string, before?: string | null, item?: string): CandidatePage {
     if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
     return readTransaction(this.db, () => {
       // Eligibility is read in the same snapshot as the rows, so a withdrawal committed elsewhere cannot slip between them.
@@ -106,9 +106,9 @@ export class OwnerCuration {
             r.body,r.digest AS citedDigest,
             EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=c.enrollment AND n.predecessor=c.revision) AS superseded
           FROM knowledge_candidates c LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
-          WHERE c.enrollment=? AND (? IS NULL OR c.rowid < ?) ORDER BY c.rowid DESC LIMIT 51`,
+          WHERE c.enrollment=? AND (? IS NULL OR c.rowid < ?) ${item ? "AND c.item=?" : ""} ORDER BY c.rowid DESC LIMIT 51`,
         )
-        .all(enrollment, position, position);
+        .all(enrollment, position, position, ...(item ? [item] : []));
       const more = found.length > 50;
       if (more) found.pop();
       const rows = found.map((c): KnowledgeCandidate => {

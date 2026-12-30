@@ -485,6 +485,9 @@ export const api = {
       text,
       expectedVersion,
     }),
+  memoryViewer: (query: import("../../src/api-types.ts").MemoryQuery, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").MemorySnapshot>("/api/v1/knowledge/viewer?" + new URLSearchParams({ ...query }), signal),
+  desktopSession: (signal: AbortSignal) => get<{ via: string }>("/api/v1/workbench/session", signal),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),

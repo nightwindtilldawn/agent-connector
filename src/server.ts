@@ -51,6 +51,8 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import { SessionRecords } from "./knowledge/session-records.ts";
+import { memorySnapshot } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
@@ -311,6 +313,7 @@ export function startServer({
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const sharedRecords = sessionMemory ? new SessionRecords(db, knowledge) : undefined;
   // An approval of a deployment is for a plan the engine finds on record itself.
   const operations = new Operations(db, Date.now, deployments?.vouch);
   // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
@@ -721,6 +724,16 @@ export function startServer({
               const view = sessionMemory.owner(body);
               if (body.action !== "list" && body.action !== "inspect") notify();
               return json(res, 200, view);
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          if (path === "/api/v1/knowledge/viewer") {
+            if (!desktopOwner) return json(res, 403, { error: "Open the memory viewer in the desktop app." });
+            if (method !== "GET") return json(res, 405, { error: "Read only." });
+            try {
+              return json(res, 200, memorySnapshot(url.searchParams, curation, sharedRecords));
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
               throw error;

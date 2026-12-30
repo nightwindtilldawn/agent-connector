@@ -1,0 +1,149 @@
+import "./team/homes.ts";
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID, randomBytes } from "node:crypto";
+import { openDb } from "../src/db.ts";
+import { OwnerCuration } from "../src/knowledge/curation.ts";
+import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
+import { SessionRecords } from "../src/knowledge/session-records.ts";
+import { SessionMemory } from "../src/knowledge/session-memory.ts";
+import { Projects } from "../src/messaging/projects.ts";
+import { memorySnapshot } from "../src/knowledge/viewer.ts";
+import { connections, memoryRows, revisionRow } from "../web/src/memory-model.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
+import { tempDir } from "./temp-dir.ts";
+
+const windows = { skip: process.platform !== "win32" };
+function fixture(t: TestContext) {
+  const dataDir = tempDir(t, "ac-view-"),
+    db = openDb(":memory:");
+  t.after(() => db.close());
+  const enrollment = randomUUID(),
+    project = new Projects(db).register(dataDir);
+  assert.ok(project.ok);
+  const registry = new KnowledgeEnrollment(db);
+  registry.change({ action: "enroll", id: enrollment, root: project.root });
+  const owner = new OwnerCuration(db, registry),
+    shared = new SessionRecords(db, registry);
+  const submit = (body: string) => {
+    const item = randomUUID();
+    owner.change({ action: "submit", item, id: item, predecessor: null, body, enrollment });
+    return item;
+  };
+  const item = submit("Shared original"),
+    first = owner.read(enrollment).rows[0];
+  shared.share(enrollment, item, first.digest, randomUUID());
+  const latest = randomUUID();
+  owner.change({ action: "correct", enrollment, item, id: latest, predecessor: item, body: "Private correction", grounds: "Owner grounds" });
+  const read = (scope: string, p: Record<string, string> = {}) => memorySnapshot(new URLSearchParams({ scope, enrollment, ...p }), owner, shared);
+  return { dataDir, db, enrollment, registry, owner, shared, submit, item, first, latest, read };
+}
+test("viewer is desktop-only and rejects mutations, anonymous and paired access", windows, async (t) => {
+  const { dataDir, db, enrollment } = fixture(t);
+  const sessionMemory = new SessionMemory(
+    db,
+    () => assert.fail("viewer must not write"),
+    () => [],
+  );
+  const { base, server } = await serveWorkbench({ db, dataDir, sessionMemory });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = base + "/api/v1/knowledge/viewer?scope=records&enrollment=" + enrollment;
+  assert.equal((await fetch(url)).status, 401);
+  const bind = randomBytes(32).toString("hex");
+  const { code } = await (await fetch(base + "/api/v1/workbench/pair-codes", wb({ method: "POST", headers: { origin: base } }))).json();
+  const pair = await fetch(base + "/api/v1/workbench/pair", { method: "POST", headers: { origin: base }, body: JSON.stringify({ bind, code }) });
+  assert.equal(pair.status, 200);
+  const headers = { origin: base, cookie: pair.headers.get("set-cookie")!.split(";")[0], "x-workbench-bind": bind };
+  assert.equal((await fetch(base + "/api/v1/workbench/session", { headers })).status, 200);
+  assert.equal((await fetch(url, { headers })).status, 403);
+  assert.equal((await fetch(url, wb({ method: "POST", body: "{}" }))).status, 405);
+  const res = await fetch(url, wb());
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Private correction/);
+  assert.equal((await fetch(url.replace("records", "unknown"), wb())).status, 409);
+  assert.equal((await fetch(url.replace(enrollment, randomUUID()), wb())).status, 409);
+});
+test("the shared preview never reads successor bodies, review material, action IDs or hidden rows", windows, (t) => {
+  const { db, read, enrollment, first, shared, item } = fixture(t);
+  const contribution = shared.contribute(enrollment, "author", "req", "Agent report", "Agent grounds");
+  const before = db.prepare("SELECT total_changes() n").get();
+  const result = read("shared");
+  assert.equal(result.scope, "shared");
+  const rows = memoryRows(result);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, contribution.revision);
+  assert.equal(rows[0].reason, "Agent grounds");
+  assert.equal(rows[1].text, "Shared original");
+  assert.doesNotMatch(JSON.stringify(result), /successor|Private|Owner grounds|predecessor|shareId|history|citations/);
+  assert.deepEqual(db.prepare("SELECT total_changes() n").get(), before);
+  const pin = shared.page(enrollment).rows.find((r) => r.revision === item)!;
+  shared.hide(enrollment, item, first.digest, pin.shareId);
+  assert.deepEqual(
+    memoryRows(read("shared")).map((r) => r.id),
+    [contribution.revision],
+  );
+});
+test("current record, older pin, exact observation and deletion follow existing revision identity", windows, (t) => {
+  const { db, enrollment, owner, read, first, item, latest, registry } = fixture(t);
+  const cid = randomUUID();
+  db.prepare(
+    "INSERT INTO knowledge_candidates (id,enrollment,collection,audience,item,revision,digest,span_start,span_end,kind,author_unit,proposed_at) VALUES(?,?,?,?,?,?,?,0,6,'observation','Synthetic unit',1)",
+  ).run(cid, enrollment, randomUUID(), randomUUID(), item, item, first.digest);
+  const page = read("records");
+  assert.equal(page.scope, "records");
+  const versions = page.history.rows.map((r) => revisionRow(r, true));
+  assert.deepEqual(
+    versions.map((r) => r.id),
+    [latest, item],
+  );
+  assert.equal(versions[1].shared, true);
+  const links = connections(page, memoryRows(page)[0], versions);
+  assert.ok(links.some((l) => l.name === "Correction reason" && l.text === "Owner grounds"));
+  assert.ok(!links.some((l) => l.name.includes("observation")));
+  assert.ok(connections(page, versions[1], versions).some((l) => l.name.includes("observation") && l.text === "Shared"));
+  const candidates = read("observations");
+  assert.equal(candidates.scope, "observations");
+  assert.equal(candidates.rows[0].current, false);
+  assert.ok(connections(candidates, memoryRows(candidates)[0], versions).some((l) => l.row?.id === item));
+  db.prepare("UPDATE knowledge_candidates SET digest=NULL WHERE id=?").run(cid);
+  const invalid = read("observations");
+  assert.ok(!connections(invalid, memoryRows(invalid)[0], versions).some((l) => l.row));
+  owner.change({ action: "delete", enrollment, item, predecessor: latest, id: randomUUID() });
+  assert.deepEqual(read("records").rows, []);
+  assert.deepEqual(read("shared").rows, []);
+  assert.doesNotMatch(JSON.stringify(read("observations")), /Shared original|Private correction|Owner grounds/);
+  registry.change({ action: "withdraw", id: enrollment });
+  for (const scope of ["records", "shared", "observations"]) assert.throws(() => read(scope));
+});
+test("page and revision cursors are bounded, scoped and never follow a different selection", windows, (t) => {
+  const { submit, read, item, owner, enrollment, latest } = fixture(t);
+  let predecessor = latest;
+  for (let i = 0; i < 51; i++) {
+    const id = randomUUID();
+    owner.change({ action: "correct", enrollment, id, item, predecessor, body: "revision " + i, grounds: "rehearsal" });
+    predecessor = id;
+  }
+  const recent = read("records");
+  assert.equal(recent.scope, "records");
+  assert.equal(recent.history.rows.length, 50);
+  const older = recent.history.next!;
+  assert.throws(() => read("records", { older }));
+  const prior = read("records", { selected: item, older });
+  assert.equal(prior.scope, "records");
+  assert.equal(prior.history.rows.length, 3);
+  const other = submit("Unrelated record");
+  assert.throws(() => read("records", { selected: other, older }));
+  for (let i = 0; i < 50; i++) submit("Fresh record " + i);
+  const page = read("records", { selected: item });
+  assert.equal(page.scope, "records");
+  assert.equal(page.selected, undefined);
+  assert.equal(page.history.rows.length, 0);
+  assert.equal(page.rows.length, 50);
+  const back = read("records", { before: page.next!, selected: item });
+  assert.equal(back.scope, "records");
+  assert.equal(back.selected, item);
+  assert.throws(() => read("records", { before: randomUUID() }));
+});
