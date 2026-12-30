@@ -489,6 +489,7 @@ export function workspace(
     titleOf,
     label,
     running,
+    waiting,
     liveLabel,
     workingReviewers,
     choiceOf,

@@ -252,6 +252,20 @@ app
         win.setContentSize(sample === "inspector" ? 320 : 480, 820);
         await preview(sample, theme);
         if (sample === "inspector") {
+          const levels = await js(`[...document.querySelectorAll(".ui-list-row-label")].map(e => {
+            const style = getComputedStyle(e);
+            return [style.fontSize, style.fontWeight];
+          })`);
+          assert.deepEqual(
+            levels,
+            [
+              ["14px", "600"],
+              ["14px", "600"],
+              ["13px", "600"],
+              ["13px", "500"],
+            ],
+            "navigation hierarchy",
+          );
           await focus("summary");
           await key("Enter");
           await until("!!document.querySelector('details[open]')");

@@ -518,6 +518,7 @@ export function Workspace({
     titleOf,
     label,
     running,
+    waiting,
     liveLabel,
     workingReviewers,
     choiceOf,
@@ -2862,6 +2863,7 @@ export function Workspace({
     return (
       <>
         <TeamRoom
+          waitingSessions={waiting}
           // Every project is listed, each with whether Team is on: one with Team off is set up there, and has no room.
           projects={teamProjects(projects, board)}
           current={project.id}

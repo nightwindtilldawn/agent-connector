@@ -6,8 +6,8 @@
 //
 // A workstream is one line: its name, and at the line's end how it stands, how many things in it wait for the owner
 // and the fold. The project and the search stand over the list and stay there while it scrolls.
-import { type ReactNode, useId, useState } from "react";
-import { branchOpen, NAV_BRANCH_SHOWN, type NavBranch, navTree } from "./team-nav.ts";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { branchOpen, listedSessions, type NavBranch, navTree } from "./team-nav.ts";
 import type { RoomPlace } from "./team-room.ts";
 import { presenceName, type Roster, type RosterSession, type RosterWorkstream } from "./team-roster.ts";
 import { PressButton, PressIcon, SessionName } from "./TeamParts.tsx";
@@ -25,6 +25,7 @@ import {
   PlusIcon,
   ProgressRing,
   Select,
+  StatusDot,
   TextField,
 } from "./ui/index.ts";
 
@@ -69,6 +70,7 @@ function NameUnder({ agent, label, mark }: { agent: string; label: string; mark:
 
 export function TeamRail({
   roster,
+  waiting = new Set<string>(),
   place,
   onPlace,
   project,
@@ -84,7 +86,8 @@ export function TeamRail({
   agentName = (agent) => agent,
 }: {
   roster: Roster;
-  /** Sessions are organized here: long branches begin short. */
+  waiting?: ReadonlySet<string>;
+  /** Organized sessions also name any other workstreams in their tooltip. */
   headed?: boolean;
   place: RoomPlace;
   onPlace: (next: Pick<RoomPlace, "stream" | "session" | "agent" | "group">) => void;
@@ -109,8 +112,9 @@ export function TeamRail({
 }) {
   const streams = useId();
   const [query, setQuery] = useState("");
-  // A project can have hundreds of past sessions: a branch begins with the first of them, and the rest is a press away.
+  // Expansion belongs to an agent within a branch. Search only overrides it for the duration of the search.
   const [whole, showWhole] = useState<ReadonlySet<string>>(new Set());
+  const reveal = useRef<string | null>(null);
   // Which branches the owner opened or folded. Kept for the visit.
   const [pressed, setPressed] = useState<ReadonlyMap<string, boolean>>(new Map());
   // An agent's sessions in a branch are shown until the owner folds them. Kept for the visit.
@@ -122,100 +126,140 @@ export function TeamRail({
     ? (roster.groups.find((g) => g.sessions.some((s) => s.session === place.session))?.id ?? null)
     : (place.group ?? place.stream ?? null);
   const at = { searching: tree.searching, pressed, selected, sessions: roster.sessions.length };
-  const rest = (b: NavBranch) => (headed && !tree.searching && !whole.has(b.id) ? Math.max(0, b.listed - NAV_BRANCH_SHOWN) : 0);
   const part = (s: RosterSession) => (s.session === coordinator ? "Coordinator" : s.role);
   const does = (s: RosterSession) => [part(s), s.activity, ...s.also.map((a) => `also in ${streamName(a.workstream)}`)].filter(Boolean).join(" · ");
 
-  /** A branch's sessions: an agent with several has a row of its own above them, and one session alone is its own row. */
   const sessionsOf = (b: NavBranch) => {
-    const order = b.providers.flatMap((p) => p.sessions);
-    const cut = order.length - rest(b);
     const stream = b.workstream ? b.id : null;
-    return b.providers.map((p) => {
-      const name = agentName(p.agent);
-      // Under its agent's own row a session isn't named by its agent again.
-      const grouped = p.sessions.length > 1;
-      const rows = p.sessions
-        .filter((s) => order.indexOf(s) < cut)
-        .map((s) => (
+    return b.providers.map(({ agent, sessions }) => {
+      const name = agentName(agent);
+      const key = JSON.stringify([b.id, agent]);
+      const multiple = sessions.length > 1;
+      const canFold = multiple && !tree.searching;
+      const closed = canFold && folded.has(key);
+      const pending = closed ? sessions.filter((s) => waiting.has(s.session)).length : 0;
+      const short = !tree.searching && !whole.has(key);
+      const shown = short ? listedSessions(sessions, place.session, waiting) : sessions;
+      const more = sessions.length - shown.length;
+      const chosen = place.session === null && place.agent === agent && place.stream === stream && place.group === b.id;
+      // Selecting a provider opens its combined view, even when the search matches only one of its sessions.
+      const total = tree.searching
+        ? (roster.groups.find((g) => g.id === b.id)?.providers.find((p) => p.agent === agent)?.sessions.length ?? sessions.length)
+        : sessions.length;
+      const count = `${total} ${total === 1 ? "session" : "sessions"}`;
+      return (
+        <div key={agent} className="team-rail-provider">
           <ListRow
-            key={s.session}
-            mark={<Avatar agent={s.agent} tone={DOT[s.state]} presence={presenceName(s.state)} />}
-            label={
-              <>
-                {grouped ? (
-                  <NameUnder agent={name} label={s.label ?? s.name} mark={s.label === undefined ? null : s.mark} />
-                ) : (
-                  <SessionName label={s.label ?? s.name} mark={s.label === undefined ? null : s.mark} />
-                )}
-                {s.leader && <LeaderIcon />}
-              </>
+            level="group"
+            mark={
+              <span aria-hidden="true">
+                <Avatar agent={agent} size="sm" />
+              </span>
             }
-            help={does(s)}
-            title={`${s.name}\n${headed ? does(s) : `${part(s)} · ${s.activity}`}`}
-            selected={place.session === s.session}
-            onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
+            label={<span>{name}</span>}
+            title={`${name} · ${count}\nShow as one conversation, each line under its session`}
+            selected={chosen}
+            onSelect={() => onPlace({ stream: chosen ? place.stream : stream, session: null, agent: chosen ? null : agent, group: chosen ? null : b.id })}
             end={
-              openSession && (
-                <PressIcon
-                  size="sm"
-                  label={`Open the conversation of ${s.name}`}
-                  icon={<OpenIcon />}
-                  subject={`open:${s.session}`}
-                  onPress={() => openSession(s.session)}
-                />
+              total > 1 && (
+                <>
+                  <span className="team-rail-state" title={count}>
+                    {total}
+                    <span className="sr-only"> sessions</span>
+                  </span>
+                  {pending > 0 && (
+                    <Badge tone="warning">
+                      {pending}
+                      <span className="sr-only"> waiting</span>
+                    </Badge>
+                  )}
+                  {canFold && (
+                    <PressIcon
+                      size="sm"
+                      label={closed ? `Show ${name} sessions` : `Hide ${name} sessions`}
+                      icon={closed ? <ChevronRightIcon /> : <ChevronDownIcon />}
+                      aria-expanded={!closed}
+                      subject={`fold:${key}:${closed}`}
+                      onPress={() => setFolded(closed ? new Set([...folded].filter((f) => f !== key)) : new Set([...folded, key]))}
+                    />
+                  )}
+                </>
               )
             }
           />
-        ));
-      if (!grouped) return rows;
-      // Its branch goes with it: "Whole project" and "Not organized yet" are both no workstream, and an agent's row
-      // in one of them is not the other's.
-      const chosen = place.session === null && place.agent === p.agent && place.stream === stream && place.group === b.id;
-      const sessions = `${p.sessions.length} sessions`;
-      const fold = `${b.id}\n${p.agent}`;
-      return (
-        <div key={p.agent} className="team-rail-provider">
-          <ListRow
-            mark={<Avatar agent={p.agent} size="sm" />}
-            label={<span>{name}</span>}
-            title={`${name} · ${sessions}\nShow them as one conversation, each line under its session`}
-            selected={chosen}
-            onSelect={() => onPlace({ stream: chosen ? place.stream : stream, session: null, agent: chosen ? null : p.agent, group: chosen ? null : b.id })}
-            end={
-              <>
-                <span className="team-rail-state" title={sessions}>
-                  {p.sessions.length}
-                  <span className="sr-only"> sessions</span>
-                </span>
-                {!tree.searching && (
-                  <PressIcon
-                    size="sm"
-                    label={folded.has(fold) ? `Show ${name} sessions` : `Hide ${name} sessions`}
-                    icon={folded.has(fold) ? <ChevronRightIcon /> : <ChevronDownIcon />}
-                    aria-expanded={!folded.has(fold)}
-                    subject={`fold:${fold}`}
-                    onPress={() => setFolded(folded.has(fold) ? new Set([...folded].filter((f) => f !== fold)) : new Set([...folded, fold]))}
+          {!closed && (
+            <div className="team-rail-members" role="group" aria-label={`${name} sessions in ${b.name}`}>
+              {shown.map((s) => {
+                const waits = waiting.has(s.session);
+                const detail = headed ? does(s) : `${part(s)} · ${s.activity}`;
+                return (
+                  <ListRow
+                    key={s.session}
+                    ref={(button) => {
+                      if (button && reveal.current === s.session) {
+                        reveal.current = null;
+                        button.focus();
+                      }
+                    }}
+                    level="item"
+                    mark={
+                      <span className="team-rail-presence" role="img" aria-label={presenceName(s.state)}>
+                        <StatusDot tone={waits ? "warning" : DOT[s.state]} />
+                      </span>
+                    }
+                    label={
+                      <>
+                        <NameUnder agent={name} label={s.label ?? s.name} mark={s.label === undefined ? null : s.mark} />
+                        {s.leader && <LeaderIcon />}
+                      </>
+                    }
+                    help={
+                      waits ? (
+                        <>
+                          <span className="team-rail-waiting">Waiting</span> · {does(s)}
+                        </>
+                      ) : (
+                        does(s)
+                      )
+                    }
+                    title={`${s.name}\n${waits ? "Waiting · " : ""}${detail}`}
+                    selected={place.session === s.session}
+                    onSelect={() => onPlace({ stream: null, session: place.session === s.session ? null : s.session })}
+                    end={
+                      openSession && (
+                        <PressIcon
+                          size="sm"
+                          label={`Open the conversation of ${s.name}`}
+                          icon={<OpenIcon />}
+                          subject={`open:${s.session}`}
+                          onPress={() => openSession(s.session)}
+                        />
+                      )
+                    }
                   />
-                )}
-              </>
-            }
-          />
-          {(tree.searching || !folded.has(fold)) && rows.length > 0 && (
-            <div className="team-rail-sessions" role="group" aria-label={`${name} sessions in ${b.name}`}>
-              {rows}
+                );
+              })}
+              {more > 0 && (
+                <PressButton
+                  size="sm"
+                  variant="quiet"
+                  aria-label={`Show ${more} more ${name} ${more === 1 ? "session" : "sessions"} in ${b.name}`}
+                  subject={`more:${key}`}
+                  onPress={() => {
+                    // The button goes away. Continue from the first newly visible row, even if later rows were waiting.
+                    reveal.current = sessions.find((session, i) => session !== shown[i])?.session ?? null;
+                    showWhole(new Set([...whole, key]));
+                  }}
+                >
+                  {`Show ${more} more`}
+                </PressButton>
+              )}
             </div>
           )}
         </div>
       );
     });
   };
-  const more = (b: NavBranch) =>
-    rest(b) > 0 && (
-      <PressButton size="sm" variant="quiet" subject={b.id} onPress={() => showWhole(new Set([...whole, b.id]))}>
-        {`Show ${rest(b)} more`}
-      </PressButton>
-    );
 
   // Where some rows fold and one doesn't, the fold's place is kept on it: what stands before it is in one line down the column.
   const foldSlot = !tree.searching && tree.workstreams.some((b) => b.count > 0) && <span className="team-rail-nofold" aria-hidden="true" />;
@@ -270,6 +314,7 @@ export function TeamRail({
           </div>
           {!tree.searching && (
             <ListRow
+              level="section"
               mark={<span className="team-hash">#</span>}
               label={<span>All workstreams</span>}
               title={roster.all.note || undefined}
@@ -293,6 +338,7 @@ export function TeamRail({
               <div key={b.id} className="team-rail-group" data-stream={b.id}>
                 <div className="team-rail-stream">
                   <ListRow
+                    level="section"
                     mark={w.tasks.total ? <ProgressRing value={w.tasks.done} max={w.tasks.total} /> : <span className="team-hash">#</span>}
                     label={<span>{w.name}</span>}
                     title={[note, w.purpose].filter(Boolean).join("\n") || undefined}
@@ -321,7 +367,6 @@ export function TeamRail({
                 {open && b.listed > 0 && (
                   <div className="team-rail-sessions" role="group" aria-label={`Sessions in ${w.name}`}>
                     {sessionsOf(b)}
-                    {more(b)}
                   </div>
                 )}
               </div>
@@ -332,7 +377,6 @@ export function TeamRail({
           <section key={b.id} className="team-rail-part team-rail-group" aria-label={b.name}>
             <h3>{b.name}</h3>
             {sessionsOf(b)}
-            {more(b)}
           </section>
         ))}
         {tree.searching && tree.found === 0 && <EmptyState>No workstream or session matches.</EmptyState>}
