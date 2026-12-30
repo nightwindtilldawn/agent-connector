@@ -66,6 +66,7 @@ app.whenReady().then(async () => {
       await shot("settings");
       await click(entry);
       await wait(contains("Linked records"));
+      await wait("Math.abs(document.querySelector('.memory-explorer').getBoundingClientRect().bottom-innerHeight)<2");
       await shot("map");
       if (size !== "wide") {
         await run("document.querySelector('.mx-work').scrollIntoView({block:'start'})");
@@ -82,8 +83,9 @@ app.whenReady().then(async () => {
       await click("document.querySelector('.mx-work [aria-label=\"Zoom in\"]')");
       await wait(contains("125%"));
       await action("125%");
-      await run("const mapTab=document.querySelector('.mx-modes [aria-checked=true]');mapTab.focus();mapTab.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));void 0");
-      await wait("document.activeElement?.textContent === 'Reasoning'");
+      await run("window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true}));void 0");
+      await wait("document.activeElement?.type==='search'");
+      await mode("Reasoning");
       await wait(contains("Cited by observation"));
       await shot("reasoning");
       await mode("History");
@@ -93,7 +95,7 @@ app.whenReady().then(async () => {
       await wait("document.querySelector('.mx-comparison')");
       if (size === "wide") await shot("compare");
       await mode("Library");
-      await wait("document.querySelector('.mx-library')");
+      await wait("document.querySelector('.mx-view-library')");
       await shot("library");
       await mode("Observations");
       await wait(contains("Unverified"));

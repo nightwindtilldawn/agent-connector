@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef, type ReactNode } from "react";
 import type { MemoryQuery, MemoryScope, MemorySnapshot } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
@@ -8,15 +8,13 @@ import {
   Badge,
   BranchIcon,
   FolderIcon,
-  TeamIcon,
+  CloseIcon,
   PinIcon,
   ListIcon,
-  InfoIcon,
+  InfoHelp,
   IconButton,
   ChevronLeftIcon,
   ChevronRightIcon,
-  MinusIcon,
-  PlusIcon,
   ListRow,
   EmptyState,
   Notice,
@@ -28,6 +26,8 @@ import {
   Disclosure,
 } from "./ui/index.ts";
 import { brief, connections, memoryRows, revisionRow, stamp, type MemoryRow, type Link } from "./memory-model.ts";
+import { Mark as HistoryMark } from "./SettingsLinks.tsx";
+import { MemoryMap, Reasoning } from "./MemoryGraph.tsx";
 import "./memory-explorer.css";
 
 const tabs = [
@@ -87,15 +87,17 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
   return { result: result?.query === query ? result : undefined, refresh: () => events.dispatchEvent(new Event("change")) };
 }
 
-function RecordList({ rows, active, pick }: { rows: MemoryRow[]; active?: string; pick: (r: MemoryRow) => void }) {
+function RecordList({ rows, active, pick, rich }: { rich: boolean; rows: MemoryRow[]; active?: string; pick: (r: MemoryRow) => void }) {
   return (
     <div className="mx-list">
       {rows.map((r) => (
         <ListRow
           key={r.id}
           mark={<StatusDot tone={r.shared ? "info" : r.kind === "Observation" ? "warning" : "neutral"} />}
-          label={brief(r.text, 85)}
-          help={r.kind + " · " + stamp(r.at)}
+          label={brief(r.text, rich ? 175 : 45)}
+          title={r.text}
+          help={rich ? r.kind + " · " + stamp(r.at) : undefined}
+          end={rich ? <ChevronRightIcon /> : undefined}
           selected={active === r.id}
           onSelect={() => pick(r)}
         />
@@ -114,151 +116,6 @@ function Mark({ row }: { row: MemoryRow }) {
       {row.collection && row.shared && <Badge>In task collection</Badge>}
       {["Observation", "Contribution", "Shared copy"].includes(row.kind) && <Badge tone="warning">Unverified</Badge>}
     </Actions>
-  );
-}
-
-function MemoryMap({
-  row,
-  links,
-  pick,
-  trace,
-  rows,
-  open,
-}: {
-  row: MemoryRow;
-  links: Link[];
-  pick: (r: MemoryRow) => void;
-  trace: () => void;
-  rows: MemoryRow[];
-  open: (r: MemoryRow) => void;
-}) {
-  const [mode, setMode] = useState<"record" | "project">("record");
-  const [offset, turn] = useState(0);
-  const [zoom, scale] = useState(100);
-  const overview = mode === "project";
-  const all: Link[] = overview ? rows.map((r) => ({ name: r.kind, text: r.text, row: r })) : links;
-  const start = offset >= all.length ? 0 : offset;
-  const nodes = all.slice(start, start + 4);
-  return (
-    <div className="mx-map">
-      <div className="mx-line">
-        <Segmented
-          size="sm"
-          label="Map scope"
-          options={[
-            ["record", "Linked records"],
-            ["project", "Project"],
-          ]}
-          value={mode}
-          onChange={(next) => {
-            turn(0);
-            setMode(next);
-          }}
-        />
-        <span>
-          {all.length} {overview ? (all.length === 1 ? "record" : "records") : all.length === 1 ? "connection" : "connections"}
-        </span>
-      </div>
-      <div className="mx-viewport">
-        <div className="mx-canvas" data-size={nodes.length} style={{ zoom: zoom / 100 }}>
-          <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-            {nodes.map((node, i) => {
-              const x = nodes.length === 1 ? 50 : i % 2 ? 75 : 25;
-              const y = i < 2 ? 17 : 83;
-              return <path key={node.citationId ?? node.row?.id ?? node.name} vectorEffect="non-scaling-stroke" d={`M 50 50 L ${x} ${y}`} />;
-            })}
-          </svg>
-          <div className="mx-hub">
-            <span className="mx-symbol">{overview ? <FolderIcon /> : <BranchIcon />}</span>
-            <strong>{overview ? "Project" : row.kind}</strong>
-            <span>{overview ? "Records on this page" : brief(row.text, 46)}</span>
-          </div>
-          {nodes.map((link) => (
-            <div
-              className="mx-leaf"
-              key={link.citationId ?? link.row?.id ?? link.name}
-              data-tone={link.row?.shared ? "shared" : link.citationId || link.row?.kind === "Observation" ? "citation" : "record"}
-            >
-              <Button
-                wrap
-                variant="quiet"
-                onClick={() => {
-                  if (!link.row) return trace();
-                  if (!overview) return pick(link.row);
-                  setMode("record");
-                  turn(0);
-                  open(link.row);
-                }}
-              >
-                <span className="mx-node">
-                  <span className="mx-symbol">{link.row?.shared ? <TeamIcon /> : link.citationId ? <PinIcon /> : link.row ? <ListIcon /> : <InfoIcon />}</span>
-                  <strong>{link.name}</strong>
-                  <span>{brief(link.text, 42)}</span>
-                </span>
-              </Button>
-            </div>
-          ))}
-        </div>
-      </div>
-      {!nodes.length ? (
-        <EmptyState>{overview ? "No matching records on this page." : "No recorded links for this selection."}</EmptyState>
-      ) : (
-        <div className="mx-line">
-          {all.length > 4 ? (
-            <Actions>
-              <IconButton label="Previous map group" icon={<ChevronLeftIcon />} disabled={!start} onClick={() => turn(start - 4)} />
-              <span>
-                {start + 1}–{start + nodes.length} of {all.length}
-              </span>
-              <IconButton label="Next map group" icon={<ChevronRightIcon />} disabled={start + 4 >= all.length} onClick={() => turn(start + 4)} />
-            </Actions>
-          ) : (
-            <span>{overview ? "Open a record to explore it." : "Select a link to inspect it."}</span>
-          )}
-          <Actions>
-            <IconButton label="Zoom out" icon={<MinusIcon />} disabled={zoom <= 75} onClick={() => scale(zoom - 25)} />
-            <Button variant="quiet" size="sm" onClick={() => scale(100)} aria-label={"Reset zoom, currently " + zoom + "%"}>
-              {zoom}%
-            </Button>
-            <IconButton label="Zoom in" icon={<PlusIcon />} disabled={zoom >= 150} onClick={() => scale(zoom + 25)} />
-          </Actions>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Reasoning({ row, links, pick }: { row: MemoryRow; links: Link[]; pick: (r: MemoryRow) => void }) {
-  return (
-    <div className="mx-stack">
-      <h3>Reasoning</h3>
-      <div className="mx-panel">
-        <Mark row={row} />
-        <p>{row.text}</p>
-      </div>
-      {links.length === 0 ? (
-        <EmptyState>No supporting context was recorded.</EmptyState>
-      ) : (
-        <>
-          <div className="mx-line">
-            Recorded connections <Badge>{links.length}</Badge>
-          </div>
-          {links.map((link) => (
-            <div key={link.citationId ?? link.name} className="mx-panel">
-              <strong>{link.name}</strong>
-              <p>{link.text}</p>
-              {link.detail && <span className="mx-meta">{link.detail}</span>}
-              {link.row && (
-                <Button size="sm" onClick={() => link.row && pick(link.row)}>
-                  Inspect revision
-                </Button>
-              )}
-            </div>
-          ))}
-        </>
-      )}
-      <p className="mx-meta">A citation records where text came from. It does not establish agreement or verification.</p>
-    </div>
   );
 }
 
@@ -341,7 +198,9 @@ function Inspector({
   show,
   pick,
   shared,
+  navigation,
 }: {
+  navigation: ReactNode;
   row: MemoryRow;
   links: Link[];
   tab: Tab;
@@ -351,10 +210,13 @@ function Inspector({
 }) {
   return (
     <aside className="mx-inspect ui-inspector" aria-label="Record inspector">
-      <h3>Inspector</h3>
+      <div className="mx-line">
+        <strong className="mx-kicker">Inspector</strong>
+        {navigation}
+      </div>
       <Mark row={row} />
-      <span className="mx-meta">{stamp(row.at)}</span>
       <p className="mx-body">{row.text}</p>
+      <span className="mx-meta">{stamp(row.at)}</span>
       {row.reason && (
         <div className="mx-panel">
           <strong>{row.kind === "Contribution" ? "Reported grounds" : "Correction reason"}</strong>
@@ -382,6 +244,17 @@ function Inspector({
           {links.map((l) => (l.row ? <ListRow key={l.name} label={l.name} help={brief(l.text)} onSelect={() => l.row && pick(l.row)} /> : null))}
         </div>
       )}
+      {links.some((l) => l.citationId) && (
+        <div className="mx-stack">
+          <strong>Observations</strong>
+          {links
+            .filter((l) => l.citationId)
+            .slice(0, 3)
+            .map((l) => (
+              <ListRow key={l.citationId} mark={<PinIcon />} label={brief(l.text)} help={l.detail} onSelect={() => show("reason")} />
+            ))}
+        </div>
+      )}
       <Disclosure summary="Record information">
         <p className="mx-meta">
           Record ID · <bdi>{row.id}</bdi>
@@ -396,7 +269,7 @@ function Inspector({
   );
 }
 
-export default function MemoryExplorer({ changes, enrollment, root }: { changes: EventTarget; enrollment: string; root: string }) {
+export default function MemoryExplorer({ changes, enrollment, root, close }: { close: () => void; changes: EventTarget; enrollment: string; root: string }) {
   const [query, setQuery] = useState<MemoryQuery>({ enrollment, scope: "records" });
   const [tab, show] = useState<Tab>("map");
   const [term, search] = useState("");
@@ -423,6 +296,7 @@ export default function MemoryExplorer({ changes, enrollment, root }: { changes:
     if (next === "shared" && tab === "history") show("map");
   }
   function pick(r: MemoryRow) {
+    jump.current = tab === "library" ? "inspect" : "work";
     inspect(undefined);
     if (shared) selectShared(r.key);
     else if (selected !== r.key || query.older) setQuery({ enrollment, scope, selected: r.key, ...(query.before ? { before: query.before } : {}) });
@@ -433,120 +307,239 @@ export default function MemoryExplorer({ changes, enrollment, root }: { changes:
     setQuery({ enrollment, scope, selected: base.key, ...(query.before ? { before: query.before } : {}), ...(cursor ? { older: cursor } : {}) });
   }
   function pickRevision(r: MemoryRow) {
+    jump.current = "inspect";
     inspect(r.id);
   }
-  const filtered = (
-    <>
-      <TextField
-        aria-label="Filter this page"
-        placeholder="Filter this page"
-        type="search"
-        maxLength={200}
-        value={term}
-        onChange={(e) => search(e.target.value)}
-      />
-      {visible.length ? <RecordList rows={visible} active={base?.id} pick={pick} /> : <EmptyState>No matches on this page.</EmptyState>}
-      {(page?.next || query.before) && (
-        <Actions>
-          {query.before && (
-            <Button size="sm" onClick={() => reset(scope)}>
-              Latest
-            </Button>
-          )}
-          {page?.next && (
-            <Button size="sm" onClick={() => reset(scope, page.next ?? undefined)}>
-              Older records
-            </Button>
-          )}
-        </Actions>
+  const project = root.split(/[\\/]/).filter(Boolean).at(-1) ?? root;
+  const fields = useRef<HTMLDivElement>(null);
+  const layout = useRef<HTMLDivElement>(null);
+  const jump = useRef<"work" | "inspect" | null>(null);
+  useEffect(() => {
+    const target = jump.current;
+    if (!target || !page) return;
+    jump.current = null;
+    const panel = layout.current;
+    if (panel && panel.clientWidth <= 720) panel.querySelector(target === "inspect" ? ".mx-inspect" : ".mx-work")?.scrollIntoView({ block: "start" });
+  });
+  useEffect(() => {
+    const find = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        const field = fields.current?.querySelector("input");
+        field?.focus();
+        field?.select();
+      }
+    };
+    window.addEventListener("keydown", find, true);
+    return () => window.removeEventListener("keydown", find, true);
+  }, []);
+  const pager = (page?.next || query.before) && (
+    <Actions>
+      {query.before && (
+        <Button size="sm" onClick={() => reset(scope)}>
+          Latest
+        </Button>
       )}
-    </>
+      {page?.next && (
+        <Button size="sm" onClick={() => reset(scope, page.next ?? undefined)}>
+          Older records
+        </Button>
+      )}
+    </Actions>
   );
+  const index = visible.findIndex((r) => r.id === base?.id);
+  const list = visible.length ? (
+    <RecordList rows={visible} active={base?.id} pick={pick} rich={tab === "library"} />
+  ) : (
+    <EmptyState>No matches on this page.</EmptyState>
+  );
+  const marks = { map: <BranchIcon />, reason: <PinIcon />, library: <ListIcon />, history: <HistoryMark name="reset" /> };
+  const viewTitle = tabs.find(([id]) => tab === id)?.[1];
   return (
-    <div className="mx-layout">
-      <div className="mx-toolbar">
-        <div className="mx-project">
-          <strong>
-            <bdi>{root}</bdi>
-          </strong>
-          <div className="mx-meta">{result?.page ? "Updated " + new Date(result.at).toLocaleTimeString() : result ? "Unavailable" : "Loading memory…"}</div>
+    <div className="mx-layout" ref={layout}>
+      <header className="mx-toolbar">
+        <div className="mx-brand">
+          <HistoryMark name="brand" />
+          Agent Connector
         </div>
-        <Actions>
-          <Badge>Read only</Badge>
-          <RefreshButton label="Refresh memory" onClick={refresh} busy={!result} />
-        </Actions>
-      </div>
-      <div className="mx-modes">
-        <Segmented peers label="Memory view" value={tab} options={shared ? tabs.filter(([t]) => t !== "history") : tabs} onChange={show} />
-        <Segmented peers label="Record source" value={scope} options={sources} onChange={(s) => reset(s)} />
-      </div>
-      <p className="mx-meta">{scopeHelp[scope]}</p>
-      {!result ? (
-        <Spinner label="Loading memory" />
-      ) : !page ? (
-        <Notice tone="danger" actions={<Button onClick={() => reset(scope)}>Return to latest</Button>}>
-          Memory is unavailable. Check enrollment and try again.
-        </Notice>
-      ) : !rows.length ? (
-        <EmptyState>
-          {query.before
-            ? "This page is empty."
-            : scope === "observations"
-              ? "No observations for this enrollment."
-              : shared
-                ? "No records are shared with sessions."
-                : "No owner records yet. Check Observations or Shared preview for agent contributions."}
-          {query.before && <Button onClick={() => reset(scope)}>Latest records</Button>}
-        </EmptyState>
-      ) : (
-        <div className={tab === "library" ? "mx-grid mx-library" : "mx-grid"}>
-          {tab !== "library" && (
-            <aside className="mx-rail" aria-label="Browse records">
+        <div className="mx-breadcrumb">
+          <bdi>{project}</bdi>
+          <ChevronRightIcon />
+          Memory
+        </div>
+        <div className="mx-search" ref={fields}>
+          <TextField
+            aria-label="Filter this page"
+            placeholder="Search this page"
+            type="search"
+            maxLength={200}
+            value={term}
+            onChange={(e) => search(e.target.value)}
+          />
+        </div>
+        <div className="mx-live" title={result?.page ? "Updated " + new Date(result.at).toLocaleTimeString() : undefined}>
+          <StatusDot tone={result?.page ? "success" : "neutral"} />
+          Read only
+        </div>
+        <RefreshButton label="Refresh memory" onClick={refresh} busy={!result} />
+        <InfoHelp label="About the memory viewer">
+          This desktop view refreshes automatically. Search applies to the displayed page. Press Ctrl+K to search. {scopeHelp[scope]}
+        </InfoHelp>
+        <IconButton label="Close memory viewer" icon={<CloseIcon />} onClick={close} />
+      </header>
+      <div className="mx-grid">
+        <aside className="mx-rail" aria-label="Browse records">
+          <div className="mx-project" title={root}>
+            <span>
+              <FolderIcon />
+            </span>
+            <div>
+              <strong>
+                <bdi>{project}</bdi>
+              </strong>
+              <span className="mx-meta">Enrolled project</span>
+            </div>
+          </div>
+          <nav className="mx-modes mx-nav" aria-label="Memory view">
+            {tabs.map(([id, name]) =>
+              shared && id === "history" ? null : <ListRow key={id} label={name} mark={marks[id]} selected={tab === id} onSelect={() => show(id)} />,
+            )}
+          </nav>
+          {tab !== "library" && !!page && rows.length > 0 && (
+            <div className="mx-browse">
               <div className="mx-line">
-                <h3>Records</h3>
-                <Badge>
-                  {rows.length}
+                <span className="mx-kicker">Records</span>
+                <span className="mx-meta">
+                  {visible.length}
                   {page.next ? "+" : ""}
-                </Badge>
+                </span>
               </div>
-              {filtered}
-            </aside>
+              {list}
+              {pager}
+            </div>
           )}
-          <section className="mx-work" aria-label="Memory content">
-            {tab === "library" ? (
-              <div className="mx-stack">
-                <h3>Library</h3>
-                {filtered}
-              </div>
-            ) : !row ? (
-              <EmptyState action={base ? <Button onClick={() => inspect(undefined)}>Inspect latest</Button> : undefined}>
-                Selection changed or left this page. Select a record.
-              </EmptyState>
-            ) : tab === "map" ? (
-              <MemoryMap key={row.id} rows={visible} open={pick} row={row} links={links} pick={pickRevision} trace={() => show("reason")} />
-            ) : tab === "reason" ? (
-              <Reasoning row={row} links={links} pick={pickRevision} />
-            ) : (
-              page.scope !== "shared" && (
-                <History key={base?.key} row={row} rows={versions} pick={pickRevision} more={page.history.next} older={query.older} onPage={onPage} />
-              )
-            )}
-            {page.scope === "records" && page.citations.next && (
-              <p className="mx-meta">Only the latest 50 citations for this record are shown. Browse Observations for more.</p>
-            )}
-            {page.scope !== "shared" && tab !== "history" && (page.history.next || query.older) && (
-              <Button variant="quiet" onClick={() => show("history")}>
-                See other revision pages
-              </Button>
-            )}
-          </section>
-          {row ? (
-            <Inspector row={row} links={links} tab={tab} show={show} pick={pickRevision} shared={shared} />
-          ) : (
-            <EmptyState>Choose a record to inspect.</EmptyState>
-          )}
+          <div className="mx-foot">
+            <strong>Memory viewer</strong>
+            <div className="mx-meta">{result?.page ? "Updated " + new Date(result.at).toLocaleTimeString() : result ? "Unavailable" : "Loading memory…"}</div>
+            <span className="mx-meta">Read only · Auto refresh</span>
+          </div>
+        </aside>
+        <div className="mx-heading">
+          <div>
+            <h2>{viewTitle}</h2>
+            <span className="mx-meta">
+              <StatusDot tone="info" />
+              {sources.find(([id]) => scope === id)?.[1]}
+              {base && (
+                <>
+                  {" "}
+                  <ChevronRightIcon /> {brief(base.text, 37)}
+                </>
+              )}
+            </span>
+          </div>
+          <div className="mx-modes mx-sources">
+            <Segmented peers label="Record source" value={scope} options={sources} onChange={(s) => reset(s)} />
+          </div>
         </div>
-      )}
+        {!result ? (
+          <div className="mx-fallback">
+            <Spinner label="Loading memory" />
+          </div>
+        ) : !page ? (
+          <div className="mx-fallback">
+            <Notice tone="danger" actions={<Button onClick={() => reset(scope)}>Return to latest</Button>}>
+              Memory is unavailable. Check enrollment and try again.
+            </Notice>
+          </div>
+        ) : !rows.length ? (
+          <div className="mx-fallback">
+            <EmptyState>
+              {query.before
+                ? "This page is empty."
+                : scope === "observations"
+                  ? "No observations for this enrollment."
+                  : shared
+                    ? "No records are shared with sessions."
+                    : "No owner records yet. Check Observations or Shared preview for agent contributions."}
+              {query.before && <Button onClick={() => reset(scope)}>Latest records</Button>}
+            </EmptyState>
+          </div>
+        ) : (
+          <>
+            <section className={"mx-work mx-view-" + tab} aria-label="Memory content">
+              {tab === "library" ? (
+                <div className="mx-stack">
+                  <div className="mx-line">
+                    <span className="mx-kicker">{visible.length} on this page</span>
+                    {pager}
+                  </div>
+                  <p className="mx-meta">{scopeHelp[scope]}</p>
+                  {list}
+                </div>
+              ) : !row ? (
+                <EmptyState action={base ? <Button onClick={() => inspect(undefined)}>Inspect latest</Button> : undefined}>
+                  Selection changed or left this page. Select a record.
+                </EmptyState>
+              ) : tab === "map" ? (
+                <MemoryMap
+                  key={row.id}
+                  rows={visible}
+                  open={pick}
+                  row={row}
+                  links={links}
+                  pick={pickRevision}
+                  trace={() => {
+                    jump.current = "work";
+                    show("reason");
+                  }}
+                />
+              ) : tab === "reason" ? (
+                <Reasoning key={row.id} row={row} links={links} pick={pickRevision} />
+              ) : (
+                page.scope !== "shared" && (
+                  <History key={base?.key} row={row} rows={versions} pick={pickRevision} more={page.history.next} older={query.older} onPage={onPage} />
+                )
+              )}
+              {page.scope === "records" && page.citations.next && (
+                <p className="mx-meta">Only the latest 50 citations for this record are shown. Browse Observations for more.</p>
+              )}
+              {page.scope !== "shared" && tab !== "history" && (page.history.next || query.older) && (
+                <Button variant="quiet" onClick={() => show("history")}>
+                  See other revision pages
+                </Button>
+              )}
+            </section>
+            {row ? (
+              <Inspector
+                row={row}
+                links={links}
+                tab={tab}
+                show={(t) => {
+                  jump.current = "work";
+                  show(t);
+                }}
+                pick={pickRevision}
+                shared={shared}
+                navigation={
+                  <Actions>
+                    <IconButton label="Previous record" icon={<ChevronLeftIcon />} disabled={index <= 0} onClick={() => pick(visible[index - 1])} />
+                    <IconButton
+                      label="Next record"
+                      icon={<ChevronRightIcon />}
+                      disabled={index < 0 || index + 1 >= visible.length}
+                      onClick={() => pick(visible[index + 1])}
+                    />
+                  </Actions>
+                }
+              />
+            ) : (
+              <EmptyState>Choose a record to inspect.</EmptyState>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

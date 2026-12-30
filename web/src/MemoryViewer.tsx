@@ -25,13 +25,13 @@ export function MemoryEntry({ enrollment, root, changes }: { enrollment: string;
           opensDialog
           icon={<BranchIcon />}
           label="Memory viewer"
-          summary="Explore records, evidence and history. Read only."
+          summary="Read only · Explore records, evidence and history."
           onOpen={() => setOpen(true)}
         />
       </div>
-      <Dialog open={open} title="Memory viewer" className="memory-explorer" stepEscape onClose={() => setOpen(false)}>
+      <Dialog panel open={open} title="Memory viewer" className="memory-explorer" stepEscape onClose={() => setOpen(false)}>
         <Suspense fallback={<Spinner />}>
-          <Explorer enrollment={enrollment} root={root} changes={changes} />
+          <Explorer close={() => setOpen(false)} enrollment={enrollment} root={root} changes={changes} />
         </Suspense>
       </Dialog>
     </>
