@@ -54,7 +54,8 @@ A request is refused with a code and a sentence that says why. The ones that are
 | `headless-unsupported` | The choice's adapter declares no headless sessions |
 | `not-headless` | The creation named is an ordinary worker |
 | `session-ended` | The session was ended or released. An ended session is never taken up again |
-| `session-held` | Its start is held as uncertain until the owner has looked at it |
+| `session-held` | Its start, or a resume of it, is held as uncertain until the owner has looked at it. Until then it is neither taken up again nor ended |
+| `session-resuming` | Another resume of it is on its way to its client. Until that one has answered it is neither taken up again nor ended |
 | `session-gone` | Its client no longer has that conversation |
 | `session-open` | The session is there now, so nothing is resumed |
 
@@ -94,7 +95,8 @@ The run's history says which it was, in an event named `reviewer-round` with the
 | `run-not-ready` | The run can start nothing now |
 | `worker-limit`, `resource-limit` | The delegation's bounds, or the computer's own limit on starts, are reached |
 | `start-refused` | Its client refused the start three times |
-| `start-cancelled`, `start-uncertain` | A restart cancelled the attempt, or left it held for the owner |
+| `start-cancelled` | A restart cancelled the attempt before it reached the client |
+| `start-uncertain` | A resume of this session is held for the owner: this round's, another round's, or one the leader asked for |
 | `already-resumed` | It was resumed once for this round already |
 | `model-differs`, `model-not-accepted` | The choice's model rules stop a start on it |
 
@@ -111,6 +113,24 @@ When a replacement follows, the `replace-reviewer` act keeps the reason as `notR
   owner and is never started again by the engine. A resume the owner releases from that state is not counted as
   resumed.
 - Every check is made again inside the write that reserves the start, and again right before the client is reached.
+
+## One resume of a session at a time
+
+A session's client is reached for one resume at a time, whichever request id asks and whoever asks: the leader, or
+the engine for any round. This is read from `team_worker_requests` inside the write that decides, so it also holds
+after a restart.
+
+- While a resume of a session is on its way to its client, another resume of it is refused (`session-resuming`), the
+  session is not ended by `end-session` or by `team_workers retire`, and the owner's own release of its creation is
+  refused until that resume has answered. The engine's round for it does nothing and records nothing meanwhile.
+- While a resume of a session is held as uncertain, another resume of it is refused (`session-held`), and so is
+  ending it. The engine's round for it is recorded as not resumed, `start-uncertain`. Nothing reaches the client and
+  nothing more is counted.
+- When the owner has looked and released the uncertain attempt in Worker delegation, a new request takes the session
+  up or ends it. A request that was refused meanwhile stays refused under its own id.
+
+So a resume always ends with its session's creation still standing, and an attempt the owner has to check is never
+followed by a second one for the same client.
 
 The engine's own row puts nobody on the author's side of a review: review separation is read from sessions' rows only.
 
@@ -133,6 +153,8 @@ leader or the engine asked.
   available.
 - The engine's resume is not counted against the autonomy policy's number of acts. It counts against the delegation.
 - `team_workers retire` on a headless creation releases it and does not tell the adapter. `end-session` does.
+- `team_workers cancel` on a headless creation still holds it for the owner while a resume of it is on its way. The
+  resume then ends as made, with its creation held and its place kept.
 
 ## Tests
 

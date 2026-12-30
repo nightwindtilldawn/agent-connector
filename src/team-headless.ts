@@ -38,7 +38,9 @@ const REFUSED: Record<string, string> = {
     "This choice's adapter declares no headless sessions, so none is started on it. Name another of the grant's choices that team_workers list marks headless, or create an ordinary worker with team_workers.",
   "not-headless": "That creation is no headless session. Retire an ordinary worker with team_workers.",
   "session-ended": "That session was ended or released, and an ended session is not taken up again. Start another under the delegation.",
-  "session-held": "That session's start is held as uncertain until the owner has looked at it in Team.",
+  "session-held":
+    "A start or a resume of that session is held as uncertain until the owner has looked at it in Team. Until then it is not taken up again and not ended.",
+  "session-resuming": "That session is being taken up now by another request. Wait for that one's answer, then ask again with a new request id.",
   "session-gone": "Its client no longer has that conversation, so it can't be taken up again. End it, and start another under the delegation.",
   "session-open": "That session is there now. Nothing is resumed.",
   "worker-limit": "The delegation's limit is reached: every start and every resume counts against its total. Ask the owner with team_workers help.",
