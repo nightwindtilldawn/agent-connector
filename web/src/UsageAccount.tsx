@@ -99,7 +99,7 @@ export function BuildAllowance({ reading }: { reading: Weekly }) {
   if (!reading || reading.validUntil <= Date.now() || reading.observedAt > Date.now())
     return (
       <>
-        <small>Grok Build allowance</small>
+        <small>Cursor (Grok Build) allowance</small>
         <strong>Unavailable</strong>
         <small>No current shared reading for this setup. Check Usage in the Grok dashboard.</small>
       </>

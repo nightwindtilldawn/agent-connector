@@ -45,12 +45,12 @@ module.exports=async({w,run,wait,shot,sleep,label})=>{
       assert.ok(!original.includes("native") && original.length===6);
       await click('[aria-label="Move Codex up"]');
       assert.equal((await order())[0],"codex");
-      for(const name of ["Muse","DeepSeek","Antigravity","Grok Build"])await click('[aria-label="Hide '+name+'"]');
+      for(const name of ["Muse","DeepSeek","Antigravity","Cursor (Grok Build)"])await click('[aria-label="Hide '+name+'"]');
       await click("dialog[open] .ui-segmented button:first-child");
       const search=q("dialog[open] input[type=search]");
       await run("Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call("+search+",'grok');"+search+".dispatchEvent(new Event('input',{bubbles:true}));void 0");
       await wait("!"+q('[data-integration=claude]'));
-      await click('[aria-label="Add Grok Build"]');
+      await click('[aria-label="Add Cursor (Grok Build)"]');
       await wait("!"+q('dialog[open]'));
       assert.deepEqual(await order(),["codex","claude","grok"]);
       await click(".catalog-open");

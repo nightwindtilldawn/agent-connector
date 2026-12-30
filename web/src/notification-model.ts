@@ -2,7 +2,7 @@ import type { MessageState } from "../../src/messaging/workbench-types.ts";
 import { labels } from "./message-labels.ts";
 import type { Session, PendingRequest, QuotaReading } from "./api.ts";
 import { AGENTS, projectName } from "./api.ts";
-import { workingRows } from "./activity.ts";
+import { dashboardReadings, workingRows } from "./activity.ts";
 import { finishedRows, type Finished } from "./finished.ts";
 import { waitingRows } from "./waiting.ts";
 import type { StripPrefs } from "./stripPrefs.ts";
@@ -69,7 +69,10 @@ export function notifications({ sessions, requests, quotas }: Snapshot, finished
   const keys = waiting.map((r) => r.key);
   const working = prefs.showWorking ? workingRows(sessions, keys) : [];
   const done = prefs.showFinished ? finishedRows(sessions, finished, keys) : [];
-  const readings = ringReadings(quotas ?? []).map((q) => ({ q, state: q.error || q.windows.some((w) => !Number.isFinite(w.usedPercent)) ? null : ringOf(q) }));
+  const readings = ringReadings(quotas ? dashboardReadings(quotas, sessions).main : []).map((q) => ({
+    q,
+    state: q.error || q.windows.some((w) => !Number.isFinite(w.usedPercent)) ? null : ringOf(q),
+  }));
   return { waiting, working, done, readings, sessions };
 }
 export type Notifications = ReturnType<typeof notifications>;

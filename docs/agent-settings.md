@@ -38,9 +38,11 @@ Select a token metric, then hover over the plot or focus it and use the arrow ke
 
 Account readings cover the provider’s own window. Open the source below the allowance to see other windows, reset times or balances. The desktop owner sees confirmed USD cents grouped by billing source for tasks opened in the selected period. Pending items are separate. There is no reliable join to a model, token event or session type. Provider-managed bills may not appear. Quota and balance readings are separate account snapshots, which may cover different accounts and periods.
 
-### Grok Build and CLI history
+### Cursor (Grok Build) and imported history
 
-Open **Grok Build → API usage**. **Grok Build** shows managed conversations. **Grok CLI** shows the original CLI transcripts and the CLI account’s credits. Each has its own model filter. The Build settings card and model picker use only Build turns. Statistics lists the sources separately.
+Open **Integrations → Cursor → View usage** for managed Grok Build sessions. Settings search accepts both **Cursor** and **Grok Build**. The Cursor shortcut in the toolbar opens the same usage report. A dash means the toolbar has no verified percentage. Open the report to check the shared weekly allowance.
+
+Grok CLI and Grok Bot return to the toolbar when their sessions are open and a reading exists. Balance controls stay available after a session closes. To inspect inactive readings, open **Usage → Allowances → Other Grok accounts**. Original sessions keep their names. **Usage → Activity** shows a separate report when a source has usage or charges in the selected period. Changing the period can reveal older CLI records. The Cursor model picker uses only managed turns.
 
 For installed conversations, Connector records one final usage report per locally issued prompt. It accepts a matching completed turn or the prompt result’s ACP `_meta.usage`, whichever supplies valid totals first. Up to 16 outstanding reports can arrive late while the same pipe remains authorized. Replays, context gauges and intermediate responses do not count. A per-model split must add up to the turn, otherwise the aggregate appears under **Unknown**. Without a split, the confirmed session model is used. Request counts remain unknown. The ledger contains numeric usage, model, time and opaque local keys. Closing the session leaves the totals available. CLI transcripts remain in a separate home.
 

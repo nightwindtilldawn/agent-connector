@@ -1040,6 +1040,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- The toolbar and notification dock show Cursor (Grok Build) in place of inactive Grok CLI and Grok Bot readings. Open Usage → Allowances → Other Grok accounts for those readings. Imported conversations and usage keep their original source.
+
 - **Settings search.** Ctrl K finds controls, integration setup, spending rules and reports by public labels. Arrow keys move between results and Enter opens the first match from the search field. Plan limits distinguishes reported allowance from the waiting strip preference.
 
 - Settings keeps Add integration in the header, separates shortcuts from setup and opens details in a side drawer. Management rows, API previews, refresh controls and Usage charts share the same interaction and spacing rules.

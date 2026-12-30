@@ -14,7 +14,7 @@
 // ledger, so one added later appears with a name, colour and coverage.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS, api, ApiReadError, projectName } from "./api.ts";
+import { AGENTS, api, ApiReadError, defaultAgents, importedGrok, projectName } from "./api.ts";
 import {
   agentOrder,
   breakdown,
@@ -272,7 +272,7 @@ export function StatsReport({
             rangeLabel={rangeLabel}
           />
           <div className="stats-grid">
-            <Agents stats={filtered.stats} end={end} view={view} measure={measure} shown={shown} colors={colors} />
+            <Agents stats={filtered.stats} prior={filtered.prior} end={end} view={view} measure={measure} shown={shown} colors={colors} />
             <Projects view={view} colors={colors} onOpen={onOpen} missing={missingMeasure(filtered.stats, shown, measure, end)} />
           </div>
         </>
@@ -988,6 +988,7 @@ const TOP_SESSIONS = 8;
 
 function Agents({
   stats,
+  prior,
   end,
   view,
   measure,
@@ -995,6 +996,7 @@ function Agents({
   colors,
 }: {
   stats: Stats;
+  prior: Stats;
   end: number;
   view: Breakdown;
   measure: Measure;
@@ -1002,8 +1004,10 @@ function Agents({
   colors: Record<string, string>;
 }) {
   const [open, setOpen] = useState<string | null>(null);
-  // Every agent shown: those with usage by size, then the ones without and why.
+  // Only suppress an empty import row. Keep explicit selections, comparisons,
+  // coverage and the ability to choose a different range intact.
   const rows = shown
+    .filter((agent) => !importedGrok(agent) || shown.length === 1 || [stats, prior].some((period) => period.rows.some((r) => r.agent === agent)))
     .map((agent) => {
       const a = view.agents.find((x) => x.agent === agent);
       const status = !reports(stats, agent, measure) ? "Not reported" : !(stats.firstAt[agent] < end) ? "Not recorded yet" : a ? null : "No usage";
@@ -1158,7 +1162,7 @@ function Sessions({ project, colors, onOpen }: { project: Breakdown["projects"][
 /** What the ledger holds for each agent and what each reports, folded away until asked for. */
 function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: string[]; shown: string[]; measure: Measure }) {
   const hatch = useId();
-  const silent = Object.keys(AGENTS).filter((a) => AGENTS[a].tokens === false);
+  const silent = defaultAgents.filter((a) => AGENTS[a].tokens === false);
   const earliest = Math.min(...agents.map((a) => stats.firstAt[a]));
   const yes = (on: boolean) => (on ? <span>Reported</span> : <span className="muted">Not reported</span>);
   const notes = agents.filter((a) => AGENTS[a]?.statsNote);
