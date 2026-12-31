@@ -8,6 +8,7 @@ import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { composeEngine, watchTurns } from "./compose.ts";
 import { needsBillingUpgrade, tidyLedger } from "./db.ts";
+import { retryTemporaryCleanup } from "./temporary.ts";
 import { grokLaunchExecutable } from "./grok-managed.ts";
 import { grokLaunchers } from "./grok-profiles.ts";
 import { drainEngineTasks, guardEngineStartup, installEngineShutdown } from "./engine-shutdown.ts";
@@ -106,6 +107,7 @@ if (needsBillingUpgrade(ledger)) {
   process.off("disconnect", deferred);
 }
 logToFile(config.dataDir);
+void retryTemporaryCleanup(config.dataDir);
 let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
 // The engine's parts and how they are wired are in src/compose.ts; what is this computer's own is given here.
 // Agent messaging (Stage 7): workbenchIntegrations registers the agents that take part, each with the capabilities it

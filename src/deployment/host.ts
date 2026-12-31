@@ -62,9 +62,11 @@ export async function answered(dataDir: string, ended: () => string | null, forM
 export class LocalHost implements Host {
   readonly folder: string;
   private readonly dataDir: string;
-  constructor(dataDir: string, folder: string) {
+  private readonly environment: NodeJS.ProcessEnv;
+  constructor(dataDir: string, folder: string, environment = process.env) {
     this.dataDir = dataDir;
     this.folder = folder;
+    this.environment = environment;
   }
   async running(): Promise<{ pid: number } | null> {
     return runningEngine(this.dataDir);
@@ -92,7 +94,7 @@ export class LocalHost implements Host {
       how === "app"
         ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", "start.cmd"]]
         : [process.execPath, [join(this.folder, "src", "main.ts")]];
-    const child = spawn(command, args, { cwd: this.folder, env: clean(), detached: true, stdio: "ignore", windowsHide: true });
+    const child = spawn(command, args, { cwd: this.folder, env: clean(this.environment), detached: true, stdio: "ignore", windowsHide: true });
     let ended: number | null | undefined;
     child.on("exit", (code) => (ended = code));
     child.on("error", () => (ended = -1));

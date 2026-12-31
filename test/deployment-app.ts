@@ -11,9 +11,19 @@ import { setTimeout as wait } from "node:timers/promises";
 import { alive, readServerFile, runningEngine } from "../app/engine.mjs";
 import type { Carry, Host } from "../src/deployment/carry.ts";
 import { DeploymentHistory, type Plan } from "../src/deployment/history.ts";
-import { answered } from "../src/deployment/host.ts";
+import { answered, LocalHost } from "../src/deployment/host.ts";
+import { engineEnvironment } from "./fixtures/engine-environment.ts";
 import { type Files, ending, Repo } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
+
+/** For a real engine in the disposable installation, including every restart. */
+export function rehearsalHost(dataDir: string, folder: string, home: string) {
+  return new LocalHost(dataDir, folder, {
+    ...engineEnvironment(home),
+    AGENT_CONNECTOR_DATA: dataDir,
+    AGENT_CONNECTOR_PORT: String(20_000 + (process.pid % 20_000)),
+  });
+}
 
 const migrations = (n: number) => `export const MIGRATIONS = [
 ${[

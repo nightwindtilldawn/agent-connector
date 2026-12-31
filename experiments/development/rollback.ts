@@ -46,10 +46,9 @@ import { type Carry, carryOut, recover, settleAsItIs } from "../../src/deploymen
 import { copyLedger, LEDGER, manifestOf, tablesOf, verifyCheckpoint } from "../../src/deployment/checkpoint.ts";
 import * as gate from "../../src/deployment/gate.ts";
 import { DeploymentHistory } from "../../src/deployment/history.ts";
-import { LocalHost } from "../../src/deployment/host.ts";
 import { type PlanBody, planDeployment, planRestoration, restoredLedger } from "../../src/deployment/plan.ts";
 import { kindOf, ruleOf } from "../../src/deployment/reconcile.ts";
-import { installed } from "../../test/deployment-app.ts";
+import { installed, rehearsalHost } from "../../test/deployment-app.ts";
 import { tempDir } from "../../test/temp-dir.ts";
 import { type Chance, chance, lab, measured, reached, report, round, spread, type Verdict } from "./lab.ts";
 
@@ -1510,13 +1509,10 @@ async function real(scope: { after(fn: () => void): void }) {
   const [former, next] = [git("rev-parse", "origin/main"), git("rev-parse", "HEAD")];
   git("clone", "--quiet", "--no-checkout", root, folder);
   git("switch", "--quiet", "--detach", former);
-  // Nothing of the owner's: another home, another data folder, another port.
-  for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) process.env[name] = join(lab, "home");
-  mkdirSync(join(lab, "home"), { recursive: true });
-  process.env.AGENT_CONNECTOR_DATA = dataDir;
-  process.env.AGENT_CONNECTOR_PORT = String(20_000 + (process.pid % 20_000));
+  // Every restart, including recovery, gets the same allowlisted environment as
+  // the engine tests. A private home by itself still inherits automatic launches.
   const history = new DeploymentHistory(dataDir);
-  const host = new LocalHost(dataDir, folder);
+  const host = rehearsalHost(dataDir, folder, join(lab, "home"));
   scope.after(() => history.close());
   let approvals = 0;
   const carry: Carry = {

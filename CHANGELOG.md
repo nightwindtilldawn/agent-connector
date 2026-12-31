@@ -121,6 +121,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Team tests and interrupted deployment rehearsals keep temporary files inside their test folders. The rollback experiment no longer inherits the owner's Grok startup settings. Ledger rehearsals and isolated Grok launches check [temporary space](docs/development-coordination.md#temporary-files) and retry eligible cleanup after a restart.
+
 - Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
 - Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
 - Development keeps unfinished branch and check edits across tabs and reopening. Overview keeps an unfinished workstream name. Refreshing an unchanged Team policy keeps the edited duration.

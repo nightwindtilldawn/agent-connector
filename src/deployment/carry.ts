@@ -463,7 +463,7 @@ class Run {
     const { to, schema, mode } = this.body;
     const step = mode === "code-and-data" ? "stage" : "upgrade";
     this.c.at?.(`${step}: the version tries it`);
-    const tried = await rehearse(this.installation, to.commit!, ledger, kept);
+    const tried = await rehearse(this.installation, to.commit!, ledger, kept, this.c.dataDir);
     this.c.at?.(`${step}: the version has tried it`);
     if (!tried.check.ok) throw new Error(`The version can't open the ledger as it is now: ${tried.check.detail}`);
     if (tried.schema !== schema.after) throw new Error(`The version makes schema ${tried.schema} of the ledger, and not ${schema.after}.`);

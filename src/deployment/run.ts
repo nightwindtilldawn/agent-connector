@@ -72,6 +72,7 @@ function fromCopy(args: string[]): Promise<number> {
   const tool = join(dataDir, "checkpoints", "tool", `${Date.now()}-${process.pid}`);
   mkdirSync(join(tool, "app"), { recursive: true });
   cpSync(import.meta.dirname, join(tool, "src", "deployment"), { recursive: true });
+  cpSync(resolve(import.meta.dirname, "../temporary.ts"), join(tool, "src", "temporary.ts"));
   cpSync(resolve(import.meta.dirname, "../../app/engine.mjs"), join(tool, "app", "engine.mjs"));
   writeFileSync(join(tool, "package.json"), '{ "type": "module" }\n');
   console.log(`If this is cut short, settle it with:\n  ${settling(join(tool, "src", "deployment", "run.ts"), folder)}`);

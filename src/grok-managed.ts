@@ -1,7 +1,8 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { unifiedGrok } from "./agents/native-locations.ts";
-import { copyFile, mkdir, mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { scratch as createScratch } from "./temporary.ts";
+import { copyFile, mkdir, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
@@ -47,7 +48,7 @@ export function startManagedGrok(options: {
   let registered: AgentIntegration | undefined, unregister: (() => void) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
-    scratch: string | undefined;
+    scratch: ReturnType<typeof createScratch> | undefined;
   let stopping: Promise<void> | undefined;
   let preparing: Promise<string> | undefined;
   let profile: string | undefined;
@@ -64,13 +65,13 @@ export function startManagedGrok(options: {
           child = undefined;
         }
         if (scratch) {
-          if ((await realpath(scratch)) !== scratch || dirname(scratch) !== (await realpath(tmpdir())))
+          if ((await realpath(scratch.path)) !== scratch.path || dirname(scratch.path) !== (await realpath(tmpdir())))
             throw new Error("The managed Grok temporary directory changed.");
           if (profile) {
             await removeGrokProfile(await preparing!, profile);
             profile = undefined;
           }
-          await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+          await scratch.release();
         }
         stopped = true;
       })
@@ -91,12 +92,12 @@ export function startManagedGrok(options: {
     });
     if (!(await stat(workspace)).isDirectory()) throw new Error("The workspace is unavailable.");
     if (closing) return;
-    const temp = await mkdtemp(join(await realpath(tmpdir()), "ac-grok-"));
-    if (closing) {
-      await rmdir(temp);
-      return;
-    }
-    scratch = temp;
+    const size = (await stat(exe)).size;
+    if (closing) return;
+    // The private copy also unpacks its own runtime into the disposable home.
+    const owned = createScratch(options.dataDir, "grok", size + 512 * 1024 ** 2);
+    const temp = owned.path;
+    scratch = owned;
     const home = join(temp, "home");
     const staged = join(temp, "bin", "grok.exe");
     const socket = join(home, "leader.sock");
