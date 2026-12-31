@@ -116,7 +116,7 @@ if (mode === "qualify") {
   if (!portsFree) stop("close the disposable desktop first.");
   // Only the staged, reviewed client is ever started here.
   const client = join(import.meta.dirname, "grok-2.0.15", "grok.exe");
-  const { GROK_BUILD } = await import(pathToFileURL(join(APP, "src", "grok-managed.ts")).href);
+  const { GROK_BUILD } = await import(pathToFileURL(join(APP, "src", "grok-build.ts")).href);
   if (createHash("sha256").update(readFileSync(client)).digest("hex") !== GROK_BUILD.sha256) stop("the staged client is not the reviewed build.");
   const home = join(RUN, "native-home");
   if (mode === "review") {

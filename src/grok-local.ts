@@ -1,5 +1,4 @@
-// Same-account, offline text check. The isolated Workbench launcher never
-// invokes this path. The only model peer is a fixed, in-process responder.
+// Same-account, offline text check. The only model peer is a fixed, in-process responder.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -7,14 +6,30 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { LOCAL_MODEL, prepareLoopbackJob, spawnLoopbackClient } from "./grok-loopback.ts";
-import { GROK_BUILD, type startManagedGrok, stopManagedGrokChild } from "./grok-managed.ts";
+import { GROK_BUILD } from "./grok-build.ts";
+import { stopManagedGrokChild } from "./grok-process.ts";
+import type { AgentAccess } from "./messaging/access.ts";
+import type { Db } from "./db.ts";
+import type { Requests } from "./requests.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
-import type { AgentIntegration } from "./messaging/integration.ts";
+import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
 import { scriptedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import type { OwnedSession } from "./session-launcher.ts";
-import { checkLimits, DEFAULT_LIMITS } from "./session-limits.ts";
+import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
 
-type LocalOptions = Parameters<typeof startManagedGrok>[0] & { authorized(): boolean };
+export interface LocalOptions {
+  workspace: string;
+  executable: string;
+  limits?: SessionLimits;
+  access?: AgentAccess;
+  recover?: never;
+  dataDir: string;
+  requests: Requests;
+  db: Db;
+  integrations: Integrations;
+  changed(): void;
+  authorized(): boolean;
+}
 
 // No forwarding, arbitrary responses or tools. The generated bearer lasts one
 // listener lifetime and is unrelated to any provider account or subscription.

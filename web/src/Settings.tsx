@@ -822,12 +822,12 @@ function Agents({
         : ["off", "Not installed"];
   const grok = (l: LauncherView) => (l.integration ?? l.id) === "grok-acp";
   const extras = launchers.filter((l) => grok(l) && !l.native);
-  const runningHelper = extras.some((l) => l.session);
+  const offlineInUse = extras.some((l) => l.session);
   const grokRelease = releases.find(isBuildRelease);
   const launch = (launcher: LauncherView) => (
     <LauncherCard
       embedded={grok(launcher)}
-      slotBusy={grok(launcher) && !!launcher.native && runningHelper}
+      slotBusy={grok(launcher) && !!launcher.native && offlineInUse}
       key={launcher.id}
       launcher={launcher}
       selecting={selecting}
@@ -949,7 +949,7 @@ function Agents({
       content: grokRelease ? (
         <NativeReleasePicker
           agent="grok"
-          runningHelper={runningHelper}
+          offlineInUse={offlineInUse}
           releases={grokRelease}
           launcher={launchers.find((l) => grok(l) && l.native)}
           busy={selecting}
@@ -957,9 +957,9 @@ function Agents({
           onChanged={loadLaunchers}
           details={buildSetup}
         >
-          {runningHelper && <Notice tone="info">Close the helper in Offline sessions before opening a hosted session.</Notice>}
+          {offlineInUse && <Notice tone="info">Close Trusted Local in Offline sessions before opening a hosted session.</Notice>}
           {!!extras.length && (
-            <Disclosure section summary="Offline sessions" meta={runningHelper ? "In use" : undefined}>
+            <Disclosure section summary="Offline sessions" meta={offlineInUse ? "In use" : undefined}>
               {extras.map(launch)}
             </Disclosure>
           )}
@@ -1087,7 +1087,7 @@ function Agents({
 
 function NativeReleasePicker({
   agent,
-  runningHelper,
+  offlineInUse,
   children,
   details,
   launcher,
@@ -1099,7 +1099,7 @@ function NativeReleasePicker({
   agent: string;
   children?: ReactNode;
   details?: ReactNode;
-  runningHelper?: boolean;
+  offlineInUse?: boolean;
   launcher?: LauncherView;
   releases: NativeReleaseView;
   busy: boolean;
@@ -1250,8 +1250,8 @@ function NativeReleasePicker({
             : "Connected"
           : launcher?.session?.state === "starting"
             ? "Starting…"
-            : runningHelper
-              ? "Offline helper only"
+            : offlineInUse
+              ? "Trusted Local only"
               : "Not connected") + (chosen ? " · " + chosen.tenant : "")
       }
       fields={
@@ -1983,10 +1983,10 @@ function LauncherCard({
   );
   if (embedded)
     return (
-      <section aria-label={title === "Grok Build" ? "Managed helper" : title} className="ui-stack">
+      <section aria-label={title} className="ui-stack">
         <CardSection>
           <Actions>
-            <strong>{native ? "Session controls" : launcher.id === launcher.integration || !launcher.integration ? "Managed helper" : title}</strong>
+            <strong>{native ? "Session controls" : title}</strong>
             {status}
           </Actions>
         </CardSection>

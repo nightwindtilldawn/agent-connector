@@ -18,7 +18,7 @@ test("a missing pin cannot inherit another installation's evidence or consent", 
   const registry = new Registry(db);
   const d = localDescriptor(import.meta.filename, "old-machine");
   for (const op of coreCapabilities) registry.observe({ ...profileQuery(d, op), value: true, source: { kind: "qualification", id: "old" } });
-  const { isolated, local } = await grokLaunchers(
+  const { local } = await grokLaunchers(
     {
       db,
       dataDir: process.cwd(),
@@ -29,7 +29,7 @@ test("a missing pin cannot inherit another installation's evidence or consent", 
     },
     registry,
   );
-  assert.equal(isolated.profile, undefined);
+  assert.equal(local.info.integration, "grok-acp");
   assert.equal(local.view(true).profile!.capabilities.create.qualification, "unknown");
   assert.match(local.view(true).profile!.disclosure, /outside this folder without asking/);
   await assert.rejects(local.open(process.cwd()), /Review/);

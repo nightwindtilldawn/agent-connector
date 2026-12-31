@@ -1,35 +1,28 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { unifiedGrok } from "./agents/native-locations.ts";
+import { GROK_BUILD, GROK_INTEGRATION } from "../../src/grok-build.ts";
 import { copyFile, mkdir, mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
-import type { AgentAccess } from "./messaging/access.ts";
-import type { Db } from "./db.ts";
-import type { Requests } from "./requests.ts";
-import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
-import { HOSTED_BLOCK, managedGrokSession } from "./messaging/integrations/grok-acp.ts";
-import { fileSha256 } from "./knowledge/qualified-builds.ts";
-import { prepareGrokJob, removeGrokProfile, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
-export { stopManagedGrokChild } from "./grok-process.ts";
+import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "../../src/session-limits.ts";
+import type { AgentAccess } from "../../src/messaging/access.ts";
+import type { Db } from "../../src/db.ts";
+import type { Requests } from "../../src/requests.ts";
+import type { AgentIntegration, Integrations } from "../../src/messaging/integration.ts";
+import { HOSTED_BLOCK, managedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
+import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
+import { prepareGrokJob, removeGrokProfile, spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";
+export { GROK_BUILD };
 
-export const GROK_BUILD = {
-  version: "2.0.15",
-  sha256: "7e3a8ac96523761f5ff05165f5dd274b6840a21a1822f165cd8725e20842ab91",
-};
 export { HOSTED_BLOCK };
 
-/** What Settings shows for the launcher (src/session-launcher.ts). */
+// Historical offline experiment and synthetic lifetime tests only.
 export const GROK_LAUNCH = {
-  id: "grok-acp",
+  id: GROK_INTEGRATION,
   name: "Grok Build",
   help: `${HOSTED_BLOCK} The selected folder labels the connection. The launcher grants no workspace access. Files shared with all Windows app packages may still be readable.`,
 };
-export const grokLaunchExecutable = () =>
-  unifiedGrok() ?? join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
-
-/** Single opt-in Windows workbench session. Its registry identity ends with its owned pipes. */
+// Never registered by the desktop or engine.
 export function startManagedGrok(options: {
   workspace: string;
   executable: string;
@@ -91,7 +84,7 @@ export function startManagedGrok(options: {
     });
     if (!(await stat(workspace)).isDirectory()) throw new Error("The workspace is unavailable.");
     if (closing) return;
-    const temp = await mkdtemp(join(await realpath(tmpdir()), "ac-grok-"));
+    const temp = await mkdtemp(join(await realpath(tmpdir()), "ac-grok-fixture-"));
     if (closing) {
       await rmdir(temp);
       return;
