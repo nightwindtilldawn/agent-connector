@@ -3,6 +3,7 @@ import type { SessionRecord } from "../api-types.ts";
 import type { Db } from "../db.ts";
 import { evidenceTerms, MAX_EVIDENCE_TERMS } from "../evidence-terms.ts";
 import { approvedText } from "./curation.ts";
+import { type Checkpoint, repeatedFinding, usefulFinding } from "./contribution-checkpoints.ts";
 import { EnrollmentError, type KnowledgeEnrollment } from "./enrollment.ts";
 
 const uuid = (v: unknown) => typeof v === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
@@ -92,7 +93,16 @@ export class SessionRecords {
   }
 
   /** The client supplies no identity, verification, source, revision or timestamp fields. */
-  contribute(enrollment: string, author: string, requestId: string, body: string, grounds: string) {
+  contribute(enrollment: string, author: string, requestId: string, body: string, grounds: string): { revision: string; digest: string };
+  contribute(
+    enrollment: string,
+    author: string,
+    requestId: string,
+    body: string,
+    grounds: string,
+    checkpoint: Checkpoint | undefined,
+  ): { revision: string; digest: string } | { skipped: true };
+  contribute(enrollment: string, author: string, requestId: string, body: string, grounds: string, checkpoint?: Checkpoint) {
     this.active(enrollment);
     for (const [text, max] of [
       [author, 512],
@@ -112,12 +122,32 @@ export class SessionRecords {
       check(existing.body === content && existing.grounds === basis);
       return { revision: String(existing.revision), digest };
     }
+    if (checkpoint && !this.roomForFinding(enrollment, author, content, basis)) return { skipped: true as const };
     const revision = randomUUID();
     this.db
       .prepare(`INSERT INTO knowledge_session_records(enrollment,revision,request_hash,author,digest,body,grounds,observed_at)
       VALUES(?,?,?,?,?,?,?,?)`)
       .run(enrollment, revision, request, author, digest, content, basis, Date.now());
     return { revision, digest };
+  }
+
+  // Runs inside the same write transaction as the insert. Count visible agent records,
+  // including explicit ones, toward automatic limits only. No second store of dismissed text.
+  private roomForFinding(enrollment: string, author: string, body: string, grounds: string) {
+    if (!usefulFinding(body, grounds)) return false;
+    const hour = 60 * 60_000;
+    const now = Date.now();
+    const recent = this.db
+      .prepare(`SELECT author, observed_at FROM knowledge_session_records
+      WHERE enrollment=? AND hidden=0 AND author IS NOT NULL AND observed_at>? LIMIT 6`)
+      .all(enrollment, now - 24 * hour);
+    const own = recent.filter((r) => r.author === author);
+    if (recent.length >= 6 || own.length >= 2 || own.some((r) => Number(r.observed_at) > now - hour)) return false;
+    const shared = this.db.prepare(`SELECT coalesce(r.body,s.body) AS body ${visible} ORDER BY s.position DESC LIMIT 100`).all(enrollment);
+    return !repeatedFinding(
+      body,
+      shared.map((r) => String(r.body)),
+    );
   }
 
   /** Owner only. An approval covers exactly one reviewed version, never an item or a future correction. */

@@ -25,9 +25,37 @@ Use **Revoke access** or exclude a disconnected session by its integration and f
 | `project_memory_request` | None | Manual only. Matching code, session identity and expiry. Gives no access by itself. |
 | `project_memory_search` | Optional `query` (omit it to browse), optional `before` from prior `next` | Up to ten recent matches with provenance, excerpt, verification status and exact citation handles |
 | `project_memory_get` | `revision`, `digest` | Full shared record with author, time and grounds when supplied by its contributor |
-| `project_memory_contribute` | `body` up to 4,000 characters and `grounds` up to 500 | Revision and digest for this unverified submission |
+| `project_memory_contribute` | `body` up to 4,000 characters and `grounds` up to 500. Automatic findings require `checkpoint` and use the shorter limits below. | Revision and digest for this unverified submission, or `{ "skipped": true }` for a filtered checkpoint |
 
 Search uses the existing all-terms tokenizer and literal matching on shared bodies. Newest shares appear first. A citation identifies the exact text, without certifying its truth. Avoid secrets, personal data and absolute paths. No files, transcript imports or automatic promotion. A channel permits up to 90 calls and ten contribution attempts per minute per binding.
+
+## Contribution checkpoints
+
+An agent that has learned something other sessions could use should share one concise finding during its current turn. Routine success, plans, raw review comments and conversations should stay out of Memory. An example of a finding after a fix follows.
+
+```json
+{
+  "checkpoint": "incident",
+  "body": "Closing a stream must cancel its retry timer or the client sends a second request.",
+  "grounds": "Disconnect rehearsal: two requests before the fix, one after."
+}
+```
+
+The relay adds a fixed `memoryCheckpoint` reminder to a successful tool response at most once an hour per connection with a known project and both Memory tools available. A reconnect can repeat the reminder. These events qualify.
+
+- `publish_plan` publishes a nonempty plan with every step completed.
+- `report_progress` records a proposal with at least one verification result and all checks passed.
+- `review_task` records an approval or a request for changes that counts under the project's rule.
+
+The reminder carries no work content and performs no Memory operation. The agent decides whether there is a reusable fact and makes the separate call. Clients that ignore the advice may contribute nothing. No background turn, transcript scan or extra model is required. The [Team skills](team-skills.md) also cover discoveries and fixes outside these events.
+
+1. Follow the owner's instructions. Only after checking a new fact yourself, call `project_memory_status`. Stop unless **both** read and contribute are true. Never request access to meet a checkpoint. The engine checks both rights again at submission because duplicate detection reads shared text. Manual and Project Trusted access rules still apply.
+2. Choose `task` for verified work, `discovery` for a reproduced finding or `incident` for a verified fix. Give a single-line condition and consequence in `body` (32–480 characters) and a named check followed by a colon and its observed result in `grounds` (20–300). Omit personal details, paths, links, secrets and speculation.
+3. Stop on refusal or skip. Never drop the label to retry. Explicit contributions at the owner's request keep their existing interface and can still use contribution-only access. Older clients that omit the label use that same path. The checkpoint limits apply only to labelled calls.
+
+The engine checks the form of the evidence and filters common status updates. It cannot establish truth. Accepted records remain **unverified** in the same Shared Memory and appear on the viewer's normal refresh. The audit entry records the checkpoint kind and outcome without the finding text.
+
+**Limits.** A session can add at most one finding per rolling hour and two per rolling 24 hours. The project can receive at most six per rolling 24 hours. These checks count visible agent contributions, including explicit ones, across restarts. They run in the same transaction as the write. Dismissing a record frees capacity. The engine compares the finding with the latest 100 visible shared bodies, including owner shares. It skips normalized matches and close word overlaps (at least eight distinct words in the candidate and 85% overlap by intersection over union, with matching numbers, operators and checked negations). A paraphrase, an older finding or a new submission after dismissal can recur. Dismissed text is never retained for these checks.
 
 ## Connection changes
 
