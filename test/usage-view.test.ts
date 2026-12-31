@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { breakdown, dayStart, periodsFor, type Stats, type StatsSnapshot } from "../web/src/statsModel.ts";
+import { usageEdges } from "../web/src/agent-usage.ts";
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
 after(() => vite.close());
@@ -265,4 +266,99 @@ test("no report, pre-ledger date, and a measured zero stay distinct in every bre
   const empty = renderStats({ ...snapshot, stats: { ...partial, rows: [], firstAt: {} } });
   assert.match(empty, /No token usage has been recorded/);
   assert.doesNotMatch(empty, /stats-figure-value|stats-delta/);
+});
+
+test("Statistics keep historical Cursor totals visible without treating missing current coverage as zero", () => {
+  const historical: Stats = {
+    ...stats,
+    rows: [row(0, "grok-acp", 15)],
+    sessions: {
+      ...sessions,
+      "grok-acp:1": { key: "grok-acp:1", agent: "grok-acp", title: "Cursor", project: "/cursor", cwd: null, label: null },
+    },
+    firstAt: { "grok-acp": edges[0] },
+    availability: { "grok-acp": "unavailable" },
+  };
+  const markup = renderStats({ ...snapshot, stats: historical });
+  assert.match(markup, /Token measurements unavailable for current Cursor sessions/);
+  assert.match(markup, /Historical records are not complete current coverage/);
+  assert.match(markup, /stats-figure-value"[^>]*>15</);
+  assert.doesNotMatch(markup, /No token usage has been recorded yet/);
+  const empty = renderStats({
+    ...snapshot,
+    stats: { ...historical, rows: [], firstAt: {}, availability: { "grok-acp": "unavailable" } },
+  });
+  assert.match(empty, /Token measurements unavailable for current Cursor sessions/);
+  assert.doesNotMatch(empty, /No token usage has been recorded yet/);
+  assert.doesNotMatch(empty, /stats-figure-value"[^>]*>0</);
+});
+
+test("Statistics and Usage represent partial Cursor measurements without treating them as complete", () => {
+  const historical: Stats = {
+    ...stats,
+    rows: [row(0, "grok-acp", 15)],
+    sessions: {
+      ...sessions,
+      "grok-acp:1": { key: "grok-acp:1", agent: "grok-acp", title: "Cursor", project: "/cursor", cwd: null, label: null },
+    },
+    firstAt: { "grok-acp": edges[0] },
+    availability: { "grok-acp": "partial" },
+  };
+  const markup = renderStats({ ...snapshot, stats: historical });
+  assert.match(markup, /Some current Cursor sessions have no readable token measurement/);
+  assert.match(markup, /Historical records are not complete current coverage/);
+  assert.match(markup, /stats-figure-value"[^>]*>15</);
+  assert.doesNotMatch(markup, /No token usage has been recorded yet/);
+  const html = renderToStaticMarkup(
+    createElement(
+      UsageContext.Provider,
+      {
+        value: {
+          days: 7,
+          edges: usageEdges(7),
+          usage: {
+            models: [{ agent: "grok-acp", model: "grok-4.7-build", origin: "grok", input: 10, output: 5, requests: null, period: 0 }],
+            charges: [],
+            availability: { "grok-acp": "partial" },
+          },
+        },
+      },
+      createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
+    ),
+  );
+  assert.match(html, /15/);
+  assert.match(html, /Some current Cursor sessions have no readable token measurement. Recorded totals are incomplete/);
+  assert.doesNotMatch(html, /No recorded usage/);
+});
+
+test("Usage keeps historical Cursor tokens visible while current measurement is unavailable", () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      UsageContext.Provider,
+      {
+        value: {
+          days: 7,
+          edges: usageEdges(7),
+          usage: {
+            models: [{ agent: "grok-acp", model: "grok-4.7-build", origin: "grok", input: 10, output: 5, requests: null, period: 0 }],
+            charges: [],
+            availability: { "grok-acp": "unavailable" },
+          },
+        },
+      },
+      createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
+    ),
+  );
+  assert.match(html, /15/);
+  assert.match(html, /Current Cursor sessions have no readable token measurement. Recorded totals are incomplete/);
+  assert.doesNotMatch(html, /No recorded usage/);
+  const missing = renderToStaticMarkup(
+    createElement(
+      UsageContext.Provider,
+      { value: { days: 7, usage: { models: [], charges: [], availability: { "grok-acp": "unavailable" } } } },
+      createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
+    ),
+  );
+  assert.match(missing, /Unavailable/);
+  assert.doesNotMatch(missing, /No recorded usage|>0</);
 });

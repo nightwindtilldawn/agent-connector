@@ -100,7 +100,8 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await wait(q(".usage-totals"));
     await check(id+"-activity");
     await click(button("Cursor (Grok Build)",".usage-shell"));
-    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('no readable token measurement')");
+    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Token measurements unavailable for current Cursor sessions')");
+    await run(q(".usage-heading")+"?.scrollIntoView({block:'start'});void 0");
     await check(id+"-build");
     await click(q('.manage-back'));
     await wait("document.activeElement?.textContent.includes('Cursor (Grok Build)')");
@@ -155,6 +156,8 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q('[aria-label=Statistics]'));
       const period=q(".stats-controls [aria-label=Period]");
       await wait(period);
+      await wait("document.body.innerText.includes('Historical records are not complete current coverage')");
+      await check(id+"-statistics");
       await run(period+".selectedIndex=0;"+period+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await click(button('Usage','.stats-controls'));
       await wait(usage);
@@ -188,7 +191,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         throw Error("Empty CLI row shown in the current Statistics comparison");
       await shot(label+"-"+id+"-cursor");
       await click(button("View Cursor usage",".ring-popover"));
-      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('350') && "+text+".includes('CLI transcript')");
+      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Token measurements unavailable for current Cursor sessions')");
       await click(q('[aria-label="Close settings"]'));
     }
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");

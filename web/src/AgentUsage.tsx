@@ -131,9 +131,11 @@ function useReport(agent: string, filter: string) {
             : filter
               ? "No recorded tokens for this model in this period."
               : "No recorded tokens in this period."
-        : native === "unavailable" || native === "partial"
-          ? "Some current Cursor sessions have no readable token measurement."
-          : null;
+        : native === "unavailable"
+          ? "Token measurements unavailable for current Cursor sessions. Recorded totals are incomplete."
+          : native === "partial"
+            ? "Some current Cursor sessions have no readable token measurement."
+            : null;
   return { ...context, rows, total, missing, status, charges };
 }
 

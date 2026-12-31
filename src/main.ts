@@ -320,7 +320,7 @@ function begin() {
   };
   readAntigravity();
   setInterval(readAntigravity, 10_000).unref();
-  // Host-native Grok Build usage is a whole usage.json document, not a JSONL log.
+  // Host-native Grok Build usage is a whole usage.json document, or a daemon updates.jsonl when that file is absent.
   const nativeBuildRead = new Map<string, string>();
   const readNativeBuild = () => {
     if (importNativeBuildUsage(db, nativeBuildRead)) engine.emit("change");

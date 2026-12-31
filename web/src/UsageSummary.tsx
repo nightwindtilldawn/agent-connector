@@ -48,6 +48,13 @@ export function UsageSummary({
               {total && <small> tokens</small>}
             </div>
             <span>{days === 1 ? "Today" : "Last " + days + " days"}</span>
+            {usage?.availability?.["grok-acp"] && (
+              <CardHelp>
+                {usage.availability["grok-acp"] === "unavailable"
+                  ? "Current Cursor sessions have no readable token measurement. Recorded totals are incomplete."
+                  : "Some current Cursor sessions have no readable token measurement. Recorded totals are incomplete."}
+              </CardHelp>
+            )}
           </>
         ) : limits ? (
           <LimitRows windows={limits} compact stale={stale} />

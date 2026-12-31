@@ -30,6 +30,7 @@ export interface Summary {
   total: TokenTotals;
   byAgent: Array<{ agent: string } & TokenTotals>;
   byModel: Array<{ agent: string; model: string } & TokenTotals>;
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 /** One file a measured turn changed (workspace snapshots before and after it). */
@@ -672,7 +673,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     color: "#9ca3af",
     tokens: "optional",
     statsNote:
-      "Counted from managed turns, host usage files when present, and earlier Grok CLI Build transcripts. Current Cursor sessions without a usage file stay unmeasured.",
+      "Historical Grok CLI Build transcripts and managed turns are restored here. Live host-native sessions count only when a readable usage.json or updates.jsonl is present. Current Cursor sessions without those files stay unmeasured, not zero.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },

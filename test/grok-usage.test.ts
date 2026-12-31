@@ -1,5 +1,6 @@
 // Synthetic Cursor usage: historical CLI Build rows, host usage.json files and
 // source separation. Temporary folders only; the real ~/.grok is never touched.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -20,10 +21,12 @@ const { openDb } = await import("../src/db.ts");
 const { agentUsage } = await import("../src/agent-usage.ts");
 const { summary } = await import("../src/queries.ts");
 const { stats } = await import("../src/stats.ts");
-const { importNativeBuildUsage, nativeBuildAvailability } = await import("../src/agents/grok-native-usage.ts");
+const { cursorAvailability, importNativeBuildUsage, nativeBuildAvailability } = await import("../src/agents/grok-native-usage.ts");
 const { displayUsageAgent, isBuildCliModel } = await import("../src/grok-usage.ts");
 const { usageSources } = await import("../web/src/usage-sources.ts");
 const { defaultAgents } = await import("../web/src/api.ts");
+const { grok } = await import("../src/agents/grok.ts");
+const { serveWorkbench, wb } = await import("./workbench-client.ts");
 
 const SESSION = "2caaae46-e3cf-4146-9c3b-8ed56c38e83d";
 const OTHER = "aaaaaaaa-0000-4000-8000-0000000000aa";
@@ -93,6 +96,7 @@ test("historical grok-4.7-build rows appear under Cursor and keep CLI origin", (
     assert.equal(today.byAgent.find((a) => a.agent === "grok-acp")?.total, 12 + 5 + 4 + 1);
     assert.equal(today.byAgent.find((a) => a.agent === "grok")?.total, 10);
     assert.equal(today.total.total, 12 + 5 + 7 + 3 + 4 + 1);
+    assert.equal(today.byModel.filter((r) => r.agent === "grok-acp" && r.model === "grok-4.7").length, 1);
     const report = stats(db, [0, 200]);
     assert.equal(report.rows.find((r) => r.model === "grok-4.7-build")?.agent, "grok-acp");
     assert.equal(report.sessions["grok:s"]?.agent, "grok");
@@ -127,28 +131,41 @@ test("host usage.json is imported once and CLI transcripts are not counted again
   writeFileSync(join(cli, "updates.jsonl"), "{}\n");
   const mixed = sessionDir(OTHER);
   writeFileSync(join(mixed, "usage.json"), JSON.stringify({ ...usageFile, sessionId: OTHER }));
-  writeFileSync(join(mixed, "updates.jsonl"), "{}\n");
+  writeFileSync(
+    join(mixed, "updates.jsonl"),
+    `${JSON.stringify({
+      method: "session/update",
+      params: {
+        sessionId: OTHER,
+        _meta: { agentTimestampMs: Date.parse("2026-12-27T05:13:13.494Z"), eventId: "cli-dup" },
+        update: {
+          sessionUpdate: "turn_completed",
+          usage: { inputTokens: 9, outputTokens: 1, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, modelCalls: 1 },
+        },
+      },
+    })}\n`,
+  );
 
   const db = openDb(":memory:");
   const seen = new Map<string, string>();
   try {
-    assert.equal(nativeBuildAvailability(), "partial");
-    assert.equal(importNativeBuildUsage(db, seen), 1);
+    assert.equal(nativeBuildAvailability(), "measured");
+    assert.equal(importNativeBuildUsage(db, seen), 2);
     assert.equal(importNativeBuildUsage(db, seen), 0);
     const rows = db.prepare("SELECT key, agent, model, input, output, cache_read FROM events").all() as Array<Record<string, unknown>>;
-    assert.equal(rows.length, 1);
+    assert.equal(rows.length, 2);
     assert.equal(rows[0].agent, "grok-acp");
     assert.equal(rows[0].model, "grok-4.7");
     assert.equal(rows[0].input, 11730);
     assert.equal(rows[0].cache_read, 29440);
     const projected = agentUsage(db, [0, Date.parse("2026-12-28T00:00:00Z")], false).models;
     assert.equal(projected[0]?.origin, "grok-native");
-    assert.equal(projected[0]?.input, 41170);
+    assert.equal(projected[0]?.input, 41170 * 2);
     db.exec("INSERT INTO events VALUES ('grok:cli:e:grok-4.7-build','grok:cli','grok','grok-4.7-build',1,100,10,0,0,0)");
     const both = agentUsage(db, [0, Date.parse("2026-12-28T00:00:00Z")], false).models;
     assert.equal(
       both.reduce((n, r) => n + r.input + r.output, 0),
-      41170 + 768 + 110,
+      (41170 + 768) * 2 + 110,
     );
   } finally {
     db.close();
@@ -225,6 +242,284 @@ test("malformed host usage is skipped and never stored as zero", () => {
     assert.equal(nativeBuildAvailability(), "unavailable");
     assert.equal((db.prepare("SELECT COUNT(*) n FROM events").get() as { n: number }).n, 0);
   } finally {
+    db.close();
+  }
+});
+
+test("one malformed or zero-token turn does not suppress valid turns in the same file", () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  const folder = sessionDir(SESSION);
+  writeFileSync(
+    join(folder, "usage.json"),
+    JSON.stringify({
+      ...usageFile,
+      turns: [
+        usageFile.turns[0],
+        { endedAt: "nope", inputTokens: -1 },
+        {
+          ...usageFile.turns[0],
+          turnId: "zero-turn",
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          modelUsage: {
+            "grok-4.7": { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, totalTokens: 0, modelCalls: 0 },
+          },
+        },
+      ],
+    }),
+  );
+  const db = openDb(":memory:");
+  try {
+    assert.equal(nativeBuildAvailability(), "partial");
+    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    const rows = db.prepare("SELECT input, output, cache_read FROM events").all() as Array<Record<string, number>>;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].input, 11730);
+    assert.equal(rows[0].cache_read, 29440);
+  } finally {
+    db.close();
+  }
+});
+
+test("partial host usage is represented on Statistics and Usage APIs", async () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host"), { recursive: true, force: true });
+  const folder = sessionDir(SESSION);
+  writeFileSync(
+    join(folder, "usage.json"),
+    JSON.stringify({
+      ...usageFile,
+      turns: [usageFile.turns[0], { endedAt: "nope", inputTokens: -1 }],
+    }),
+  );
+  const db = openDb(":memory:");
+  const dataDir = join(root, "data-partial");
+  mkdirSync(dataDir, { recursive: true });
+  try {
+    assert.equal(nativeBuildAvailability(), "partial");
+    assert.deepEqual(cursorAvailability(), { "grok-acp": "partial" });
+    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    const { server, base } = await serveWorkbench({ db, dataDir });
+    try {
+      const today = await fetch(`${base}/api/summary?since=0`, wb()).then((r) => r.json());
+      assert.deepEqual(today.availability, { "grok-acp": "partial" });
+      assert.equal(today.byAgent.find((a: { agent: string }) => a.agent === "grok-acp")?.input, 11730);
+      const stats = await fetch(`${base}/api/stats?edges=0,${Date.now() + 1000}`, wb()).then((r) => r.json());
+      assert.deepEqual(stats.availability, { "grok-acp": "partial" });
+      const usage = await fetch(`${base}/api/stats?view=agents&edges=0,${Date.now() + 1000}`, wb()).then((r) => r.json());
+      assert.deepEqual(usage.availability, { "grok-acp": "partial" });
+      assert.equal(usage.models.find((r: { agent: string }) => r.agent === "grok-acp")?.input, 41170);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("a later malformed rewrite keeps the last known good native rows", () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  const folder = sessionDir(SESSION);
+  writeFileSync(join(folder, "usage.json"), JSON.stringify(usageFile, null, 2));
+  const db = openDb(":memory:");
+  const seen = new Map<string, string>();
+  try {
+    assert.equal(importNativeBuildUsage(db, seen), 1);
+    writeFileSync(join(folder, "usage.json"), JSON.stringify({ sessionId: SESSION, turns: [{ endedAt: "nope", inputTokens: -1 }] }));
+    seen.clear();
+    assert.equal(importNativeBuildUsage(db, seen), 0);
+    const rows = db.prepare("SELECT input, output, cache_read FROM events").all() as Array<Record<string, number>>;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].input, 11730);
+    assert.equal(nativeBuildAvailability(), "unavailable");
+  } finally {
+    db.close();
+  }
+});
+
+test("a daemon updates.jsonl folder is counted once by the native reader", () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  const folder = sessionDir(SESSION);
+  writeFileSync(
+    join(folder, "updates.jsonl"),
+    `${JSON.stringify({
+      method: "session/update",
+      params: {
+        sessionId: SESSION,
+        _meta: { agentTimestampMs: Date.parse("2026-12-27T05:13:13.494Z"), eventId: "native-turn" },
+        update: {
+          sessionUpdate: "turn_completed",
+          usage: {
+            inputTokens: 41170,
+            outputTokens: 768,
+            cachedReadTokens: 29440,
+            cacheCreationTokens: 0,
+            reasoningTokens: 587,
+            modelCalls: 3,
+          },
+        },
+      },
+    })}\n`,
+  );
+  const db = openDb(":memory:");
+  try {
+    assert.equal(nativeBuildAvailability(), "measured");
+    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    const row = db.prepare("SELECT key, agent, input, cache_read FROM events").get() as Record<string, unknown>;
+    assert.equal(row.agent, "grok-acp");
+    assert.equal(row.input, 11730);
+    assert.equal(row.cache_read, 29440);
+    assert.ok(String(row.key).startsWith("grok-native:"));
+  } finally {
+    db.close();
+  }
+});
+
+test("historical Cursor totals stay visible while current native coverage is unavailable", () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  sessionDir(SESSION);
+  const db = openDb(":memory:");
+  try {
+    db.exec("INSERT INTO events VALUES ('grok:s:e:grok-4.7-build','grok:s','grok','grok-4.7-build',100,10,5,0,0,0)");
+    assert.equal(nativeBuildAvailability(), "unavailable");
+    assert.deepEqual(cursorAvailability(), { "grok-acp": "unavailable" });
+    const today = summary(db, 0);
+    assert.equal(today.byAgent.find((a) => a.agent === "grok-acp")?.total, 15);
+    assert.equal(today.byModel.find((r) => r.agent === "grok-acp" && r.model === "grok-4.7-build")?.total, 15);
+    const report = stats(db, [0, 200]);
+    assert.equal(report.rows[0]?.agent, "grok-acp");
+    assert.equal(
+      report.rows.reduce((n, r) => n + r.input + r.output + r.cacheRead + r.cacheWrite, 0),
+      15,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("summary.byModel reaggregates remapped Build rows that share a display agent and model", () => {
+  const db = openDb(":memory:");
+  try {
+    db.exec(`INSERT INTO events VALUES
+      ('grok:s:e:grok-4.7-build','grok:s','grok','grok-4.7-build',100,10,5,0,0,0),
+      ('grok-acp:p:0','grok-acp:p','grok-acp','grok-4.7-build',120,4,1,0,0,0)`);
+    const today = summary(db, 0);
+    const rows = today.byModel.filter((r) => r.agent === "grok-acp" && r.model === "grok-4.7-build");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.total, 20);
+    assert.equal(today.byAgent.find((a) => a.agent === "grok-acp")?.total, 20);
+    assert.equal(db.prepare("SELECT agent FROM events WHERE key = 'grok:s:e:grok-4.7-build'").get()?.agent, "grok");
+  } finally {
+    db.close();
+  }
+});
+
+test("CLI discover never sees daemon folders, and native import never reads CLI sessions", () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  rmSync(join(root, "grok", "sessions"), { recursive: true, force: true });
+  const daemon = sessionDir(SESSION);
+  writeFileSync(
+    join(daemon, "updates.jsonl"),
+    `${JSON.stringify({
+      method: "session/update",
+      params: {
+        sessionId: SESSION,
+        _meta: { agentTimestampMs: Date.parse("2026-12-27T05:13:13.494Z"), eventId: "native-turn" },
+        update: {
+          sessionUpdate: "turn_completed",
+          usage: { inputTokens: 41170, outputTokens: 768, cachedReadTokens: 29440, cacheCreationTokens: 0, reasoningTokens: 587, modelCalls: 3 },
+        },
+      },
+    })}\n`,
+  );
+  const cli = join(root, "grok", "sessions", "cli", OTHER);
+  mkdirSync(cli, { recursive: true });
+  writeFileSync(join(cli, "usage.json"), JSON.stringify({ ...usageFile, sessionId: OTHER }));
+  writeFileSync(
+    join(cli, "updates.jsonl"),
+    `${JSON.stringify({
+      method: "session/update",
+      params: {
+        sessionId: OTHER,
+        _meta: { agentTimestampMs: Date.parse("2026-12-27T05:13:13.494Z"), eventId: "cli-turn" },
+        update: {
+          sessionUpdate: "turn_completed",
+          usage: { inputTokens: 100, outputTokens: 10, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, modelCalls: 1 },
+        },
+      },
+    })}\n`,
+  );
+  const found = grok.discover();
+  assert.equal(found.length, 1);
+  assert.ok(found[0].includes(join("sessions", "cli", OTHER)));
+  assert.ok(!found.some((path) => path.includes("agent-host-daemon") || path.includes("agent-host")));
+  const db = openDb(":memory:");
+  try {
+    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    const rows = db.prepare("SELECT key, input, cache_read FROM events").all() as Array<Record<string, unknown>>;
+    assert.equal(rows.length, 1);
+    assert.ok(String(rows[0].key).startsWith(`grok-native:${SESSION}:`));
+    assert.equal(rows[0].input, 11730);
+    assert.equal(rows[0].cache_read, 29440);
+  } finally {
+    db.close();
+  }
+});
+
+test("a host-native folder under agent-host/sessions is imported once", () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host"), { recursive: true, force: true });
+  const folder = join(root, "grok", "agent-host", "sessions", OTHER);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: OTHER, origin: "host-native" }));
+  writeFileSync(join(folder, "usage.json"), JSON.stringify({ ...usageFile, sessionId: OTHER }));
+  const db = openDb(":memory:");
+  const seen = new Map<string, string>();
+  try {
+    assert.equal(nativeBuildAvailability(), "measured");
+    assert.equal(importNativeBuildUsage(db, seen), 1);
+    assert.equal(importNativeBuildUsage(db, seen), 0);
+    const row = db.prepare("SELECT key, input FROM events").get() as Record<string, unknown>;
+    assert.ok(String(row.key).startsWith(`grok-native:${OTHER}:`));
+    assert.equal(row.input, 11730);
+  } finally {
+    db.close();
+  }
+});
+
+test("Statistics and Usage APIs keep historical Cursor totals while current coverage is unavailable", async () => {
+  rmSync(join(root, "grok", "agent-host-daemon"), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host"), { recursive: true, force: true });
+  sessionDir(SESSION);
+  const db = openDb(":memory:");
+  const dataDir = join(root, "data-api");
+  mkdirSync(dataDir, { recursive: true });
+  db.exec("INSERT INTO events VALUES ('grok:s:e:grok-4.7-build','grok:s','grok','grok-4.7-build',100,10,5,0,0,0)");
+  const { server, base } = await serveWorkbench({ db, dataDir });
+  try {
+    const today = await fetch(`${base}/api/summary?since=0`, wb()).then((r) => r.json());
+    assert.deepEqual(today.availability, { "grok-acp": "unavailable" });
+    assert.equal(today.byAgent.find((a: { agent: string }) => a.agent === "grok-acp")?.total, 15);
+    assert.equal(today.byModel.filter((r: { agent: string; model: string }) => r.agent === "grok-acp" && r.model === "grok-4.7-build").length, 1);
+    const stats = await fetch(`${base}/api/stats?edges=0,200`, wb()).then((r) => r.json());
+    assert.deepEqual(stats.availability, { "grok-acp": "unavailable" });
+    assert.equal(stats.rows[0]?.agent, "grok-acp");
+    assert.equal(
+      stats.rows.reduce(
+        (n: number, r: { input: number; output: number; cacheRead: number; cacheWrite: number }) => n + r.input + r.output + r.cacheRead + r.cacheWrite,
+        0,
+      ),
+      15,
+    );
+    const usage = await fetch(`${base}/api/stats?view=agents&edges=0,200`, wb()).then((r) => r.json());
+    assert.deepEqual(usage.availability, { "grok-acp": "unavailable" });
+    assert.equal(usage.models.find((r: { agent: string }) => r.agent === "grok-acp")?.input, 10);
+    assert.equal(db.prepare("SELECT agent FROM events WHERE key = 'grok:s:e:grok-4.7-build'").get()?.agent, "grok");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
   }
 });

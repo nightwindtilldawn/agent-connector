@@ -234,7 +234,14 @@ export function StatsReport({
         </Notice>
       )}
       {!loaded && !error && loading && <Spinner label="Reading statistics…" />}
-      {loaded && !agents.length && <Notice live={false}>No token usage has been recorded yet.</Notice>}
+      {loaded?.stats.availability?.["grok-acp"] && (
+        <Notice live={false}>
+          {loaded.stats.availability["grok-acp"] === "unavailable"
+            ? "Token measurements unavailable for current Cursor sessions. Historical records are not complete current coverage."
+            : "Some current Cursor sessions have no readable token measurement. Historical records are not complete current coverage."}
+        </Notice>
+      )}
+      {loaded && !agents.length && !loaded.stats.availability?.["grok-acp"] && <Notice live={false}>No token usage has been recorded yet.</Notice>}
       {loaded && filtered && view && agents.length > 0 && (
         <>
           <Figures
@@ -1232,6 +1239,14 @@ function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: str
             {agentName(a)}: {AGENTS[a].statsNote}
           </li>
         ))}
+        {stats.availability?.["grok-acp"] && (
+          <li>
+            Cursor (Grok Build):{" "}
+            {stats.availability["grok-acp"] === "unavailable"
+              ? "current sessions have no readable token measurement, so recorded totals are incomplete."
+              : "some current sessions have no readable token measurement, so recorded totals are incomplete."}
+          </li>
+        )}
         <li>Totals are as each agent reports them; tokenizers differ between models, and no costs are shown.</li>
       </ul>
     </details>
