@@ -23,7 +23,8 @@ app.whenReady().then(async () => {
   const run = (script) => win.webContents.executeJavaScript(script);
   async function until(condition) {
     for (let i = 0; i < 650; i++) {
-      if (await run(condition)) return;
+      const result = await run(condition);
+      if (result) return result;
       await wait(75);
     }
     throw Error("Timeout during " + condition + " / " + (await run("document.body.innerText.slice(0,160)")));
@@ -99,7 +100,8 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('button[aria-label="Send"]').click()`);
     await until("document.body.innerText.includes('Allow once')");
     await snap("claude-tool");
-    const approval=await run("window.privateApiSetup.claude(null)");
+    // A simultaneous UI poll can leave a read temporarily busy. Only retry reads.
+    const approval = await until("window.privateApiSetup.claude(null)");
     assert.equal(approval.claude.estimatedMicros, approval.claude.lastMeasurement.micros);
     assert.ok(approval.claude.estimatedMicros>0&&approval.claude.reservedCents>0);
     await click("Allow once");
@@ -216,7 +218,7 @@ app.whenReady().then(async () => {
     await click("Open offline chat");
     await until("!!document.querySelector('textarea')");
     assert.equal(await run("document.querySelector('textarea').disabled"), true);
-    assert.equal(await run("(async()=> (await window.privateApiSetup.preview(null)).stopCents)()"), 0);
+    assert.equal((await until("window.privateApiSetup.preview(null)")).stopCents, 0);
     await open("xai-api", "dark");
     await snap("grok-dark");
     assert.equal(await run("document.querySelectorAll('input')[2].value"), "0.25");
