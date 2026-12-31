@@ -79,6 +79,17 @@ export function grokBuildMeta(sessionId: string, home = config.grokHome): any {
   return path ? readJson(path) : undefined;
 }
 
+/** Discovery metadata: schema 1, and a session id that matches the folder and the requested id. */
+export function grokBuildValidMeta(sessionId: string, home = config.grokHome): any {
+  const id = grokBuildId(sessionId);
+  const folder = grokBuildSessionFolder(sessionId, home);
+  if (!id || !folder) return undefined;
+  const meta = readJson(join(folder, META));
+  if (meta?.schemaVersion !== 1 || typeof meta.sessionId !== "string" || !ID.test(meta.sessionId)) return undefined;
+  if (basename(folder).toLowerCase() !== meta.sessionId.toLowerCase() || meta.sessionId.toLowerCase() !== id) return undefined;
+  return meta;
+}
+
 /** One workspace path, or none when the host named several or none that can be used. */
 export function grokBuildCwd(meta: any): string | undefined {
   const paths = meta?.workspacePaths;
@@ -114,10 +125,11 @@ function transcriptsFor(sessionId: string, home: string): string[] {
 }
 
 /** The transcript for this session in its verified workspace, if provenance is unambiguous. */
-export function grokBuildTranscript(sessionId: string, home = config.grokHome): string | undefined {
-  const meta = grokBuildMeta(sessionId, home);
+export function grokBuildTranscript(sessionId: string, home = config.grokHome, expectedCwd?: string | null): string | undefined {
+  const meta = grokBuildValidMeta(sessionId, home);
   const cwd = grokBuildCwd(meta);
   if (!cwd) return undefined;
+  if (expectedCwd !== undefined && expectedCwd !== cwd) return undefined;
   const project = grokBuildProjectKey(cwd);
   const matches = transcriptsFor(sessionId, home).filter((path) => basename(dirname(dirname(dirname(path)))) === project);
   return matches.length === 1 ? matches[0] : undefined;
@@ -153,10 +165,13 @@ export function grokBuildItems(value: any, offset: number): ConversationItem[] {
   return out;
 }
 
-export function grokBuildConversation(sessionId: string, limit: number, home = config.grokHome): ConversationItem[] | null {
-  if (!grokBuildMeta(sessionId, home)) return null;
+export function grokBuildConversation(sessionId: string, limit: number, home = config.grokHome, expectedCwd?: string | null): ConversationItem[] | null {
+  const meta = grokBuildValidMeta(sessionId, home);
+  if (!meta) return null;
   if (limit <= 0) return [];
-  const path = grokBuildTranscript(sessionId, home);
+  const cwd = grokBuildCwd(meta);
+  if (expectedCwd !== undefined && (!cwd || expectedCwd !== cwd)) return [];
+  const path = grokBuildTranscript(sessionId, home, expectedCwd);
   if (!path) return [];
   let text: string;
   try {
@@ -184,6 +199,7 @@ export const grokBuild: Agent = {
   name: "Grok Build",
   document: true,
   documentFile: (path) => basename(path) === META,
+  notifyOnWrite: (path) => basename(path).toLowerCase().endsWith(".jsonl"),
 
   discover(sessions) {
     const metas = findFiles(grokBuildSessions(), (name) => name === META, 2, sessions).filter((path) => ID.test(basename(dirname(path))));

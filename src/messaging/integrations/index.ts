@@ -41,7 +41,7 @@ export function workbenchIntegrations(
     .register(claudeIntegration(channels.claude))
     .register(codexIntegration(db))
     .register(deepseekIntegration(channels.deepseek, logOf("deepseek")))
-    .register(grokBuildIntegration())
+    .register(grokBuildIntegration(db))
     .register({
       id: "grok-bot",
       billing: { provider: "grok", note: "Bot usage is read-only." },

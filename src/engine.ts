@@ -153,7 +153,8 @@ export class Engine extends EventEmitter {
       if (st.size === row.size && st.mtimeMs === row.mtime) continue;
       try {
         const marks: TurnEvent[] = [];
-        if (this.read(agent, row, st.size, st.mtimeMs, sessions, marks)) changed++;
+        const parsed = this.read(agent, row, st.size, st.mtimeMs, sessions, marks);
+        if (parsed || agent.notifyOnWrite?.(row.path)) changed++;
         this.failed.delete(row.path);
         files.push(row.path);
         if (marks.length) this.emit("turns", marks);

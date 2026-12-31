@@ -67,10 +67,10 @@ function writeMeta(id: string, extra: Record<string, unknown> = {}, folderId = i
   writeFileSync(join(folder, "meta.json"), JSON.stringify(meta(id, extra)));
 }
 
-function writeTranscript(id: string, project: string, lines: object[]) {
+function writeTranscript(id: string, project: string, lines: object[], newline = true) {
   const folder = join(root, "grok", "agent-host-daemon", "projects", project, "agent-transcripts", id);
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, `${id}.jsonl`), lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+  writeFileSync(join(folder, `${id}.jsonl`), lines.map((line) => JSON.stringify(line)).join("\n") + (newline ? "\n" : ""));
 }
 
 mkdirSync(CWD, { recursive: true });
@@ -539,4 +539,116 @@ test("a transcript written after discovery refreshes without a metadata change",
   db.close();
   rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
   rmSync(join(root, "grok", "agent-host-daemon", "projects", grokBuildProjectKey(CWD), "agent-transcripts", id), { recursive: true, force: true });
+});
+
+test("conversation binding requires an indexed session, valid metadata and workspace agreement", () => {
+  const home = grokBuildProjectKey(CWD);
+  const other = grokBuildProjectKey(ELSEWHERE);
+  const texts = (view: ReturnType<typeof conversationView>) => view?.items.map((item) => item.text) ?? view;
+
+  const unindexed = "18181818-0000-4000-8000-000000000018";
+  writeMeta(unindexed, { title: "Unindexed with metadata" });
+  writeTranscript(unindexed, home, [{ role: "user", message: { content: "unindexed secret" } }]);
+  const bare = openDb(":memory:");
+  const bareIntegrations = workbenchIntegrations(bare);
+  const bareEngine = new Engine(bare, [grokBuild]);
+  assert.equal(conversationView(bare, bareEngine, `grok-build:${unindexed}`, 300, false, undefined, bareIntegrations), null);
+  bare.close();
+
+  const invalid = "19191919-0000-4000-8000-000000000019";
+  mkdirSync(join(root, "grok", "agent-host-daemon", "sessions", invalid), { recursive: true });
+  writeFileSync(
+    join(root, "grok", "agent-host-daemon", "sessions", invalid, "meta.json"),
+    JSON.stringify({ sessionId: invalid, workspacePaths: [CWD], title: "No schema" }),
+  );
+  writeTranscript(invalid, home, [{ role: "user", message: { content: "invalid meta content" } }]);
+  const invalidState = indexed();
+  assert.equal(
+    listSessions(invalidState.db, invalidState.integrations, new Map(), new Set()).some((s) => s.sessionId === invalid),
+    false,
+  );
+  assert.equal(conversationView(invalidState.db, invalidState.engine, `grok-build:${invalid}`, 300, false, undefined, invalidState.integrations), null);
+  invalidState.db.close();
+
+  const mismatched = "1a1a1a1a-0000-4000-8000-00000000001a";
+  writeMeta(mismatched, { sessionId: "1b1b1b1b-0000-4000-8000-00000000001b", title: "Wrong session id" });
+  writeTranscript(mismatched, home, [{ role: "user", message: { content: "mismatched id" } }]);
+  const mismatchState = indexed();
+  assert.equal(
+    listSessions(mismatchState.db, mismatchState.integrations, new Map(), new Set()).some((s) => s.sessionId === mismatched),
+    false,
+  );
+  assert.equal(conversationView(mismatchState.db, mismatchState.engine, `grok-build:${mismatched}`, 300, false, undefined, mismatchState.integrations), null);
+  mismatchState.db.close();
+
+  const moved = "1c1c1c1c-0000-4000-8000-00000000001c";
+  writeMeta(moved, { title: "Indexed project" });
+  writeTranscript(moved, home, [{ role: "user", message: { content: "right" } }]);
+  writeTranscript(moved, other, [{ role: "user", message: { content: "other project" } }]);
+  const bound = indexed();
+  assert.deepEqual(texts(conversationView(bound.db, bound.engine, `grok-build:${moved}`, 300, false, undefined, bound.integrations)), ["right"]);
+  writeMeta(moved, { workspacePaths: [ELSEWHERE], title: "Metadata points elsewhere" });
+  assert.equal(listSessions(bound.db, bound.integrations, new Map(), new Set()).find((s) => s.sessionId === moved)?.cwd, CWD);
+  assert.deepEqual(conversationView(bound.db, bound.engine, `grok-build:${moved}`, 300, false, undefined, bound.integrations)?.items, []);
+  bound.engine.poll();
+  assert.equal(listSessions(bound.db, bound.integrations, new Map(), new Set()).find((s) => s.sessionId === moved)?.cwd, ELSEWHERE);
+  assert.deepEqual(texts(conversationView(bound.db, bound.engine, `grok-build:${moved}`, 300, false, undefined, bound.integrations)), ["other project"]);
+  writeFileSync(
+    join(root, "grok", "agent-host-daemon", "sessions", moved, "meta.json"),
+    JSON.stringify({ sessionId: moved, workspacePaths: [ELSEWHERE], title: "Broken schema" }),
+  );
+  bound.engine.poll();
+  assert.deepEqual(conversationView(bound.db, bound.engine, `grok-build:${moved}`, 300, false, undefined, bound.integrations)?.items, []);
+  bound.db.close();
+
+  for (const id of [unindexed, invalid, mismatched, moved]) {
+    rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+    rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", id), { recursive: true, force: true });
+    rmSync(join(root, "grok", "agent-host-daemon", "projects", other, "agent-transcripts", id), { recursive: true, force: true });
+  }
+});
+
+test("readable transcript changes notify without a trailing newline and after an equal-length rewrite", () => {
+  const home = grokBuildProjectKey(CWD);
+  const watch = () => {
+    const db = openDb(":memory:");
+    const integrations = workbenchIntegrations(db);
+    const engine = new Engine(db, [grokBuild]);
+    engine.discover();
+    engine.poll();
+    let changes = 0;
+    engine.on("change", () => changes++);
+    return { db, engine, integrations, changes: () => changes };
+  };
+
+  const bare = "1d1d1d1d-0000-4000-8000-00000000001d";
+  writeMeta(bare, { title: "No newline transcript" });
+  const noNewline = watch();
+  writeTranscript(bare, home, [{ role: "user", message: { content: "no newline text" } }], false);
+  assert.equal(noNewline.engine.discover() > 0, true);
+  assert.equal(noNewline.engine.poll() > 0, true);
+  assert.equal(noNewline.changes() > 0, true);
+  assert.deepEqual(
+    conversationView(noNewline.db, noNewline.engine, `grok-build:${bare}`, 300, false, undefined, noNewline.integrations)?.items.map((item) => item.text),
+    ["no newline text"],
+  );
+  noNewline.db.close();
+
+  const rewritten = "1e1e1e1e-0000-4000-8000-00000000001e";
+  writeMeta(rewritten, { title: "Equal length rewrite" });
+  writeTranscript(rewritten, home, [{ role: "user", message: { content: "aaaa" } }]);
+  const equal = watch();
+  writeTranscript(rewritten, home, [{ role: "user", message: { content: "bbbb" } }]);
+  assert.equal(equal.engine.poll() > 0, true);
+  assert.equal(equal.changes() > 0, true);
+  assert.deepEqual(
+    conversationView(equal.db, equal.engine, `grok-build:${rewritten}`, 300, false, undefined, equal.integrations)?.items.map((item) => item.text),
+    ["bbbb"],
+  );
+  equal.db.close();
+
+  for (const id of [bare, rewritten]) {
+    rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+    rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", id), { recursive: true, force: true });
+  }
 });

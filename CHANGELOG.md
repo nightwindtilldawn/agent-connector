@@ -21,6 +21,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Grok Build discovery review.** A conversation is shown only for an indexed session in its verified workspace. An ambiguous or missing workspace clears the stored folder. Session ids are stored in one case. Transcript rows keep source order, a later transcript write refreshes an open Workbench, and a zero conversation limit returns no items.
 
+- **Grok Build conversation binding and refresh.** A conversation requires an indexed session, valid metadata whose session id matches that folder, and a workspace that agrees with the ledger. Invalid or unindexed metadata cannot show another project's transcript. A readable transcript change, including a last line with no newline and an equal-length rewrite, notifies an open Workbench.
+
 - Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
   sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
 

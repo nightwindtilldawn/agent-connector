@@ -1,11 +1,13 @@
 // View-only integration for externally launched Grok Build sessions.
 // Discovery lists them. It does not identify a caller, deliver a message,
 // grant Team tools, or authorize spending.
-import { grokBuildConversation, grokBuildMeta } from "../../agents/grok-build.ts";
+import { grokBuildConversation, grokBuildId, grokBuildMeta } from "../../agents/grok-build.ts";
+import type { Db } from "../../db.ts";
 import type { AgentIntegration } from "../integration.ts";
 import type { TurnEvidence } from "../../turn-records.ts";
 
-export function grokBuildIntegration(): AgentIntegration {
+export function grokBuildIntegration(db: Db): AgentIntegration {
+  const indexed = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
   return {
     id: "grok-build",
     name: "Grok Build",
@@ -19,7 +21,13 @@ export function grokBuildIntegration(): AgentIntegration {
         if (meta?.isArchived === true) return "closed";
         return undefined;
       },
-      conversation: (id, limit) => grokBuildConversation(id, limit),
+      conversation: (id, limit) => {
+        const sessionId = grokBuildId(id);
+        if (!sessionId) return null;
+        const row = indexed.get(`grok-build:${sessionId}`) as { cwd: string | null } | undefined;
+        if (!row) return null;
+        return grokBuildConversation(sessionId, limit, undefined, row.cwd) ?? [];
+      },
       supportsPlan: false,
       footer: (s) =>
         s.state === "closed"

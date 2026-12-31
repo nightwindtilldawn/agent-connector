@@ -144,6 +144,11 @@ export interface Agent {
   document?: true;
   /** When `document` is set, which discovered files are whole documents. Left out: every file of this agent. */
   documentFile?(path: string): boolean;
+  /**
+   * Count a size or time change on this file even when the reader stored no new record. Used when a conversation
+   * reader can show bytes the line reader leaves for the next pass, such as a last line with no newline.
+   */
+  notifyOnWrite?(path: string): boolean;
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
   items?(value: any, offset: number, source?: string | null): ConversationItem[];
