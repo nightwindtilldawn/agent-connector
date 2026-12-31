@@ -40,7 +40,7 @@ export function UsageSummary({
               {total ? amount(total.tokens) : usage ? (coverage ? "Unavailable" : "No recorded usage") : failed ? "Unavailable" : "Reading…"}
               {total && <small> tokens</small>}
             </div>
-            <span>{days === 1 ? "Today" : "Last " + days + " days"}</span>
+            <span>Recorded tokens · {days === 1 ? "Today" : "Last " + days + " days"}</span>
             {coverage && <CardHelp>{coverage}</CardHelp>}
           </>
         ) : limits ? (

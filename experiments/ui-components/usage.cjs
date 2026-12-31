@@ -104,7 +104,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await wait(q(".usage-totals"));
     await check(id+"-activity");
     await click(button("Cursor (Grok Build)",".usage-shell"));
-    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Current Cursor token counts are unavailable')");
+    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Token counts are unavailable for Cursor desktop sessions')");
     await run(q(".usage-heading")+"?.scrollIntoView({block:'start'});void 0");
     await check(id+"-build");
     const tokens=q(".usage-content .usage-heading");
@@ -112,7 +112,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await check(id+"-tokens");
     await run("window.partial=true");
     await click(q('.usage-page [aria-label="Refresh usage"]'));
-    await wait(text+"?.includes('Some Cursor token counts are missing. Recorded totals are incomplete.') && "+text+".includes('350')");
+    await wait(text+"?.includes('Some Cursor desktop token counts are missing. Recorded totals are incomplete.') && "+text+".includes('350')");
     await run(tokens+".scrollIntoView({block:'center'});void 0");
     await check(id+"-partial");
     await run("window.partial=false");
@@ -169,8 +169,17 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q('[aria-label=Statistics]'));
       const period=q(".stats-controls [aria-label=Period]");
       await wait(period);
-      await wait("document.body.innerText.includes('Current Cursor token counts are unavailable')");
+      await wait("document.body.innerText.includes('Token counts are unavailable for Cursor desktop sessions')");
       await check(id+"-statistics");
+      const notice="Token counts are unavailable for Cursor desktop sessions";
+      await click(q(".stats-filter-button"));
+      const cursor="[...document.querySelectorAll('.stats-menu label')].find(l=>l.textContent.includes('Cursor'))?.querySelector('input')";
+      await click(cursor);
+      await wait("!document.body.innerText.includes("+JSON.stringify(notice)+")");
+      await click(cursor);
+      await wait("document.body.innerText.includes("+JSON.stringify(notice)+")");
+      keyboard("Escape");
+      await wait("!document.querySelector('.stats-menu')");
     }
     if(theme==="light"&&width===1280){
       const period=q(".stats-controls [aria-label=Period]");
@@ -207,7 +216,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         throw Error("Empty CLI row shown in the current Statistics comparison");
       await shot(label+"-"+id+"-cursor");
       await click(button("View Cursor usage",".ring-popover"));
-      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Current Cursor token counts are unavailable')");
+      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Token counts are unavailable for Cursor desktop sessions')");
       await click(q('[aria-label="Close settings"]'));
     }
     await click(q('[aria-label=Settings]'));
@@ -217,7 +226,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q(".agent-select [role=option][value=grok]"));
     } else await click(q(".agent-nav [data-agent=grok]"));
     const summary=q(".agent-pane:not([hidden]) .summary-stats");
-    await wait(summary+"?.innerText.includes('Current Cursor token counts are unavailable') && "+summary+".innerText.includes('350')");
+    await wait(summary+"?.innerText.includes('Token counts are unavailable for Cursor desktop sessions') && "+summary+".innerText.includes('350')");
     await run(summary+".scrollIntoView({block:'center'});void 0");
     await check(id+"-summary");
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");

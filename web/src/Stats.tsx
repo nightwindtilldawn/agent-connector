@@ -170,7 +170,7 @@ export function StatsReport({
   const end = loaded ? loaded.stats.edges[only === null ? loaded.stats.edges.length - 1 : only + 1] : 0;
   const rangeLabel = loaded ? dateSpan(loaded.stats.edges[0], loaded.stats.edges.at(-1)!) : "";
   const lastRead = updatedAt != null ? new Date(updatedAt).toLocaleString() : "";
-  const coverage = cursorCoverage(loaded?.stats.availability?.["grok-acp"]);
+  const coverage = shown.length === agents.length || shown.includes("grok-acp") ? cursorCoverage(loaded?.stats.availability?.["grok-acp"]) : null;
   const problem = loaded ? `Statistics are stale. Last read ${lastRead}.` : "Statistics unavailable.";
   const action = error ? "Retry" : "Refresh";
   const versus =
@@ -281,7 +281,7 @@ export function StatsReport({
           </div>
         </>
       )}
-      {loaded && <Coverage stats={loaded.stats} agents={agents} shown={shown} measure={measure} />}
+      {loaded && <Coverage coverage={coverage} stats={loaded.stats} agents={agents} shown={shown} measure={measure} />}
     </div>
   );
 }
@@ -1176,7 +1176,7 @@ function Sessions({ project, colors, onOpen }: { project: Breakdown["projects"][
 // ---- Data coverage ----
 
 /** What the ledger holds for each agent and what each reports, folded away until asked for. */
-function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: string[]; shown: string[]; measure: Measure }) {
+function Coverage({ coverage, stats, agents, shown, measure }: { coverage: string | null; stats: Stats; agents: string[]; shown: string[]; measure: Measure }) {
   const hatch = useId();
   const silent = defaultAgents.filter((a) => AGENTS[a].tokens === false);
   const earliest = Math.min(...agents.map((a) => stats.firstAt[a]));
@@ -1248,7 +1248,7 @@ function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: str
             {agentName(a)}: {AGENTS[a].statsNote}
           </li>
         ))}
-        {stats.availability?.["grok-acp"] && <li>{cursorCoverage(stats.availability["grok-acp"])}</li>}
+        {coverage && <li>{coverage}</li>}
         <li>Totals are as each agent reports them; tokenizers differ between models, and no costs are shown.</li>
       </ul>
     </details>

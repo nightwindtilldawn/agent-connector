@@ -280,7 +280,7 @@ test("Statistics keep historical Cursor totals visible without treating missing 
     availability: { "grok-acp": "unavailable" },
   };
   const markup = renderStats({ ...snapshot, stats: historical });
-  assert.match(markup, /Current Cursor token counts are unavailable/);
+  assert.match(markup, /Token counts are unavailable for Cursor desktop sessions/);
   assert.match(markup, /Totals include only recorded usage/);
   assert.match(markup, /stats-figure-value"[^>]*>15</);
   assert.doesNotMatch(markup, /No token usage has been recorded yet/);
@@ -288,7 +288,7 @@ test("Statistics keep historical Cursor totals visible without treating missing 
     ...snapshot,
     stats: { ...historical, rows: [], firstAt: {}, availability: { "grok-acp": "unavailable" } },
   });
-  assert.match(empty, /Current Cursor token counts are unavailable/);
+  assert.match(empty, /Token counts are unavailable for Cursor desktop sessions/);
   assert.doesNotMatch(empty, /No token usage has been recorded yet/);
   assert.doesNotMatch(empty, /stats-figure-value"[^>]*>0</);
 });
@@ -305,7 +305,7 @@ test("Statistics and Usage represent partial Cursor measurements without treatin
     availability: { "grok-acp": "partial" },
   };
   const markup = renderStats({ ...snapshot, stats: historical });
-  assert.match(markup, /Some Cursor token counts are missing/);
+  assert.match(markup, /Some Cursor desktop token counts are missing/);
   assert.match(markup, /Recorded totals are incomplete/);
   assert.match(markup, /stats-figure-value"[^>]*>15</);
   assert.doesNotMatch(markup, /No token usage has been recorded yet/);
@@ -327,7 +327,8 @@ test("Statistics and Usage represent partial Cursor measurements without treatin
     ),
   );
   assert.match(html, /15/);
-  assert.match(html, /Some Cursor token counts are missing. Recorded totals are incomplete/);
+  assert.match(html, /Recorded tokens/);
+  assert.match(html, /Some Cursor desktop token counts are missing. Recorded totals are incomplete/);
   assert.doesNotMatch(html, /No recorded usage/);
 });
 
@@ -350,7 +351,7 @@ test("Usage keeps historical Cursor tokens visible while current measurement is 
     ),
   );
   assert.match(html, /15/);
-  assert.match(html, /Current Cursor token counts are unavailable. Totals include only recorded usage/);
+  assert.match(html, /Token counts are unavailable for Cursor desktop sessions. Totals include only recorded usage/);
   assert.doesNotMatch(html, /No recorded usage/);
   const missing = renderToStaticMarkup(
     createElement(
@@ -381,10 +382,10 @@ test("Cursor report and summary agree, and the warning does not leak to other in
     const report = render(createElement(SourceReport, { agent: "grok-acp", filter: "", setFilter() {} }));
     const note =
       state === "partial"
-        ? /Some Cursor token counts are missing. Recorded totals are incomplete/
-        : /Current Cursor token counts are unavailable. Totals include only recorded usage/;
+        ? /Some Cursor desktop token counts are missing. Recorded totals are incomplete/
+        : /Token counts are unavailable for Cursor desktop sessions. Totals include only recorded usage/;
     assert.match(report, note);
     assert.match(report, /CLI transcript/);
-    assert.doesNotMatch(render(createElement(UsageSummary, { agent: "codex", onOpen() {} })), /Cursor token counts|Tokens unavailable/);
+    assert.doesNotMatch(render(createElement(UsageSummary, { agent: "codex", onOpen() {} })), /Cursor desktop|Tokens unavailable/);
   }
 });
