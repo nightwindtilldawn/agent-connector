@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- [Shared Memory checkpoints](docs/ordinary-mcp-memory.md#contribution-checkpoints) prompt agents to share a reusable finding with evidence after checked work. Existing permissions apply. Automatic submissions have duplicate checks and limits per session and project.
+
 - Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
   sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
 

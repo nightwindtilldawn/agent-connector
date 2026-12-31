@@ -14,6 +14,9 @@ test("every role's skill covers planning, reporting, delegation, review and reco
   for (const role of TEAM_SKILL_ROLES) {
     const skill = TEAM_SKILLS[role];
     assert.equal(skill.role, role);
+    const checkpoint = skill.topics.reporting.find((s) => s.includes("project_memory_contribute"));
+    assert.match(checkpoint ?? "", /project_memory_status shows read and contribute/);
+    assert.match(checkpoint ?? "", /Never seek access or retry a skip/);
     assert.ok(skill.purpose.length > 20 && skill.purpose.length <= 240, role);
     assert.deepEqual(Object.keys(skill.topics), [...TEAM_SKILL_TOPICS], role);
     for (const topic of TEAM_SKILL_TOPICS) assert.ok(skill.topics[topic].length >= 1, `${role} has nothing on ${topic}`);
