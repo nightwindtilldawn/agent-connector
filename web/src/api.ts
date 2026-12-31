@@ -672,8 +672,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
-    statsNote:
-      "Historical Grok CLI Build transcripts and managed turns are restored here. Live host-native sessions count only when a readable usage.json or updates.jsonl is present. Current Cursor sessions without those files stay unmeasured, not zero.",
+    statsNote: "Earlier Grok CLI Build transcripts count toward Cursor. Current sessions contribute only when token counts are available.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },

@@ -4,7 +4,7 @@ import type { NativeReleaseView } from "../../src/api-types.ts";
 import { SettingsLinks } from "./SettingsLinks.tsx";
 import { SettingsGroup, Button, useTooltip, ChevronRightIcon, CardHelp } from "./ui/index.ts";
 import { UsageContext, Trend } from "./AgentUsage.tsx";
-import { amount, aggregate } from "./agent-usage.ts";
+import { amount, aggregate, cursorCoverage } from "./agent-usage.ts";
 import { LimitRows } from "./Limits.tsx";
 import { costText, costsFor, BuildAllowance } from "./UsageAccount.tsx";
 
@@ -25,6 +25,7 @@ export function UsageSummary({
   const q = readings?.length === 1 ? readings[0] : undefined;
   const limits = q?.windows.length ? q.windows : undefined;
   const build = agent === "grok-acp";
+  const coverage = build && cursorCoverage(usage?.availability?.[agent]);
   const { triggerProps, tooltip } = useTooltip(days === 1 ? "Reported tokens per hour today" : "Reported tokens per day over the last " + days + " days", {
     describes: true,
   });
@@ -36,25 +37,11 @@ export function UsageSummary({
           <>
             <BuildAllowance reading={weeklyAllowance} />
             <div className="manage-stat">
-              {total
-                ? amount(total.tokens)
-                : usage
-                  ? usage.availability?.["grok-acp"] === "unavailable" || usage.availability?.["grok-acp"] === "partial"
-                    ? "Unavailable"
-                    : "No recorded usage"
-                  : failed
-                    ? "Unavailable"
-                    : "Reading…"}
+              {total ? amount(total.tokens) : usage ? (coverage ? "Unavailable" : "No recorded usage") : failed ? "Unavailable" : "Reading…"}
               {total && <small> tokens</small>}
             </div>
             <span>{days === 1 ? "Today" : "Last " + days + " days"}</span>
-            {usage?.availability?.["grok-acp"] && (
-              <CardHelp>
-                {usage.availability["grok-acp"] === "unavailable"
-                  ? "Current Cursor sessions have no readable token measurement. Recorded totals are incomplete."
-                  : "Some current Cursor sessions have no readable token measurement. Recorded totals are incomplete."}
-              </CardHelp>
-            )}
+            {coverage && <CardHelp>{coverage}</CardHelp>}
           </>
         ) : limits ? (
           <LimitRows windows={limits} compact stale={stale} />
@@ -82,7 +69,7 @@ export function UsageSummary({
             ? "View usage · Requests " +
               (total?.requests == null ? "unreported" : amount(total.requests)) +
               " · Tokens " +
-              (total ? amount(total.tokens) : usage.availability?.["grok-acp"] ? "unavailable" : "unreported") +
+              (total ? amount(total.tokens) : coverage ? "unavailable" : "unreported") +
               " · Extra cost " +
               costText(costsFor(usage, agent))
             : "View usage"

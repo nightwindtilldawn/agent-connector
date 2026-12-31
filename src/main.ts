@@ -24,7 +24,7 @@ import { AntigravityChannel } from "./antigravity-channel.ts";
 import { desktopOnboarding, additionalReleases } from "./desktop-onboarding.ts";
 import { antigravityReleases } from "./antigravity-cli.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
-import { importNativeBuildUsage } from "./agents/grok-native-usage.ts";
+import { importNativeBuildUsage, type NativeReadings, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
@@ -165,7 +165,9 @@ const guided = agyReleases
   : undefined;
 const nativeReleases = grokProfiles && guided ? [grokProfiles.releases, ...Object.values(guided)] : [];
 const closeSetup = guided && process.send ? desktopOnboarding(db, config.dataDir, guided, () => engine.emit("change")) : undefined;
+let cursorStatus: NativeBuildAvailability = "absent";
 const server = startServer({
+  nativeUsage: () => cursorStatus,
   ...parts,
   launchers,
   nativeReleases,
@@ -321,9 +323,12 @@ function begin() {
   readAntigravity();
   setInterval(readAntigravity, 10_000).unref();
   // Host-native Grok Build usage is a whole usage.json document, or a daemon updates.jsonl when that file is absent.
-  const nativeBuildRead = new Map<string, string>();
+  const nativeBuildRead: NativeReadings = new Map();
   const readNativeBuild = () => {
-    if (importNativeBuildUsage(db, nativeBuildRead)) engine.emit("change");
+    const { written, availability } = importNativeBuildUsage(db, nativeBuildRead);
+    const changed = cursorStatus !== availability;
+    cursorStatus = availability;
+    if (written || changed) engine.emit("change");
   };
   readNativeBuild();
   setInterval(readNativeBuild, 10_000).unref();

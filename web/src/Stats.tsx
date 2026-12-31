@@ -13,6 +13,7 @@
 // on record. Agents come from the registry (api.ts AGENTS) and from the
 // ledger, so one added later appears with a name, colour and coverage.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { cursorCoverage } from "./agent-usage.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, ApiReadError, defaultAgents, importedGrok, projectName } from "./api.ts";
 import {
@@ -169,6 +170,7 @@ export function StatsReport({
   const end = loaded ? loaded.stats.edges[only === null ? loaded.stats.edges.length - 1 : only + 1] : 0;
   const rangeLabel = loaded ? dateSpan(loaded.stats.edges[0], loaded.stats.edges.at(-1)!) : "";
   const lastRead = updatedAt != null ? new Date(updatedAt).toLocaleString() : "";
+  const coverage = cursorCoverage(loaded?.stats.availability?.["grok-acp"]);
   const problem = loaded ? `Statistics are stale. Last read ${lastRead}.` : "Statistics unavailable.";
   const action = error ? "Retry" : "Refresh";
   const versus =
@@ -234,17 +236,12 @@ export function StatsReport({
         </Notice>
       )}
       {!loaded && !error && loading && <Spinner label="Reading statistics…" />}
-      {loaded?.stats.availability?.["grok-acp"] && (
-        <Notice live={false}>
-          {loaded.stats.availability["grok-acp"] === "unavailable"
-            ? "Token measurements unavailable for current Cursor sessions. Historical records are not complete current coverage."
-            : "Some current Cursor sessions have no readable token measurement. Historical records are not complete current coverage."}
-        </Notice>
-      )}
-      {loaded && !agents.length && !loaded.stats.availability?.["grok-acp"] && <Notice live={false}>No token usage has been recorded yet.</Notice>}
+      {coverage && <Notice live={false}>{coverage}</Notice>}
+      {loaded && !agents.length && !coverage && <Notice live={false}>No token usage has been recorded yet.</Notice>}
       {loaded && filtered && view && agents.length > 0 && (
         <>
           <Figures
+            only={only}
             stats={filtered.stats}
             end={end}
             shown={shown}
@@ -252,7 +249,7 @@ export function StatsReport({
             measure={measure}
             setMeasure={setMeasure}
             delta={
-              only === null && !error
+              only === null && !error && !shown.some((agent) => loaded.stats.availability?.[agent] || loaded.prior.availability?.[agent])
                 ? change(
                     view.total,
                     priorTotal,
@@ -280,7 +277,7 @@ export function StatsReport({
           />
           <div className="stats-grid">
             <Agents stats={filtered.stats} prior={filtered.prior} end={end} view={view} measure={measure} shown={shown} colors={colors} />
-            <Projects view={view} colors={colors} onOpen={onOpen} missing={missingMeasure(filtered.stats, shown, measure, end)} />
+            <Projects view={view} colors={colors} onOpen={onOpen} missing={missingMeasure(filtered.stats, shown, measure, end, only)} />
           </div>
         </>
       )}
@@ -413,6 +410,7 @@ function CustomRange({ value, onChange }: { value: { first: number; last: number
 
 /** The four measures, each a figure; the chosen one is the page's measure and carries the change. */
 function Figures({
+  only,
   stats,
   end,
   shown,
@@ -422,6 +420,7 @@ function Figures({
   delta,
   versus,
 }: {
+  only: number | null;
   stats: Stats;
   end: number;
   shown: string[];
@@ -444,7 +443,7 @@ function Figures({
         labelledBy={labelId}
         onChange={setMeasure}
         options={MEASURES.map(([m, label, help]) => {
-          const missing = missingMeasure(stats, shown, m, end);
+          const missing = missingMeasure(stats, shown, m, end, only);
           const notBy = shown.filter((a) => !reports(stats, a, m));
           const note =
             missing === "Not reported"
@@ -513,7 +512,7 @@ function UsageCard({
   const edges = stats.edges;
   const labels = useMemo(() => edges.slice(0, -1).map((start, i) => periodName(start, edges[i + 1], unit, true)), [edges, unit]);
   const scope = only === null ? rangeLabel : labels[only];
-  const missing = missingMeasure(stats, shown, measure, edges[only === null ? edges.length - 1 : only + 1]);
+  const missing = missingMeasure(stats, shown, measure, edges[only === null ? edges.length - 1 : only + 1], only);
   const onPick = (b: number) => setOnly(only === b ? null : b);
   return (
     <section className="stats-card" aria-labelledby="stats-chart-title">
@@ -681,7 +680,10 @@ function Chart({
   const edges = stats.edges;
   const hover = selectedBucket(edges, hoverStart);
   const n = view.periods.length;
-  const coverage = useMemo(() => view.periods.map((_, i) => coverageOf(edges[i + 1], agents, stats.firstAt)), [view, edges, agents, stats.firstAt]);
+  const coverage = useMemo(
+    () => view.periods.map((p, i) => coverageOf(edges[i + 1], agents, stats.firstAt, stats.availability, p.byAgent)),
+    [view, edges, agents, stats.firstAt, stats.availability],
+  );
   const max = Math.max(0, ...view.periods.map((p) => p.total));
   const axis = ticks(max);
   const top = axis[axis.length - 1] || 1;
@@ -783,7 +785,7 @@ function Chart({
         >
           <strong>{periodName(edges[hover], edges[hover + 1], unit, true)}</strong>
           {coverage[hover].kind === "none" ? (
-            <span className="stats-tip-note">Not recorded: the ledger has nothing this early for the agents shown.</span>
+            <span className="stats-tip-note">No measurements recorded for this period.</span>
           ) : (
             <>
               <span className="stats-tip-total">
@@ -809,7 +811,7 @@ function Chart({
                     </span>
                   );
                 })}
-              {coverage[hover].kind === "partial" && <span className="stats-tip-note">Not recorded yet: {listNames(coverage[hover].missing)}</span>}
+              {coverage[hover].kind === "partial" && <span className="stats-tip-note">Not recorded: {listNames(coverage[hover].missing)}</span>}
             </>
           )}
           {notReported.length > 0 && <span className="stats-tip-note">Not reported by {listNames(notReported)}</span>}
@@ -839,7 +841,8 @@ export function UsageTable({
   onPick: (b: number) => void;
 }) {
   const edges = stats.edges;
-  const recorded = (a: string, i: number) => stats.firstAt[a] < edges[i + 1];
+  const recorded = (a: string, i: number) => stats.firstAt[a] < edges[i + 1] && (!stats.availability?.[a] || view.periods[i].byAgent[a] !== undefined);
+  const any = (a: string) => view.periods.some((_, i) => recorded(a, i));
   const totals = agents.map((a) => view.periods.reduce((t, p) => t + (p.byAgent[a] ?? 0), 0));
   return (
     // biome-ignore lint/a11y/noNoninteractiveTabindex: the table itself scrolls horizontally with the arrow keys.
@@ -870,7 +873,7 @@ export function UsageTable({
                 </th>
                 {agents.map((a) => (
                   <td key={a} className="num">
-                    {recorded(a, i) ? full(p.byAgent[a] ?? 0) : <span title="Not recorded yet">—</span>}
+                    {recorded(a, i) ? full(p.byAgent[a] ?? 0) : <span title="Not recorded">—</span>}
                   </td>
                 ))}
                 <td className="num">{none ? <span title="Not recorded">—</span> : full(p.total)}</td>
@@ -883,16 +886,14 @@ export function UsageTable({
             <th scope="row">Whole period</th>
             {totals.map((t, k) => (
               <td key={agents[k]} className="num">
-                {recorded(agents[k], view.periods.length - 1) ? full(t) : <span title="Not recorded yet">—</span>}
+                {any(agents[k]) ? full(t) : <span title="Not recorded">—</span>}
               </td>
             ))}
-            <td className="num">
-              {agents.some((a) => recorded(a, view.periods.length - 1)) ? full(totals.reduce((a, b) => a + b, 0)) : <span title="Not recorded">—</span>}
-            </td>
+            <td className="num">{agents.some(any) ? full(totals.reduce((a, b) => a + b, 0)) : <span title="Not recorded">—</span>}</td>
           </tr>
         </tfoot>
       </table>
-      <p className="muted small stats-table-note">— not recorded yet: the ledger has nothing from that agent this early. 0: recorded, no usage.</p>
+      <p className="muted small stats-table-note">— not recorded · 0 recorded, no usage</p>
     </section>
   );
 }
@@ -986,7 +987,7 @@ function useShowAll<T>(items: T[], limit: number): { visible: T[]; more: React.R
 /** Model names worth listing: a single "Unknown" isn't a breakdown. */
 const realModels = (models: Array<{ model: string }>) => models.some((m) => m.model && m.model !== "Unknown");
 
-const STATUS_RANK = [null, "No usage", "Not recorded yet", "Not reported"];
+const STATUS_RANK = [null, "No usage", "Unavailable", "Not recorded yet", "Not reported"];
 /** Rows shown before "Show all": agents, models under one agent, projects, sessions under one project. */
 const TOP_AGENTS = 8;
 const TOP_MODELS = 5;
@@ -1017,7 +1018,15 @@ function Agents({
     .filter((agent) => !importedGrok(agent) || shown.length === 1 || [stats, prior].some((period) => period.rows.some((r) => r.agent === agent)))
     .map((agent) => {
       const a = view.agents.find((x) => x.agent === agent);
-      const status = !reports(stats, agent, measure) ? "Not reported" : !(stats.firstAt[agent] < end) ? "Not recorded yet" : a ? null : "No usage";
+      const status = !reports(stats, agent, measure)
+        ? "Not reported"
+        : !(stats.firstAt[agent] < end)
+          ? "Not recorded yet"
+          : a
+            ? null
+            : stats.availability?.[agent]
+              ? "Unavailable"
+              : "No usage";
       return { agent, value: a?.value ?? 0, models: a?.models ?? [], status };
     })
     .sort((x, y) => y.value - x.value || STATUS_RANK.indexOf(x.status) - STATUS_RANK.indexOf(y.status));
@@ -1239,14 +1248,7 @@ function Coverage({ stats, agents, shown, measure }: { stats: Stats; agents: str
             {agentName(a)}: {AGENTS[a].statsNote}
           </li>
         ))}
-        {stats.availability?.["grok-acp"] && (
-          <li>
-            Cursor (Grok Build):{" "}
-            {stats.availability["grok-acp"] === "unavailable"
-              ? "current sessions have no readable token measurement, so recorded totals are incomplete."
-              : "some current sessions have no readable token measurement, so recorded totals are incomplete."}
-          </li>
-        )}
+        {stats.availability?.["grok-acp"] && <li>{cursorCoverage(stats.availability["grok-acp"])}</li>}
         <li>Totals are as each agent reports them; tokenizers differ between models, and no costs are shown.</li>
       </ul>
     </details>

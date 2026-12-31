@@ -6,7 +6,7 @@ import type { AgentUsage as Usage, ModelUsage, NativeReleaseView } from "../../s
 import { AGENTS, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
-import { aggregate, amount, series } from "./agent-usage.ts";
+import { aggregate, amount, cursorCoverage, series } from "./agent-usage.ts";
 import { originLabel } from "../../src/grok-usage.ts";
 import { Button, ChevronRightIcon, Picker, Disclosure, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
@@ -115,27 +115,15 @@ function useReport(agent: string, filter: string) {
   const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
   const charges = context.chargesBySource ? (context.chargesBySource.get(agent) ?? []) : costsFor(usage, agent);
-  const native = agent === "grok-acp" ? usage?.availability?.["grok-acp"] : undefined;
-  const missing = usage ? ((native === "unavailable" || native === "partial") && !total ? "Unavailable" : "Unreported") : failed ? "Unavailable" : "Reading…";
+  const coverage = agent === "grok-acp" ? cursorCoverage(usage?.availability?.[agent]) : null;
+  const missing = usage ? (coverage && !total ? "Unavailable" : "Unreported") : failed ? "Unavailable" : "Reading…";
   const status = failed
     ? usage
       ? "Refresh failed. Showing the previous reading."
       : "Usage unavailable. Refresh to retry."
     : refreshing || !usage
       ? "Reading usage…"
-      : !total
-        ? native === "unavailable"
-          ? "Token measurements unavailable for current Cursor sessions."
-          : native === "partial"
-            ? "Some current Cursor sessions have no readable token measurement."
-            : filter
-              ? "No recorded tokens for this model in this period."
-              : "No recorded tokens in this period."
-        : native === "unavailable"
-          ? "Token measurements unavailable for current Cursor sessions. Recorded totals are incomplete."
-          : native === "partial"
-            ? "Some current Cursor sessions have no readable token measurement."
-            : null;
+      : (coverage ?? (total ? null : filter ? "No recorded tokens for this model in this period." : "No recorded tokens in this period."));
   return { ...context, rows, total, missing, status, charges };
 }
 
@@ -231,12 +219,6 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
       />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
-        {agent === "grok-acp" && (
-          <CardHelp>
-            Cursor totals include managed turns, host usage files when the client writes them, and earlier Grok CLI Build transcripts. Original sources stay
-            labelled. Current sessions without a usage file are unmeasured, not zero.
-          </CardHelp>
-        )}
         <div className="usage-heading">
           <h4>Token usage</h4>
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}
@@ -312,6 +294,11 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
           </>
         )}
         <Disclosure summary="How usage is counted">
+          {agent === "grok-acp" && (
+            <CardHelp>
+              Cursor combines measured sessions, managed turns and earlier Grok CLI Build transcripts. Sessions without measurements are excluded.
+            </CardHelp>
+          )}
           <CardHelp>
             Recorded input includes cache reads and writes. Output includes reasoning. Token share divides each row’s input plus output by all tokens in the
             selected period and model.

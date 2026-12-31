@@ -1,6 +1,7 @@
 // Synthetic Cursor usage: historical CLI Build rows, host usage.json files and
 // source separation. Temporary folders only; the real ~/.grok is never touched.
 import "./empty-homes.ts";
+import type { NativeReadings } from "../src/agents/grok-native-usage.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -147,11 +148,11 @@ test("host usage.json is imported once and CLI transcripts are not counted again
   );
 
   const db = openDb(":memory:");
-  const seen = new Map<string, string>();
+  const seen: NativeReadings = new Map();
   try {
     assert.equal(nativeBuildAvailability(), "measured");
-    assert.equal(importNativeBuildUsage(db, seen), 2);
-    assert.equal(importNativeBuildUsage(db, seen), 0);
+    assert.equal(importNativeBuildUsage(db, seen).written, 2);
+    assert.equal(importNativeBuildUsage(db, seen).written, 0);
     const rows = db.prepare("SELECT key, agent, model, input, output, cache_read FROM events").all() as Array<Record<string, unknown>>;
     assert.equal(rows.length, 2);
     assert.equal(rows[0].agent, "grok-acp");
@@ -178,7 +179,7 @@ test("native sessions without usage.json are unavailable, not zero", () => {
   assert.equal(nativeBuildAvailability(), "unavailable");
   const db = openDb(":memory:");
   try {
-    assert.equal(importNativeBuildUsage(db, new Map()), 0);
+    assert.equal(importNativeBuildUsage(db, new Map()).written, 0);
     assert.equal(db.prepare("SELECT COUNT(*) n FROM events").get()?.n, 0);
   } finally {
     db.close();
@@ -190,9 +191,9 @@ test("a rewritten host usage file replaces that session's earlier native rows", 
   const folder = sessionDir(SESSION);
   writeFileSync(join(folder, "usage.json"), JSON.stringify(usageFile, null, 2));
   const db = openDb(":memory:");
-  const seen = new Map<string, string>();
+  const seen: NativeReadings = new Map();
   try {
-    assert.equal(importNativeBuildUsage(db, seen), 1);
+    assert.equal(importNativeBuildUsage(db, seen).written, 1);
     writeFileSync(
       join(folder, "usage.json"),
       JSON.stringify({
@@ -221,7 +222,7 @@ test("a rewritten host usage file replaces that session's earlier native rows", 
       }),
     );
     seen.clear();
-    assert.equal(importNativeBuildUsage(db, seen), 1);
+    assert.equal(importNativeBuildUsage(db, seen).written, 1);
     const rows = db.prepare("SELECT input, output, cache_read FROM events").all() as Array<Record<string, number>>;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].input, 90);
@@ -238,7 +239,7 @@ test("malformed host usage is skipped and never stored as zero", () => {
   writeFileSync(join(folder, "usage.json"), JSON.stringify({ sessionId: SESSION, turns: [{ endedAt: "nope", inputTokens: -1 }] }));
   const db = openDb(":memory:");
   try {
-    assert.equal(importNativeBuildUsage(db, new Map()), 0);
+    assert.equal(importNativeBuildUsage(db, new Map()).written, 0);
     assert.equal(nativeBuildAvailability(), "unavailable");
     assert.equal((db.prepare("SELECT COUNT(*) n FROM events").get() as { n: number }).n, 0);
   } finally {
@@ -274,7 +275,7 @@ test("one malformed or zero-token turn does not suppress valid turns in the same
   const db = openDb(":memory:");
   try {
     assert.equal(nativeBuildAvailability(), "partial");
-    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    assert.equal(importNativeBuildUsage(db, new Map()).written, 1);
     const rows = db.prepare("SELECT input, output, cache_read FROM events").all() as Array<Record<string, number>>;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].input, 11730);
@@ -301,7 +302,7 @@ test("partial host usage is represented on Statistics and Usage APIs", async () 
   try {
     assert.equal(nativeBuildAvailability(), "partial");
     assert.deepEqual(cursorAvailability(), { "grok-acp": "partial" });
-    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    assert.equal(importNativeBuildUsage(db, new Map()).written, 1);
     const { server, base } = await serveWorkbench({ db, dataDir });
     try {
       const today = await fetch(`${base}/api/summary?since=0`, wb()).then((r) => r.json());
@@ -325,12 +326,12 @@ test("a later malformed rewrite keeps the last known good native rows", () => {
   const folder = sessionDir(SESSION);
   writeFileSync(join(folder, "usage.json"), JSON.stringify(usageFile, null, 2));
   const db = openDb(":memory:");
-  const seen = new Map<string, string>();
+  const seen: NativeReadings = new Map();
   try {
-    assert.equal(importNativeBuildUsage(db, seen), 1);
+    assert.equal(importNativeBuildUsage(db, seen).written, 1);
     writeFileSync(join(folder, "usage.json"), JSON.stringify({ sessionId: SESSION, turns: [{ endedAt: "nope", inputTokens: -1 }] }));
     seen.clear();
-    assert.equal(importNativeBuildUsage(db, seen), 0);
+    assert.equal(importNativeBuildUsage(db, seen).written, 0);
     const rows = db.prepare("SELECT input, output, cache_read FROM events").all() as Array<Record<string, number>>;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].input, 11730);
@@ -367,7 +368,7 @@ test("a daemon updates.jsonl folder is counted once by the native reader", () =>
   const db = openDb(":memory:");
   try {
     assert.equal(nativeBuildAvailability(), "measured");
-    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    assert.equal(importNativeBuildUsage(db, new Map()).written, 1);
     const row = db.prepare("SELECT key, agent, input, cache_read FROM events").get() as Record<string, unknown>;
     assert.equal(row.agent, "grok-acp");
     assert.equal(row.input, 11730);
@@ -458,7 +459,7 @@ test("CLI discover never sees daemon folders, and native import never reads CLI 
   assert.ok(!found.some((path) => path.includes("agent-host-daemon") || path.includes("agent-host")));
   const db = openDb(":memory:");
   try {
-    assert.equal(importNativeBuildUsage(db, new Map()), 1);
+    assert.equal(importNativeBuildUsage(db, new Map()).written, 1);
     const rows = db.prepare("SELECT key, input, cache_read FROM events").all() as Array<Record<string, unknown>>;
     assert.equal(rows.length, 1);
     assert.ok(String(rows[0].key).startsWith(`grok-native:${SESSION}:`));
@@ -477,11 +478,11 @@ test("a host-native folder under agent-host/sessions is imported once", () => {
   writeFileSync(join(folder, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: OTHER, origin: "host-native" }));
   writeFileSync(join(folder, "usage.json"), JSON.stringify({ ...usageFile, sessionId: OTHER }));
   const db = openDb(":memory:");
-  const seen = new Map<string, string>();
+  const seen: NativeReadings = new Map();
   try {
     assert.equal(nativeBuildAvailability(), "measured");
-    assert.equal(importNativeBuildUsage(db, seen), 1);
-    assert.equal(importNativeBuildUsage(db, seen), 0);
+    assert.equal(importNativeBuildUsage(db, seen).written, 1);
+    assert.equal(importNativeBuildUsage(db, seen).written, 0);
     const row = db.prepare("SELECT key, input FROM events").get() as Record<string, unknown>;
     assert.ok(String(row.key).startsWith(`grok-native:${OTHER}:`));
     assert.equal(row.input, 11730);
@@ -520,6 +521,50 @@ test("Statistics and Usage APIs keep historical Cursor totals while current cove
     assert.equal(db.prepare("SELECT agent FROM events WHERE key = 'grok:s:e:grok-4.7-build'").get()?.agent, "grok");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+test("Empty and truncated measurements cannot erase recorded usage, and switching sources never adds them together", () => {
+  const home = mkdtempSync(join(root, "hosts-"));
+  const dir = join(home, "agent-host-daemon", "sessions", SESSION);
+  mkdirSync(dir, { recursive: true });
+  const transcript = join(dir, "updates.jsonl");
+  const file = join(dir, "usage.json");
+  const db = openDb(":memory:");
+  const seen: NativeReadings = new Map();
+  const poll = () => importNativeBuildUsage(db, seen, home);
+  try {
+    writeFileSync(transcript, "{}\n");
+    assert.deepEqual(poll(), { written: 0, availability: "unavailable" });
+    writeFileSync(
+      transcript,
+      JSON.stringify({
+        method: "session/update",
+        params: {
+          sessionId: SESSION,
+          _meta: { agentTimestampMs: 100, eventId: "event" },
+          update: { sessionUpdate: "turn_completed", usage: { inputTokens: 30, outputTokens: 5 } },
+        },
+      }),
+    );
+    assert.deepEqual(poll(), { written: 1, availability: "measured" });
+    for (const bad of ["", "{", JSON.stringify({ turns: [] })]) {
+      writeFileSync(file, bad);
+      assert.deepEqual(poll(), { written: 0, availability: "unavailable" });
+      assert.equal(summary(db, 0).total.total, 35);
+    }
+    writeFileSync(file, JSON.stringify({ turns: [usageFile.turns[0], {}] }));
+    assert.deepEqual(poll(), { written: 0, availability: "partial" });
+    assert.equal(summary(db, 0).total.total, 35);
+    writeFileSync(file, JSON.stringify(usageFile));
+    assert.deepEqual(poll(), { written: 1, availability: "measured" });
+    assert.equal(summary(db, 0).total.total, 41938);
+    assert.deepEqual(poll(), { written: 0, availability: "measured" });
+    rmSync(file);
+    assert.deepEqual(poll(), { written: 1, availability: "measured" });
+    assert.equal(summary(db, 0).total.total, 35);
+  } finally {
     db.close();
   }
 });

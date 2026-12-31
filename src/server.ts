@@ -25,7 +25,7 @@ import { conversationView, listSessions, presence, summary } from "./queries.ts"
 import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
-import { cursorAvailability } from "./agents/grok-native-usage.ts";
+import { cursorAvailability, nativeBuildAvailability, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -198,6 +198,7 @@ export interface ServerOptions {
   integrations: Integrations;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
+  nativeUsage?: () => NativeBuildAvailability;
   /** The Provider Capability Registry, for its read-only Settings page. */
   registry?: Registry;
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
@@ -255,6 +256,7 @@ function onExit(goodbye: () => void) {
 
 export function startServer({
   boundServer,
+  nativeUsage = nativeBuildAvailability,
   externalShutdown = false,
   claudeReadPilot,
   sessionMemory,
@@ -1313,21 +1315,15 @@ export function startServer({
         }
         if (path === "/api/summary") {
           const today = summary(db, Number(url.searchParams.get("since") ?? startOfToday()));
-          const availability = cursorAvailability();
+          const availability = cursorAvailability(nativeUsage());
           if (availability) today.availability = availability;
           return json(res, 200, today);
         }
         if (path === "/api/stats") {
           const edges = parseEdges(url.searchParams.get("edges"));
-          if (edges && url.searchParams.get("view") === "agents") {
-            const usage = agentUsage(db, edges, desktopOwner);
-            const availability = cursorAvailability();
-            if (availability) usage.availability = availability;
-            return json(res, 200, usage);
-          }
           if (!edges) return json(res, 400, { error: "edges: 2 to 400 increasing times" });
-          const report = stats(db, edges);
-          const availability = cursorAvailability();
+          const report = url.searchParams.get("view") === "agents" ? agentUsage(db, edges, desktopOwner) : stats(db, edges);
+          const availability = cursorAvailability(nativeUsage());
           if (availability) report.availability = availability;
           return json(res, 200, report);
         }
