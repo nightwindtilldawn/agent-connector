@@ -15,7 +15,7 @@ import {
   type InstalledGrokSelection,
 } from "./grok-native-policy.ts";
 import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from "./native-session.ts";
-import { GROK_LAUNCH } from "./grok-managed.ts";
+import { GROK_INTEGRATION } from "./grok-build.ts";
 
 export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding" | "trial">;
 export interface NativeAccount extends Pick<NativeAdapter, "ready" | "read" | "receipt"> {
@@ -127,7 +127,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
     trial: release && !mode ? { id: releaseId(release), prompt: trialPrompt } : options.trial,
     adapter,
     identity,
-    integration: GROK_LAUNCH.id,
+    integration: GROK_INTEGRATION,
     provider: "grok",
     descriptor: release
       ? releaseProfile(release, mode).base

@@ -322,14 +322,14 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'", "drawer preserved the draft");
     await page("grok");
     const go = button("Go to session");
-    const showHelper = async () => {
+    const showOfflineSession = async () => {
       await click(active + ".querySelector('.details-open')");
       await wait(active + ".querySelector('.agent-details[open]')");
       await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");
       await wait(go);
       await run(go + ".focus();void 0");
     };
-    await showHelper();
+    await showOfflineSession();
     await click(go);
     const dialogButton = (text) => "[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('" + text + "'))";
     await click(dialogButton("Keep editing"));
@@ -339,7 +339,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await page("claude");
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
     await page("grok");
-    await showHelper();
+    await showOfflineSession();
     await click(go);
     await click(dialogButton("Discard changes"));
     await wait("!document.querySelector('.modal.settings')", "Guarded session navigation");

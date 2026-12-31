@@ -57,7 +57,6 @@ const { LaunchSlot, SessionLauncher } = await import("../../src/session-launcher
 const { Billing } = await import("../../src/billing.ts");
 const { scriptedGrokSessionLauncher } = await import("../../src/grok-native-session.ts");
 const { LimitStore } = await import("../../src/session-limits.ts");
-const { GROK_LAUNCH } = await import("../../src/grok-managed.ts");
 const { FxRates } = await import("../../src/fx.ts");
 const { startServer } = await import("../../src/server.ts");
 const { appBearer } = await import("../../app/engine.mjs");
@@ -104,14 +103,6 @@ integrations.register({
 const access = new AgentAccess(db);
 const tools = new AgentTools();
 const agentKey = randomBytes(32).toString("hex");
-// The launcher is listed and its limits can be edited; opening it is refused, so no agent ever starts.
-const launcher = new SessionLauncher(
-  GROK_LAUNCH,
-  () => {
-    throw Error("This preview never starts a session.");
-  },
-  new LimitStore(join(dir, "session-limits.json")),
-);
 // The real disclosure and controls, with a synthetic path, in-memory evidence and an inert launcher.
 const { LOCAL_LAUNCH, localDescriptor } = await import("../../src/grok-profiles.ts");
 const { ExecutionProfile } = await import("../../src/execution-profile.ts");
@@ -161,11 +152,6 @@ const followups = new Map(["owner","collaboration","coding","team"].map(mode => 
 let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
-// Model the owner's open offline helper in the first preview without launching a process.
-// The refresh rehearsal edits the helper's workspace. A running helper makes this field read-only.
-let helperOpen = !args["checks-only"];
-const helperView=launcher.view.bind(launcher);
-launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
   revision:()=>"preview",
   async listModels(input){
@@ -183,7 +169,7 @@ const nativeReleases={
   active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
   status:()=>({...candidate,current:true,billingReady:selected==='team',...(selected==="sample"?{trialPrompt}:{mode:selected})}),
   async change(input){
-    helperOpen=false;
+    offlineOpen=false;
     if(selected==="team"){
       const team=followups.get("team");
       await team.decide({revision:team.view(true).profile.revision,accept:false});
@@ -209,6 +195,19 @@ const offline = new SessionLauncher(
   undefined,
   { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
 );
+// Model the owner's open Trusted Local session in the first preview without launching a process.
+// The refresh rehearsal edits the offline session's workspace. A running session makes this field read-only.
+let offlineOpen = !args["checks-only"];
+if (offlineOpen) {
+  // A running Trusted Local session needs its own evidence and consent.
+  const { coreCapabilities } = await import("../../src/execution-profile-types.ts");
+  for (const op of coreCapabilities)
+    registry.observe({...profileQuery(sample,op),value:true,source:{kind:"qualification",id:"preview-offline"}});
+  await offline.decide({revision:offline.view(true).profile.revision,accept:true,
+    options:{collaboration:false,gracefulRecovery:false,crashRecovery:false}});
+}
+const offlineView=offline.view.bind(offline);
+offline.view=owner=>({...offlineView(owner),...(offlineOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 /** Tool readiness as the engine would report it (src/messaging/readiness.ts), made up for the pictures. */
 function readinessPreview(at) {
   const unknown = (reason) => ({ state: "unknown", reason });
@@ -350,7 +349,7 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher, offline, ownerPreview, durationPreview],
+  launchers: [offline, ownerPreview, durationPreview],
   nativeReleases: [nativeReleases, secondReleases,...(args["agents-only"]?[{
   revision:()=>"preview-muse",view:()=>({provider:"Muse Code",catalog:"muse-acp-releases.json",revision:"preview-muse",selected:null,choices:[],startup:{integration:"muse-acp",enabled:false}}),active:()=>undefined,status:()=>undefined,async change(){}
   }]:[])],
@@ -409,7 +408,7 @@ try {
     },
   });
   child.on("message", (message) => {
-    if (message === "edit-workspace") helperOpen = false;
+    if (message === "edit-workspace") offlineOpen = false;
     if (message === "change") engine.emit("change");
     if (message === "temporary-entitlement") {
       registry.observe({
