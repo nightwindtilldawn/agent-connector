@@ -142,6 +142,35 @@ export function grokBuildItems(value: any, offset: number): ConversationItem[] {
   return out;
 }
 
+// A display can skip a damaged record. A connection must account for every
+// nonempty line and every block, with no clipping or normalization.
+export function grokBuildReplay(sessionId: string, cwd: string, home = config.grokHome) {
+  try {
+    const path = transcript(sessionId, cwd, home);
+    if (!path) return;
+    const file = ordinary(path);
+    if (!file?.isFile() || file.nlink !== 1 || file.size > 1024 * 1024) return;
+    const bytes = readFileSync(path);
+    if (bytes.length !== file.size) return;
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const rows: Array<readonly [string, string]> = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      const { role, message } = JSON.parse(line);
+      if (role !== "user" && role !== "assistant") return;
+      const parts = typeof message?.content === "string" ? [{ type: "text", text: message.content }] : message?.content;
+      if (!Array.isArray(parts) || !parts.length) return;
+      for (const part of parts) {
+        if (part?.type !== "text" || typeof part.text !== "string" || !part.text.trim() || part.text.length > 1500 || rows.length >= 100) return;
+        rows.push([role, part.text]);
+      }
+    }
+    if (rows.length) return { text, rows };
+  } catch {
+    return;
+  }
+}
+
 export function grokBuildConversation(sessionId: string, limit: number, home = config.grokHome, expectedCwd?: string | null): ConversationItem[] | null {
   const meta = grokBuildValidMeta(sessionId, home);
   if (!meta) return null;

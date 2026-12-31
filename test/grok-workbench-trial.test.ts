@@ -328,6 +328,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
   }
   return {
     request,
+    holdListing: f.login + ".hold",
     start,
     events,
     close,
@@ -828,7 +829,7 @@ function seedExternal(f: Pick<Awaited<ReturnType<typeof setup>>, "workspace" | "
   history("answer");
   f.db.prepare("INSERT INTO sessions(key,agent,session_id,cwd) VALUES (?,'grok-build',?,?)").run(external, uuid, f.workspace);
 
-  return { external, meta, record, history, uuid };
+  return { external, meta, record, history, uuid, transcript };
 }
 async function peerSession(t: TestContext, text: string, kind: "team" | "collaboration" = "collaboration", saved = false) {
   const f = await setup(t, "collaboration");
@@ -1080,50 +1081,47 @@ for (const change of ["billing", "trust", "limits", "review", "release", "client
   });
 }
 
-for (const saved of [true, false])
-  test(
-    (saved ? "saved" : "new") + " qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient",
-    windows,
-    async (t) => {
-      const f = await peerSession(t, "Return a fixture reply", "collaboration", saved);
-      assert.ok(f.events().includes(saved ? "session/load" : "session/new"));
-      const { route, id, launcher, history, qualify, peer, received, send } = f;
-      assert.equal(route.tools?.includes("claim_task"), false);
-      assert.equal((await route.sessions!.list!())[0].sessionId, id);
-      assert.equal((await send("before-peer-consent")).state, "denied");
-      await f.request(policy, {
-        provider: peer.agent,
-        revision: (await f.request(policy)).revision,
-        acceptProviderBilling: true,
-        rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
-      });
-      const held = await send();
-      assert.equal(held.state, "held", held.reason);
-      assert.equal((await f.messenger.approve(held.id!)).state, "queued");
-      await eventually(async () => (await f.request("/api/requests")).length === 1);
-      const [card] = await f.request("/api/requests");
-      assert.equal(card.toolName, "agent_connector__send_message");
-      assert.equal(JSON.parse(card.detail).tool_input.reply_to, held.id);
-      f.messenger.follow();
-      assert.equal(f.messenger.journal.get(held.id!)?.state, "observed");
-      await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" });
-      await eventually(async () => {
-        assert.ok(launcher.view(true).session?.state === "open", "Peer disconnected before reply");
-        return (await history()).at(-1) === "replied";
-      });
-      assert.equal(received.length, 1);
-      f.messenger.follow();
-      const reply = f.db.prepare("SELECT from_session,reply_to,state FROM agent_messages WHERE from_agent='grok-acp'").get();
-      assert.deepEqual({ ...reply }, { from_session: id, reply_to: held.id, state: "observed" });
-      assert.match(received[0], /synthetic reply/);
-      assert.equal((await send()).id, held.id);
-      assert.equal(f.events().filter((method) => method === "session/prompt").length, 1);
-      qualify("collaboration", false);
-      assert.equal(route.delivery!.availability(id).ok, false);
-      await launcher.close();
-      assert.equal(f.integrations.get(route.id), undefined);
-    },
-  );
+test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, (t) => peerRoundTrip(t, false));
+test("a saved chat exchanges a peer message and a correlated reply through the real MCP relay", windows, (t) => peerRoundTrip(t, true));
+async function peerRoundTrip(t: TestContext, saved: boolean) {
+  const f = await peerSession(t, "Return a fixture reply", "collaboration", saved);
+  assert.ok(f.events().includes(saved ? "session/load" : "session/new"));
+  const { route, id, launcher, history, qualify, peer, received, send } = f;
+  assert.equal(route.tools?.includes("claim_task"), false);
+  assert.equal((await route.sessions!.list!())[0].sessionId, id);
+  assert.equal((await send("before-peer-consent")).state, "denied");
+  await f.request(policy, {
+    provider: peer.agent,
+    revision: (await f.request(policy)).revision,
+    acceptProviderBilling: true,
+    rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+  });
+  const held = await send();
+  assert.equal(held.state, "held", held.reason);
+  assert.equal((await f.messenger.approve(held.id!)).state, "queued");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [card] = await f.request("/api/requests");
+  assert.equal(card.toolName, "agent_connector__send_message");
+  assert.equal(JSON.parse(card.detail).tool_input.reply_to, held.id);
+  f.messenger.follow();
+  assert.equal(f.messenger.journal.get(held.id!)?.state, "observed");
+  await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" });
+  await eventually(async () => {
+    assert.ok(launcher.view(true).session?.state === "open", "Peer disconnected before reply");
+    return (await history()).at(-1) === "replied";
+  });
+  assert.equal(received.length, 1);
+  f.messenger.follow();
+  const reply = f.db.prepare("SELECT from_session,reply_to,state FROM agent_messages WHERE from_agent='grok-acp'").get();
+  assert.deepEqual({ ...reply }, { from_session: id, reply_to: held.id, state: "observed" });
+  assert.match(received[0], /synthetic reply/);
+  assert.equal((await send()).id, held.id);
+  assert.equal(f.events().filter((method) => method === "session/prompt").length, 1);
+  qualify("collaboration", false);
+  assert.equal(route.delivery!.availability(id).ok, false);
+  await launcher.close();
+  assert.equal(f.integrations.get(route.id), undefined);
+}
 
 for (const scenario of ["declined", "unasked", "other-tool", "changed-report", "list-resources", "read-resource"]) {
   test("a peer call that was not approved exactly as shown sends nothing: " + scenario, windows, async (t) => {
@@ -1235,10 +1233,10 @@ for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign"
   });
 }
 
-test("desktop connects the exact indexed Grok conversation, exchanges turns and ends on revocation", windows, async (t) => {
+async function desktopOffer(t: TestContext) {
   const f = await setup(t, "external", true);
   const id = "grok-native-owner";
-  const { external, meta, record, history, uuid } = seedExternal(f);
+  const { external, meta, record, history, uuid, transcript } = seedExternal(f);
   const path = launch + "?external=" + encodeURIComponent(external);
   const view = async () => (await f.request(path)).launchers.find((l: { id: string }) => l.id === id);
   const select = async (value: string | null) => f.request(launch + "/release", { id: value, revision: (await f.request(launch)).releaseLists[0].revision });
@@ -1260,6 +1258,33 @@ test("desktop connects the exact indexed Grok conversation, exchanges turns and 
     external,
     token: active.externalToken,
   };
+
+  return { f, id, external, meta, record, history, uuid, transcript, path, view, body };
+}
+for (const change of ["timestamp", "text"])
+  test("changing the saved " + change + " during session/list blocks session/load", windows, async (t) => {
+    const { f, meta, record, body, history } = await desktopOffer(t);
+    writeFileSync(f.holdListing, "wait");
+    const pending = f.request(launch, body, 409);
+    await eventually(() => f.events().includes("session/list"));
+    if (change === "timestamp") writeFileSync(meta, JSON.stringify({ ...record, updatedAtMs: Date.now() }));
+    else history("second");
+    writeFileSync(f.holdListing + ".done", "done");
+    await pending;
+    assert.deepEqual(f.events(), ["initialize", "authenticate", "session/list"]);
+  });
+test("desktop connects the exact indexed Grok conversation, exchanges turns and ends on revocation", windows, async (t) => {
+  const { f, id, external, meta, record, history, uuid, transcript, path, view, body } = await desktopOffer(t);
+  const source = readFileSync(transcript, "utf8");
+  for (const bad of [
+    "{",
+    JSON.stringify({ role: "assistant", message: { content: [{ type: "text", text: "one" }, { type: "image" }] } }),
+    JSON.stringify({ role: "system", message: { content: "other" } }),
+  ]) {
+    writeFileSync(transcript, source + "\n" + bad);
+    assert.equal((await view()).externalToken, undefined);
+  }
+  history("answer");
   const browser = await f.pairedBrowser();
   assert.ok(!(await (await browser(path)).json()).launchers.some((l: { externalToken?: string }) => l.externalToken));
   assert.equal((await browser(launch, body)).status, 403);

@@ -105,6 +105,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
       const session = await supervisedGrokSession({
         signIn,
         externalId: context.external?.nativeId,
+        recheckReplay: context.external?.unchanged,
         expectedReplay: context.external?.expectedReplay,
         input,
         output,

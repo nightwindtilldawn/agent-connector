@@ -330,6 +330,9 @@ test("saved desktop chats never start fresh or prompt on a missing, changed or r
     "absent",
     "wrong-folder",
     "ambiguous",
+    "later-duplicate",
+    "cycle",
+    "second-page",
     "busy",
     "revoked",
     "wrong-id",
@@ -355,6 +358,9 @@ test("saved desktop chats never start fresh or prompt on a missing, changed or r
       if (method === "authenticate") return respond({ id, result: {} });
       if (method === "session/list") {
         if (variant === "revoked") current = false;
+        if (variant === "cycle" || (!params.cursor && variant === "later-duplicate"))
+          return respond({ id, result: { sessions: [{ sessionId, cwd: workspace }], nextCursor: "page2" } });
+        if (!params.cursor && variant === "second-page") return respond({ id, result: { sessions: [], nextCursor: "page2" } });
         const row = { sessionId, cwd: variant === "wrong-folder" ? root : workspace, busy: variant === "busy" };
         return respond({ id, result: { sessions: variant === "absent" ? [] : variant === "ambiguous" ? [row, row] : [row] } });
       }
@@ -387,18 +393,20 @@ test("saved desktop chats never start fresh or prompt on a missing, changed or r
       db,
       conversation: "owner",
       externalId: sessionId,
+      recheckReplay: () => true,
       expectedReplay: [["user", "original"]],
       expectedModel: "test",
       signal: new AbortController().signal,
       disconnected: () => {},
       supervised: () => current,
     });
-    if (variant === "valid") {
+    if (variant === "valid" || variant === "second-page") {
       const result = await load;
       assert.equal(result.integration.workbench!.list!(1)[0].replay, "unverified");
       result.close();
     } else await assert.rejects(load, Error, variant);
     assert.equal(sent.includes("session/new") || sent.includes("session/prompt"), false);
-    if (["unsupported", "absent", "wrong-folder", "ambiguous", "busy", "revoked"].includes(variant)) assert.ok(!sent.includes("session/load"));
+    if (["unsupported", "absent", "wrong-folder", "ambiguous", "busy", "revoked", "later-duplicate", "cycle"].includes(variant))
+      assert.ok(!sent.includes("session/load"));
   }
 });

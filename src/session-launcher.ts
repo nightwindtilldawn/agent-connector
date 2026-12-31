@@ -29,6 +29,7 @@ export interface ExternalSession {
   nativeId: string;
   expectedReplay: ReadonlyArray<readonly [string, string]>;
   current(): boolean;
+  unchanged(): boolean;
 }
 type ExternalLookup = (key: string) => ExternalSession | undefined;
 type Held = { external?: boolean; workspace: string; session: OwnedSession; duration?: SessionDuration; clearing?: Promise<void>; cancelled?: boolean };

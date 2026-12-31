@@ -165,6 +165,7 @@ interface GrokOptions {
   access?: AgentAccess;
   recover?: GrokCheckpoint;
   externalId?: string;
+  recheckReplay?: () => boolean;
   /** Independently observed text used to verify a restore. */
   expectedReplay?: ReadonlyArray<readonly [string, string]>;
   checkpoint?: (value: GrokCheckpoint) => void;
@@ -231,6 +232,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       grokBuildId(external) !== external ||
       !options.supervised ||
       (conversation !== "owner" && conversation !== "collaboration") ||
+      !options.recheckReplay ||
       !options.expectedReplay?.length)
   )
     throw Error(HOSTED_BLOCK);
@@ -1026,34 +1028,42 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (external) {
       // Never supply an id from the desktop to session/load. The authenticated
       // host must first enumerate the indexed id in this exact workspace.
+      const seen = new Set<string>();
       let cursor: string | undefined;
       let found = false;
-      for (let page = 0; page < 10; page++) {
+      const unavailable = "Grok did not confirm a unique saved chat in the selected workspace.";
+      for (;;) {
         if (!authorized()) throw Error(CLOSED);
         const listing = object(await pipe.call("session/list", { cwd: workspace, ...(cursor && { cursor }) }, 15000));
-        if (!authorized() || !Array.isArray(listing?.sessions)) break;
-        const matches = listing.sessions.filter((s) => object(s)?.sessionId === external);
-        if (matches.length) {
-          const row = object(matches[0]);
-          found =
-            matches.length === 1 &&
-            canonicalPath(row?.cwd) === workspace &&
-            !row?.isArchived &&
-            !row?.busy &&
-            (row?.status === undefined || row.status === "idle");
-          break;
+        if (!authorized() || !Array.isArray(listing?.sessions)) throw Error(unavailable);
+        for (const item of listing.sessions) {
+          const row = object(item);
+          if (typeof row?.sessionId !== "string") throw Error(unavailable);
+          if (grokBuildId(row.sessionId) !== external) continue;
+          if (
+            found ||
+            row.sessionId !== external ||
+            canonicalPath(row.cwd) !== workspace ||
+            row.isArchived ||
+            row.busy ||
+            (row.status !== undefined && row.status !== "idle")
+          )
+            throw Error(unavailable);
+          found = true;
         }
-        if (typeof listing.nextCursor !== "string" || !listing.nextCursor || listing.nextCursor === cursor) break;
+        if (listing.nextCursor == null) break;
+        if (typeof listing.nextCursor !== "string" || !listing.nextCursor || seen.has(listing.nextCursor) || seen.size >= 9) throw Error(unavailable);
         cursor = listing.nextCursor;
+        seen.add(cursor);
       }
-      if (!found || !authorized()) throw Error("Grok did not list this saved conversation as available in the selected workspace. No new session was started.");
+      if (!found || !options.recheckReplay?.() || !authorized()) throw Error(unavailable);
     }
     loading = !!saved;
     const opened = object(
       await (saved ? pipe.call("session/load", { ...params, sessionId: saved.nativeId }, 30_000) : pipe.call("session/new", params, 15_000)),
     );
     loading = false;
-    if (external && !authorized()) throw Error(CLOSED);
+    if (external && (!options.recheckReplay?.() || !authorized())) throw Error(CLOSED);
     const meta = object(opened?._meta);
     const detail = object(meta?.["x.ai/sessionDetail"]);
     const nativeId = saved ? meta?.sessionId : opened?.sessionId;

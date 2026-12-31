@@ -185,7 +185,7 @@ exists only in the monitored profile, the client cannot guarantee exclusive cont
 unknown, withhold the pass. Never share profile paths, copy a login or database, or start a substitute chat.
 
 The two-minute quiet period reduces accidental overlap. It cannot prove the original client closed.
-The initial scope is one workspace and 1–100 readable text entries within the existing 1,500-character
-display limit each. The client has up to ten listing pages to return the ID. A missing listing, incomplete
+The initial scope is one workspace, up to 1 MiB of UTF-8 JSONL and 1–100 text entries within the existing 1,500-character
+display limit each. A single malformed line or non-text block prevents connection. The client must complete its listing within ten pages and return the ID exactly once. A missing listing, incomplete
 or conflicting replay, changed review, account or installation, or withdrawn permission blocks the route.
 Offline tests use a synthetic host and synthetic Messenger peer. They establish no hosted compatibility.

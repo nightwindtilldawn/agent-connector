@@ -1,5 +1,5 @@
 import type { Db } from "./db.ts";
-import { grokBuildConversation, grokBuildCwd, grokBuildId, grokBuildValidMeta } from "./agents/grok-build.ts";
+import { grokBuildReplay, grokBuildCwd, grokBuildId, grokBuildValidMeta } from "./agents/grok-build.ts";
 import { AgentAccess } from "./messaging/access.ts";
 import { canonicalPath } from "./messaging/projects.ts";
 import { grokRevoked } from "./grok-recovery.ts";
@@ -44,6 +44,8 @@ export function grokExternal(
     const m = grokBuildValidMeta(nativeId, home);
     return (
       m?.createdAtMs === created &&
+      (m.updatedAtMs ?? created) === updated &&
+      Date.now() - updated >= RECENT_MS &&
       !m.isArchived &&
       grokBuildCwd(m) === cwd &&
       indexed.get(key, nativeId)?.cwd === cwd &&
@@ -57,8 +59,12 @@ export function grokExternal(
     );
   };
   if (!current()) return;
-  const rows = grokBuildConversation(nativeId, 101, home, cwd);
-  if (!rows?.length || rows.length > 100 || rows.some((r) => !r.text || r.text.length > 1500 || r.tool)) return;
-  const expectedReplay = rows.map((r) => [r.role, r.text ?? ""] as const);
-  return { nativeId, expectedReplay, current, token: fingerprint([key, cwd, created, updated, stamp, expectedReplay]) };
+  const replay = grokBuildReplay(nativeId, cwd, home);
+  if (!replay) return;
+  const digest = fingerprint(replay.text);
+  const unchanged = () => {
+    const again = grokBuildReplay(nativeId, cwd, home);
+    return !!again && fingerprint(again.text) === digest;
+  };
+  return { nativeId, expectedReplay: replay.rows, current, unchanged, token: fingerprint([key, cwd, created, updated, stamp, digest]) };
 }

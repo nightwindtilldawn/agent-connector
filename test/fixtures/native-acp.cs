@@ -227,6 +227,7 @@ static class NativeAcp {
                     else Reply(id,new {});
                 }
                 else if (method=="session/list" && (mode=="external"||peers) && authenticated) {
+                    for(int i=0;i<1000 && File.Exists(marker+".hold") && !File.Exists(marker+".hold.done");i++) Thread.Sleep(10);
                     Reply(id,new {sessions=new[]{new {sessionId=Session,cwd=Environment.CurrentDirectory}}});
                 }
                 else if (method=="session/load" && (mode=="external"||peers) && authenticated) {

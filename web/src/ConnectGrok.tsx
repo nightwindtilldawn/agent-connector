@@ -90,7 +90,7 @@ export function ConnectGrok({ session, onConnected }: { session: Session; onConn
         ) : native ? (
           <>
             <p>
-              Close the original chat first. Continue <bdi>{session.title || session.sessionId}</bdi> with {modelName(native.model)} as{" "}
+              Close the original chat first. Continue <bdi>{session.title}</bdi> <bdi>({session.sessionId})</bdi> with {modelName(native.model)} as{" "}
               <bdi>
                 {native.account} · {native.tenant}
               </bdi>{" "}
