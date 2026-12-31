@@ -16,6 +16,8 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { SessionMemory } from "../src/knowledge/session-memory.ts";
+import { checkpointResult } from "../src/knowledge/contribution-checkpoints.ts";
+import { publishPlanTool } from "../src/plan-reports.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { ensureAgentKey } from "../src/messaging/agent-key.ts";
 import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool } from "../src/messaging/agent-tools.ts";
@@ -103,7 +105,7 @@ async function setup(t: TestContext) {
       recipient: projectTrust!.recipient,
     }));
   const memory = new SessionMemory(db, () => {}, providers);
-  const tools = new AgentTools().register(whoamiTool);
+  const tools = new AgentTools().register(whoamiTool).register(publishPlanTool(db));
   for (const tool of memory.tools()) tools.register(tool);
   const port = await freePort();
   const server = startServer({
@@ -178,7 +180,7 @@ async function setup(t: TestContext) {
     assert.ok(!names.some((n) => n.startsWith("memory_")));
     const meta = agent === "codex" ? { threadId: ids.codex, sessionId: randomUUID() } : undefined;
     return async (op: string, args: Record<string, unknown> = {}, context: Record<string, string> | undefined = meta) => {
-      const result = await client.callTool({ name: op === "whoami" ? op : "project_memory_" + op, arguments: args, _meta: context });
+      const result = await client.callTool({ name: op === "whoami" || op === "publish_plan" ? op : "project_memory_" + op, arguments: args, _meta: context });
       const content = result.content;
       assert.ok(Array.isArray(content) && content.length === 1 && content[0].type === "text");
       if (result.isError) return { error: content[0].text };
@@ -198,6 +200,58 @@ async function setup(t: TestContext) {
   const claude = integrations.get("claude")!.sessions!;
   return { db, ids, writer, reader, owner, providers, denied, runtime, connect, item, privateNote, grants, claude, sessions, live };
 }
+
+test("only completed work or a counted review reminds capable sessions, at most once per hour per grant", () => {
+  const grant = {};
+  const checks = (...results: string[]) => ({ proposal: { report: { verification: results.map((result) => ({ result })) } } });
+  const done = { ok: true, proposal: "p" };
+  const suggest = (args: Record<string, unknown>, success: unknown, capable = true) =>
+    checkpointResult(grant, "report_progress", args, success, () => capable, 1);
+  for (const args of [{}, checks(), checks("failed"), checks("passed", "not-run")]) assert.equal(suggest(args, done), done);
+  assert.equal(suggest(checks("passed"), done, false), done);
+  const refused = { ...done, ok: false };
+  assert.equal(suggest(checks("passed"), refused), refused);
+  assert.match(JSON.stringify(suggest(checks("passed"), done)), /memoryCheckpoint/);
+  const review = { ok: true, counts: true, verdict: "changes-requested" };
+  const verdict = (v: unknown, now: number) => checkpointResult(grant, "review_task", {}, v, () => true, now);
+  assert.equal(verdict(review, 2), review);
+  const advice = { ...review, counts: false };
+  assert.equal(verdict(advice, 3600001), advice);
+  assert.match(JSON.stringify(verdict(review, 3600001)), /discovery/);
+  assert.equal(
+    checkpointResult({}, "send_message", {}, review, () => true),
+    review,
+  );
+});
+
+test("MCP completion offers a checkpoint in the current turn without copying the plan or doing a memory write", windows, async (t) => {
+  const { writer, reader, owner, providers, denied, privateNote, runtime } = await setup(t);
+  const rules = providers().map(({ agent, profile }) => ({ agent, profile, read: true, contribute: true }));
+  const list = () => owner({ action: "list" });
+  await owner({ action: "policy", mode: "project", revision: (await list()).trust.revision, rules, trustedRecipients: true });
+  // The initial fixture binds before project registration. Rebind through a normal status call.
+  assert.equal((await writer("status")).contribute, true);
+  const finish = (status: string) => writer("publish_plan", { plan: [{ step: privateNote, status }] });
+  assert.equal((await finish("in_progress")).memoryCheckpoint, undefined);
+  const done = await finish("completed");
+  assert.match(done.memoryCheckpoint, /project_memory_status/);
+  assert.ok(!JSON.stringify(done).includes(privateNote));
+  assert.equal((await finish("completed")).memoryCheckpoint, undefined);
+  assert.equal((await list()).rows.length, 0);
+  const input = {
+    checkpoint: "task",
+    body: "The weather fixture retries only when the cache entry expires.",
+    grounds: "Expiry fixture: two calls after expiry, one before.",
+  };
+  const saved = await writer("contribute", input);
+  assert.ok(saved.revision);
+  assert.equal((await reader("get", saved)).verification, "unverified");
+  assert.deepEqual(await reader("contribute", input), { skipped: true });
+  assert.equal((await list()).rows.length, 1);
+  assert.equal(runtime.unexpectedHeader, false);
+  await owner({ action: "policy", mode: "project", revision: (await list()).trust.revision, rules: [], trustedRecipients: false });
+  denied(await writer("contribute", input));
+});
 
 test("ordinary MCP sessions pair independently, share a finding across providers and lose access on revocation", windows, async (t) => {
   const { db, ids, writer, reader, owner, denied, runtime, connect, item, privateNote, grants } = await setup(t);
