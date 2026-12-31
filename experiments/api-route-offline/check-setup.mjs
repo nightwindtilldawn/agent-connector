@@ -119,6 +119,8 @@ app.whenReady().then(async () => {
       await type(1, "5.00");
       await type(2, "0.25");
       await until("document.body.innerText.includes('$4.95')");
+      assert.equal(await run("document.querySelector('.agent-hero').innerText.includes('No key saved')"),true);
+      assert.equal(await run("document.body.innerText.includes('20% budget buffer')"),true);
       if (provider === "openai-api") await snap("openai");
       await click("Save key and limits");
       await until("document.body.innerText.includes('Saved on this computer')");
@@ -146,6 +148,13 @@ app.whenReady().then(async () => {
       await message("Make it shorter.");
       await until("document.body.innerText.includes('Following up')");
       await until("document.body.innerText.includes('current')");
+      // The meter uses the reconciled ledger balance, including outstanding holds exactly once.
+      await until(`(async () => {
+        const view = await window.privateApiSetup.preview(null);
+        const meter = document.querySelector('[aria-label="Budget used and held against stop threshold"]');
+        return !!view && !!meter && Number(meter.getAttribute('aria-valuenow')) === Math.min(view.stopCents, view.budgetCents + view.reservedCents)
+          && document.body.innerText.includes("$" + ((view.budgetCents + view.reservedCents)/100).toFixed(2) + " counted");
+      })()`);
       await snap(provider + "-chat");
       await click("Pause");
       await until("document.body.innerText.includes('Resume')");

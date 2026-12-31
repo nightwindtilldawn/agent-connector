@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { validPrompt, type ClaudeAction, type ClaudeView, type ConversationView } from "../../src/api-routes/workbench.ts";
 import type { ClaudeSession } from "./ClaudeSession.tsx";
 import { Markdown } from "./markdown.tsx";
+import { ApiBudgetTotal } from "./ApiBudgetTotal.tsx";
 import {
   Actions,
   Badge,
@@ -16,7 +17,6 @@ import {
   Menu,
   Notice,
   PlusIcon,
-  ProgressBar,
   Select,
   SettingsGroup,
   StatusItem,
@@ -49,7 +49,6 @@ function holdReason(view: ClaudeView) {
 export function ConversationSpending({ view, conversation: c, session }: Props) {
   const pause: ClaudeAction = { revision: view.revision, action: view.ownerPaused ? "resume" : "pause" };
   const held = view.reservedCents;
-  const counted = view.budgetCents + held;
   const reason = holdReason(view);
   return (
     <div className="ui-stack">
@@ -64,20 +63,12 @@ export function ConversationSpending({ view, conversation: c, session }: Props) 
       <CardHelp>
         {c.supervised
           ? c.supervised.reporting
-            ? "Workspace costs every five hours · " + c.reportStatus
-            : "Workspace costs disconnected"
+            ? "Workspace reports checked every five hours while open · " + c.reportStatus
+            : "Workspace reports disconnected · New usage stays estimated"
           : "Simulated credits and payments · " + (c.reportStatus ?? "Offline report")}
         {c.through != null ? " · Through " + new Date(c.through).toLocaleString() : ""}
       </CardHelp>
-      <ProgressBar
-        label="Budget used and held against stop threshold"
-        value={Math.min(counted, view.stopCents)}
-        max={view.stopCents}
-        tone={view.exhausted ? "warning" : "info"}
-      />
-      <CardHelp>
-        {cents(counted)} counted · Stop at {cents(view.stopCents)} · {cents(c.monthlyCents)} monthly budget
-      </CardHelp>
+      <ApiBudgetTotal view={view} monthlyCents={c.monthlyCents} />
       <Actions>
         <Button size="sm" subject={JSON.stringify(pause)} disabled={session.busy || (session.stale && view.ownerPaused)} onClick={() => session.change(pause)}>
           {view.ownerPaused ? "Lift my pause" : "Pause spending"}

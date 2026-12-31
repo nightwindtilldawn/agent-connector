@@ -11,6 +11,8 @@ import { previewLimits } from "../../src/api-routes/gateway.ts";
 import { threshold } from "../../src/billing-types.ts";
 import { dollars, parseAmount } from "./billing-draft.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { AgentBanner } from "./AgentBanner.tsx";
+import { apiLabel } from "./ApiSetupLink.tsx";
 import { ClaudeConversation } from "./ClaudeConversation.tsx";
 import type { ClaudeView, ClaudeAction } from "../../src/api-routes/workbench.ts";
 import { ApiPreview } from "./ApiPreview.tsx";
@@ -19,6 +21,7 @@ import { Actions, Badge, Button, Card, CardHelp, CardSection, Confirm, Disclosur
 import "./styles.css";
 import "./ui/tokens.css";
 import "./ui/ui.css";
+import "./agent-workspace.css";
 import "./api-setup.css";
 
 type Reply = { view: ApiSetupView; theme: string; workspace: boolean } | null;
@@ -236,12 +239,10 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
       {!view.taskCents && <CardHelp>Save positive monthly and per-prompt limits first.</CardHelp>}
     </Card>
   );
-  return (
-    <main className="api-key-editor ui-stack" onChange={() => notify(undefined)}>
-      {workspace && launch}
-      <Card title={profile.name + " API"} mark={<AgentLogo agent={profile.agent} label={profile.name} size={28} />} status={<Badge>Spending off</Badge>}>
-        <CardHelp>Windows encrypts this key for your account. Saving makes no provider request and leaves existing clients unchanged.</CardHelp>
-        <CardSection>
+  const editor = (
+    <div className="ui-stack">
+      <Card title="Connection" status={<Badge>Spending off</Badge>}>
+        <div className="api-key-field">
           <TextField
             label={saved ? "Replace API key" : "API key"}
             type="password"
@@ -257,7 +258,7 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
               bad(!!text && !validInferenceKey(provider, text));
             }}
             error={invalid ? "Use a complete developer key without spaces." : undefined}
-            help={saved ? "Saved locally · Provider access unverified" : "Use a dedicated inference key. Keep admin credentials separate."}
+            help={saved ? undefined : "Use a dedicated inference key. Keep admin credentials separate."}
           />
           {saved && (
             <Actions>
@@ -271,10 +272,11 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
               />
             </Actions>
           )}
-        </CardSection>
+        </div>
+        <CardHelp>Windows encrypts your key. Saving won’t contact {profile.name} or change your other clients.</CardHelp>
       </Card>
       <Card title="Monitored budget" status={<Badge>USD</Badge>}>
-        <CardHelp>Limits apply to this provider only. Set both amounts to zero to keep the budget closed.</CardHelp>
+        <CardHelp>Only for {profile.name}. Set both amounts to zero to stop new prompts.</CardHelp>
         <div className="api-limit-fields">
           <TextField label="Monthly budget" inputMode="decimal" value={monthly} disabled={busy} onChange={(e) => month(e.currentTarget.value)} />
           <TextField label="Per prompt" inputMode="decimal" value={perPrompt} disabled={busy} onChange={(e) => prompt(e.currentTarget.value)} />
@@ -284,12 +286,13 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
           <Notice tone="warning">Enter two positive USD amounts or two zeros. Use up to two decimals. The prompt must fit the month. Stop at 1–99%.</Notice>
         ) : preview ? (
           <CardSection>
-            <StatusList>
+            <StatusList wrap>
               <StatusItem tone="neutral" label="Monthly stop" value={"$" + dollars(threshold(limits.monthlyCents, limits.stopPercent))} />
               <StatusItem tone="neutral" label="First prompt stop" value={"$" + dollars(preview.stopAt)} />
             </StatusList>
             <CardHelp>
-              Up to ${dollars(preview.reserved)} would be held before sending. A hold is separate from token cost. A stop request can take time.
+              Up to ${dollars(preview.reserved)} is held before sending. Estimates include a 20% budget buffer until a matching cost report arrives. A stop can
+              take time.
             </CardHelp>
           </CardSection>
         ) : (
@@ -297,15 +300,21 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
         )}
       </Card>
       {message && <Notice tone={message.error ? "danger" : "success"}>{message.text}</Notice>}
-      <Actions>
-        <Button variant="primary" busy={busy} disabled={locked && !busy} onClick={() => submit()}>
-          {saved ? (entered ? "Replace key and save" : "Save limits") : "Save key and limits"}
-        </Button>
-        <Button disabled={busy} onClick={() => window.close()}>
-          Close
-        </Button>
-      </Actions>
-      {!workspace && launch}
+      <footer className="agent-footer">
+        <Actions>
+          <Button disabled={busy} onClick={() => window.close()}>
+            Close
+          </Button>
+          <Button variant="primary" busy={busy} disabled={locked && !busy} onClick={() => submit()}>
+            {saved ? (entered ? "Replace key and save" : "Save limits") : "Save key and limits"}
+          </Button>
+        </Actions>
+      </footer>
+    </div>
+  );
+  const chats = (launch || (!claude && !workspace)) && (
+    <div className="ui-stack">
+      {launch}
       {!claude && !workspace && (
         <CardSection>
           <Actions>
@@ -319,6 +328,25 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
           </CardHelp>
         </CardSection>
       )}
+    </div>
+  );
+  return (
+    <main className="api-key-editor management-content ui-stack" onChange={() => notify(undefined)}>
+      <header className="agent-hero">
+        <AgentBanner agent={profile.agent} />
+        <div className="agent-mark" aria-hidden="true">
+          <AgentLogo agent={profile.agent} size={42} />
+        </div>
+        <div>
+          <h3>{apiLabel(profile)}</h3>
+          <span>{saved ? "Saved locally · Unverified" : "No key saved"}</span>
+        </div>
+      </header>
+      <div className="api-setup-columns">
+        {workspace && chats}
+        {editor}
+        {!workspace && chats}
+      </div>
     </main>
   );
 }

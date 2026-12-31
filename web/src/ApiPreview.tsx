@@ -4,11 +4,13 @@ import type { PreviewView, PreviewCommand } from "../../src/api-routes/provider-
 import { apiProviders } from "../../src/api-routes/provider-catalog.ts";
 import { textModels } from "../../src/api-routes/provider-models.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { ApiBudgetTotal } from "./ApiBudgetTotal.tsx";
 import { dollars } from "./billing-draft.ts";
 import { Actions, Badge, Button, Card, CardHelp, CardSection, Composer, Notice, Select, StatusItem, StatusList } from "./ui/index.ts";
 
 type WithoutRevision<T> = T extends unknown ? Omit<T, "revision"> : never;
-const cost = (n: number) => "$" + (n / 1e6).toFixed(6);
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const cost = (n: number) => usd.format(n / 1e6);
 export function ApiPreview({ initial }: { initial: PreviewView }) {
   const [state, show] = useState(initial);
   const [text, edit] = useState("");
@@ -190,7 +192,7 @@ export function ApiPreview({ initial }: { initial: PreviewView }) {
         </Actions>
       </Card>
       <Card title={gpt && !gpt.rehearsal ? "Monitored budget" : "Simulated billing"} status={<Badge>USD</Badge>}>
-        <StatusList>
+        <StatusList wrap>
           <StatusItem
             tone="neutral"
             label="Estimated token cost"
@@ -209,14 +211,14 @@ export function ApiPreview({ initial }: { initial: PreviewView }) {
               (state.reportedCents === null ? "" : "$" + dollars(state.reportedCents) + " · ") + (gpt && !gpt.reporting ? "Disconnected" : state.reportStatus)
             }
           />
-          <StatusItem tone="neutral" label="Budget on hold" value={"$" + dollars(reservedCents)} />
-          <StatusItem tone="neutral" label="Budget used / stop" value={"$" + dollars(state.budgetCents) + " / $" + dollars(state.stopCents)} />
+          <StatusItem tone={reservedCents ? "info" : "neutral"} label="Budget on hold" value={"$" + dollars(reservedCents)} />
         </StatusList>
         <CardHelp>
           Up to ${dollars(state.taskCents)} held per prompt.{" "}
-          {gpt ? (gpt.reporting ? "Reports cover closed UTC days." : "Current costs are estimates.") : "Reports update automatically."} Budget use rounds
-          estimates up to the next cent. {state.through !== null && "Covered through " + new Date(state.through).toLocaleString() + "."}
+          {gpt ? (gpt.reporting ? "Closed UTC days checked every five hours while open." : "New usage stays estimated.") : "Reports update automatically."}{" "}
+          {state.through !== null && "Covered through " + new Date(state.through).toLocaleString() + "."}
         </CardHelp>
+        <ApiBudgetTotal view={state} monthlyCents={state.monthlyCents} />
       </Card>
     </main>
   );
