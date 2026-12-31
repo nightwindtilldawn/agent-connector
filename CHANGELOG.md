@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Connect saved Grok chats.** The desktop can continue an eligible saved text chat after a separate load review, confirmation and exact replay. Personal supports owner messages. Collaboration also supports approved peer replies. [Checks and limitations](experiments/grok-acp/after-first-exchange.md#connect-a-saved-chat).
+
 - **Externally launched Grok Build sessions.** Agent Connector discovers sessions the user opens in Grok Build from the host daemon's `meta.json`, places them with the existing session organization rules, and keeps them view-only. Finding a session does not grant messaging, Team tools, Shared Memory or spending.
 
 - [Shared Memory checkpoints](docs/ordinary-mcp-memory.md#contribution-checkpoints) prompt agents to share a reusable finding with evidence after checked work. Existing permissions apply. Automatic submissions have duplicate checks and limits per session and project.

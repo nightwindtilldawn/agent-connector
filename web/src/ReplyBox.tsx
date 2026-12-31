@@ -354,7 +354,16 @@ function StateBar({
 }
 
 /** Under every conversation: the composer when the session takes words now, else one line saying why not and what to do. */
-export function SessionFooter({ session, working }: { session: Session; working?: boolean }) {
+import { ConnectGrok } from "./ConnectGrok.tsx";
+export function SessionFooter({ session, working, onConnected }: { session: Session; working?: boolean; onConnected?: (key: string) => void }) {
+  if (session.agent === "grok-build" && session.reply?.kind === "readonly" && onConnected && typeof window !== "undefined" && window.agentConnector) {
+    return (
+      <StateBar tone="readonly" title="View-only · Grok Build">
+        <ConnectGrok key={session.key} session={session} onConnected={onConnected} />
+      </StateBar>
+    );
+  }
+
   return <ReplyBox key={session.key} session={session} working={working} />;
 }
 

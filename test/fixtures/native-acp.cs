@@ -214,7 +214,7 @@ static class NativeAcp {
                 if (method == "initialize" && trial) {
                     var methods = mode == "no-cache" ? new[] {new {id="xai.api_key"}} :
                         new[] {new {id="xai.api_key"},new {id="cached_token"}};
-                    Reply(id,new {protocolVersion=1, authMethods=methods});
+                    Reply(id,new {protocolVersion=1, authMethods=methods,agentCapabilities=new {loadSession=mode=="external"||peers}});
                 }
                 else if (method == "initialize") Reply(id, new { protocolVersion = 1 });
                 else if (trial && method=="authenticate") {
@@ -225,6 +225,18 @@ static class NativeAcp {
                     if (mode=="fields") Reply(id,new {unexpected=true});
                     else if (mode=="newline") Reply(id,null);
                     else Reply(id,new {});
+                }
+                else if (method=="session/list" && (mode=="external"||peers) && authenticated) {
+                    for(int i=0;i<1000 && File.Exists(marker+".hold") && !File.Exists(marker+".hold.done");i++) Thread.Sleep(10);
+                    Reply(id,new {sessions=new[]{new {sessionId=Session,cwd=Environment.CurrentDirectory}}});
+                }
+                else if (method=="session/load" && (mode=="external"||peers) && authenticated) {
+                    if ((string)p["sessionId"]!=Session || (string)p["cwd"]!=Environment.CurrentDirectory || ((object[])p["mcpServers"]).Length!=(peers?1:0)) return 5;
+                    if(peers)relay=(Map)((object[])p["mcpServers"])[0];
+                    Update(null,new {sessionUpdate="user_message_chunk",content=new {type="text",text="previous"}});
+                    Chunk(null,"answer");
+                    var detail = new {sessionId=Session,cwd=Environment.CurrentDirectory,currentModelId="grok-4.7"};
+                    Reply(id,new {_meta=new Map {{"sessionId",Session},{"x.ai/sessionDetail",detail},{"x.ai/resumeQuality",new {replay_disposition="full"}}}});
                 }
                 else if (method == "session/new") {
                     var servers=(object[])p["mcpServers"];

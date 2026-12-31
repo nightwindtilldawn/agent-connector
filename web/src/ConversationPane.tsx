@@ -53,6 +53,7 @@ export function ConversationPane({
   jump,
   excerpt,
   onJumpHandled,
+  onConnected,
   showExecution = true,
 }: {
   session: Session;
@@ -61,6 +62,7 @@ export function ConversationPane({
   jump?: { id: string } | null;
   excerpt?: { available: boolean; close: () => void };
   /** Only the live transcript needs a fresh signal. The footer keeps the actual session state. */
+  onConnected?: (key: string) => void;
   showExecution?: boolean;
   onJumpHandled?: () => void;
 }) {
@@ -249,7 +251,7 @@ export function ConversationPane({
         )}
       </div>
       <div className="dock">
-        <SessionFooter session={session} working={session.state === "running"} />
+        <SessionFooter onConnected={onConnected} session={session} working={session.state === "running"} />
       </div>
     </div>
   );

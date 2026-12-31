@@ -17,6 +17,7 @@ export const grokPolicy: NativePolicy = Object.freeze({
   // and fresh consent.
   conversations: Object.freeze(["owner", "coding", "collaboration", "team"] as const),
   trialPrompt,
+  externalLoad: true,
   release: releaseSchema,
   id: releaseId,
   subject: releaseSubject,

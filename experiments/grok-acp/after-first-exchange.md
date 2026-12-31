@@ -159,3 +159,33 @@ Ledger migration 49 adds an initially empty startup table with the provider, rel
 What to try first, one type per session: two or three messages in an owner conversation with **Stop** during one of them. In coding, ask for a change to an existing file in the workspace and decide the card. In collaboration, have one approved agent send one message and check its reply arrives. Anything the client does outside these contracts closes the session. Record what happened in this file.
 
 [`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account, never starts the client, and labels what it records as a rehearsal.
+
+## Connect a saved chat
+
+In the desktop Workbench, close the original client and choose **Connect…** on a saved Grok Build chat.
+The discovery row stays read-only. The confirmed conversation opens under a fresh managed address for the
+same native ID. Use the composer or Stop there. Close it in Integration details before returning to Grok.
+Connection sends no prompt. Provider Managed charges can include startup, background requests and retries.
+Personal allows owner turns. Collaboration also permits approved peer turns through the existing relay.
+Neither grants Team roles, prior tool approvals or automatic startup.
+
+**Qualification is separate and currently unproven on a real client.** Existing reports cannot enable
+Connect. Only after an independent operator has verified the same installed build, login, model, mode and
+workspace, the owner or collaboration report can include a top-level `external` decision with boolean
+`passed` and a nonempty `evidence` reference alongside the normal results. Record the complete review
+together. The Registry uses a separate external-load/1 subject and the same review time and expiry.
+A new review without that decision leaves discovery read-only. Normal trust, billing, a matching desktop
+confirmation and a free launch slot remain necessary. This is separate from crash and graceful recovery.
+
+Before a pass, require evidence that the authenticated client lists the exact ID in the dedicated profile,
+loads it exclusively (including a competing writer check), preserves model and workspace, isolates subsequent
+desktop-only text from discovery, and imports no old approvals, tools or pending actions. Verify complete
+text replay, billing including auxiliary requests, Stop, revocation and cleanup on that route. If the chat
+exists only in the monitored profile, the client cannot guarantee exclusive continuation, or any check is
+unknown, withhold the pass. Never share profile paths, copy a login or database, or start a substitute chat.
+
+The two-minute quiet period reduces accidental overlap. It cannot prove the original client closed.
+The initial scope is one workspace, up to 1 MiB of UTF-8 JSONL and 1–100 text entries within the existing 1,500-character
+display limit each. A single malformed line or non-text block prevents connection. The client must complete its listing within ten pages and return the ID exactly once. A missing listing, incomplete
+or conflicting replay, changed review, account or installation, or withdrawn permission blocks the route.
+Offline tests use a synthetic host and synthetic Messenger peer. They establish no hosted compatibility.
