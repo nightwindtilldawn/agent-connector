@@ -76,6 +76,12 @@ export class Engine extends EventEmitter {
       if (this.agents.has(agent.id)) throw new Error(`Agent ${agent.id} is registered twice.`);
       this.agents.set(agent.id, agent);
     }
+    // A complete document is the current record. Re-read it after a restart so a
+    // later parser can clear a field the stored row still holds.
+    const documents = [...this.agents.values()].filter((agent) => agent.document).map((agent) => agent.id);
+    if (documents.length) {
+      this.db.prepare(`UPDATE files SET mtime = 0 WHERE agent IN (${documents.map(() => "?").join(",")})`).run(...documents);
+    }
   }
 
   agent(id: string) {
@@ -180,7 +186,8 @@ export class Engine extends EventEmitter {
       state = {};
     }
     // A document is rewritten whole: read it from the start whenever it changed.
-    if (agent.document) {
+    const asDocument = Boolean(agent.document && (agent.documentFile?.(row.path) ?? true));
+    if (asDocument) {
       offset = 0;
       state = {};
     }
@@ -192,7 +199,7 @@ export class Engine extends EventEmitter {
       const readAt = (into: Buffer, at: number) => (text ? text.copy(into, 0, at, at + into.length) : readSync(fd, into, 0, into.length, at));
       const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, mtime, readAt, chunk: this.chunk });
       const sink = listener.beside(this.sink(agent.id, seen));
-      if (agent.document) {
+      if (asDocument) {
         any = this.readDocument(agent, row.path, size, state, sink);
         // A write still in progress is left unread, so the next pass tries again.
         if (!any) {
@@ -281,7 +288,7 @@ export class Engine extends EventEmitter {
     const fields = db.prepare(`
       UPDATE sessions SET
         file = COALESCE($file, file),
-        cwd = COALESCE($cwd, cwd),
+        cwd = CASE WHEN $clearCwd = 1 THEN NULL ELSE COALESCE($cwd, cwd) END,
         client = COALESCE($client, client),
         started_at = CASE WHEN $at IS NULL THEN started_at ELSE MIN(COALESCE(started_at, $at), $at) END,
         updated_at = CASE WHEN $at IS NULL THEN updated_at ELSE MAX(COALESCE(updated_at, $at), $at) END
@@ -317,7 +324,14 @@ export class Engine extends EventEmitter {
       return key;
     };
     const touch = (key: string, at: number | null, u?: SessionUpdate) =>
-      fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
+      fields.run({
+        file: u?.file ?? null,
+        cwd: typeof u?.cwd === "string" ? u.cwd : null,
+        clearCwd: u?.cwd === null ? 1 : 0,
+        client: u?.client ?? null,
+        at,
+        key,
+      });
     return {
       session(u: SessionUpdate) {
         const key = keyOf(u.sessionId);

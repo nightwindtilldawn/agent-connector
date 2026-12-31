@@ -29,7 +29,8 @@ export interface UsageEvent extends Tokens {
 export interface SessionUpdate {
   sessionId: string;
   file?: string;
-  cwd?: string;
+  /** A folder to store. `null` clears a folder the complete document no longer names. Left out: this update does not say. */
+  cwd?: string | null;
   client?: string;
   at?: number; // a line's time: widens started_at / updated_at
   /** A title candidate and its rank: 0 named by the user, 1 generated, 2 first prompt. */
@@ -141,6 +142,8 @@ export interface Agent {
    * whenever its size or time changes, including when the writer left no trailing newline.
    */
   document?: true;
+  /** When `document` is set, which discovered files are whole documents. Left out: every file of this agent. */
+  documentFile?(path: string): boolean;
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
   items?(value: any, offset: number, source?: string | null): ConversationItem[];

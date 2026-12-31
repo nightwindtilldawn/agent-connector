@@ -18,7 +18,7 @@ process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
 process.env.ANTIGRAVITY_HOME = join(root, "antigravity-none");
 process.env.DSH_HOME = join(root, "dsh");
 
-const { grokBuild, grokBuildCwd } = await import("../src/agents/grok-build.ts");
+const { grokBuild, grokBuildCwd, grokBuildProjectKey } = await import("../src/agents/grok-build.ts");
 const { grok } = await import("../src/agents/grok.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { toolAllowed } = await import("../src/messaging/integration.ts");
@@ -60,8 +60,8 @@ function meta(id: string, extra: Record<string, unknown> = {}) {
   };
 }
 
-function writeMeta(id: string, extra: Record<string, unknown> = {}) {
-  const folder = join(root, "grok", "agent-host-daemon", "sessions", id);
+function writeMeta(id: string, extra: Record<string, unknown> = {}, folderId = id) {
+  const folder = join(root, "grok", "agent-host-daemon", "sessions", folderId);
   mkdirSync(folder, { recursive: true });
   // Host files are rewritten whole and often have no trailing newline.
   writeFileSync(join(folder, "meta.json"), JSON.stringify(meta(id, extra)));
@@ -87,7 +87,7 @@ writeMeta(ARCHIVED, { isArchived: true, title: "Archived session" });
 writeMeta(AMBIGUOUS, { workspacePaths: [CWD, ELSEWHERE], title: "Two folders" });
 writeMeta(STRANGER, { workspacePaths: [ELSEWHERE], title: "Another project" });
 writeMeta(TREE, { workspacePaths: [WORKTREE], title: "Worktree session" });
-writeTranscript(ARCHIVED, "project", [
+writeTranscript(ARCHIVED, grokBuildProjectKey(CWD), [
   { role: "user", message: { content: [{ type: "text", text: "check what grok can do" }] } },
   {
     role: "assistant",
@@ -338,4 +338,205 @@ test("Auto places an eligible Grok Build session from its worktree, and Suggest 
 
   writeMeta(TREE, { workspacePaths: [WORKTREE], title: "Worktree session" });
   rmSync(join(root, "grok", "agent-host-daemon", "sessions", peer), { recursive: true, force: true });
+});
+
+test("a conversation is read only from the indexed session's verified workspace", () => {
+  const id = "12121212-0000-4000-8000-000000000012";
+  const other = grokBuildProjectKey(ELSEWHERE);
+  const home = grokBuildProjectKey(CWD);
+  writeMeta(id, { title: "Bound session" });
+  writeTranscript(id, home, [{ role: "user", message: { content: "right" } }]);
+  const first = indexed();
+  assert.deepEqual(
+    conversationView(first.db, first.engine, `grok-build:${id}`, 300, false, undefined, first.integrations)?.items.map((item) => item.text),
+    ["right"],
+  );
+  first.db.close();
+
+  writeTranscript(id, other, [{ role: "user", message: { content: "other copy" } }]);
+  const both = indexed();
+  assert.deepEqual(
+    conversationView(both.db, both.engine, `grok-build:${id}`, 300, false, undefined, both.integrations)?.items.map((item) => item.text),
+    ["right"],
+  );
+  both.db.close();
+
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", id), { recursive: true, force: true });
+  writeTranscript(id, other, [{ role: "user", message: { content: "other copy" } }]);
+  writeTranscript(id, home, [{ role: "user", message: { content: "right" } }]);
+  const reversed = indexed();
+  assert.deepEqual(
+    conversationView(reversed.db, reversed.engine, `grok-build:${id}`, 300, false, undefined, reversed.integrations)?.items.map((item) => item.text),
+    ["right"],
+  );
+  reversed.db.close();
+
+  const missing = "13131313-0000-4000-8000-000000000013";
+  writeTranscript(missing, home, [{ role: "user", message: { content: "not indexed" } }]);
+  const unindexed = indexed();
+  assert.equal(conversationView(unindexed.db, unindexed.engine, `grok-build:${missing}`, 300, false, undefined, unindexed.integrations), null);
+  unindexed.db.close();
+
+  writeMeta(id, { workspacePaths: [CWD, ELSEWHERE], title: "Ambiguous conversation" });
+  const ambiguous = indexed();
+  assert.deepEqual(conversationView(ambiguous.db, ambiguous.engine, `grok-build:${id}`, 300, false, undefined, ambiguous.integrations)?.items, []);
+  ambiguous.db.close();
+
+  rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", id), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", other, "agent-transcripts", id), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", missing), { recursive: true, force: true });
+});
+
+test("an ambiguous or removed workspace clears the stored folder, including after restart", async () => {
+  const id = "14141414-0000-4000-8000-000000000014";
+  const ledger = join(root, "cwd-clear.db");
+  const open = () => {
+    const db = openDb(ledger);
+    const engine = new Engine(db, [grokBuild]);
+    engine.discover();
+    engine.poll();
+    return { db, engine, integrations: workbenchIntegrations(db) };
+  };
+  writeMeta(id, { workspacePaths: [WORKTREE], title: "Worktree session", createdAtMs: Date.now(), updatedAtMs: Date.now() + 1 });
+  let current = open();
+  assert.equal(listSessions(current.db, current.integrations, new Map(), new Set()).find((s) => s.sessionId === id)?.cwd, WORKTREE);
+  current.db.close();
+
+  writeMeta(id, { workspacePaths: [WORKTREE, ELSEWHERE], title: "Two projects", updatedAtMs: Date.now() + 2 });
+  current = open();
+  assert.equal(listSessions(current.db, current.integrations, new Map(), new Set()).find((s) => s.sessionId === id)?.cwd, null);
+  current.db.close();
+
+  current = open();
+  assert.equal(listSessions(current.db, current.integrations, new Map(), new Set()).find((s) => s.sessionId === id)?.cwd, null);
+  current.db.close();
+
+  writeMeta(id, { workspacePaths: [], title: "No folder", updatedAtMs: Date.now() + 3 });
+  current = open();
+  assert.equal(listSessions(current.db, current.integrations, new Map(), new Set()).find((s) => s.sessionId === id)?.cwd, null);
+  current.db.close();
+
+  writeMeta(id, { workspacePaths: [ELSEWHERE], title: "Independent folder", updatedAtMs: Date.now() + 4 });
+  current = open();
+  assert.equal(listSessions(current.db, current.integrations, new Map(), new Set()).find((s) => s.sessionId === id)?.cwd, ELSEWHERE);
+  current.db.close();
+
+  const auto = await organized("auto", "org-auto-ambiguous");
+  try {
+    writeMeta(id, { workspacePaths: [WORKTREE], title: "Worktree session", updatedAtMs: Date.now() + 5 });
+    auto.engine.discover();
+    auto.engine.poll();
+    auto.organizer.tick();
+    assert.ok(auto.organizer.view(auto.project).sessions.find((s) => s.session === `grok-build:${id}`));
+    const placed = auto.workstreams.apply({
+      action: "create",
+      expectedRevision: auto.workstreams.snapshot().revision,
+      project: auto.project,
+      name: "Owner place",
+    });
+    auto.workstreams.apply({
+      action: "place-sessions",
+      expectedRevision: auto.workstreams.snapshot().revision,
+      sessions: [`grok-build:${id}`],
+      target: { kind: "workstream", workstream: placed.workstream as string },
+    });
+    writeMeta(id, { workspacePaths: [WORKTREE, ELSEWHERE], title: "Two projects", updatedAtMs: Date.now() + 6 });
+    auto.engine.poll();
+    auto.organizer.tick();
+    const view = auto.organizer.view(auto.project);
+    const row = view.sessions.find((s) => s.session === `grok-build:${id}`);
+    assert.equal(row?.place.workstream, placed.workstream);
+    assert.equal(listSessions(auto.db, auto.integrations, new Map(), new Set()).find((s) => s.sessionId === id)?.cwd, null);
+  } finally {
+    auto.db.close();
+  }
+
+  rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+});
+
+test("changing UUID capitalization keeps one session across restart", () => {
+  const id = "15151515-0000-4000-8000-000000000015";
+  const ledger = join(root, "uuid-case.db");
+  writeMeta(id, { title: "Original case", workspacePaths: [CWD] });
+  const listed = (db: ReturnType<typeof openDb>) =>
+    (
+      db.prepare("SELECT session_id, title FROM sessions WHERE agent = 'grok-build' AND lower(session_id) = ?").all(id) as Array<{
+        session_id: string;
+        title: string;
+      }>
+    ).map((row) => ({ session_id: row.session_id, title: row.title }));
+  const first = openDb(ledger);
+  try {
+    const engine = new Engine(first, [grokBuild]);
+    engine.discover();
+    engine.poll();
+    writeMeta(id.toUpperCase(), { title: "UUID case changed", workspacePaths: [CWD], updatedAtMs: T0 + 9000 }, id);
+    engine.poll();
+    assert.deepEqual(listed(first), [{ session_id: id, title: "UUID case changed" }]);
+  } finally {
+    first.close();
+  }
+
+  const again = openDb(ledger);
+  try {
+    const restarted = new Engine(again, [grokBuild]);
+    restarted.discover();
+    restarted.poll();
+    assert.deepEqual(listed(again), [{ session_id: id, title: "UUID case changed" }]);
+  } finally {
+    again.close();
+  }
+  rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+});
+
+test("transcript rows keep source order, and a zero limit returns no items", () => {
+  const id = "16161616-0000-4000-8000-000000000016";
+  writeMeta(id, { title: "Ordered transcript" });
+  writeTranscript(id, grokBuildProjectKey(CWD), [
+    {
+      role: "assistant",
+      message: {
+        content: [
+          { type: "text", text: "before" },
+          { type: "tool_use", name: "Read", input: { path: "aaa" } },
+          { type: "text", text: "after" },
+        ],
+      },
+    },
+  ]);
+  const { db, engine, integrations } = indexed();
+  const view = conversationView(db, engine, `grok-build:${id}`, 300, false, undefined, integrations)!;
+  assert.deepEqual(
+    view.items.map((item) => item.tool?.name ?? item.text),
+    ["before", "Read", "after"],
+  );
+  assert.deepEqual(conversationView(db, engine, `grok-build:${id}`, 0, false, undefined, integrations)?.items, []);
+  db.close();
+  rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", grokBuildProjectKey(CWD), "agent-transcripts", id), { recursive: true, force: true });
+});
+
+test("a transcript written after discovery refreshes without a metadata change", () => {
+  const id = "17171717-0000-4000-8000-000000000017";
+  writeMeta(id, { title: "Late transcript" });
+  const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
+  const engine = new Engine(db, [grokBuild]);
+  engine.discover();
+  engine.poll();
+  assert.deepEqual(conversationView(db, engine, `grok-build:${id}`, 300, false, undefined, integrations)?.items, []);
+  let changes = 0;
+  engine.on("change", () => changes++);
+  writeTranscript(id, grokBuildProjectKey(CWD), [{ role: "user", message: { content: "late text" } }]);
+  assert.equal(engine.discover() > 0, true);
+  assert.equal(engine.poll() > 0, true);
+  assert.equal(changes > 0, true);
+  assert.deepEqual(
+    conversationView(db, engine, `grok-build:${id}`, 300, false, undefined, integrations)?.items.map((item) => item.text),
+    ["late text"],
+  );
+  db.close();
+  rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", grokBuildProjectKey(CWD), "agent-transcripts", id), { recursive: true, force: true });
 });

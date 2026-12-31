@@ -22,6 +22,20 @@ export const grokBuildRoot = (home = config.grokHome) => join(home, "agent-host-
 export const grokBuildSessions = (home = config.grokHome) => join(grokBuildRoot(home), "sessions");
 export const grokBuildProjects = (home = config.grokHome) => join(grokBuildRoot(home), "projects");
 
+/** Ledger ids are lowercase. Folder names on disk keep the host's spelling. */
+export function grokBuildId(sessionId: string): string | undefined {
+  return ID.test(sessionId) ? sessionId.toLowerCase() : undefined;
+}
+
+/** The host's project folder name for one workspace path. */
+export function grokBuildProjectKey(cwd: string): string {
+  return cwd
+    .replace(/:/g, "")
+    .replace(/[\\/.]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
 function readJson(path: string): any {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -30,9 +44,34 @@ function readJson(path: string): any {
   }
 }
 
+function namedFolder(root: string, sessionId: string): string | undefined {
+  const id = grokBuildId(sessionId);
+  if (!id) return undefined;
+  for (const name of [sessionId, id]) {
+    const path = join(root, name);
+    if (statOrNull(path)?.isDirectory()) return path;
+  }
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.toLowerCase() === id) return join(root, entry.name);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** The session folder, when the id is a session id and the host has that folder. */
+export function grokBuildSessionFolder(sessionId: string, home = config.grokHome): string | undefined {
+  return namedFolder(grokBuildSessions(home), sessionId);
+}
+
 /** The session folder's meta.json, when the id is a session id. */
 export function grokBuildMetaPath(sessionId: string, home = config.grokHome): string | undefined {
-  return ID.test(sessionId) ? join(grokBuildSessions(home), sessionId, META) : undefined;
+  const folder = grokBuildSessionFolder(sessionId, home);
+  if (folder) return join(folder, META);
+  const id = grokBuildId(sessionId);
+  return id ? join(grokBuildSessions(home), id, META) : undefined;
 }
 
 export function grokBuildMeta(sessionId: string, home = config.grokHome): any {
@@ -48,9 +87,9 @@ export function grokBuildCwd(meta: any): string | undefined {
   return typeof cwd === "string" && cwd && isAbsolute(cwd) ? cwd : undefined;
 }
 
-/** The transcript the host wrote in the clear, if it has written one. */
-export function grokBuildTranscript(sessionId: string, home = config.grokHome): string | undefined {
-  if (!ID.test(sessionId)) return undefined;
+function transcriptsFor(sessionId: string, home: string): string[] {
+  const id = grokBuildId(sessionId);
+  if (!id) return [];
   const root = grokBuildProjects(home);
   let projects: string[];
   try {
@@ -58,49 +97,65 @@ export function grokBuildTranscript(sessionId: string, home = config.grokHome): 
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
   } catch {
-    return undefined;
+    return [];
   }
-  const name = `${sessionId}.jsonl`;
+  const found: string[] = [];
   for (const project of projects) {
-    const path = join(root, project, "agent-transcripts", sessionId, name);
-    if (statOrNull(path)?.isFile()) return path;
+    const folder = namedFolder(join(root, project, "agent-transcripts"), id);
+    if (!folder) continue;
+    const path = join(folder, `${basename(folder)}.jsonl`);
+    if (statOrNull(path)?.isFile()) found.push(path);
+    else {
+      const lower = join(folder, `${id}.jsonl`);
+      if (statOrNull(lower)?.isFile()) found.push(lower);
+    }
   }
-  return undefined;
+  return found;
+}
+
+/** The transcript for this session in its verified workspace, if provenance is unambiguous. */
+export function grokBuildTranscript(sessionId: string, home = config.grokHome): string | undefined {
+  const meta = grokBuildMeta(sessionId, home);
+  const cwd = grokBuildCwd(meta);
+  if (!cwd) return undefined;
+  const project = grokBuildProjectKey(cwd);
+  const matches = transcriptsFor(sessionId, home).filter((path) => basename(dirname(dirname(dirname(path)))) === project);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function clip(text: string, max = 1500) {
   return text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text;
 }
 
-function texts(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part) => part?.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("\n");
-}
-
-function tools(content: unknown): Array<{ name: string; input?: string }> {
-  if (!Array.isArray(content)) return [];
-  return content
-    .filter((part) => part?.type === "tool_use" && typeof part.name === "string")
-    .map((part) => ({ name: part.name, input: part.input === undefined ? undefined : JSON.stringify(part.input, null, 2) }));
-}
-
-/** Conversation rows from one transcript line. */
+/** Conversation rows from one transcript line, in the source block order. */
 export function grokBuildItems(value: any, offset: number): ConversationItem[] {
   const role = value?.role;
   if (role !== "user" && role !== "assistant") return [];
   const content = value?.message?.content;
+  if (typeof content === "string") {
+    const text = content.trim();
+    return text ? [{ id: `o${offset}:0`, role, text: clip(text) }] : [];
+  }
+  if (!Array.isArray(content)) return [];
   const out: ConversationItem[] = [];
-  const text = texts(content).trim();
-  if (text) out.push({ id: `o${offset}:${role}`, role, text: clip(text) });
-  if (role === "assistant") for (const [i, tool] of tools(content).entries()) out.push({ id: `o${offset}:tool:${i}`, role: "assistant", tool });
+  for (const [i, part] of content.entries()) {
+    if (part?.type === "text" && typeof part.text === "string") {
+      const text = part.text.trim();
+      if (text) out.push({ id: `o${offset}:${i}`, role, text: clip(text) });
+    } else if (role === "assistant" && part?.type === "tool_use" && typeof part.name === "string") {
+      out.push({
+        id: `o${offset}:${i}`,
+        role: "assistant",
+        tool: { name: part.name, input: part.input === undefined ? undefined : JSON.stringify(part.input, null, 2) },
+      });
+    }
+  }
   return out;
 }
 
-export function grokBuildConversation(sessionId: string, limit: number, home = config.grokHome): ConversationItem[] {
+export function grokBuildConversation(sessionId: string, limit: number, home = config.grokHome): ConversationItem[] | null {
+  if (!grokBuildMeta(sessionId, home)) return null;
+  if (limit <= 0) return [];
   const path = grokBuildTranscript(sessionId, home);
   if (!path) return [];
   let text: string;
@@ -128,28 +183,36 @@ export const grokBuild: Agent = {
   id: "grok-build",
   name: "Grok Build",
   document: true,
+  documentFile: (path) => basename(path) === META,
 
   discover(sessions) {
-    return findFiles(grokBuildSessions(), (name) => name === META, 2, sessions).filter((path) => ID.test(basename(dirname(path))));
+    const metas = findFiles(grokBuildSessions(), (name) => name === META, 2, sessions).filter((path) => ID.test(basename(dirname(path))));
+    const transcripts = findFiles(grokBuildProjects(), (name) => name.toLowerCase().endsWith(".jsonl"), 4, sessions).filter((path) => {
+      const folder = basename(dirname(path));
+      return ID.test(folder) && basename(path).toLowerCase() === `${folder.toLowerCase()}.jsonl`;
+    });
+    return [...metas, ...transcripts];
   },
 
   parseLine(v, line, sink) {
+    if (basename(line.path) !== META) return;
     if (v?.schemaVersion !== 1 || typeof v.sessionId !== "string" || !ID.test(v.sessionId)) return;
     const folder = basename(dirname(line.path));
     if (folder.toLowerCase() !== v.sessionId.toLowerCase()) return;
+    const sessionId = folder.toLowerCase();
     const cwd = grokBuildCwd(v);
     const created = typeof v.createdAtMs === "number" ? v.createdAtMs : undefined;
     const updated = typeof v.updatedAtMs === "number" ? v.updatedAtMs : created;
     sink.session({
-      sessionId: v.sessionId,
+      sessionId,
       file: line.path,
       client: "Grok Build",
-      ...(cwd && { cwd }),
+      cwd: cwd ?? null,
       ...((created ?? updated) !== undefined && { at: created ?? updated }),
     });
-    if (updated !== undefined && updated !== created) sink.session({ sessionId: v.sessionId, at: updated });
+    if (updated !== undefined && updated !== created) sink.session({ sessionId, at: updated });
     const title = typeof v.title === "string" ? titleFrom(v.title) : undefined;
-    if (title) sink.session({ sessionId: v.sessionId, title: { text: title, rank: 1 } });
+    if (title) sink.session({ sessionId, title: { text: title, rank: 1 } });
   },
 
   items(v, offset) {

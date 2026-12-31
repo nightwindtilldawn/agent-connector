@@ -15,6 +15,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Externally launched Grok Build sessions.** Agent Connector discovers sessions the user opens in Grok Build from the host daemon's `meta.json`, places them with the existing session organization rules, and keeps them view-only. Finding a session does not grant messaging, Team tools, Shared Memory or spending.
 
+### Fixed
+
+- **Grok Build discovery review.** A conversation is shown only for an indexed session in its verified workspace. An ambiguous or missing workspace clears the stored folder. Session ids are stored in one case. Transcript rows keep source order, a later transcript write refreshes an open Workbench, and a zero conversation limit returns no items.
+
 - Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
   sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
 
