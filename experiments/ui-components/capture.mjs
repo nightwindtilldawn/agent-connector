@@ -192,6 +192,14 @@ const offline = new SessionLauncher(
 // Model the owner's open Trusted Local session in the first preview without launching a process.
 // The refresh rehearsal edits the offline session's workspace. A running session makes this field read-only.
 let offlineOpen = !args["checks-only"];
+if (offlineOpen) {
+  // A running Trusted Local session needs its own evidence and consent.
+  const { coreCapabilities } = await import("../../src/execution-profile-types.ts");
+  for (const op of coreCapabilities)
+    registry.observe({...profileQuery(sample,op),value:true,source:{kind:"qualification",id:"preview-offline"}});
+  await offline.decide({revision:offline.view(true).profile.revision,accept:true,
+    options:{collaboration:false,gracefulRecovery:false,crashRecovery:false}});
+}
 const offlineView=offline.view.bind(offline);
 offline.view=owner=>({...offlineView(owner),...(offlineOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 /** Tool readiness as the engine would report it (src/messaging/readiness.ts), made up for the pictures. */

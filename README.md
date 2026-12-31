@@ -62,7 +62,7 @@ Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
 `npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it. After a web build, `node experiments/knowledge-workbench/check.mjs --viewer` rehearses the desktop viewer with synthetic memory and saves screenshots in `dist/viewer`.
 
-[Running tests and checking cleanup](docs/test-processes.md) covers the test runner, temporary folders and synthetic sign-in windows.
+[Running tests and checking cleanup](docs/suite-cleanup.md) covers the test runner, temporary folders and synthetic sign-in windows.
 
 `node test/inventory.ts` lists the test files selected locally and across the Windows CI shards, their direct
 experiment imports, PowerShell tests, separate offline contracts and remaining manual experiment scripts and helpers.

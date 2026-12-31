@@ -1,6 +1,6 @@
 // Run the ordinary Node test selection inside one disposable directory per
 // invocation (or CI shard). Never enumerate or remove a sibling in system TEMP.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ function verify() {
     throw Error("Test directory replaced, refusing cleanup.");
 }
 
-function run() {
+async function run() {
   const args = process.argv.slice(2);
   const temp = join(root, "t");
   mkdirSync(temp);
@@ -36,16 +36,25 @@ function run() {
     const quote = (arg: string) => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
     args.splice(0, args.length, process.execPath, args.map(quote).join(" "));
   }
-  const result = spawnSync(command, args, options);
-  if (result.error) throw result.error;
+  // Explicit pipes keep a hidden Windows job's output visible in a real terminal too.
+  const child = spawn(command, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.pipe(process.stdout, { end: false });
+  child.stderr.pipe(process.stderr, { end: false });
+  const interrupt = () => child.kill();
+  process.once("SIGINT", interrupt);
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  process.off("SIGINT", interrupt);
   verify();
   const entries = readdirSync(temp);
   if (entries.length) console.warn("[test cleanup] temporary entries left for parent:", entries.length);
-  return result.status ?? 1;
+  return status ?? 1;
 }
 
 try {
-  process.exitCode = run();
+  process.exitCode = await run();
 } finally {
   verify();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

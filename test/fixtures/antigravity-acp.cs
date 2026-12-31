@@ -104,7 +104,10 @@ static class AntigravityAcp {
                 if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected) return 11;
                 if (GetConsoleWindow() == IntPtr.Zero || IsWindowVisible(GetConsoleWindow())) return 12;
                 Console.WriteLine("Agent Connector sign-in window test. No input needed.");
-                return File.Exists(Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), "cancel-login")) ? 1 : 0;
+                string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+                bool cancel = File.Exists(Path.Combine(profile, "cancel-login"));
+                File.AppendAllText(Path.Combine(profile, "hidden-login"), cancel ? "cancel" : "success");
+                return cancel ? 1 : 0;
             }
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);

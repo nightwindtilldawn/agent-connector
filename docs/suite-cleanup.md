@@ -17,7 +17,7 @@ bypasses the suite wrapper. Experiments that have their own commands stay separa
   Node. A process left alive after three seconds of shutdown fails the run.
   The job closes over its descendants, including detached children. No other
   process is selected by executable name or PID. This also bounds accidental
-  orphans from a crashed test worker. A forced kill of the outer runner can
+  orphans from a crashed test worker. An interruption (including Ctrl+C) of the outer runner can
   still leave its temporary root behind.
 - This is a lifetime check, not a sandbox. Tests still have to select synthetic
   clients, independent homes and disposable ledgers. Files outside the run's
