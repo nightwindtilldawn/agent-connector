@@ -56,7 +56,7 @@ export function usefulFinding(body: string, grounds: string) {
   const check = evidence.slice(0, split).trim();
   const observed = evidence.slice(split + 1).trim();
   if (split < 0 || check.length < 4 || observed.length < 8 || !/\p{L}/u.test(check) || !/\p{L}/u.test(observed)) return false;
-  if (/^(?:all )?(?:tests?|checks?|ci|build) (?:passed|succeeded|green)$/u.test(observed)) return false;
+  if (/^(?:all )?(?:\p{Nd}+ )?(?:tests?|checks?|ci|build) (?:passed|succeeded|green)(?: successfully)?$/u.test(observed)) return false;
   if (
     finding === observed ||
     finding === evidence ||
@@ -69,7 +69,8 @@ export function usefulFinding(body: string, grounds: string) {
 }
 
 // One changed comparison, quantity or negation can reverse a result even with near-identical wording.
-const qualifiers = (text: string) => text.match(/[\d<>=!]+|\b(?:never|no|not|without|only)\b|n't\b/gu)?.join();
+// Mathematical symbols include +, −, ≤ and ≥. ASCII minus is a dash, not a mathematical symbol.
+const qualifiers = (text: string) => text.match(/\p{N}+(?:[.,]\p{N}+)*|[\p{Sm}\p{Pd}!]+|\b(?:never|no|not|without|only)\b|n't\b/gu)?.join(" ");
 export function repeatedFinding(body: string, previous: readonly string[]) {
   const value = normalized(body);
   const conditions = qualifiers(value);

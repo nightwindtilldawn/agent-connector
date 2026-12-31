@@ -129,7 +129,14 @@ test("checkpoint comparison preserves changed conditions and evidence must descr
   assert.equal(repeatedFinding(body.replace("will", "will also"), previous), true);
   for (const variant of [body.replace("will", "will not"), body.replace(">=", "<"), body.replace("3", "4")])
     assert.equal(repeatedFinding(variant, previous), false);
+  const offset = "The synthetic parser accepts the next event only when the measured offset is ≤ 3 seconds.";
+  const signed = "The synthetic parser accepts an offset of +3 seconds only when the UTC clock is ahead of the trigger.";
+  assert.equal(repeatedFinding(offset.replace("≤", "≥"), [offset]), false);
+  for (const sign of ["-", "−", ""]) assert.equal(repeatedFinding(signed.replace("+", sign), [signed]), false);
+  assert.equal(repeatedFinding(signed.replace("+3", "+3.1"), [signed.replace("+3", "+3.2")]), false);
+  assert.equal(repeatedFinding(signed.replace("+3", "＋３"), [signed]), true);
   assert.equal(usefulFinding(body, "Queue tests: all tests passed."), false);
+  assert.equal(usefulFinding("The synthetic project has completed all scheduled checks successfully today.", "Build output: 44 tests passed."), false);
   assert.equal(usefulFinding(body, "Queue tests: one request accepted at the threshold."), true);
 });
 
