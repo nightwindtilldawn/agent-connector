@@ -106,7 +106,7 @@ test("Cursor Build persists prompt totals once across notification, result and l
   const rows = agentUsage(f.db, edges, false).models;
   assert.deepEqual(
     rows.find((r) => r.agent === "grok-acp"),
-    { agent: "grok-acp", model, period: 0, requests: null, input: 20, output: 10 },
+    { agent: "grok-acp", model, period: 0, requests: null, input: 20, output: 10, origin: "grok-acp" },
   );
   assert.equal(rows.find((r) => r.agent === "grok")?.input, 100);
   const report = stats(f.db, edges);
@@ -134,6 +134,26 @@ test("prompt-bound result and delayed notification each have one chance to repor
   f.notify(third);
   await setImmediate();
   assert.equal(f.current().tokens.total, 95);
+});
+
+test("ACP recording accepts the host cachedReadTokens shape used by usage.json", async (t) => {
+  const f = await fixture(t);
+  const id = await f.ask();
+  f.notify(id, {
+    inputTokens: 41170,
+    outputTokens: 768,
+    cachedReadTokens: 29440,
+    cacheCreationTokens: 0,
+    reasoningTokens: 587,
+    modelCalls: 3,
+  });
+  f.end();
+  await setImmediate();
+  assert.equal(f.events().length, 1);
+  assert.equal(f.events()[0].agent, "grok-acp");
+  assert.equal(f.events()[0].input, 11730);
+  assert.equal(f.events()[0].cache_read, 29440);
+  assert.equal(f.current().tokens.total, 41938);
 });
 
 test("replay, cross-session, mismatched and malformed usage do not consume a prompt", async (t) => {

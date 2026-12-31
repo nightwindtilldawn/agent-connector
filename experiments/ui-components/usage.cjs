@@ -36,6 +36,10 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
           if(window.usageCase==="empty")return Response.json({models:[],charges:[]});
           if(window.usageCase==="growth")return Response.json({models:Array.from({length:18},(_,i)=>({agent:"Future provider "+i+" with a long name",model:"synthetic",period:0,input:1,output:2,requests:null})),charges:[]});
         }
+        if(window.partial && path.includes("/stats?")){
+          const body=await (await originalFetch(url,opts)).json();
+          return Response.json({...body,availability:{"grok-acp":"partial"}});
+        }
         return originalFetch(url,opts)
       };void 0`);
     if(label==="after"&&width===1280&&theme==="light"){
@@ -84,7 +88,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await click(q("#settings-tab-agents"));
       await click(q(".agent-nav [data-agent=grok]"));
       await click(q(".agent-pane:not([hidden]) .agent-usage"));
-      await wait(q(".agent-pane:not([hidden]) .usage-page")+"?.innerText.includes('300')");
+      await wait(q(".agent-pane:not([hidden]) .usage-page")+"?.innerText.includes('350')");
       await check(id+"-build");
       continue;
     }
@@ -100,8 +104,18 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await wait(q(".usage-totals"));
     await check(id+"-activity");
     await click(button("Cursor (Grok Build)",".usage-shell"));
-    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('300')");
+    await wait(text+"?.includes('25% used') && "+text+".includes('$1.23') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Token counts are unavailable for Cursor desktop sessions')");
+    await run(q(".usage-heading")+"?.scrollIntoView({block:'start'});void 0");
     await check(id+"-build");
+    const tokens=q(".usage-content .usage-heading");
+    await run(tokens+".scrollIntoView({block:'start'});void 0");
+    await check(id+"-tokens");
+    await run("window.partial=true");
+    await click(q('.usage-page [aria-label="Refresh usage"]'));
+    await wait(text+"?.includes('Some Cursor desktop token counts are missing. Recorded totals are incomplete.') && "+text+".includes('350')");
+    await run(tokens+".scrollIntoView({block:'center'});void 0");
+    await check(id+"-partial");
+    await run("window.partial=false");
     await click(q('.manage-back'));
     await wait("document.activeElement?.textContent.includes('Cursor (Grok Build)')");
     const cli=button("Grok CLI",".usage-shell");
@@ -151,10 +165,24 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await wait("!"+usage+"?.getClientRects().length");
     await wait(q(".modal.settings[data-section=billing]"));
     await click(q('[aria-label="Close settings"]'));
-    if(theme==="light"&&width===1280){
+    {
       await click(q('[aria-label=Statistics]'));
       const period=q(".stats-controls [aria-label=Period]");
       await wait(period);
+      await wait("document.body.innerText.includes('Token counts are unavailable for Cursor desktop sessions')");
+      await check(id+"-statistics");
+      const notice="Token counts are unavailable for Cursor desktop sessions";
+      await click(q(".stats-filter-button"));
+      const cursor="[...document.querySelectorAll('.stats-menu label')].find(l=>l.textContent.includes('Cursor'))?.querySelector('input')";
+      await click(cursor);
+      await wait("!document.body.innerText.includes("+JSON.stringify(notice)+")");
+      await click(cursor);
+      await wait("document.body.innerText.includes("+JSON.stringify(notice)+")");
+      keyboard("Escape");
+      await wait("!document.querySelector('.stats-menu')");
+    }
+    if(theme==="light"&&width===1280){
+      const period=q(".stats-controls [aria-label=Period]");
       await run(period+".selectedIndex=0;"+period+".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await click(button('Usage','.stats-controls'));
       await wait(usage);
@@ -188,9 +216,19 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
         throw Error("Empty CLI row shown in the current Statistics comparison");
       await shot(label+"-"+id+"-cursor");
       await click(button("View Cursor usage",".ring-popover"));
-      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('300')");
+      await wait(text+"?.includes('25% used') && !"+text+".includes('42% used') && "+text+".includes('350') && "+text+".includes('CLI transcript') && "+text+".includes('Token counts are unavailable for Cursor desktop sessions')");
       await click(q('[aria-label="Close settings"]'));
     }
+    await click(q('[aria-label=Settings]'));
+    await click(q("#settings-tab-agents"));
+    if(await run("!!document.querySelector('.agent-select .ui-picker')?.offsetWidth")){
+      await click(q(".agent-select .ui-picker"));
+      await click(q(".agent-select [role=option][value=grok]"));
+    } else await click(q(".agent-nav [data-agent=grok]"));
+    const summary=q(".agent-pane:not([hidden]) .summary-stats");
+    await wait(summary+"?.innerText.includes('Token counts are unavailable for Cursor desktop sessions') && "+summary+".innerText.includes('350')");
+    await run(summary+".scrollIntoView({block:'center'});void 0");
+    await check(id+"-summary");
     if(await run("window.unsafeCalls.length"))throw Error("Unexpected provider or billing action");
     console.log("Usage checks passed",id);
   }

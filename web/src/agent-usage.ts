@@ -1,5 +1,12 @@
 import type { AgentUsage, ModelUsage } from "../../src/api-types.ts";
 
+export function cursorCoverage(state?: "unavailable" | "partial") {
+  if (!state) return null;
+  return state === "unavailable"
+    ? "Token counts are unavailable for Cursor desktop sessions. Totals include only recorded usage."
+    : "Some Cursor desktop token counts are missing. Recorded totals are incomplete.";
+}
+
 export function usageEdges(days: number, date = new Date()) {
   const end = new Date(date);
   end.setHours(0, 0, 0, 0);

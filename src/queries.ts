@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import type { SessionView, TokenTotals } from "./api-types.ts";
 export type { SessionView, TokenTotals } from "./api-types.ts";
+import { displayUsageAgent } from "./grok-usage.ts";
 import { RECENT_MS, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
 import { claude as claudeAgent } from "./agents/claude.ts";
@@ -175,17 +176,38 @@ export interface Summary {
   total: TokenTotals;
   byAgent: Array<{ agent: string } & TokenTotals>;
   byModel: Array<{ agent: string; model: string } & TokenTotals>;
+  /** Missing measurements stay distinct from a recorded zero. */
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 export function summary(db: Db, since: number): Summary {
   const total = totals(db.prepare(`SELECT ${TOTALS} FROM events WHERE at >= ?`).get(since));
-  const byAgent = (db.prepare(`SELECT agent, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent`).all(since) as any[]).map((r) => ({
-    agent: r.agent,
-    ...totals(r),
-  }));
-  const byModel = (db.prepare(`SELECT agent, model, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent, model`).all(since) as any[])
-    .map((r) => ({ agent: r.agent, model: r.model, ...totals(r) }))
-    .sort((a, b) => b.total - a.total);
+  const grouped = db.prepare(`SELECT agent, model, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent, model`).all(since) as any[];
+  const agents = new Map<string, ReturnType<typeof totals>>();
+  const models = new Map<string, { agent: string; model: string } & ReturnType<typeof totals>>();
+  const add = (prev: ReturnType<typeof totals> | undefined, row: ReturnType<typeof totals>) =>
+    prev
+      ? {
+          input: prev.input + row.input,
+          output: prev.output + row.output,
+          reasoning: prev.reasoning + row.reasoning,
+          cacheRead: prev.cacheRead + row.cacheRead,
+          cacheWrite: prev.cacheWrite + row.cacheWrite,
+          calls: prev.calls + row.calls,
+          total: prev.total + row.total,
+        }
+      : row;
+  for (const r of grouped) {
+    const agent = displayUsageAgent(String(r.agent), String(r.model));
+    const model = String(r.model);
+    const row = totals(r);
+    agents.set(agent, add(agents.get(agent), row));
+    const key = `${agent}\0${model}`;
+    const prev = models.get(key);
+    models.set(key, { agent, model, ...add(prev, row) });
+  }
+  const byModel = [...models.values()].sort((a, b) => b.total - a.total);
+  const byAgent = [...agents].map(([agent, row]) => ({ agent, ...row }));
   return { since, total, byAgent: byAgent.sort((a, b) => b.total - a.total), byModel };
 }
 

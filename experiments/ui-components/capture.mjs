@@ -70,6 +70,12 @@ if(args["agents-only"]){
  for(const [id,agent,source,cents] of [["free","claude","api",0],["waiting","claude","credits",null],["confirmed","grok-native","api",123]])cost.run(id,agent,source,Date.now(),Date.now(),cents);
  const insert=db.prepare("INSERT INTO events VALUES (?, 'example', ?, ?, ?, ?, ?, 0, 0, 0)");
  db.prepare("INSERT INTO events VALUES ('grok-acp:preview', 'grok-acp:preview', 'grok-acp', 'grok-4.7', ?, 200, 100, 0, 0, 0)").run(Date.now());
+ db.prepare("INSERT INTO events VALUES ('grok:preview-build', 'example', 'grok', 'grok-4.7-build', ?, 40, 10, 0, 0, 0)").run(Date.now());
+ if (process.env.UI_PREVIEW_USAGE) {
+  const native = join(process.env.GROK_HOME, "agent-host-daemon", "sessions", "2caaae46-e3cf-4146-9c3b-8ed56c38e83d");
+  mkdirSync(native, { recursive: true });
+  writeFileSync(join(native, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: "2caaae46-e3cf-4146-9c3b-8ed56c38e83d", origin: "host-native" }));
+ }
  for(const agent of ["claude","codex","grok","deepseek","antigravity"]){
  for(let i=0;i<30;i++){
  const day=new Date();day.setDate(day.getDate()-i);
