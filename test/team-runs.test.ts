@@ -856,7 +856,7 @@ test("pausing a run holds deliveries to its project only; Pause all holds them i
 });
 
 test("a restart while paused: the run's pause and Pause all are both still on, and lift as before", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "ac-team-restart-")), "ledger.db");
+  const file = join(folder("restart"), "ledger.db");
   const first = setup({ db: openDb(file) });
   const { run } = await first.started(4);
   assert.equal((await first.send(A2, toB2, "before the pause")).state, "queued");
@@ -4823,7 +4823,7 @@ test("a wake-up waits while too many sessions are working or free memory is low"
 // ---- upgrade and routes ----
 
 test("upgrading a ledger from before runs keeps what it had, and starts with no run and nothing paused", () => {
-  const file = join(mkdtempSync(join(tmpdir(), "ac-team-runs-upgrade-")), "ledger.db");
+  const file = join(folder("runs-upgrade"), "ledger.db");
   const old = openDb(
     file,
     MIGRATIONS.filter((m) => m.version < RUNS.version),
@@ -4869,7 +4869,7 @@ test("the workbench routes: the owner starts, pauses, resumes, limits and stops 
     engine: new Engine(s.db, []),
     requests: new Requests(),
     webDir: join(tmpdir(), "ac-team-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-team-runs-http-")),
+    dataDir: folder("runs-http"),
     port,
     integrations: new Integrations(),
     workingState: s.ws,

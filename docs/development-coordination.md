@@ -47,6 +47,32 @@ node src/deployment/run.ts recover                       # finishes or undoes on
 node src/deployment/run.ts history                       # what is on record
 ```
 
+## Temporary files
+
+Planning uses the system temporary drive, which may differ from the data drive. Before making a copy,
+the command checks for two ledgers including the write-ahead log, the file of records kept aside, and a
+200 MiB reserve. Preparing a restoration checks its two inputs separately from the subsequent rehearsal.
+An isolated Grok launch budgets the executable plus 512 MiB for its unpacked runtime and the same reserve.
+Below the reserve the operation is refused. Less than another 200 MiB of headroom produces a warning.
+These are start checks. They cannot reserve space against concurrent writers.
+
+The engine retries failed removals at startup, up to 32 per start. The data folder's
+`temporary-cleanup` receipts name individual disposable directories in the current temporary folder.
+Each binds the original path, volume, file ID, creation time and process ID. A live, reused or
+unverifiable process ID prevents collection. A different directory at the old path is left alone.
+The engine does not search for old folders by prefix. Check the log for `[temporary files]` if a
+file remains locked or a receipt cannot be written.
+
+A rehearsal can be recovered during its initial copies. Before another process can use the folder,
+the command withdraws that permission. It registers cleanup again after use. Grok registers only
+after its child has stopped and its profile has been removed. An abrupt exit during external use
+can therefore leave unregistered files. Keep those for manual review, as well as older directories
+without receipts. Never bulk-delete `ac-*`. Checkpoints, restoration work and installed programs
+are outside this cleanup path.
+
+The fault-injection tests put the disposable command's temporary folder inside the test installation's
+data directory. Its parent cleans up after recovery and engine shutdown even if the command was killed.
+
 ## On the page
 
 Three lines, **Conflicts**, **Checks** and **Integration**, stand in Team's overview and in the Workbench's Project details. **Open development…** shows what they come from. Deployments are shown in the project that Agent Connector itself is installed from.

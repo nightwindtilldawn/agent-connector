@@ -1,19 +1,35 @@
 // A small application that is installed, started and moved like the real one: a Git checkout with migrations of its own,
 // a ledger, the engine's lock, server.json and an answer over HTTP. Everything is in a temporary folder with a data
 // folder of its own, and its engines are real processes that are ended with the test.
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { alive, readServerFile, runningEngine } from "../app/engine.mjs";
 import type { Carry, Host } from "../src/deployment/carry.ts";
 import { DeploymentHistory, type Plan } from "../src/deployment/history.ts";
-import { answered } from "../src/deployment/host.ts";
+import { answered, LocalHost } from "../src/deployment/host.ts";
+import { engineEnvironment } from "./fixtures/engine-environment.ts";
 import { type Files, ending, Repo } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
+
+/** For a real engine in the disposable installation, including every restart. */
+export function rehearsalHost(dataDir: string, folder: string, home: string) {
+  // recordRun needs Git to identify the checkout. Use Git's own tools directory,
+  // never the caller's search path or a GIT_EXEC_PATH override.
+  const env = engineEnvironment(home);
+  const git = execFileSync("git", ["--exec-path"], { env: { ...env, PATH: process.env.PATH }, encoding: "utf8", windowsHide: true }).trim();
+  if (!isAbsolute(git) || basename(git) !== "git-core" || git.includes(delimiter)) throw Error("No isolated Git tools directory.");
+  return new LocalHost(dataDir, folder, {
+    ...env,
+    PATH: env.PATH + delimiter + git,
+    AGENT_CONNECTOR_DATA: dataDir,
+    AGENT_CONNECTOR_PORT: String(20_000 + (process.pid % 20_000)),
+  });
+}
 
 const migrations = (n: number) => `export const MIGRATIONS = [
 ${[

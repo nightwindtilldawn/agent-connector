@@ -3,11 +3,11 @@
 // other version opens a copy of the ledger, and what is in the ledger now that a checkpoint doesn't have. A plan
 // changes nothing. What stands in the way is a blocker, and a plan with one can't be carried out.
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, statSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { scratch, warnCleanup } from "../temporary.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { copyLedger, inspect, isKey, isSetting, KEPT, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, scrap, shaOf, verifyCheckpoint } from "./checkpoint.ts";
+import { copyLedger, inspect, isKey, isSetting, KEPT, LEDGER, LEFT_OUT, manifestOf, room, schemaOf, shaOf, verifyCheckpoint } from "./checkpoint.ts";
 import type { By, Check, Checkpoint, DeploymentHistory, Plan, Version } from "./history.ts";
 import { Installation } from "./installation.ts";
 import { putAside } from "./kept.ts";
@@ -49,6 +49,9 @@ export const upgradeScope = (upgrade: readonly Upgraded[]): Record<string, strin
     ]),
   );
 
+const sizeOf = (file: string) => statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+const ledgerBytes = (file: string) => sizeOf(file) + sizeOf(file + "-wal");
+
 const OPENS = `const { openDb } = await import(process.argv[2]);
 const db = openDb(process.argv[3]);
 if (process.argv[4]) (await import(process.argv[4])).bringBack(db, process.cwd());
@@ -64,15 +67,18 @@ export interface Rehearsed {
  * A version's own code opens a copy of a ledger, as it would at its first start, with what was put aside for it (`kept`).
  * It never gets the ledger itself.
  */
-export async function rehearse(installation: Installation, commit: string, ledger: string, kept: string): Promise<Rehearsed> {
-  const at = mkdtempSync(join(tmpdir(), "ac-rehearse-"));
+export async function rehearse(installation: Installation, commit: string, ledger: string, kept: string, dataDir: string): Promise<Rehearsed> {
+  let trial: ReturnType<typeof scratch> | undefined;
   const began = Date.now();
   const name = "Tried on a copy of the ledger";
   try {
+    trial = scratch(dataDir, "rehearse", 2 * ledgerBytes(ledger) + sizeOf(kept));
+    const at = trial.path;
     const [copy, script] = [join(at, LEDGER), join(at, "opens.mjs")];
     await copyLedger(ledger, copy);
     await copyLedger(copy, join(at, "before.db"));
     const before = inspect(copy);
+    trial.beforeChild();
     await installation.export(commit, join(at, "version"));
     writeFileSync(script, OPENS);
     const part = (...path: string[]) => join(at, "version", "src", ...path);
@@ -81,8 +87,9 @@ export async function rehearse(installation: Installation, commit: string, ledge
       copyFileSync(kept, join(at, KEPT));
       code.push(pathToFileURL(part("deployment", "kept.ts")).href);
     }
-    // Without the owner's data folder in its surroundings: whatever this version does, it can't reach it.
-    const env = { ...process.env, AGENT_CONNECTOR_DATA: at, LOCALAPPDATA: at };
+    // This is only a database open. It needs neither provider settings nor the owner’s home.
+    const { SystemRoot, WINDIR } = process.env;
+    const env = { SystemRoot, WINDIR, AGENT_CONNECTOR_DATA: at, HOME: at, USERPROFILE: at, APPDATA: at, LOCALAPPDATA: at, TEMP: at, TMP: at, TMPDIR: at };
     const said = await new Promise<string | null>((done) =>
       execFile(process.execPath, ["--no-warnings", script, ...code], { cwd: at, env, timeout: 10 * 60_000, windowsHide: true }, (error, _out, err) =>
         done(error ? (/^\w*Error: (.+)$/m.exec(err)?.[1] ?? error.message.split("\n")[0]!) : null),
@@ -100,7 +107,7 @@ export async function rehearse(installation: Installation, commit: string, ledge
   } catch (error) {
     return { check: { name, ok: false, detail: (error as Error).message }, schema: null, upgrade: [], emptied: [] };
   } finally {
-    await scrap(at);
+    await trial?.release().catch(warnCleanup);
   }
 }
 
@@ -159,7 +166,7 @@ export async function planDeployment(history: DeploymentHistory, ask: Ask, versi
   if (now !== null && to.schema !== null && to.schema < now)
     c.blockers.push(`${short(to)} reads ledgers up to schema ${to.schema}, and this one has ${now}. Going back to it is a restoration.`);
   else if (now !== null && to.commit) {
-    const tried = await rehearse(installation, to.commit, ledger, join(ask.dataDir, KEPT));
+    const tried = await rehearse(installation, to.commit, ledger, join(ask.dataDir, KEPT), ask.dataDir);
     c.checks.push(tried.check);
     [after, upgrade] = [tried.schema, tried.upgrade];
     if (!tried.check.ok) c.blockers.push(`${short(to)} can't open a copy of the ledger: ${tried.check.detail}`);
@@ -208,7 +215,7 @@ export async function planRestoration(
   let restored = NOTHING_LOST;
   let upgrade: Upgraded[] = [];
   const rehearsed = async (file: string, which: string, kept: string) => {
-    const tried = await rehearse(installation, to.commit!, file, kept);
+    const tried = await rehearse(installation, to.commit!, file, kept, ask.dataDir);
     c.checks.push(tried.check);
     if (!tried.check.ok) c.blockers.push(`${short(to)} can't open ${which}: ${tried.check.detail}`);
     upgrade = tried.upgrade;
@@ -224,15 +231,17 @@ export async function planRestoration(
     if (problem) c.blockers.push(`The checkpoint can't be used: ${problem}`);
     else {
       c.checks.push(passed("The checkpoint is whole", `${taken.files + 1} files read again.`));
-      const at = mkdtempSync(join(tmpdir(), "ac-restores-"));
+      let trial: ReturnType<typeof scratch> | undefined;
       try {
+        trial = scratch(ask.dataDir, "restores", ledgerBytes(ledger) + ledgerBytes(join(taken.folder, LEDGER)) + sizeOf(join(ask.dataDir, KEPT)));
+        const at = trial.path;
         await copyLedger(ledger, join(at, "now.db"));
         restored = await restoredLedger(join(taken.folder, LEDGER), join(at, "now.db"), at, ask.dataDir);
         after = await rehearsed(join(at, LEDGER), "the ledger as it would be", join(at, KEPT));
       } catch (error) {
         c.blockers.push(`The ledger to go back to can't be made: ${(error as Error).message}`);
       } finally {
-        await scrap(at);
+        await trial?.release().catch(warnCleanup);
       }
       c.warnings.push(
         "What was approved, spent or paid, and whether a message was sent stays as it is now. Agents may do and spend no more than you allowed both then and now, and whoever you had barred then is barred again. Team is paused until you go on, and no run or project coordinator does anything without asking until you allow it again. A run whose leader was named since then has none until you name one, and a task that was given to somebody since then waits for you.",
