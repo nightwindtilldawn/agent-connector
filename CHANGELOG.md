@@ -124,7 +124,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - The simulated Muse sign-in keeps its interactive console hidden. Local and CI tests now report leftover temporary entries, reclaim their own directory and check for surviving Windows processes.
-
+- **Cursor (Grok Build) reports token amounts again.** Historical `grok-*-build` CLI transcripts stay stored as Grok CLI events and appear on the Cursor usage report with that original source. That restoration is separate from live tracking: current host-native sessions count only from a readable `usage.json` or, when that file is absent, a daemon `updates.jsonl` the CLI reader never discovers. Encrypted session stores are not opened. Statistics and Usage both mark missing current measurements as unavailable rather than zero, even when historical totals are present. One bad turn no longer drops the rest of a usage file, and a later unreadable rewrite keeps the last known good rows. Inactive CLI and Bot accounts stay separate. Managed ACP recording is unchanged and still writes each prompt once.
 - Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
 - Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
 - Development keeps unfinished branch and check edits across tabs and reopening. Overview keeps an unfinished workstream name. Refreshing an unchanged Team policy keeps the edited duration.

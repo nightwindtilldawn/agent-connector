@@ -40,6 +40,8 @@ export interface Stats {
    * than showing a zero.
    */
   reported: Record<string, Reported>;
+  /** Missing measurements stay distinct from a recorded zero. */
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 export interface Reported {

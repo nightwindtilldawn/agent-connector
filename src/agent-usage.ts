@@ -5,6 +5,7 @@ import { identifiedAntigravityResponse } from "./agents/antigravity-usage.ts";
 import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import type { Db } from "./db.ts";
 import type { AgentUsage, ModelUsage } from "./api-types.ts";
+import { CURSOR_AGENT, displayUsageAgent, usageOrigin } from "./grok-usage.ts";
 import { periodOf } from "./stats.ts";
 
 export function agentUsage(db: Db, edges: number[], includeBilling: boolean): AgentUsage {
@@ -16,20 +17,23 @@ export function agentUsage(db: Db, edges: number[], includeBilling: boolean): Ag
   const events = db.prepare(`SELECT agent,model,at,input+cache_read+cache_write AS prompt,output,key
      FROM events WHERE at >= ? AND at < ?`);
   for (const e of events.iterate(from, to)) {
-    const agent = String(e.agent),
+    const recorded = String(e.agent),
       model = String(e.model),
+      key = String(e.key),
+      agent = displayUsageAgent(recorded, model),
+      origin = usageOrigin(recorded, model, key),
       period = periodOf(edges, Number(e.at));
-    const id = JSON.stringify([agent, model, period]);
+    const id = JSON.stringify([agent, origin, model, period]);
     let row = sums.get(id);
     if (!row) {
-      row = { agent, model, period, input: 0, output: 0, requests: 0 };
+      row = { agent, model, period, input: 0, output: 0, requests: 0, ...((agent === CURSOR_AGENT || origin !== agent) && { origin }) };
       sums.set(id, row);
     }
     row.input += Number(e.prompt);
     row.output += Number(e.output); // includes reasoning
     // Count only when every row identifies one response. Other readers may
     // publish turn totals, deltas, or several models for one turn.
-    row.requests = row.requests !== null && counters.get(agent)?.(String(e.key)) ? row.requests + 1 : null;
+    row.requests = row.requests !== null && counters.get(recorded)?.(key) ? row.requests + 1 : null;
   }
   const charges = includeBilling
     ? (db

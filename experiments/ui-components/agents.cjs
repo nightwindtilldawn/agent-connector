@@ -163,7 +163,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     const chart=report+".querySelector('[role=slider]')";
     await run(card+".focus();void 0");
     await click(card);
-    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('300')", "Build totals and shared allowance are separate from CLI");
+    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('350') && "+report+".innerText.includes('CLI transcript')", "Build totals and shared allowance are separate from CLI");
     await shot(theme + "-build-usage");
     // CLI is now a separate source, exercised independently in usage.cjs.
     await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
