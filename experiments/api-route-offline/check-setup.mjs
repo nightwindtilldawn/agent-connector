@@ -180,6 +180,10 @@ app.whenReady().then(async () => {
         await snap("gpt-supervised");
         win.setSize(420,850);
         await snap("gpt-narrow");
+        win.setSize(640,900);
+        win.webContents.setZoomFactor(2);
+        await snap("gpt-200");
+        assert.ok(await run("document.querySelector('.ui-composer-acts').getBoundingClientRect().right <= document.querySelector('.ui-composer').getBoundingClientRect().right"));
         await open(provider);
         await click("Open GPT chat");
         await until("document.body.innerText.includes('Offline GPT follow-up')");

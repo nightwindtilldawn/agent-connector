@@ -6,7 +6,7 @@
   min-height: 100vh;
 }
 .api-key-editor .ui-card + .ui-card { margin-top: 0; }
-.api-key-editor.management-content { container-type: inline-size; overflow-wrap: anywhere; }
+.api-key-editor { container-type: inline-size; overflow-wrap: anywhere; }
 .api-key-editor > * { flex-shrink: 0; }
 .api-setup-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-stack); }
 @container (min-width: 846px) {
