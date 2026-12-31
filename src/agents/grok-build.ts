@@ -9,10 +9,10 @@
 // is shown only from a transcript the host has already written in the clear.
 //
 // Finding a session here is not identity, messaging authority or Team permission.
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { config } from "../config.ts";
-import { findFiles, statOrNull } from "../files.ts";
+import { findFiles } from "../files.ts";
 import { titleFrom, type Agent, type ConversationItem } from "./types.ts";
 
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -44,12 +44,20 @@ function readJson(path: string): any {
   }
 }
 
+function ordinary(path: string) {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 function namedFolder(root: string, sessionId: string): string | undefined {
   const id = grokBuildId(sessionId);
   if (!id) return undefined;
   for (const name of [sessionId, id]) {
     const path = join(root, name);
-    if (statOrNull(path)?.isDirectory()) return path;
+    if (ordinary(path)?.isDirectory()) return path;
   }
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -66,25 +74,15 @@ export function grokBuildSessionFolder(sessionId: string, home = config.grokHome
   return namedFolder(grokBuildSessions(home), sessionId);
 }
 
-/** The session folder's meta.json, when the id is a session id. */
-export function grokBuildMetaPath(sessionId: string, home = config.grokHome): string | undefined {
-  const folder = grokBuildSessionFolder(sessionId, home);
-  if (folder) return join(folder, META);
-  const id = grokBuildId(sessionId);
-  return id ? join(grokBuildSessions(home), id, META) : undefined;
-}
-
-export function grokBuildMeta(sessionId: string, home = config.grokHome): any {
-  const path = grokBuildMetaPath(sessionId, home);
-  return path ? readJson(path) : undefined;
-}
-
 /** Discovery metadata: schema 1, and a session id that matches the folder and the requested id. */
 export function grokBuildValidMeta(sessionId: string, home = config.grokHome): any {
   const id = grokBuildId(sessionId);
   const folder = grokBuildSessionFolder(sessionId, home);
   if (!id || !folder) return undefined;
-  const meta = readJson(join(folder, META));
+  const path = join(folder, META);
+  const file = ordinary(path);
+  if (!file?.isFile() || file.size > 4 * 1024 * 1024) return undefined;
+  const meta = readJson(path);
   if (meta?.schemaVersion !== 1 || typeof meta.sessionId !== "string" || !ID.test(meta.sessionId)) return undefined;
   if (basename(folder).toLowerCase() !== meta.sessionId.toLowerCase() || meta.sessionId.toLowerCase() !== id) return undefined;
   return meta;
@@ -98,41 +96,20 @@ export function grokBuildCwd(meta: any): string | undefined {
   return typeof cwd === "string" && cwd && isAbsolute(cwd) ? cwd : undefined;
 }
 
-function transcriptsFor(sessionId: string, home: string): string[] {
-  const id = grokBuildId(sessionId);
-  if (!id) return [];
-  const root = grokBuildProjects(home);
-  let projects: string[];
-  try {
-    projects = readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name);
-  } catch {
-    return [];
-  }
-  const found: string[] = [];
-  for (const project of projects) {
-    const folder = namedFolder(join(root, project, "agent-transcripts"), id);
-    if (!folder) continue;
-    const path = join(folder, `${basename(folder)}.jsonl`);
-    if (statOrNull(path)?.isFile()) found.push(path);
-    else {
-      const lower = join(folder, `${id}.jsonl`);
-      if (statOrNull(lower)?.isFile()) found.push(lower);
-    }
-  }
-  return found;
-}
-
-/** The transcript for this session in its verified workspace, if provenance is unambiguous. */
-export function grokBuildTranscript(sessionId: string, home = config.grokHome, expectedCwd?: string | null): string | undefined {
-  const meta = grokBuildValidMeta(sessionId, home);
-  const cwd = grokBuildCwd(meta);
-  if (!cwd) return undefined;
-  if (expectedCwd !== undefined && expectedCwd !== cwd) return undefined;
+/** Resolve only the indexed workspace. Ignore other projects even if their transcript id matches. */
+function transcript(sessionId: string, cwd: string, home: string): string | undefined {
   const project = grokBuildProjectKey(cwd);
-  const matches = transcriptsFor(sessionId, home).filter((path) => basename(dirname(dirname(dirname(path)))) === project);
-  return matches.length === 1 ? matches[0] : undefined;
+  if (!project) return undefined;
+  const root = join(grokBuildProjects(home), project);
+  const transcripts = join(root, "agent-transcripts");
+  if (!ordinary(root)?.isDirectory() || !ordinary(transcripts)?.isDirectory()) return undefined;
+  const folder = namedFolder(transcripts, sessionId);
+  if (!folder) return undefined;
+  for (const name of [basename(folder), sessionId.toLowerCase()]) {
+    const path = join(folder, name + ".jsonl");
+    if (ordinary(path)?.isFile()) return path;
+  }
+  return undefined;
 }
 
 function clip(text: string, max = 1500) {
@@ -170,8 +147,8 @@ export function grokBuildConversation(sessionId: string, limit: number, home = c
   if (!meta) return null;
   if (limit <= 0) return [];
   const cwd = grokBuildCwd(meta);
-  if (expectedCwd !== undefined && (!cwd || expectedCwd !== cwd)) return [];
-  const path = grokBuildTranscript(sessionId, home, expectedCwd);
+  if (!cwd || (expectedCwd !== undefined && expectedCwd !== cwd)) return [];
+  const path = transcript(sessionId, cwd, home);
   if (!path) return [];
   let text: string;
   try {
@@ -198,13 +175,14 @@ export const grokBuild: Agent = {
   id: "grok-build",
   name: "Grok Build",
   document: true,
-  documentFile: (path) => basename(path) === META,
-  notifyOnWrite: (path) => basename(path).toLowerCase().endsWith(".jsonl"),
+  watchOnly: (path) => basename(path).toLowerCase().endsWith(".jsonl"),
 
   discover(sessions) {
-    const metas = findFiles(grokBuildSessions(), (name) => name === META, 2, sessions).filter((path) => ID.test(basename(dirname(path))));
-    const transcripts = findFiles(grokBuildProjects(), (name) => name.toLowerCase().endsWith(".jsonl"), 4, sessions).filter((path) => {
+    const metas = findFiles(grokBuildSessions(), (name) => name === META, 1, sessions).filter((path) => ID.test(basename(dirname(path))));
+    const transcripts = findFiles(grokBuildProjects(), (name) => name.toLowerCase().endsWith(".jsonl"), 3, sessions).filter((path) => {
       const folder = basename(dirname(path));
+      const parent = dirname(dirname(path));
+      if (basename(parent) !== "agent-transcripts" || dirname(dirname(parent)) !== grokBuildProjects()) return false;
       return ID.test(folder) && basename(path).toLowerCase() === `${folder.toLowerCase()}.jsonl`;
     });
     return [...metas, ...transcripts];
@@ -229,9 +207,5 @@ export const grokBuild: Agent = {
     if (updated !== undefined && updated !== created) sink.session({ sessionId, at: updated });
     const title = typeof v.title === "string" ? titleFrom(v.title) : undefined;
     if (title) sink.session({ sessionId, title: { text: title, rank: 1 } });
-  },
-
-  items(v, offset) {
-    return grokBuildItems(v, offset);
   },
 };

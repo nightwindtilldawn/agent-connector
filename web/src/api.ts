@@ -679,7 +679,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     short: "Grok Build",
     color: "#9ca3af",
     tokens: false,
-    statsNote: "Externally launched sessions are listed from the host's session metadata. Token counts stay in the host's encrypted store and aren't read.",
+    statsNote: "For sessions opened in Grok Build, available token counts appear under Cursor.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },

@@ -205,7 +205,9 @@ export function ConversationPane({
       <div className="scroll-area">
         <section className="messages" aria-label="Conversation messages" tabIndex={-1} ref={scroller} onScroll={measure}>
           {empty ? (
-            <p className="muted pad">No messages to show.</p>
+            <p className="muted pad">
+              {session.agent === "grok-build" ? "Messages appear here when Grok Build saves a readable transcript." : "No messages to show."}
+            </p>
           ) : (
             <div className="transcript">
               <Transcript items={items} live={live} mode={mode} d={d} measured={measured} />

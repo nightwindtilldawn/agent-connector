@@ -4,7 +4,7 @@
 // agent (`document: true`) is one JSON file, rewritten whole. Turn marks are
 // taken from the same reading, and listened for beyond it (turn-marks.ts).
 import { EventEmitter } from "node:events";
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 import type { Db } from "./db.ts";
 import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
@@ -149,12 +149,22 @@ export class Engine extends EventEmitter {
     for (const row of rows) {
       const agent = this.agents.get(row.agent);
       const st = statOrNull(row.path);
-      if (!agent || !st) continue;
+      if (!agent) continue;
+      if (agent.watchOnly?.(row.path)) {
+        // A separate reader owns the contents. A disappearing transcript clears the open view too.
+        const size = st?.size ?? 0;
+        const mtime = st?.mtimeMs ?? 0;
+        if (size !== row.size || mtime !== row.mtime) {
+          this.db.prepare("UPDATE files SET size = ?, mtime = ? WHERE path = ?").run(size, mtime, row.path);
+          changed++;
+        }
+        continue;
+      }
+      if (!st) continue;
       if (st.size === row.size && st.mtimeMs === row.mtime) continue;
       try {
         const marks: TurnEvent[] = [];
-        const parsed = this.read(agent, row, st.size, st.mtimeMs, sessions, marks);
-        if (parsed || agent.notifyOnWrite?.(row.path)) changed++;
+        if (this.read(agent, row, st.size, st.mtimeMs, sessions, marks)) changed++;
         this.failed.delete(row.path);
         files.push(row.path);
         if (marks.length) this.emit("turns", marks);
@@ -187,8 +197,7 @@ export class Engine extends EventEmitter {
       state = {};
     }
     // A document is rewritten whole: read it from the start whenever it changed.
-    const asDocument = Boolean(agent.document && (agent.documentFile?.(row.path) ?? true));
-    if (asDocument) {
+    if (agent.document) {
       offset = 0;
       state = {};
     }
@@ -200,8 +209,8 @@ export class Engine extends EventEmitter {
       const readAt = (into: Buffer, at: number) => (text ? text.copy(into, 0, at, at + into.length) : readSync(fd, into, 0, into.length, at));
       const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, mtime, readAt, chunk: this.chunk });
       const sink = listener.beside(this.sink(agent.id, seen));
-      if (asDocument) {
-        any = this.readDocument(agent, row.path, size, state, sink);
+      if (agent.document) {
+        any = this.readDocument(agent, row.path, size, state, sink, readAt);
         // A write still in progress is left unread, so the next pass tries again.
         if (!any) {
           this.db.exec("ROLLBACK");
@@ -262,14 +271,18 @@ export class Engine extends EventEmitter {
   }
 
   /** One JSON document, with or without a trailing newline. A write still in progress is left for the next pass. */
-  private readDocument(agent: Agent, path: string, size: number, state: Record<string, any>, sink: Sink): boolean {
+  private readDocument(
+    agent: Agent,
+    path: string,
+    size: number,
+    state: Record<string, any>,
+    sink: Sink,
+    readAt: (into: Buffer, at: number) => number,
+  ): boolean {
     if (size <= 0 || size > this.chunk) return false;
-    let text: string;
-    try {
-      text = readFileSync(path, "utf8");
-    } catch {
-      return false;
-    }
+    const buffer = Buffer.alloc(size);
+    if (readAt(buffer, 0) !== size) return false;
+    let text = buffer.toString("utf8");
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     let value: any;
     try {

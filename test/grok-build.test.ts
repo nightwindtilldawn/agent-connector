@@ -1,6 +1,7 @@
 // Externally launched Grok Build sessions: host meta.json discovery, view-only
 // listing, and the existing organization rules. Temporary folders only; the
 // real ~/.grok is never touched.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -24,7 +25,7 @@ const { workbenchIntegrations } = await import("../src/messaging/integrations/in
 const { toolAllowed } = await import("../src/messaging/integration.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
-const { listSessions, conversationView } = await import("../src/queries.ts");
+const { listSessions, conversationView, summary } = await import("../src/queries.ts");
 const { composeEngine } = await import("../src/compose.ts");
 const { TRANSCRIPT_AGENTS } = await import("../src/agents/index.ts");
 
@@ -645,10 +646,88 @@ test("readable transcript changes notify without a trailing newline and after an
     conversationView(equal.db, equal.engine, `grok-build:${rewritten}`, 300, false, undefined, equal.integrations)?.items.map((item) => item.text),
     ["bbbb"],
   );
+  const beforeRemoval = equal.changes();
+  rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", rewritten, rewritten + ".jsonl"));
+  equal.engine.poll();
+  assert.equal(equal.changes(), beforeRemoval + 1);
+  assert.deepEqual(conversationView(equal.db, equal.engine, `grok-build:${rewritten}`, 300, false, undefined, equal.integrations)?.items, []);
+  equal.engine.poll();
+  assert.equal(equal.changes(), beforeRemoval + 1);
   equal.db.close();
 
   for (const id of [bare, rewritten]) {
     rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
     rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", id), { recursive: true, force: true });
+  }
+});
+
+test("only the host's session folders are indexed, and transcript writes signal change without parsing message bodies", () => {
+  const id = "eeeeeeee-0000-4000-8000-000000000001";
+  const backup = join(root, "grok", "agent-host-daemon", "sessions", "backup", id);
+  mkdirSync(backup, { recursive: true });
+  writeFileSync(join(backup, "meta.json"), JSON.stringify(meta(id)));
+  const db = openDb(":memory:");
+  let parsedTranscripts = 0;
+  const engine = new Engine(db, [
+    {
+      ...grokBuild,
+      parseLine(value, line, sink) {
+        if (line.path.endsWith(".jsonl")) parsedTranscripts++;
+        grokBuild.parseLine(value, line, sink);
+      },
+    },
+  ]);
+  try {
+    engine.discover();
+    engine.poll();
+    assert.equal(db.prepare("SELECT key FROM sessions WHERE session_id = ?").get(id), undefined);
+    assert.equal(parsedTranscripts, 0);
+  } finally {
+    db.close();
+    rmSync(backup, { recursive: true, force: true });
+  }
+});
+
+test("discovery and Cursor usage together list one read-only chat and count the measured turn once", async () => {
+  const { importNativeBuildUsage } = await import("../src/agents/grok-native-usage.ts");
+  const { sessionReportsTokens } = await import("../web/src/api.ts");
+  const { db, engine, integrations } = indexed();
+  const path = join(root, "grok", "agent-host-daemon", "sessions", ARCHIVED, "usage.json");
+  try {
+    assert.equal(importNativeBuildUsage(db, new Map()).availability, "unavailable");
+    assert.equal(summary(db, 0).total.calls, 0);
+    const turn = { endedAt: "2026-12-21T09:00:00Z", inputTokens: 80, outputTokens: 20, primaryModelId: "test" };
+    writeFileSync(path, JSON.stringify({ sessionId: ARCHIVED, turns: [turn] }));
+    for (let i = 0; i < 2; i++) {
+      engine.discover();
+      engine.poll();
+      assert.equal(importNativeBuildUsage(db, new Map()).availability, "partial");
+      const sessions = listSessions(db, integrations, new Map(), new Set()).filter((s) => s.sessionId === ARCHIVED);
+      assert.equal(sessions.length, 1);
+      assert.equal(sessions[0].agent, "grok-build");
+      assert.equal(sessions[0].reachable, false);
+      assert.equal(sessionReportsTokens(sessions[0]), false);
+      assert.equal(summary(db, 0).total.total, 100);
+      assert.equal(summary(db, 0).total.calls, 1);
+      assert.equal(db.prepare("SELECT agent FROM events").get()?.agent, "grok-acp");
+    }
+  } finally {
+    db.close();
+    rmSync(path, { force: true });
+  }
+});
+
+test("opening a recent external chat does not imply a running model or offer a reply", () => {
+  const id = "eeeeeeee-0000-4000-8000-000000000002";
+  writeMeta(id, { updatedAtMs: Date.now() });
+  const { db, integrations } = indexed();
+  try {
+    const session = listSessions(db, integrations, new Map(), new Set()).find((s) => s.sessionId === id)!;
+    assert.equal(session.state, "idle");
+    assert.equal(session.reachable, false);
+    assert.equal(session.reply?.kind, "readonly");
+  } finally {
+    db.close();
+    rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
   }
 });
