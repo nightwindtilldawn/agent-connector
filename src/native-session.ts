@@ -46,7 +46,9 @@ export interface SubscriptionEvidence extends NativeEvidence {
   grantFallback: boolean;
   autoTopUp: boolean;
 }
+import type { ExternalSession } from "./session-launcher.ts";
 export interface NativeAdapter {
+  external?(key: string): ExternalSession | undefined;
   transport: "scripted" | "windows-fixture" | "installed";
   /** The session keeps messages that arrive during a turn and starts each as a turn of its own. */
   queues?: boolean;
@@ -56,6 +58,7 @@ export interface NativeAdapter {
   // Trusted local adapter observations, never supplied by an API request.
   read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
   connect(options: {
+    external?: ExternalSession;
     key: IncludedOperation;
     signal: AbortSignal;
     promptWindowMs: number;
@@ -226,7 +229,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     conversation === "team" ? "supervised-team" : collaborate ? "supervised-collaboration" : "supervised",
   );
   const scope = profileQuery(descriptor, "billing").subject;
-  function start(workspace: string, authorized: () => boolean, duration?: SessionDuration): OwnedSession {
+  function start(workspace: string, authorized: () => boolean, duration?: SessionDuration, external?: ExternalSession): OwnedSession {
     // Qualification is independent of configurable defaults and all stored limits.
     const { sessionMs, windowMs: promptWindowMs } = conversation && duration ? duration : { sessionMs: 60_000, windowMs: 30_000 };
     const revision = profile.view(true).revision;
@@ -286,7 +289,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
       admitted = true;
       if (!eligible()) throw Error(unavailable);
-      const source = await adapter.connect({ key, signal: lifetime.signal, promptWindowMs, current: eligible, disconnected: disconnect });
+      const source = await adapter.connect({ key, external, signal: lifetime.signal, promptWindowMs, current: eligible, disconnected: disconnect });
       if (!eligible() || source.id !== integration || !source.replies || !source.interrupt || !source.workbench?.list || !source.workbench.conversation)
         throw Error(denied);
       const { workbench, replies, interrupt } = source;
@@ -298,7 +301,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
         rows[0].model !== identity.model ||
         rows[0].agent !== integration ||
         !rows[0].sessionId ||
-        rows[0].replay
+        (external ? rows[0].replay !== "unverified" : rows[0].replay)
       )
         throw Error(denied);
       sessionId = rows[0].sessionId;
@@ -409,6 +412,8 @@ export function nativeSessionLauncher(options: NativeOptions) {
     deadline = setTimeout(disconnect, sessionMs);
     return {
       ready: startup.catch(() => {
+        if (external)
+          throw Error("Grok could not confirm this chat and its history under the selected profile. Check Integrations. No new conversation was started.");
         throw Error(unavailable);
       }),
       key: () => (sessionId && eligible() ? integration + ":" + sessionId : undefined),
@@ -439,13 +444,19 @@ export function nativeSessionLauncher(options: NativeOptions) {
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
             : "Offline Subscription Only check with synthetic evidence. No hosted requests.",
     },
-    (workspace, _limits, recovery, authorized, duration) => {
+    (workspace, _limits, recovery, authorized, duration, external) => {
       if (recovery !== undefined) throw Error(denied);
-      return start(workspace, authorized, duration);
+      return start(workspace, authorized, duration, external);
     },
     undefined,
     undefined,
-    { slot, profile, billing: managed, durationStore: conversation ? new LimitStore(join(config.dataDir, "session-limits.json")) : undefined },
+    {
+      slot,
+      profile,
+      external: conversation === "owner" || conversation === "collaboration" ? adapter.external : undefined,
+      billing: managed,
+      durationStore: conversation ? new LimitStore(join(config.dataDir, "session-limits.json")) : undefined,
+    },
   );
   return { launcher, descriptor };
 }

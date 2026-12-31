@@ -524,12 +524,12 @@ export const api = {
     post<{ id: string; rows: import("../../src/api-types.ts").NativeRetained[] }>("/api/v1/workbench/native-sessions", { action: "review", token, id, model }),
   createNative: (token: string, id: string, name: string, model?: string, review?: string) =>
     post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name, model, review }),
-  launchers: (signal?: AbortSignal) =>
+  launchers: (signal?: AbortSignal, external?: string) =>
     get<{
       launchers: import("../../src/api-types.ts").LauncherView[];
       releases?: import("../../src/api-types.ts").NativeReleaseView;
       releaseLists?: import("../../src/api-types.ts").NativeReleaseView[];
-    }>("/api/v1/workbench/launchers", signal),
+    }>("/api/v1/workbench/launchers" + (external ? "?external=" + encodeURIComponent(external) : ""), signal),
   accountModels: (revision: string, id: string) => post<{ models: string[] }>("/api/v1/workbench/launchers/models", { revision, id }),
   setTeamStartup: (decision: { revision: string; enable: false } | { revision: string; enable: true; binding: string; consent: string; acceptCharges: true }) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/startup", decision),
@@ -538,6 +538,8 @@ export const api = {
     post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),
   saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits | import("../../src/api-types.ts").SessionDuration) =>
     post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
+  connectLaunched: (id: string, workspace: string, revision: string, external: string, token: string) =>
+    post<{ key: string }>("/api/v1/workbench/launchers", { id, workspace, revision, action: "connect", external, token, confirmHostedStart: true }),
   openLaunched: (id: string, workspace: string, revision?: string | null, confirmHostedStart?: true) =>
     post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace, revision, confirmHostedStart }),
   recoverLaunched: (id: string, token: string, revision?: string | null) =>

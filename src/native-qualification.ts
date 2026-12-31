@@ -10,7 +10,7 @@ import { profileQuery } from "./execution-profile.ts";
 import { grokPolicy } from "./grok-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
 import { supportedVersion } from "./migrations.ts";
-import { operations, selectionFor, type NativePolicy } from "./native-policy.ts";
+import { externalQuery, operations, selectionFor, type NativePolicy } from "./native-policy.ts";
 import { nativePolicies } from "./native-policies.ts";
 import { catalogAt, catalogFormat, catalogPath } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
@@ -29,8 +29,13 @@ function reportFor(policy: NativePolicy) {
     results: z.record(z.enum(operations), decision),
   });
   const conversations = [
-    trial.extend({ mode: z.enum(["owner", "coding"]), firstExchange: reference }),
-    trial.extend({ mode: z.enum(["collaboration", "team"]), firstExchange: reference, results: z.record(z.enum(collaborationOps), decision) }),
+    trial.extend({ mode: z.enum(["owner", "coding"]), firstExchange: reference, external: decision.optional() }),
+    trial.extend({
+      mode: z.enum(["collaboration", "team"]),
+      firstExchange: reference,
+      external: decision.optional(),
+      results: z.record(z.enum(collaborationOps), decision),
+    }),
   ] as const;
   return z.union(policy.trialPrompt ? [trial, ...conversations] : conversations);
 }
@@ -58,6 +63,8 @@ export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabl
   const parsed = reportFor(policy).parse(raw);
   const { release, id, results, reviewedAt, reviewer } = parsed;
   const mode = "mode" in parsed ? parsed.mode : undefined;
+  const external = "external" in parsed ? parsed.external : undefined;
+  if (external && (!policy.externalLoad || (mode !== "owner" && mode !== "collaboration"))) throw Error("This profile cannot connect saved conversations.");
   if (mode && (!policy.conversations.includes(mode) || !(enabled ?? policy.conversations).includes(mode)))
     throw Error("Recording this session type is disabled.");
   if (
@@ -83,8 +90,9 @@ export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabl
   const { descriptor } = policy.profile(release, mode);
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const [op, result] of Object.entries(results)) {
-      const query = profileQuery(descriptor, op as (typeof collaborationOps)[number]);
+    const checks = Object.entries(results).map(([op, result]) => ({ query: profileQuery(descriptor, op as (typeof collaborationOps)[number]), result }));
+    if (external) checks.push({ query: externalQuery(descriptor), result: external });
+    for (const { query, result } of checks) {
       if (registry.history(query).some((row) => row.confirmedAt >= reviewedAt)) throw Error("A newer or identical review already exists.");
       registry.observe({
         ...query,

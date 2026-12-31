@@ -9,7 +9,7 @@ import { openDb } from "../src/db.ts";
 import { HOSTED_BLOCK, startManagedGrok } from "../src/grok-managed.ts";
 import { GrokRecovery, sameGrokConversation } from "../src/grok-recovery.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
+import { supervisedGrokSession, scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
 import { SessionLauncher } from "../src/session-launcher.ts";
 
 function setup(t: TestContext) {
@@ -321,3 +321,84 @@ for (const phase of ["idle", "active", "preflight", "external writer", "integrat
     assert.equal(f.methods.filter((m) => m === "session/prompt").length, phase === "active" ? 1 : 0);
   });
 }
+
+test("saved desktop chats never start fresh or prompt on a missing, changed or refused listing or replay", async (t) => {
+  const { workspace, root, db, saved } = setup(t);
+  const sessionId = saved.nativeId;
+  for (const variant of [
+    "unsupported",
+    "absent",
+    "wrong-folder",
+    "ambiguous",
+    "busy",
+    "revoked",
+    "wrong-id",
+    "wrong-model",
+    "partial",
+    "lost-text",
+    "foreign",
+    "valid",
+  ]) {
+    const input = new PassThrough(),
+      output = new PassThrough();
+    const sent: string[] = [];
+    let current = true;
+    const respond = (data: object) => output.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
+    input.on("data", (chunk) => {
+      const { method, id, params } = JSON.parse(chunk.toString());
+      sent.push(method);
+      if (method === "initialize")
+        return respond({
+          id,
+          result: { protocolVersion: 1, authMethods: [{ id: "cached_token" }], agentCapabilities: { loadSession: variant !== "unsupported" } },
+        });
+      if (method === "authenticate") return respond({ id, result: {} });
+      if (method === "session/list") {
+        if (variant === "revoked") current = false;
+        const row = { sessionId, cwd: variant === "wrong-folder" ? root : workspace, busy: variant === "busy" };
+        return respond({ id, result: { sessions: variant === "absent" ? [] : variant === "ambiguous" ? [row, row] : [row] } });
+      }
+      assert.equal(method, "session/load");
+      assert.equal(params.sessionId, sessionId);
+      assert.deepEqual(params.mcpServers, []);
+      const detail = { sessionId, cwd: workspace, currentModelId: variant === "wrong-model" ? "another" : "test" };
+      respond({
+        method: "session/update",
+        params: {
+          sessionId: variant === "foreign" ? randomUUID() : sessionId,
+          update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: variant === "lost-text" ? "other" : "original" } },
+        },
+      });
+      respond({
+        id,
+        result: {
+          _meta: {
+            sessionId: variant === "wrong-id" ? randomUUID() : sessionId,
+            "x.ai/sessionDetail": detail,
+            "x.ai/resumeQuality": { replay_disposition: variant === "partial" ? "partial" : "full" },
+          },
+        },
+      });
+    });
+    const load = supervisedGrokSession({
+      workspace,
+      input,
+      output,
+      db,
+      conversation: "owner",
+      externalId: sessionId,
+      expectedReplay: [["user", "original"]],
+      expectedModel: "test",
+      signal: new AbortController().signal,
+      disconnected: () => {},
+      supervised: () => current,
+    });
+    if (variant === "valid") {
+      const result = await load;
+      assert.equal(result.integration.workbench!.list!(1)[0].replay, "unverified");
+      result.close();
+    } else await assert.rejects(load, Error, variant);
+    assert.equal(sent.includes("session/new") || sent.includes("session/prompt"), false);
+    if (["unsupported", "absent", "wrong-folder", "ambiguous", "busy", "revoked"].includes(variant)) assert.ok(!sent.includes("session/load"));
+  }
+});

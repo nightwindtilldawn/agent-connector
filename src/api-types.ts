@@ -184,6 +184,7 @@ export interface NativeReleaseView {
 }
 
 export interface LauncherView extends LauncherInfo {
+  externalToken?: string;
   native?: {
     workspace: string;
     model: string;

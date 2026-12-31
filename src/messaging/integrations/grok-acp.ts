@@ -12,6 +12,7 @@ import { GROK_MANAGED_TOOLS, GROK_TEAM_TOOLS, managedRelay } from "./grok-acp-re
 import type { ConversationItem } from "../../agents/types.ts";
 import type { StopStatus } from "../integration.ts";
 import { AgentAccess } from "../access.ts";
+import { grokBuildId } from "../../agents/grok-build.ts";
 import { coversGrok, grokRevoked, type GrokCheckpoint } from "../../grok-recovery.ts";
 import type { Db } from "../../db.ts";
 import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../integration.ts";
@@ -163,7 +164,8 @@ interface GrokOptions {
   signal?: AbortSignal;
   access?: AgentAccess;
   recover?: GrokCheckpoint;
-  /** Independently observed synthetic transcript when checking a restore. */
+  externalId?: string;
+  /** Independently observed text used to verify a restore. */
   expectedReplay?: ReadonlyArray<readonly [string, string]>;
   checkpoint?: (value: GrokCheckpoint) => void;
   beforeTurn?: () => Promise<PremiumCheck>;
@@ -222,7 +224,17 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw new Error("A managed Grok session needs an existing absolute workspace.");
   options.signal?.throwIfAborted();
-  const saved = options.recover;
+  const external = options.externalId;
+  if (
+    external !== undefined &&
+    (!external ||
+      grokBuildId(external) !== external ||
+      !options.supervised ||
+      (conversation !== "owner" && conversation !== "collaboration") ||
+      !options.expectedReplay?.length)
+  )
+    throw Error(HOSTED_BLOCK);
+  const saved = external ? { workspace, nativeId: external, family: external } : options.recover;
   if (saved && saved.workspace !== workspace) throw Error("The saved Grok workspace changed.");
   const family = saved?.family ?? randomUUID();
   const pipe = new AcpPipe(options.input, options.output, conversation === "coding" ? CODING_FRAME_LIMIT : undefined);
@@ -376,6 +388,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
+    if (
+      external &&
+      method === "session/update" &&
+      (params?.sessionId !== external ||
+        (!remoteId && (!(loading && pipe.waiting) || !["agent_message_chunk", "user_message_chunk"].includes(String(object(params?.update)?.sessionUpdate)))))
+    )
+      return expire("Unexpected saved session update.");
     if (options.supervised && (method === "session/update" || method === "_x.ai/session_notification" || method === "_x.ai/session/update")) {
       const update = object(params?.update);
       if (
@@ -1004,11 +1023,37 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       if (!signedIn(result, options.signIn ?? "xai") || !authorized()) throw Error("Native authentication unconfirmed.");
     }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
+    if (external) {
+      // Never supply an id from the desktop to session/load. The authenticated
+      // host must first enumerate the indexed id in this exact workspace.
+      let cursor: string | undefined;
+      let found = false;
+      for (let page = 0; page < 10; page++) {
+        if (!authorized()) throw Error(CLOSED);
+        const listing = object(await pipe.call("session/list", { cwd: workspace, ...(cursor && { cursor }) }, 15000));
+        if (!authorized() || !Array.isArray(listing?.sessions)) break;
+        const matches = listing.sessions.filter((s) => object(s)?.sessionId === external);
+        if (matches.length) {
+          const row = object(matches[0]);
+          found =
+            matches.length === 1 &&
+            canonicalPath(row?.cwd) === workspace &&
+            !row?.isArchived &&
+            !row?.busy &&
+            (row?.status === undefined || row.status === "idle");
+          break;
+        }
+        if (typeof listing.nextCursor !== "string" || !listing.nextCursor || listing.nextCursor === cursor) break;
+        cursor = listing.nextCursor;
+      }
+      if (!found || !authorized()) throw Error("Grok did not list this saved conversation as available in the selected workspace. No new session was started.");
+    }
     loading = !!saved;
     const opened = object(
       await (saved ? pipe.call("session/load", { ...params, sessionId: saved.nativeId }, 30_000) : pipe.call("session/new", params, 15_000)),
     );
     loading = false;
+    if (external && !authorized()) throw Error(CLOSED);
     const meta = object(opened?._meta);
     const detail = object(meta?.["x.ai/sessionDetail"]);
     const nativeId = saved ? meta?.sessionId : opened?.sessionId;
@@ -1021,7 +1066,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         (meta?.currentWorkingDirectory !== undefined && canonicalPath(meta.currentWorkingDirectory) !== workspace) ||
         (detail?.sessionId !== undefined && detail.sessionId !== nativeId) ||
         (detail?.cwd !== undefined && canonicalPath(detail.cwd) !== workspace) ||
-        meta?.["x.ai/resumeQuality"] !== undefined)
+        (!external && meta?.["x.ai/resumeQuality"] !== undefined))
     )
       throw Error("The session did not confirm the approved identity and workspace.");
     if (!opened || typeof nativeId !== "string" || !nativeId || nativeId.length > 512) {

@@ -586,7 +586,12 @@ export function startServer({
             const views = launchers.filter((l) => desktopOwner || !l.profile).map((l) => l.view(desktopOwner));
             for (const releases of desktopOwner ? nativeReleases : []) {
               const installed = releases.active();
-              if (installed) views.push({ ...installed.view(true), native: releases.status() });
+              if (installed) {
+                const native = releases.status();
+                const external = url.searchParams.get("external");
+                const externalToken = external && native?.current && native.billingReady ? installed.externalToken(external) : undefined;
+                views.push({ ...installed.view(true), native, ...(externalToken && { externalToken }) });
+              }
             }
             if (!desktopOwner || !nativeReleases.length) return json(res, 200, { launchers: views });
             const releaseLists = nativeReleases.map((r) => {
@@ -1440,7 +1445,7 @@ export function startServer({
       // --- the user's actions ---
       if (method === "POST") {
         if (path === "/api/v1/workbench/launchers") {
-          const { id, action, workspace, token, revision, confirmHostedStart } = (await readBody(req)) ?? {};
+          const { id, action, workspace, token, revision, confirmHostedStart, external } = (await readBody(req)) ?? {};
           const launcher = availableLaunchers().find((l) => l.info.id === id);
           if (!launcher) return json(res, 404, { error: "This engine can't open that kind of session." });
           const releases = releaseOf(launcher);
@@ -1448,12 +1453,31 @@ export function startServer({
             if (!desktopOwner) return json(res, 403, { error: "Desktop owner required." });
             if (action !== "close") {
               const state = releases.status();
-              if (action !== "open" || confirmHostedStart !== true || !state?.current || !state.billingReady || workspace !== state.workspace)
+              if (
+                (action !== "open" && action !== "connect") ||
+                confirmHostedStart !== true ||
+                !state?.current ||
+                !state.billingReady ||
+                workspace !== state.workspace
+              )
                 return json(res, 409, { error: "Review the selected release, billing and workspace and confirm hosted startup." });
             }
           }
           if (launcher.profile && !desktopOwner) return json(res, 403, { error: "Use the desktop app for this execution profile." });
           const consentRevision = typeof revision === "string" ? revision : undefined;
+          if (action === "connect") {
+            if (!desktopOwner || !releases) return json(res, 403, { error: "Use an installed desktop profile." });
+            if (typeof external !== "string" || typeof token !== "string" || typeof workspace !== "string" || !consentRevision)
+              return json(res, 400, { error: "Confirm a saved conversation." });
+            try {
+              return json(res, 200, { key: await launcher.connect(workspace, consentRevision, external, token) });
+            } catch (error) {
+              return json(res, 409, { error: (error as Error).message });
+            } finally {
+              notify();
+            }
+          }
+          if (external !== undefined) return json(res, 400, { error: "Use Connect for a saved conversation." });
           const selection = action === "recover" || action === "discard";
           if (selection && !desktopOwner) return json(res, 403, { error: "Manage saved sessions in the desktop app." });
           if (selection && typeof token !== "string") return json(res, 400, { error: "Select a saved session." });

@@ -23,13 +23,22 @@ export interface OwnedSession {
   key(): string | undefined;
 }
 
-type Held = { workspace: string; session: OwnedSession; duration?: SessionDuration; clearing?: Promise<void>; cancelled?: boolean };
+/** Reconstructed locally. Only the opaque selection token goes to the desktop. */
+export interface ExternalSession {
+  token: string;
+  nativeId: string;
+  expectedReplay: ReadonlyArray<readonly [string, string]>;
+  current(): boolean;
+}
+type ExternalLookup = (key: string) => ExternalSession | undefined;
+type Held = { external?: boolean; workspace: string; session: OwnedSession; duration?: SessionDuration; clearing?: Promise<void>; cancelled?: boolean };
 type Start = (
   workspace: string,
   limits: SessionLimits,
   recoveryToken: string | undefined,
   authorized: () => boolean,
   duration?: SessionDuration,
+  external?: ExternalSession,
 ) => OwnedSession;
 interface Recovery {
   candidate(): LauncherView["recovery"];
@@ -56,6 +65,7 @@ export class SessionLauncher {
   private readonly start: Start;
   private current?: Held;
   private readonly recovery?: Recovery;
+  private readonly external?: ExternalLookup;
   readonly profile?: ExecutionProfile;
   /** Discovery for Settings only. This does not register a messaging endpoint. */
   readonly billing?: BillingCapability;
@@ -68,11 +78,13 @@ export class SessionLauncher {
     recovery?: Recovery,
     controls?: {
       durationStore?: LimitStore;
+      external?: ExternalLookup;
       profile?: ExecutionProfile;
       slot?: LaunchSlot;
       billing?: BillingCapability & { provider: string; providerManaged: true; ownerLaunch: true };
     },
   ) {
+    this.external = controls?.external;
     this.billing = controls?.billing;
     this.profile = controls?.profile;
     this.slot = controls?.slot;
@@ -116,6 +128,15 @@ export class SessionLauncher {
     this.recovery.forget();
   }
 
+  externalToken(key: string) {
+    if (!this.current && this.profile?.lease()()) return this.external?.(key)?.token;
+  }
+  async connect(folder: string, revision: string | undefined, key: string, token: string) {
+    const target = !this.current && this.profile?.lease()() && this.external?.(key);
+    if (!target || target.token !== token) throw Error("This conversation is no longer available. Reopen it and check the selected profile.");
+    return this.launch(folder, undefined, revision, target);
+  }
+
   async open(folder: string, revision?: string): Promise<string> {
     return this.launch(folder, undefined, revision);
   }
@@ -150,8 +171,10 @@ export class SessionLauncher {
     if (error) throw Error(error);
   }
 
-  private async launch(folder: string, token?: string, revision?: string): Promise<string> {
-    const authorized = this.profile?.lease() ?? (() => true);
+  private async launch(folder: string, token?: string, revision?: string, external?: ExternalSession): Promise<string> {
+    const lease = this.profile?.lease() ?? (() => true);
+    const authorized = () => lease() && (!external || external.current());
+    if (this.current?.external || (external && this.current)) throw Error("Close the current session first.");
     if (!authorized() || (this.profile && this.profile.view(true).revision !== revision))
       throw Error("Review this execution profile in the desktop app first.");
     const workspace = canonicalPath(folder);
@@ -167,7 +190,8 @@ export class SessionLauncher {
         this.current = {
           workspace,
           duration,
-          session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token, authorized, duration),
+          external: !!external,
+          session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token, authorized, duration, external),
         };
       } catch (error) {
         this.slot?.release(this);

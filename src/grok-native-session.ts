@@ -4,6 +4,7 @@ import { PassThrough, type Readable, type Writable } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Requests } from "./requests.ts";
 import type { IncludedOperation } from "./billing.ts";
+import { grokExternal } from "./grok-external.ts";
 import { supervisedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import {
   installedDestination,
@@ -89,6 +90,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
     throw Error("Hosted Grok is disabled.");
   const adapter: NativeAdapter = {
     transport: installed ? "installed" : processBacked ? "windows-fixture" : "scripted",
+    external: release && (mode === "owner" || mode === "collaboration") ? (key) => grokExternal(options.db, options.registry, release, mode, key) : undefined,
     ready: account.ready?.bind(account),
     read: (key) => account.read(key),
     receipt: account.receipt?.bind(account),
@@ -102,6 +104,8 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
       if (!signIn) throw Error("Native login unavailable.");
       const session = await supervisedGrokSession({
         signIn,
+        externalId: context.external?.nativeId,
+        expectedReplay: context.external?.expectedReplay,
         input,
         output,
         workspace: identity.workspace,

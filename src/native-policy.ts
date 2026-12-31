@@ -51,6 +51,7 @@ export interface NativePolicy {
   conversations: readonly NativeConversation[];
   /** The exact prompt of a single supervised attempt, for a client that offers one. */
   trialPrompt?: string;
+  externalLoad?: boolean;
   release: z.ZodType<NativeRelease>;
   id(release: NativeRelease): string;
   /** The same installation, account and workspace across renewed reviews. */
@@ -76,17 +77,34 @@ export function qualified(policy: Pick<NativePolicy, "profile" | "maxAge">, regi
   return !!reviewStamp(policy, registry, r, conversation);
 }
 
+// A load cannot substitute for fresh-start capability, or vice versa.
+export function externalQuery(d: ExecutionProfileDescriptor) {
+  return profileQuery({ ...d, configuration: d.configuration + " · external-load/1" }, "gracefulRecovery");
+}
+
 /** An owner opt-in must not follow a later requalification, even for an identical installation. */
-export function reviewStamp(policy: Pick<NativePolicy, "profile" | "maxAge">, registry: Registry, r: NativeRelease, conversation?: NativeConversation) {
+export function reviewStamp(
+  policy: Pick<NativePolicy, "profile" | "maxAge">,
+  registry: Registry,
+  r: NativeRelease,
+  conversation?: NativeConversation,
+  external = false,
+) {
   if (r.expires <= Date.now()) return false;
   const { descriptor } = policy.profile(r, conversation);
   try {
     const required = conversation === "collaboration" || conversation === "team" ? [...operations, "collaboration" as const] : operations;
     const records: number[] = [];
-    const valid = required.every((op) => {
-      const query = profileQuery(descriptor, op);
+    let reviewedAt: number | undefined;
+    const queries = required.map((op) => profileQuery(descriptor, op));
+    if (external) queries.push(externalQuery(descriptor));
+    const valid = queries.every((query) => {
       const e = registry.resolve(query);
-      if (e.status === "resolved") records.push(...e.seqs);
+      if (e.status === "resolved") {
+        if (external && reviewedAt !== undefined && reviewedAt !== e.at) return false;
+        reviewedAt = e.at;
+        records.push(...e.seqs);
+      }
       return (
         e.status === "resolved" &&
         e.value === true &&

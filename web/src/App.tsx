@@ -370,6 +370,7 @@ export function App() {
   const conversation = (showExecution = true) =>
     current ? (
       <ConversationPane
+        onConnected={(key) => select(key, false, inWorkspace)}
         showExecution={showExecution}
         key={current.key}
         session={current}
