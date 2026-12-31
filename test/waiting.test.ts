@@ -212,6 +212,7 @@ test("strip preferences: safe defaults for missing, old or damaged values, and a
   );
   // Saved before working sessions and limits existed: both on.
   assert.deepEqual(readStripPrefs(JSON.stringify({ enabled: false, showWhen: "always", position: "bottom-left", mode: "compact", manual: "expanded" })), {
+    ...STRIP_DEFAULTS,
     enabled: false,
     showWhen: "always",
     position: "bottom-left",

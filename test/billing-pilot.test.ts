@@ -10,7 +10,7 @@ import { MIGRATIONS } from "../src/migrations.ts";
 import { upgradeBillingPilot } from "../src/billing-pilot.ts";
 
 const base = MIGRATIONS.filter((m) => m.version <= 50);
-const legacy = [...base, { ...MIGRATIONS.find((m) => m.version === 53)!, version: 51 }];
+const legacy = [...base, { ...MIGRATIONS.find((m) => m.version === 54)!, version: 51 }];
 const schema = (db: Db) => db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all();
 const fileFor = (t: TestContext) => {
   const dir = mkdtempSync(join(tmpdir(), "pilot-upgrade-"));
@@ -63,6 +63,21 @@ test("exact pilot 51 upgrades once on reopen, preserving statements, unresolved 
   }
   fresh.close();
 });
+test("the exact pre-coordination billing 53 gains Team coordination without recreating its gateway tables", (t) => {
+  const file = fileFor(t);
+  const old = openDb(file, [...MIGRATIONS.filter((m) => m.version <= 52), { ...legacy.at(-1)!, version: 53 }]);
+  old.exec("CREATE TABLE preview_owner(provider TEXT PRIMARY KEY) STRICT; INSERT INTO preview_owner VALUES ('preview')");
+  old.close();
+  const upgraded = openDb(file);
+  try {
+    assert.equal(version(upgraded), 54);
+    assert.equal(upgraded.prepare("SELECT provider FROM preview_owner").get()?.provider, "preview");
+    assert.ok(upgraded.prepare("SELECT 1 FROM sqlite_schema WHERE name='team_coordination'").get());
+  } finally {
+    upgraded.close();
+  }
+});
+
 test("restoration keeps current gateway statements, holds and usage with their tasks", (t) => {
   const now = fileFor(t);
   const back = fileFor(t);
@@ -83,12 +98,12 @@ test("restoration keeps current gateway statements, holds and usage with their t
   }
 });
 
-test("interrupted pilot conversion rolls back even after applying both migrations", () => {
+test("interrupted pilot conversion rolls back even after applying all migrations", () => {
   const db = fixture(":memory:");
   const before = schema(db);
   const exec = db.exec.bind(db);
   db.exec = (sql) => {
-    if (sql.includes("user_version=53")) throw Error("interrupted");
+    if (sql.includes("user_version=54")) throw Error("interrupted");
     return exec(sql);
   };
   const upgrade = () => upgradeBillingPilot(db, () => openDb(":memory:", base));
@@ -97,7 +112,7 @@ test("interrupted pilot conversion rolls back even after applying both migration
   assert.equal(version(db), 51);
   db.exec = exec;
   upgrade();
-  assert.equal(version(db), 53);
+  assert.equal(version(db), 54);
   db.close();
 });
 test("nonmatching and damaged pilots remain untouched", (t) => {

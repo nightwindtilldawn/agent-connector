@@ -531,9 +531,17 @@ export class Owner {
     return this.run("resume-all", {});
   }
 
-  /** Sets a run's turn limit. */
-  limitRun(run: string, turnLimit: number) {
-    return this.run("limit", { run, turnLimit });
+  /**
+   * Sets a run's turn limit. With `project`, as the owner's page does where workstreams run independently: it names
+   * the limit and the version of the project's turns it was shown, which the engine requires there (ADR 0012).
+   */
+  async limitRun(run: string, turnLimit: number, project?: string) {
+    if (!project) return this.run("limit", { run, turnLimit });
+    const page: { turns: { revision: number }; runs: ShownRun[] } = await this.read(
+      `/api/v1/working-state/runs?project=${encodeURIComponent(project)}&scoped=1`,
+    );
+    const shown = page.runs.find((r) => r.id === run);
+    return this.run("limit", { run, turnLimit, seen: { limit: shown?.turnLimit, revision: page.turns.revision } });
   }
 
   /** Names another session to do a run's task. */

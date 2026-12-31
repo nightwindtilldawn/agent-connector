@@ -158,6 +158,7 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--switch-knob` | #ffffff | A switch's knob while off (see [Exceptions](#exceptions)) |
 | `--layer-popover` | 50 | Tooltips and menus |
 | `--layer-dialog` | 100 | Dialogs |
+| `--dialog-height-max` | — | The most a dialog is tall: it ends under the app's title bar in any window |
 
 Animation stops under `prefers-reduced-motion`: a spinner stays a still arc and a busy icon dims, while its button
 keeps `aria-busy`. In Windows high-contrast mode (`forced-colors`), switches, selected options and badges keep a
@@ -241,7 +242,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. `onStep` adds a button on each side, for a number that is often changed by a little: it is told +1 or -1, and the page decides what that makes. |
 | `TextArea` | Longer text |
-| `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `tools` go at the left of its foot (a `Menu` of prompts, who it goes to); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
+| `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `to` is a row over the field that names who the message goes to, with the control that changes it at its end (leave it out where the recipient never changes), and `dense` makes the surface two rows for a short window: that row shares its line with the tools, the send button stands beside the field, and the hint isn't drawn; `tools` go at the left of its foot (a `Menu` of prompts); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
 | `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon. Errors and warnings are announced politely; `urgent` announces at once, for input that blocks the next step. |
 
@@ -262,6 +263,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `EmptyState` | A list with nothing in it, with an optional action |
 | `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` or `side="right"` opens a right drawer, `side="left"` a left drawer. Use `footer` for actions. Use `initialFocus` and `returnFocus` when the natural first control and opener are unsuitable. `panel` provides the complete contents including an accessible close action. A responsive pane may stay mounted using `docked` while inline and `suspended` while Settings takes focus. An ordinary closed dialog unmounts. A second native dialog opened from inside one is drawn over it by the browser. |
 | `ListRow` | One row of a navigation or filter list: `mark`, `label`, a `help` line and something at its `end` (a count, an icon button). With `onSelect` the row is a button that says whether it is `selected`; what is in `end` stays a separate control. |
+| `ListRow level` | In hierarchical navigation, use `section` for the top level and `group` for its tinted subheadings. Both use 14 px semibold labels. Use `item` for compact children with a status mark and an accent on selection. Keep the disclosure button separate from selection. |
 
 Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
 for what has no component of its own:
@@ -351,7 +353,7 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
 For every Settings migration, follow the [Settings design standard](design-system.md#settings-design-standard)
 for page layout, scope, ownership, guarded navigation and the evidence to include in review.
 
-Settings composes `./ui` for Appearance, Conversations, Waiting strip, Browser access, Agents, Usage & Billing, Capabilities, Messaging and
+Settings composes `./ui` for Appearance, Conversations, [floating notifications](notification-design.md), Browser access, Agents, Usage & Billing, Capabilities, Messaging and
 Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
 observations). A few older Messaging and Knowledge class names that markup still uses (`ms-field`, `ms-help`,
 `ms-id`, `ms-empty`, `ms-actions`, `ms-page`, `ms-input`) are written in the same selector as their `ui-*` rule

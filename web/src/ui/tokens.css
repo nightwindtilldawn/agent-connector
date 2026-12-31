@@ -88,4 +88,8 @@
   /* Layers. */
   --layer-popover: 50;
   --layer-dialog: 100;
+
+  /* The most a dialog is tall: centred, it then ends under the app's title bar (Windows' controls over the page,
+     app/titlebar.mjs), with a small space between. In a browser the bar's height is nothing. */
+  --dialog-height-max: min(86vh, 900px, 100dvh - 2 * (env(titlebar-area-height, 0px) + var(--space-2)));
 }

@@ -1,6 +1,6 @@
 # ADR 0010: Development coordination, CI monitoring and deployment history
 
-**Status:** proposed, 27 December 2026. In development on `claude/devops-coordination`. Nothing here is merged or deployed.
+**Status:** on `main` since [#319](https://github.com/nightwindtilldawn/agent-connector/pull/319), 29 December 2026. Off by default. Proposed on 27 December 2026.
 
 ## Context
 
@@ -130,7 +130,7 @@ in place is made from both, table by table (`src/deployment/reconcile.ts`):
 | `as then` | The checkpoint's | Sessions, turns and usage, which are read again from the agents' logs, and workstreams |
 
 What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table fails a test until it is named there with what becomes of it. The rules go by how a name begins, so without that it
-could fall under one that nobody chose for it. Team is paused after such a restoration, until the owner goes on. What runs were allowed without asking stays on record and ends, so that nothing acts on it until the owner allows it again.
+could fall under one that nobody chose for it. Team is paused after such a restoration, until the owner goes on. What runs and a project coordinator were allowed without asking stays on record and ends, so that nothing acts on it until the owner allows it again.
 
 Rows of the three kinds refer to each other, and one that goes is made good in those that stay:
 
@@ -147,6 +147,25 @@ An approval isn't given back either. A run whose plan was approved since the che
 
 An earlier version may have no table or column for something that stays, such as a retry that was made. The ledger it gets can't hold that, so it is put aside in `kept-records.db` beside the ledger, and the plan says so. The
 next version that has a place for it brings it back at its start, in one transaction and before anything is allowed by it. A version that has a place for some of the columns brings back those, and the others wait on. If that fails, the version doesn't start.
+
+### The project coordinator's seven tables
+
+What the coordinator of [ADR 0012](0012-project-coordinator-and-team-conversation.md) may do, did and asked is in seven tables. They don't get one rule: three of them hold more than one kind of thing. `test/coordinator-rollback.test.ts` plays each case with the engine's own code and scripted sessions.
+
+| Table | What it is | In a restoration | Why | Tested by |
+|---|---|---|---|---|
+| `team_coordination` | The owner's authority for the coordinator, each change a new revision. A grant, and the record that acts refer to | `stays`, and every revision that is still open ends. The role it names comes along as one that is over | Forgotten, its number would be given again, and old acts would count under new terms. Kept as it is, one given since the checkpoint would allow acts nobody approved for this state | Grants on both sides of the checkpoint, a withdrawal and a removal since, a coordinator appointed since |
+| `team_coordination_acts` | What it did, by request id, and what it used up of its cap | `stays` | A request that is made again is answered from here and not carried out a second time. A cap that was used stays used | The same request again, from before and after the checkpoint. The engine killed in the middle of an act |
+| `team_coordination_approvals` | Which workstream's plan it approved | `stays` | Who approved takes no part there, also where the plan's tasks went back | A leading role for the one who approved is refused. One that an earlier version gave it ends when the approval comes back, with every other part it was given there |
+| `team_coordination_parts` | Who has or had a role for a workstream | `stays`, and those who are known only by claims, reviews, names on tasks or the history of a run that go are written down here first | Who took part approves no plan there. The ledger reads that from claims, reviews and names too, and those made since are gone | Four sessions that took part in four ways since the checkpoint, and three that were named only for a while in a run that is gone. None may approve, and one that took no part may |
+| `team_escalations` | What it asked the owner for: more turns, or a decision | `stays`, the open ones too | A request is decided once. An open one changes nothing without the owner, and one for a run that is gone can only be declined | Accepted since, open since, and for a run that was started since |
+| `team_priorities` | The order of workstreams, and where the current rotation began in the message journal | `as then`, with the beginning no later than the journal's end | An order is content, and names workstreams that go back too. Past the journal's end nobody would count as served, and the first workstream would get every turn | The order changed since, with a new workstream and a journal that got shorter. Every workstream still gets its turn |
+| `team_turn_revisions` | One number for each project, by which a limit that was read is known to be old | `stays`, one step up. A project whose runs are older than this table gets its first number | Other runs are there than when somebody read it. A form from before mustn't be saved after it | The owner's form and a move from before. A project whose first run came since, and one whose runs an earlier version began |
+
+- **How much was used stays used.** Turns and limits are in `team_runs`: what was used is `as now`, and a run has no more turns than both then and now. So of a move since the checkpoint, what one run gave away stays given, and the other doesn't have it. A run that was started since is gone with its turns. They return to nobody, so a project never has more than before, and may have fewer until the owner gives it more.
+- **An old reading of the order needs no guard of its own.** Every act names the authority it was read under, and that one ended.
+- **A version without the tables** gets a ledger without them. All of it but the order waits in `kept-records.db`, with the role the authority names, which that version doesn't take in though it has a table for roles. The next version that knows them brings them back as they were, ended and one step up.
+- **What that version allowed meanwhile** can contradict them: it doesn't know that who approved a workstream's plan takes no part there. So when the approvals come back, and before the engine does anything, whatever part such a session has in that workstream ends: its leading role, its claims, reviews and open offers, and its name on tasks of a run that isn't over. Its run waits for a leader the owner names. Nobody else gets more by that: where sessions begin without asking, a task that nothing reserves any more is set aside until the owner opens it, and one that lost its reviewer is the owner's to confirm. The audit log says so. Its parts elsewhere stay.
 
 ## Consequences
 

@@ -518,6 +518,7 @@ export function Workspace({
     titleOf,
     label,
     running,
+    waiting,
     liveLabel,
     workingReviewers,
     choiceOf,
@@ -2535,7 +2536,7 @@ export function Workspace({
             )}
           </ProjectSettings>
           {loc.project && (
-            <Development heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
+            <Development inInspector heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
           )}
         </>
       );
@@ -2866,6 +2867,7 @@ export function Workspace({
           projects={teamProjects(projects, board)}
           current={project.id}
           board={board}
+          waitingSessions={waiting}
           startSession={startIn}
           context={{
             sessions: sessions.map((x) => ({

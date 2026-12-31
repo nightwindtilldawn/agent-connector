@@ -12,7 +12,7 @@ import { NARROWER } from "../src/deployment/allowed.ts";
 import { copyLedger, inspect, KEPT, LEDGER, schemaOf, tablesOf } from "../src/deployment/checkpoint.ts";
 import { bringBack } from "../src/deployment/kept.ts";
 import { restoredLedger } from "../src/deployment/plan.ts";
-import { fingerprint, kindOf, lostBetween, reconcile, rewritten, type Rule, ruleOf } from "../src/deployment/reconcile.ts";
+import { fingerprint, kindOf, lostBetween, NOTED, reconcile, rewritten, type Rule, ruleOf } from "../src/deployment/reconcile.ts";
 import { ProjectTrust } from "../src/knowledge/project-trust.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Operations } from "../src/operations.ts";
@@ -34,7 +34,8 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     development_integrations development_notices development_reruns development_runs development_targets initiative_suppression organize_calls
     knowledge_access_epochs knowledge_context_attempts knowledge_context_offers knowledge_context_slots knowledge_read_debits
     knowledge_trust_events knowledge_trust_exclusions message_purge_cleanup operation_requests operation_steps owner_reply_receipts session_access
-    team_autonomy team_autonomy_acts team_membership team_plan_calls team_run_ends team_run_events team_target_events team_waits
+    team_autonomy team_autonomy_acts team_coordination team_coordination_acts team_coordination_approvals team_coordination_parts
+    team_escalations team_membership team_plan_calls team_run_ends team_run_events team_target_events team_turn_revisions team_waits
     work_agent_requests work_agent_writes
     work_delegations work_designation_ids work_events work_offer_ids work_policy_decisions work_review_ids work_scope_endings work_scope_serial
     work_task_history`,
@@ -53,7 +54,7 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     knowledge_read_settings knowledge_trust knowledge_trust_rules native_startup team_execution team_runs
     work_project_settings work_task_scopes`,
   "as then": `events files organize_revision organized_workstreams plan_reports registry_head registry_observation
-    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions turn_changes turn_marks
+    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions team_priorities turn_changes turn_marks
     turn_record_claims turn_records workstream_batches workstream_bindings workstream_import_entries workstream_import_groups
     workstream_imports workstream_initiative_members workstream_initiative_names workstream_revision workstream_session_choices
     workstream_session_matches workstream_sightings workstream_task_placements workstreams team_workstream_notes`,
@@ -77,7 +78,9 @@ test("a record that stays goes with a grant that went only where that is meant",
   const db = openDb(":memory:");
   const found = tablesOf(db as unknown as DatabaseSync).flatMap((table) => {
     const parents = db.prepare('SELECT DISTINCT "table" AS parent FROM pragma_foreign_key_list(?)').all(table) as Array<{ parent: string }>;
-    return ruleOf(table) === "stays" ? parents.filter((p) => ruleOf(p.parent) === "as now").map((p) => `${table} of ${p.parent}`) : [];
+    // One whose parent is written down with it needs nothing more: a role comes along as one that is over.
+    const lost = parents.filter((p) => ruleOf(p.parent) === "as now" && !NOTED.some((n) => n.into === p.parent && n.with === table));
+    return ruleOf(table) === "stays" ? lost.map((p) => `${table} of ${p.parent}`) : [];
   });
   db.close();
   // The ledger does the same when that one ends: its own rules delete these with it.

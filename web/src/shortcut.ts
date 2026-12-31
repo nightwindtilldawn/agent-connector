@@ -88,6 +88,11 @@ export interface ShortcutBridge {
 }
 declare global {
   interface Window {
-    agentConnector?: { shortcut: ShortcutBridge; openApiChat?: (provider: string) => Promise<boolean>; openApiSetup?: (provider: string) => Promise<boolean> };
+    agentConnector?: {
+      displays?: () => Promise<{ id: string; label: string }[]>;
+      shortcut: ShortcutBridge;
+      openApiChat?: (provider: string) => Promise<boolean>;
+      openApiSetup?: (provider: string) => Promise<boolean>;
+    };
   }
 }

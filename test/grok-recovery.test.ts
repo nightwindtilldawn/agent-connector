@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { HOSTED_BLOCK, startManagedGrok } from "../src/grok-managed.ts";
+import { HOSTED_BLOCK, startManagedGrok } from "../experiments/grok-acp/container-fixture.ts";
 import { GrokRecovery, sameGrokConversation } from "../src/grok-recovery.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";

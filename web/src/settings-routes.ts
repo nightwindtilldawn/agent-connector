@@ -1,15 +1,24 @@
 import { AGENTS } from "./api.ts";
 
+export const providers = [
+  ["claude", "Claude Code"],
+  ["codex", "Codex"],
+  ["grok", AGENTS["grok-acp"].name],
+  ["deepseek", "DeepSeek"],
+  ["antigravity", "Antigravity"],
+  ["muse", "Muse"],
+];
+
 // Keep row aliases in one place for matching and focus after a directory selection.
 const activity = "conversation display conversations activity display compact raw logs";
 const width = "width wide layout text message";
 const browsers = "browser browsers sign out sign-out signout paired devices revoke";
-const normalize = (query: string) =>
+export const normalize = (query: string) =>
   query
-    .trim()
     .toLowerCase()
-    .replace(/\s*&\s*/g, " ")
-    .replace(/\s+/g, " ");
+    .replace(/[&,‐‑–—-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 // This directory is local. Never index account data, project names, evidence or session text.
 // Keep the original section IDs so Workbench and Team can link directly to their own destinations.
@@ -61,14 +70,14 @@ export const settingsRoutes = [
     summary: "Browser access, messaging permissions and trust",
     terms:
       browsers +
-      " security agent access project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
+      " security access rules agent access project access session pairs communication limits registration permissions first contact approvals retention purge reset agent tools relay privacy",
   },
   {
     id: "knowledge",
     group: "Management",
     title: "Knowledge",
     summary: "Project memory, access and records",
-    terms: "share policy enrollment permissions evidence observations task",
+    terms: "share policy enrollment permissions evidence observations task memory viewer map reasoning library history",
   },
   {
     id: "capabilities",
@@ -83,7 +92,8 @@ export type SettingsSection = (typeof settingsRoutes)[number]["id"];
 export function usageShortcut(query: string) {
   const phrase = normalize(query);
   const terms = "usage report tokens models spending costs allowances resets trends pending reservations";
-  return !!phrase && phrase.split(" ").every((word) => terms.includes(word));
+  if (/^(models?|spending)$/.test(phrase)) return false;
+  return !!phrase && phrase.split(" ").every((word) => terms.split(" ").some((term) => term.startsWith(word)));
 }
 export function findSettings(query: string) {
   const phrase = normalize(query);
@@ -113,6 +123,7 @@ export function settingsTarget(id: SettingsSection, query: string) {
   if (id === "messaging") {
     if (mentions(browsers)) return "set-browsers";
     if (phrase.includes("pair")) return "ms-open-pairs";
+    if (/consent|except/.test(phrase)) return "ms-consent";
     if (phrase.includes("project")) return "ms-open-projects";
     if (phrase.includes("tool")) return "ms-open-tools";
     if (phrase.includes("first contact")) return "ms-first-contact";

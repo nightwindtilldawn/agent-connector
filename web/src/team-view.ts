@@ -394,10 +394,11 @@ export const pageParts = (width: number): readonly PagePart[] =>
 
 /**
  * Under this height of the room (a short window, or one zoomed in) its parts would leave too little of the
- * conversation: the header then takes one line, the strip over the composer one line that opens, and the hint under
- * the field is only read aloud (`data-short` in team.css). Over it, all of them fit with the conversation.
+ * conversation: the header then takes one line, the strip over the composer one line that opens, who a message goes
+ * to stands in the composer's foot, and the hint under the field is only read aloud (`data-short` in team.css). Over
+ * it, all of them fit with the conversation, the composer's row for who a message goes to included.
  */
-export const SHORT_ROOM = 560;
+export const SHORT_ROOM = 600;
 export const isShort = (height: number): boolean => height < SHORT_ROOM;
 
 // ---- the run ----

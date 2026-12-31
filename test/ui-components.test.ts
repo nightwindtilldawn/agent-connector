@@ -137,7 +137,7 @@ const LEGACY: Record<string, Record<string, number>> = {
     "WorkstreamActivity.tsx": 4,
     "Workstreams.tsx": 2,
   },
-  "set-button": { "BoardGuidelines.tsx": 3, "BoardOffers.tsx": 4, "Messages.tsx": 13, "OperationApprovals.tsx": 3, "TaskCard.tsx": 3, "Workbench.tsx": 1 },
+  "set-button": { "BoardGuidelines.tsx": 3, "BoardOffers.tsx": 4, "Messages.tsx": 13, "TaskCard.tsx": 3, "Workbench.tsx": 1 },
   "ms-input": { "BoardOffers.tsx": 1 },
   "icon-button": { "TopBar.tsx": 5 },
   segmented: {},
@@ -182,7 +182,7 @@ const NATIVE = {
   "MessagingPermissions.tsx": { input: 1, select: 3 },
   "MessagingSettings.tsx": { input: 1 },
   "OpenInApp.tsx": { button: 1 },
-  "OperationApprovals.tsx": { button: 3, details: 2 },
+  "OperationApprovals.tsx": { details: 2 },
   "OwnerRecords.tsx": { input: 1, textarea: 1, select: 2 },
   "ProjectSettings.tsx": { details: 1 },
   "ProjectTrust.tsx": { input: 2, select: 1 },
@@ -203,7 +203,6 @@ const NATIVE = {
   "markdown.tsx": { input: 1 },
   "rich/CopyButton.tsx": { button: 1 },
   "settingsParts.tsx": { input: 2, select: 1 },
-  "strip.tsx": { button: 9 },
 };
 
 test("native controls outside shared UI stay at the recorded sites, including nested features", () => {

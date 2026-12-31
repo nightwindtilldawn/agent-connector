@@ -1,5 +1,5 @@
 // Trusted Local and the scripted fixture share this same-account client.
-// The isolated launcher continues to compile grok-container.cs instead.
+// Offline installation checks use grok-container.cs instead.
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -32,8 +32,11 @@ static class GrokClient {
 
     static int Login(string image) {
         const int NewConsole = 0x10, UseShowWindow = 1, Normal = 1;
+        // Keep a real console even in the synthetic cancellation and success tests.
+        // Installed clients use an allowlisted environment without this fixture flag.
+        bool hidden = Environment.GetEnvironmentVariable("AC_TEST_LOGIN_CONSOLE") == "hidden";
         var startup = new Startup { size = Marshal.SizeOf(typeof(Startup)), title = "Agent Connector - Sign in",
-            flags = UseShowWindow, show = Normal };
+            flags = UseShowWindow, show = (short)(hidden ? 0 : Normal) };
         Child child;
         if (!CreateProcess(image, new StringBuilder("\"" + image + "\" login"), IntPtr.Zero, IntPtr.Zero,
                 false, NewConsole, IntPtr.Zero, null, ref startup, out child)) return 74;

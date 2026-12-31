@@ -30,6 +30,7 @@ export interface Summary {
   total: TokenTotals;
   byAgent: Array<{ agent: string } & TokenTotals>;
   byModel: Array<{ agent: string; model: string } & TokenTotals>;
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 /** One file a measured turn changed (workspace snapshots before and after it). */
@@ -428,6 +429,12 @@ export const api = {
       run,
     }),
   /** The sessions the engine places in a project now and would let the owner designate there. */
+  /** The sessions the owner could write to from the Team page, each with the stamp a message to it names. */
+  teamRecipients: (project: string, signal?: AbortSignal) =>
+    get<{ project: string; recipients: import("./team-contract.ts").TeamRecipient[] }>(
+      `/api/v1/working-state/recipients?project=${encodeURIComponent(project)}`,
+      signal,
+    ),
   designationCandidates: (project: string, signal?: AbortSignal) =>
     get<{ project: string; candidates: DesignationCandidate[] }>(
       `/api/v1/working-state/designations/candidates?project=${encodeURIComponent(project)}`,
@@ -479,6 +486,9 @@ export const api = {
       text,
       expectedVersion,
     }),
+  memoryViewer: (query: import("../../src/api-types.ts").MemoryQuery, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").MemorySnapshot>("/api/v1/knowledge/viewer?" + new URLSearchParams({ ...query }), signal),
+  desktopSession: (signal: AbortSignal) => get<{ via: string }>("/api/v1/workbench/session", signal),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
@@ -487,6 +497,12 @@ export const api = {
   /** Allows it or withdraws it. Allowing is refused outside the desktop app. */
   changeTeamAutonomy: (body: Record<string, unknown>) =>
     post<{ ok: true; result: import("../../src/api-types.ts").AutonomyView }>("/api/v1/working-state/autonomy", body),
+  /** A project's coordinator, the authority the owner wrote for it, what was done under it and what it asks (ADR 0012). */
+  teamCoordination: (project: string, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").CoordinationView>(`/api/v1/working-state/coordination?project=${encodeURIComponent(project)}`, signal),
+  /** Writes or withdraws the authority, or decides an escalation. Writing one is refused outside the desktop app. */
+  changeTeamCoordination: (body: Record<string, unknown>) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").CoordinationView }>("/api/v1/working-state/coordination", body),
   /** A project's runs over the last hours, across its workstreams (docs/team-report.md). */
   teamReport: (project: string, hours: number) =>
     get<import("../../src/api-types.ts").TeamReport>(`/api/v1/working-state/report?project=${encodeURIComponent(project)}&hours=${hours}`),
@@ -572,8 +588,13 @@ export const api = {
    * outside one (null), and the engine refuses it (409, with a `code`) when the session isn't that now. Left out, the
    * session is written to whoever it is, as its own conversation's composer does.
    */
-  reply: (key: string, text: string, leading?: { project: string; run: string | null }) =>
-    post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, leading ? { text, leading } : { text }),
+  /** `leading`: the session is written to as a leader. `recipient`: as itself, by the stamp the engine gave for it. One of the two at most. */
+  reply: (
+    key: string,
+    text: string,
+    leading?: { project: string; run: string | null; designation?: string | null },
+    recipient?: { project: string; stamp: string },
+  ) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, recipient ? { text, recipient } : leading ? { text, leading } : { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
   /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */
@@ -597,15 +618,17 @@ export const api = {
 };
 
 /** Calls `onChange` whenever the engine says something changed. */
-export function subscribe(onChange: () => void, onDomain?: (data: string) => void): () => void {
+export function subscribe(onChange: () => void, onDomain?: (data: string) => void, onDisconnect?: () => void, onMemory?: () => void): () => void {
   // An event stream can't send headers: the bind value goes in its address (to this engine only).
   const source = new EventSource(`/api/stream?bind=${bindValue()}`);
   // EventSource cannot expose the HTTP status. Recheck the credential when the stream closes,
   // including when another workbench has just signed out all browsers.
   source.addEventListener("error", () => {
+    onDisconnect?.();
     void signedIn().catch(() => {});
   });
   if (onDomain) source.addEventListener("domain", (event) => onDomain(event.data));
+  if (onMemory) source.addEventListener("memory", onMemory);
   source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();
@@ -645,16 +668,21 @@ export const AGENTS: Record<string, AgentInfo> = {
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
   "grok-acp": {
-    name: "Grok Build",
-    short: "Build",
+    name: "Cursor (Grok Build)",
+    short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
-    statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
+    statsNote: "Earlier Grok CLI Build transcripts count toward Cursor. Current sessions contribute only when token counts are available.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
+
+// Keep imported sources addressable by their original keys, without reserving
+// permanent slots for them on the dashboard.
+export const importedGrok = (id: string) => id === "grok" || id === "grok-bot";
+export const defaultAgents = Object.keys(AGENTS).filter((id) => !importedGrok(id));
 
 export function sessionReportsTokens(s: Session) {
   const mode = AGENTS[s.agent]?.tokens;

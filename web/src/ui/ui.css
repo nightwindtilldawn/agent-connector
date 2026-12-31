@@ -416,8 +416,12 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-kbd--recording { border-color: var(--color-focus-ring); color: var(--color-fg-secondary); font-weight: var(--font-weight-regular); }
 
 /* ---- Dialog ---- */
+/* In the app's window Windows draws its own controls over the page's upper corner, and the top bar moves the window
+   (app/titlebar.mjs). A dialog stays below that bar however short the window is, so all of it takes a press. It says
+   nothing itself about what moves the window: that would reach its backdrop, and with a dialog open the bar would no
+   longer move the window. In a browser the bar's height is nothing, and nothing changes. */
 .ui-dialog {
-  width: min(520px, calc(100vw - var(--space-8))); max-width: none; max-height: min(86vh, 900px); padding: 0; overflow: hidden;
+  width: min(520px, calc(100vw - var(--space-8))); max-width: none; max-height: var(--dialog-height-max); padding: 0; overflow: hidden;
   border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-2xl);
   background: var(--color-bg-raised); color: var(--color-fg-primary); box-shadow: var(--shadow-dialog);
   font-family: var(--font-ui); font-size: var(--font-size-md); line-height: var(--line-height-normal);
@@ -441,7 +445,7 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-dialog--left { margin: 0 auto 0 0; border-width: 0 var(--border-width) 0 0; }
 .ui-dialog-host { display: contents; }
 .ui-dialog-box { display: flex; flex-direction: column; max-height: inherit; height: 100%; min-height: 0; }
-.ui-dialog:not(.ui-dialog--side) .ui-dialog-box { max-height: min(86vh, 900px); }
+.ui-dialog:not(.ui-dialog--side) .ui-dialog-box { max-height: var(--dialog-height-max); }
 .ui-dialog-head {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
   padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-bottom: var(--border-width) solid var(--color-border-subtle);
@@ -496,6 +500,12 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   field-sizing: content; min-height: 22px; max-height: min(240px, 34vh); width: 100%; padding: var(--space-0-5) 0; resize: none; overflow-y: auto;
   border: 0; outline: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: var(--font-size-lg); line-height: var(--line-height-normal);
 }
+/* Who it goes to: one row over the field, cut where it doesn't fit, with its control kept in view at the end. */
+.ui-composer-to {
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-height-sm); padding-bottom: var(--space-1-5);
+  border-bottom: var(--border-width) solid var(--color-border-subtle); font-size: var(--font-size-sm); color: var(--color-fg-secondary);
+}
+.ui-composer-to > :last-child:not(:only-child) { flex: none; margin-left: auto; }
 .ui-composer textarea::placeholder { color: var(--color-fg-muted); }
 .ui-composer textarea:disabled { color: var(--color-fg-disabled); }
 .ui-composer-foot { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -522,6 +532,13 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   .ui-composer-foot:has(.ui-composer-acts > .ui-button) .ui-composer-tools { flex-basis: 100%; }
   .ui-composer-acts { margin-left: auto; }
 }
+/* In a short window (`dense`) the surface is two rows: who it goes to with the tools, over the field with the button
+   that sends. Who it goes to takes what the tools leave of its row, and the button is never under or over anything. */
+.ui-composer-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ui-composer-head > .ui-composer-to { flex: 1 1 0; min-height: 0; padding-bottom: 0; border-bottom: 0; }
+.ui-composer-head > .ui-composer-tools { flex: none; }
+.ui-composer-line { display: flex; align-items: flex-end; gap: var(--space-2); min-width: 0; }
+.ui-composer-line > textarea { flex: 1 1 0; min-width: 0; width: auto; }
 
 /* ---- List rows, avatars, progress ---- */
 .ui-list-row { display: flex; align-items: center; min-width: 0; border-radius: var(--radius-lg); }
@@ -541,6 +558,22 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-list-row--selected .ui-list-row-label { font-weight: var(--font-weight-semibold); }
 .ui-list-row-help { font-size: var(--font-size-sm); color: var(--color-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-list-row-end { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); padding-right: var(--space-1-5); font-size: var(--font-size-sm); color: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
+
+/* Navigation hierarchy. Keep the same mark slot for a group and its items, even for a single status dot. */
+:is(.ui-list-row--section, .ui-list-row--group) .ui-list-row-label { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+:is(.ui-list-row--section, .ui-list-row--group) .ui-list-row-label > :first-child {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere;
+}
+.ui-list-row--group:not(:hover, .ui-list-row--selected) { background: var(--color-bg-inset); }
+:is(.ui-list-row--group, .ui-list-row--item) .ui-list-row-main { gap: var(--gap-inline); padding-inline: var(--space-1-5); }
+:is(.ui-list-row--group, .ui-list-row--item) .ui-list-row-mark { width: var(--control-height-sm); }
+.ui-list-row--item .ui-list-row-mark .ui-dot { width: 9px; height: 9px; }
+.ui-list-row--item.ui-list-row--selected { box-shadow: inset 3px 0 var(--color-accent-fill); }
+.ui-list-row--item.ui-list-row--selected .ui-list-row-label { color: var(--color-accent-fg); }
+@media (pointer: coarse) {
+  :is(.ui-list-row--section, .ui-list-row--group, .ui-list-row--item) :is(.ui-list-row-main, .ui-icon-button) { min-height: 44px; }
+  :is(.ui-list-row--section, .ui-list-row--group, .ui-list-row--item) .ui-icon-button { min-width: 44px; }
+}
 
 .ui-avatar {
   position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px;
@@ -632,6 +665,10 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-actions.ui-peers > .ui-button, .ui-segmented.ui-peers > button {
   line-height: var(--line-height-tight);
 }
+/* A question asked from one of the peers has the row under them, at the group's width: no peer is stretched to the
+   question's height, and the question isn't squeezed into a peer's width. */
+.ui-peers:has(> .ui-confirm) { grid-auto-rows: auto; }
+.ui-peers > .ui-confirm { grid-row: 2; grid-column: 1 / span 2; }
 .ui-segmented--sm.ui-peers > button { min-height: var(--control-height-md); }
 
 /* Inspector composition, isolated from legacy pages and their breakpoints. */

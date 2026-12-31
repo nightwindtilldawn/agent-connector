@@ -58,16 +58,17 @@ function Inspector() {
         <UI.NavRow label="Working directory" summary={index ? "mobile / client" : "platform / client"} onOpen={() => setAction("directory")} />
       </div>
       <div className="example-group">
-        <h3>Sessions</h3>
+        <UI.ListRow level="section" label={<span>Session review</span>} mark="#" onSelect={() => setIndex(0)} />
+        <UI.ListRow level="group" label={<span>Codex</span>} mark={<UI.Avatar agent="codex" size="sm" />} end="2" onSelect={() => setIndex(0)} />
         {["platform", "mobile"].map((parent, i) => (
           <UI.ListRow
             key={parent}
+            level="item"
             label={<span>client</span>}
             help={parent + " · " + (i ? "Reviewer · Waiting" : "Lead · Ready")}
             selected={i === index}
             onSelect={() => setIndex(i)}
-            mark={<UI.Avatar agent={i ? "claude" : "codex"} size="sm" />}
-            end={<UI.StatusDot tone={i ? "warning" : "success"} />}
+            mark={<UI.StatusDot tone={i ? "warning" : "success"} />}
           />
         ))}
       </div>
@@ -236,6 +237,19 @@ function Fields() {
   const [count, setCount] = useState(3);
   const [note, setNote] = useState("");
   const [sent, setSent] = useState(false);
+  const [toNote, setToNote] = useState("");
+  const [reviewer, setReviewer] = useState("Example reviewer");
+  const [denseNote, setDenseNote] = useState("");
+  // Who a message goes to: over the field, or in the foot where the window is short (`dense`).
+  const to = (
+    <>
+      <span>To</span>
+      <b>{reviewer}</b>
+      <UI.Button size="sm" variant="quiet" onClick={() => setReviewer(reviewer === "Example reviewer" ? "Second reviewer" : "Example reviewer")}>
+        Change
+      </UI.Button>
+    </>
+  );
   return (
     <>
       <h2>Fields & selection</h2>
@@ -271,6 +285,32 @@ function Fields() {
           setNote("");
         }}
         status={sent ? "Added locally" : undefined}
+      />
+      <h3>Composer with a recipient</h3>
+      <UI.Composer
+        subject={`example-to:${reviewer}`}
+        value={toNote}
+        onChange={setToNote}
+        label={`Example message to ${reviewer}`}
+        placeholder={`Message ${reviewer}…`}
+        to={to}
+        onSend={() => setToNote("")}
+      />
+      <h3>Composer in a short window</h3>
+      <UI.Composer
+        dense
+        subject={`example-dense:${reviewer}`}
+        value={denseNote}
+        onChange={setDenseNote}
+        label={`Example short message to ${reviewer}`}
+        placeholder={`Message ${reviewer}…`}
+        to={to}
+        tools={
+          <UI.Button size="sm" variant="quiet" onClick={() => setDenseNote(denseNote || "Please check the local example.")}>
+            Use a prompt
+          </UI.Button>
+        }
+        onSend={() => setDenseNote("")}
       />
     </>
   );

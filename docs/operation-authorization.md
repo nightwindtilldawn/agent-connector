@@ -83,7 +83,7 @@ one use. A case attempt always has its own approval.
 
 ### Deployments and restorations
 
-Two entries of [development coordination](development-coordination.md), in development on `claude/devops-coordination`:
+Two entries of [development coordination](development-coordination.md):
 
 | | `deployment` | `restoration` |
 |---|---|---|

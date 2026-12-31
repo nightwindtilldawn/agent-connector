@@ -1,16 +1,17 @@
-// Settings → Messaging: two switches that act at once, then subpages for what
+// Settings → Access: two switches that act at once, then subpages for what
 // needs more room (permissions, limits, data and privacy), each opened from
 // the overview and left by the header's back button. The policy's numbers are
 // saved explicitly, a page at a time, through the same policy route as before;
 // everything else goes through the existing messaging routes unchanged.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MessagingPolicy, ContactPreview, ProjectConsent } from "../../src/messaging/workbench-types.ts";
 import { api, messaging, type Session } from "./api.ts";
 import { AccessPage, type Act, type PermissionData, PairsPage, ProjectsPage } from "./MessagingPermissions.tsx";
 import { ReadinessPage } from "./MessagingReadiness.tsx";
 import type { Subpage } from "./Settings.tsx";
-import { Confirm, Group, NavRow, SettingRow, Switch, type Tone, uiTone } from "./settingsParts.tsx";
-import { Actions, Button, RefreshButton, FieldMessage, FolderField, Notice } from "./ui/index.ts";
+import { AccessOverview, num, plural } from "./AccessOverview.tsx";
+import { Confirm, Group, type Tone, uiTone } from "./settingsParts.tsx";
+import { Actions, Button, RefreshButton, FieldMessage, FolderField, Notice, Disclosure } from "./ui/index.ts";
 
 type PolicyKey = Exclude<keyof MessagingPolicy, "schema" | "enabled" | "firstContactApproval">;
 type Controls = { policy: MessagingPolicy; bounds: Record<PolicyKey, { min: number; max: number }> };
@@ -61,8 +62,9 @@ const FIELDS: Record<PolicyKey, { label: string; help: string; unit: string; sca
   },
 };
 
-type Page = "overview" | "projects" | "pairs" | "access" | "tools" | "limits" | "data";
+export type Page = "contact" | "overview" | "projects" | "pairs" | "access" | "tools" | "limits" | "data";
 const TITLES: Record<Exclude<Page, "overview">, string> = {
+  contact: "Project exceptions",
   projects: "Projects and directions",
   pairs: "Session pairs",
   access: "Agent access",
@@ -84,10 +86,7 @@ const read = async () => {
   ]);
   return { ...controls, ...projects, ...pairs, ...access, ...cleanup, ...contact, sessions };
 };
-type Data = Awaited<ReturnType<typeof read>>;
-
-const num = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
-const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
+export type Data = Awaited<ReturnType<typeof read>>;
 
 export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s: Subpage | null) => void; initialTarget?: string }) {
   const requested = useRef(initialTarget);
@@ -108,32 +107,44 @@ export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s:
     return () => clearTimeout(t);
   }, [notice]);
   // The overview row a subpage was opened from takes the focus back when you return.
-  const cameFrom = useRef<Page | null>(null);
+  const cameFrom = useRef<{ page: Page; top: number } | null>(null);
   const open = useCallback((to: Page) => {
     setNotice(null);
     setHeld(false);
-    if (to !== "overview") cameFrom.current = to;
+    if (to !== "overview") cameFrom.current = { page: to, top: document.getElementById("settings-panel")?.scrollTop ?? 0 };
     setPage(to);
   }, []);
   // A directory visit remounts this editor after the current page's leave guard.
   // Resolve only known subpages and never activate a setting or a submit button.
   useEffect(() => {
     if (!data || !requested.current) return;
-    const next = (Object.keys(TITLES) as Exclude<Page, "overview">[]).find((id) => "ms-open-" + id === requested.current);
+    // The directory also links to the existing project consent editor by its group id.
+    const next =
+      requested.current === "ms-consent" ? "contact" : (Object.keys(TITLES) as Exclude<Page, "overview">[]).find((id) => "ms-open-" + id === requested.current);
     requested.current = undefined;
     if (next && page === "overview") open(next);
   }, [data, open, page]);
   useEffect(() => {
     if (page !== "overview" || !cameFrom.current) return;
-    document.getElementById(`ms-open-${cameFrom.current}`)?.focus();
-    cameFrom.current = null;
+    // The shell resets its panel when it removes the subpage heading.
+    const { page: from, top } = cameFrom.current;
+    const frame = requestAnimationFrame(() => {
+      cameFrom.current = null;
+      const row = document.getElementById(`ms-open-${from}`);
+      const panel = document.getElementById("settings-panel");
+      if (!row || !panel) return;
+      panel.scrollTop = top;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [page]);
   const canLeave = useCallback(() => {
     if (!dirty.current) return true;
     setHeld(true);
     return false;
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     onSubpage(
       page === "overview"
         ? null
@@ -176,36 +187,44 @@ export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s:
 
   if (!data)
     return (
-      <div className="ms-page">
-        {notice ? (
-          <Notice
-            tone="danger"
-            actions={
-              <RefreshButton
-                label="Retry access settings"
-                busy={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await load();
-                    setNotice(null);
-                  } catch (e) {
-                    setNotice({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              />
-            }
-          >
-            {notice.text}
-          </Notice>
-        ) : (
-          <p role="status" className="ui-footnote">
-            Loading messaging settings…
-          </p>
-        )}
-      </div>
+      <AccessOverview
+        data={null}
+        loading={!notice}
+        busy={busy}
+        act={act}
+        open={open}
+        status={
+          notice ? (
+            <Notice
+              title="Couldn’t load messaging permissions. Try again."
+              tone="danger"
+              actions={
+                <RefreshButton
+                  label="Retry access settings"
+                  busy={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await load();
+                      setNotice(null);
+                    } catch (e) {
+                      setNotice({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
+              }
+            >
+              <Disclosure summary="Error details">{notice.text}</Disclosure>
+            </Notice>
+          ) : (
+            <p role="status" className="ui-footnote">
+              Loading messaging settings…
+            </p>
+          )
+        }
+      />
     );
 
   const p = data.policy;
@@ -299,90 +318,13 @@ export function MessagingSettings({ onSubpage, initialTarget }: { onSubpage: (s:
       </>
     );
 
-  const minutes = p.heldExpiryMs / 60_000;
-  return (
-    <div className="ms-page">
-      {status}
-      <div className="ui-rows">
-        <SettingRow
-          id="ms-enabled"
-          label="Agent messaging"
-          help="Agent sessions can send each other messages, within the permissions and limits below. Off: every agent send is refused."
-        >
-          <Switch
-            checked={p.enabled}
-            state
-            labelledBy="ms-enabled"
-            describedBy="ms-enabled-help"
-            disabled={busy}
-            onChange={(on) => act("policy", { enabled: on }, on ? "Agent messaging is on." : "Agent messaging is off.")}
-          />
-        </SettingRow>
-        <SettingRow
-          id="ms-first-contact"
-          label="Require first-contact approval"
-          help="Ask about each new pair unless you allow contact within a project. Manage individual exceptions under Session pairs."
-        >
-          <Switch
-            checked={p.firstContactApproval}
-            state
-            labelledBy="ms-first-contact"
-            describedBy="ms-first-contact-help"
-            disabled={busy}
-            onChange={(on) =>
-              act("policy", { firstContactApproval: on }, on ? "First contact now needs your approval." : "First contact no longer needs approval.")
-            }
-          />
-        </SettingRow>
+  if (page === "contact")
+    return (
+      <div className="ms-page">
+        {status} <ContactSettings key={String(p.firstContactApproval)} enabled={p.firstContactApproval} selections={data.selections} act={act} busy={busy} />
       </div>
-      <ContactSettings key={String(p.firstContactApproval)} enabled={p.firstContactApproval} selections={data.selections} act={act} busy={busy} />
-      <Group id="ms-permissions" title="Permissions" help="Who may message whom. Checked again before every message.">
-        <NavRow
-          id="ms-open-projects"
-          label="Projects and directions"
-          summary={
-            data.registered.length ? `${plural(data.registered.length, "project")} · ${plural(data.directions.length, "direction")}` : "No projects registered"
-          }
-          onOpen={() => open("projects")}
-        />
-        <NavRow
-          id="ms-open-pairs"
-          label="Session pairs"
-          summary={data.pairs.length ? `${num(data.pairs.length)} approved` : "None approved"}
-          onOpen={() => open("pairs")}
-        />
-        <NavRow
-          id="ms-open-access"
-          label="Agent access"
-          summary={data.revocations.length ? `${num(data.revocations.length)} revoked` : "No sessions or agents revoked"}
-          tone={data.revocations.length ? "warning" : undefined}
-          onOpen={() => open("access")}
-        />
-      </Group>
-      <Group id="ms-connection" title="Connection">
-        <NavRow id="ms-open-tools" label="Agent tools" summary="Which sessions have Agent Connector's tools loaded" onOpen={() => open("tools")} />
-      </Group>
-      <Group id="ms-limits" title="Limits">
-        <NavRow
-          id="ms-open-limits"
-          label="Communication limits, approval and size"
-          summary={`${plural(p.exchangeBudget, "message")} per exchange · ${num(p.sendsPerMinute)} per minute · approvals wait ${plural(minutes, "minute")} · up to ${plural(p.maxChars, "character")}`}
-          onOpen={() => open("limits")}
-        />
-      </Group>
-      <Group id="ms-data" title="Data & privacy">
-        <NavRow
-          id="ms-open-data"
-          label="Retention, purge and cleanup"
-          summary={`Text kept ${plural(p.contentRetentionDays, "day")} · records ${plural(p.metadataRetentionDays, "day")}${
-            data.pending > 0 ? ` · ${plural(data.pending, "cleanup")} pending` : ""
-          }`}
-          tone={data.pending > 0 ? "warning" : undefined}
-          onOpen={() => open("data")}
-        />
-      </Group>
-    </div>
-  );
+    );
+  return <AccessOverview data={data} status={status} act={act} busy={busy} open={open} />;
 }
 
 type FormGroup = { id: string; title: string; help: string; keys: PolicyKey[] };

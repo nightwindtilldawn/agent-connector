@@ -25,6 +25,7 @@ import { conversationView, listSessions, presence, summary } from "./queries.ts"
 import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
+import { cursorAvailability, nativeBuildAvailability, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -51,6 +52,8 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import { SessionRecords } from "./knowledge/session-records.ts";
+import { memorySnapshot } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
@@ -199,6 +202,7 @@ export interface ServerOptions {
   integrations: Integrations;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
+  nativeUsage?: () => NativeBuildAvailability;
   /** The Provider Capability Registry, for its read-only Settings page. */
   registry?: Registry;
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
@@ -211,6 +215,10 @@ export interface ServerOptions {
   teamPlans?: TeamPlans;
   /** What the owner allowed a run without asking (docs/team-autonomy.md); without it, its routes are off. */
   teamAutonomy?: import("./team-autonomy.ts").TeamAutonomy;
+  /** Who a message from the Team page is for (docs/team-conversation.md); without it, a message that names a recipient is refused. */
+  teamRecipients?: import("./team-recipient.ts").TeamRecipients;
+  /** What the owner allowed a project's coordinator (ADR 0012); without it, its routes are off. */
+  teamCoordination?: import("./team-coordination.ts").TeamCoordination;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -254,6 +262,7 @@ export function startServer({
   isolatedDesktop,
   claudeQualification,
   boundServer,
+  nativeUsage = nativeBuildAvailability,
   externalShutdown = false,
   claudeReadPilot,
   sessionMemory,
@@ -276,6 +285,8 @@ export function startServer({
   teamWakes,
   teamPlans,
   teamAutonomy,
+  teamRecipients,
+  teamCoordination,
   workGuidelines,
   workstreams,
   organizer,
@@ -311,6 +322,7 @@ export function startServer({
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const sharedRecords = sessionMemory ? new SessionRecords(db, knowledge) : undefined;
   // An approval of a deployment is for a plan the engine finds on record itself.
   const operations = new Operations(db, Date.now, deployments?.vouch);
   // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
@@ -375,6 +387,14 @@ export function startServer({
   const releaseOf = (launcher: SessionLauncher) => nativeReleases.find((r) => r.active() === launcher);
   const notify = () => {
     for (const res of streams) res.write(`event: change\ndata: ${Date.now()}\n\n`);
+  };
+  // Only the desktop viewer needs to invalidate pending projections. Keep
+  // generic traffic on the existing channel without exposing memory activity
+  // to paired browsers or introducing another event stream.
+  const desktopStreams = new WeakSet<ServerResponse>();
+  const memoryChanged = () => {
+    for (const res of streams) if (desktopStreams.has(res)) res.write("event: memory\ndata: changed\n\n");
+    notify();
   };
   engine.on("change", notify);
   requests.on("change", notify);
@@ -709,14 +729,14 @@ export function startServer({
                   res.once("close", onClose);
                   try {
                     if (res.destroyed) return;
-                    const answer = await claudeReadPilot.run(body, disconnected.signal, notify);
+                    const answer = await claudeReadPilot.run(body, disconnected.signal, memoryChanged);
                     return json(res, 200, answer);
                   } finally {
                     res.off("close", onClose);
                   }
                 }
                 claudeReadPilot.change(body);
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
               return json(res, 405, { error: "Unsupported method." });
@@ -730,8 +750,18 @@ export function startServer({
             try {
               const body = await readBody(req);
               const view = sessionMemory.owner(body);
-              if (body.action !== "list" && body.action !== "inspect") notify();
+              if (body.action !== "list" && body.action !== "inspect") memoryChanged();
               return json(res, 200, view);
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          if (path === "/api/v1/knowledge/viewer") {
+            if (!desktopOwner) return json(res, 403, { error: "Open the memory viewer in the desktop app." });
+            if (method !== "GET") return json(res, 405, { error: "Read only." });
+            try {
+              return json(res, 200, memorySnapshot(url.searchParams, curation, sharedRecords));
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
               throw error;
@@ -744,7 +774,7 @@ export function startServer({
               try {
                 const result = knowledge.change(body);
                 claudeReadPilot?.refreshScope();
-                notify();
+                memoryChanged();
                 return json(res, 200, result);
               } catch (error) {
                 if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
@@ -767,7 +797,7 @@ export function startServer({
               if (method === "POST") {
                 const { sharedSourceChanged } = curation.change(await readBody(req));
                 if (sharedSourceChanged) claudeReadPilot?.close();
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
             } catch (error) {
@@ -783,7 +813,7 @@ export function startServer({
                 const body = await readBody(req);
                 if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported observation action." });
                 curation.dismissCandidate(body);
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
             } catch (error) {
@@ -886,6 +916,9 @@ export function startServer({
             const includeHistory = scoped && !!execution?.revision;
             const answer = {
               ...(scoped && execution && { execution }),
+              // What the project's open runs may use together, and the version of that: a limit edit or a move names
+              // the version the page showed, so one opened before another change is never applied after it.
+              ...(scoped && project && { turns: { revision: teamRuns.turnsRevision(project), authorized: teamRuns.turnsAuthorized(project) } }),
               pausedAll: teamRuns.pausedAll(),
               planless: teamRuns.planlessAgents(),
               // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
@@ -997,7 +1030,15 @@ export function startServer({
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
               else if (body?.action === "resume") result = teamRuns.resume(body.run);
               else if (body?.action === "stop") result = teamRuns.stop(body.run);
-              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
+              // `seen`: the limit the owner reviewed and the project's turns revision the page showed. Where turns can
+              // move between runs it is required, so an edit opened before a move is never applied after it.
+              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit, body.seen);
+              // The owner moves unused turns between two runs of one project: the project's total stays what it was.
+              else if (body?.action === "move-turns")
+                result = teamRuns.moveTurns({ project: body.project, from: body.from, to: body.to, amount: body.turns, revision: body.revision });
+              // Every run of one project, as the page listed them. Other projects go on.
+              else if (body?.action === "pause-project") result = teamRuns.pauseProject(body.project, body.runs);
+              else if (body?.action === "resume-project") result = teamRuns.resumeProject(body.project, body.runs);
               else if (body?.action === "set-leader") result = teamRuns.chooseLeader(body.run, body.leader);
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
@@ -1038,6 +1079,32 @@ export function startServer({
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
               return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // The project coordinator's authority (ADR 0012): the owner reads it with what was done under it and what
+          // the coordinator asks, writes or withdraws it, and decides an escalation. Writing one is new standing
+          // authority, so only the desktop app's owner can: a browser page can read it, withdraw it and decide an
+          // escalation (raising a run's limit is a browser page's to do already).
+          if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "GET") {
+            const project = url.searchParams.get("project");
+            if (!project) return json(res, 400, { error: "Name a project." });
+            return json(res, 200, teamCoordination.view(project));
+          }
+          if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action === "grant" && !desktopOwner)
+                return json(res, 403, { error: "Set what a coordinator may decide in the Agent Connector desktop app." });
+              let result: unknown;
+              if (body?.action === "grant") result = teamCoordination.grant(body.project, body.authority);
+              else if (body?.action === "withdraw") result = teamCoordination.withdraw(body.project, body.expected);
+              else if (body?.action === "decide") result = teamCoordination.decide(body.project, body);
+              else return json(res, 400, { error: "Unsupported coordination action." });
+              notify();
+              return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
@@ -1103,6 +1170,12 @@ export function startServer({
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
             }
+          }
+          // The sessions the owner could write to from the Team page, each with the stamp a message to it names.
+          if (teamRecipients && path === "/api/v1/working-state/recipients" && method === "GET") {
+            const project = url.searchParams.get("project");
+            if (!project) return json(res, 400, { error: "A project is required." });
+            return json(res, 200, { project, recipients: await teamRecipients.list(project, toldOf(desktopOwner)) });
           }
           // The sessions the owner could designate in a project now, by the engine's own placement of each.
           if (workClaims && path === "/api/v1/working-state/designations/candidates" && method === "GET") {
@@ -1257,11 +1330,19 @@ export function startServer({
             return json(res, 404, { error: "Waiting for native setup." });
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
-        if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
+        if (path === "/api/summary") {
+          const today = summary(db, Number(url.searchParams.get("since") ?? startOfToday()));
+          const availability = cursorAvailability(nativeUsage());
+          if (availability) today.availability = availability;
+          return json(res, 200, today);
+        }
         if (path === "/api/stats") {
           const edges = parseEdges(url.searchParams.get("edges"));
-          if (edges && url.searchParams.get("view") === "agents") return json(res, 200, agentUsage(db, edges, desktopOwner));
-          return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
+          if (!edges) return json(res, 400, { error: "edges: 2 to 400 increasing times" });
+          const report = url.searchParams.get("view") === "agents" ? agentUsage(db, edges, desktopOwner) : stats(db, edges);
+          const availability = cursorAvailability(nativeUsage());
+          if (availability) report.availability = availability;
+          return json(res, 200, report);
         }
         if (path === "/api/requests")
           return json(
@@ -1332,6 +1413,7 @@ export function startServer({
         if (path === "/api/stream") {
           res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
           res.write("retry: 2000\n\n");
+          if (desktopOwner) desktopStreams.add(res);
           streams.add(res);
           req.on("close", () => streams.delete(res));
           return;
@@ -1463,6 +1545,11 @@ export function startServer({
           const conditional = Object.hasOwn(body, "leading");
           const { leading } = body;
           delete body.leading;
+          // The same for a session that is written to as itself and not as a leader (src/team-recipient.ts).
+          const direct = Object.hasOwn(body, "recipient");
+          const { recipient } = body;
+          delete body.recipient;
+          if (conditional && direct) return json(res, 400, { error: "A message names who it is for one way: `leading` or `recipient`." });
           const { text } = body;
           if (!desktopOwner && desktopSession(key)) return json(res, 403, { error: "Use the desktop app to reply in this session." });
           if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
@@ -1482,7 +1569,21 @@ export function startServer({
             )
               return json(res, 403, { error: "This request requires the exact desktop owner confirmation." });
           }
-          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error : undefined;
+          // Who leads is the ledger's, and is asked before anything is read of the session: its answers are as they were.
+          const notLeading = conditional ? leadingRefusal(teamRuns, leading, key) : null;
+          if (notLeading) return json(res, notLeading.status, { error: notLeading.error, code: notLeading.code });
+          // Read once here, where an integration can be asked, and again without waiting at the channel's last step. A
+          // message for a leader is held to its session as well: the ledger doesn't say whether the session that leads
+          // is still open in the project, in a folder that is verified, on the channel the message was taken for.
+          const held =
+            !direct && !conditional
+              ? null
+              : teamRecipients
+                ? await (direct ? teamRecipients.hold(recipient, key) : teamRecipients.holdNow((leading as { project: string }).project, key))
+                : { refusal: { status: 409 as const, code: "recipient-gone", error: "This engine can't check who a message is for. Nothing was sent." } };
+          if (held && "refusal" in held) return json(res, held.refusal.status, { error: held.refusal.error, code: held.refusal.code });
+          const sameSession = held ? () => held.check()?.error : undefined;
+          const beforePrompt = conditional ? () => leadingRefusal(teamRuns, leading, key)?.error ?? sameSession?.() : sameSession;
           const ownerCurrent =
             desktopOwner && desktopSession(key)
               ? (sessionId: string) => {
@@ -1493,7 +1594,8 @@ export function startServer({
                 }
               : undefined;
           if (ownerCurrent && statement) Object.assign(ownerCurrent, { attestation: statement });
-          // Repeated after billing and at the channel's last reversible step. This never grants desktop consent.
+          // Asked again after the wait for the session's reading. Repeated after billing and at the channel's last
+          // reversible step. This never grants desktop consent.
           const notLeader = conditional ? leadingRefusal(teamRuns, leading, key) : null;
           if (notLeader) return json(res, notLeader.status, { error: notLeader.error, code: notLeader.code });
           if (beforePrompt && workClaims && leading && typeof leading === "object" && Object.hasOwn(leading, "epoch")) {

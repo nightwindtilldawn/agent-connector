@@ -143,6 +143,60 @@ for (const from of [35, 37, 45, 49, 50, ...LATER]) {
   });
 }
 
+test("the upgrade that adds the coordinator keeps who had a role for a workstream, from the designations the ledger holds then", (t) => {
+  if (!tables(openDb(":memory:")).includes("team_coordination_parts")) return t.skip("this tree has no coordinator yet");
+  const db = openDb(":memory:", through(TEAM));
+  t.after(() => db.close());
+  // A workstream, and three designations as storage holds them: a live leader of it, one that ended, and one for the
+  // whole project, which is a role for no workstream.
+  db.prepare(
+    "INSERT INTO workstreams(id, project, name, position, state, revision, created_at, updated_at) VALUES ('ws-1', 'C:/work/one', 'Docs', 1, 'active', 1, 1, 1)",
+  ).run();
+  // Written past the guards that say how a designation is made (the project's settings, its roles), which are put
+  // back as they were: all that is asked here is what storage keeps of a designation the ledger holds.
+  const designate = (
+    ...rows: Array<[id: string, session: string, state: string, reason: string | null, created: number, ended: number | null, scope: string]>
+  ) => {
+    const guards = db
+      .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'work_designations' AND sql LIKE '%BEFORE INSERT%'")
+      .all() as Array<{ name: string; sql: string }>;
+    for (const guard of guards) db.exec(`DROP TRIGGER ${guard.name}`);
+    const designation = db.prepare(
+      `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, reason, created_at, ended_at, scope, scope_identity)
+       VALUES (?, 'C:/work/one', ?, 'test', 'lead', 'Leader', 'roles/1', '[]', 0, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const [id, session, state, reason, created, ended, scope] of rows)
+      designation.run(id, session, state, reason, created, ended, scope, scope ? "folder-1" : null);
+    for (const guard of guards) db.exec(guard.sql);
+  };
+  designate(
+    ["d-live", "x:now", "live", null, 20, null, "ws-1"],
+    ["d-ended", "x:before", "ended", "replaced", 10, 15, "ws-1"],
+    ["d-again", "x:before", "ended", "removed", 30, 35, "ws-1"],
+    ["d-whole", "x:whole", "live", null, 5, null, ""],
+  );
+  migrate(db);
+  const parts = () =>
+    db
+      .prepare("SELECT project, workstream, session, at FROM team_coordination_parts ORDER BY session")
+      .all()
+      .map((r) => ({ ...r }));
+  assert.deepEqual(parts(), [
+    { project: "C:/work/one", workstream: "ws-1", session: "x:before", at: 10 },
+    { project: "C:/work/one", workstream: "ws-1", session: "x:now", at: 20 },
+  ]);
+  // From then on storage writes it with the designation, once for a session and a workstream.
+  designate(["d-new", "x:later", "ended", "removed", 40, 45, "ws-1"], ["d-newer", "x:later", "ended", "removed", 50, 55, "ws-1"]);
+  assert.deepEqual(
+    parts().map((p) => [p.session, p.at]),
+    [
+      ["x:before", 10],
+      ["x:later", 40],
+      ["x:now", 20],
+    ],
+  );
+});
+
 test("a session the ledger had before the upgrade is never read as one that could only read", (t) => {
   const db = openDb(":memory:", through(50));
   t.after(() => db.close());

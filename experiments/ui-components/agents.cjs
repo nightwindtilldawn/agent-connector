@@ -184,7 +184,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     const chart=report+".querySelector('[role=slider]')";
     await run(card+".focus();void 0");
     await click(card);
-    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('300')", "Build totals and shared allowance are separate from CLI");
+    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('350') && "+report+".innerText.includes('CLI transcript')", "Build totals and shared allowance are separate from CLI");
     await shot(theme + "-build-usage");
     // CLI is now a separate source, exercised independently in usage.cjs.
     await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
@@ -343,14 +343,14 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'", "drawer preserved the draft");
     await page("grok");
     const go = button("Go to session");
-    const showHelper = async () => {
+    const showOfflineSession = async () => {
       await click(active + ".querySelector('.details-open')");
       await wait(active + ".querySelector('.agent-details[open]')");
       await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");
       await wait(go);
       await run(go + ".focus();void 0");
     };
-    await showHelper();
+    await showOfflineSession();
     await click(go);
     const dialogButton = (text) => "[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('" + text + "'))";
     await click(dialogButton("Keep editing"));
@@ -360,7 +360,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await page("claude");
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
     await page("grok");
-    await showHelper();
+    await showOfflineSession();
     await click(go);
     await click(dialogButton("Discard changes"));
     await wait("!document.querySelector('.modal.settings')", "Guarded session navigation");

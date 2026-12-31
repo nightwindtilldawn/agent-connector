@@ -29,8 +29,8 @@ const standalone = [
 
 /** Compare the two file selections and require the CI matrix to run every part exactly once. */
 export function selection(files: string[], local: string, workflow: string) {
-  const localGlob = /^node --test "([^"]+)"$/.exec(local);
-  const ci = /^\s*run: node --test --test-shard=\$\{\{ matrix\.part \}\}\/(\d+) "([^"]+)"\s*$/m.exec(workflow);
+  const localGlob = /^node test\/run\.ts --test "([^"]+)"$/.exec(local);
+  const ci = /^\s*run: node test\/run\.ts --test --test-shard=\$\{\{ matrix\.part \}\}\/(\d+) "([^"]+)"\s*$/m.exec(workflow);
   const matrix = /^\s*part:\s*\[([\d, ]+)\]\s*$/m.exec(workflow);
   assert.ok(localGlob && ci && matrix, "Update test/inventory.ts to read both test commands and the shard matrix.");
   const parts = matrix[1]

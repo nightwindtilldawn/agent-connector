@@ -51,6 +51,9 @@ export const participantRefusal = () =>
     "This session has work in another run or an unresolved handoff. Choose a different session or wait for that work to finish.",
   );
 
+/** What storage says when a session that approved a workstream's plan would take another part in it, or the reverse. */
+export const APART = "A coordinator that approved a workstream's plan takes no other part in that workstream.";
+
 export function executionError(error: unknown) {
   if (error instanceof Error) {
     if (error.message === "Team worker still held.")
@@ -58,6 +61,8 @@ export function executionError(error: unknown) {
     if (error.message === "Team session unavailable.") return participantRefusal();
     if (error.message === "Team is still draining.")
       return new ClaimError("run-open", "Finish open runs, deliveries and turns before changing execution mode.");
+    // Storage's bar between approving a workstream's plan and taking part in it (src/team-coordination-schema.ts).
+    if (error.message.includes(APART)) return new ClaimError("apart", `${APART} Nothing changed.`);
   }
   return error;
 }

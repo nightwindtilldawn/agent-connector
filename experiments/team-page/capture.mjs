@@ -30,6 +30,8 @@
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
 //         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --room conversation shows a run's turns, background tasks and long messages (conversation.cjs), one part of it with --states turns, background or messages; --pictures takes its pictures of any build and checks nothing, and --message <file> writes that text as the long message. --themes light takes one theme, so two walks can go on side by side.
 //         --room workstreams checks concurrent runs, handover, scoped messages, worker consent and rollback (workstreams.cjs).
+//         --room coordinator follows the project coordinator (coordinator.cjs). --room large is a project of forty
+//         workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -333,6 +335,76 @@ const steps = {
   "workstreams-rolled-back": () => {
     const { mode, revision } = world.runs.execution(world.project);
     if (mode !== "single" || revision !== 2) throw Error("Rollback was not committed");
+  },
+  // ---- the project coordinator (coordinator.cjs; ADR 0012) ----
+  /** Three workstreams, each with its own leader, open run and turn limit. Nobody coordinates, and one session is free. */
+  "coordinator-begin": async () => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.trust("mobile", "corroborated");
+    world.runs.setExecution(world.project, "workstreams", world.runs.execution(world.project).revision);
+    const streams = ["Checkout", "Mobile app", "Help pages"].map((name) => world.stream(name));
+    // "docs" leads nothing: it is the session the owner appoints. Its conversation is one this world can read.
+    for (const [i, session] of ["auth", "mobile", "lead"].entries()) await world.scoped(session, ROLE.lead, streams[i]);
+    const address = (scope) => world.runs.execution(world.project).targets.find((t) => t.scope === scope);
+    const goals = [["Verify checkout taxes.", 24], ["Verify mobile sign in.", 20], ["Check links in the help pages.", 16]];
+    for (const [i, [goal, turnLimit]] of goals.entries()) {
+      const { designation: leader, epoch } = address(streams[i]);
+      world.runs.start(world.project, { scope: streams[i], leader, goal, turnLimit, epoch });
+    }
+    world.changed();
+    return streams;
+  },
+  /** How the runs stand, as the engine holds them: state, leader and limit of each workstream's run, and the total. */
+  "coordinator-runs": ({ streams }) => {
+    const runs = streams.map((scope) => {
+      const run = world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope);
+      return run && { id: run.id, state: run.state, leader: world.runs.execution(world.project).targets.find((t) => t.scope === scope)?.session, turnLimit: run.turnLimit };
+    });
+    return { runs, total: world.runs.turnsAuthorized(world.project), revision: world.runs.turnsRevision(world.project) };
+  },
+  "coordinator-view": () => world.coordination.view(world.project),
+  // ---- a large project (large.cjs): many workstreams, hundreds of sessions, names that repeat ----
+  /** `streams` workstreams with `each` sessions in each, beside the four the world begins with. Three of them have a leader and a run. */
+  "large-begin": async ({ streams: count, each }) => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.runs.setExecution(world.project, "workstreams", world.runs.execution(world.project).revision);
+    const streams = Array.from({ length: count }, (_, i) => world.stream(`Stream ${String(i + 1).padStart(2, "0")}`));
+    for (const [i, session] of ["auth", "mobile", "lead"].entries()) await world.scoped(session, ROLE.lead, streams[i]);
+    for (const [i, goal] of ["Verify checkout taxes.", "Verify mobile sign in.", "Check links in the help pages."].entries()) {
+      const { designation: leader, epoch } = world.runs.execution(world.project).targets.find((t) => t.scope === streams[i]);
+      world.runs.start(world.project, { scope: streams[i], leader, goal, turnLimit: 20, epoch });
+    }
+    const began = Date.now();
+    const sessions = await world.crowd(streams, each, ROLE.review);
+    return { streams, sessions, ms: Date.now() - began };
+  },
+  /** The sessions the owner's messages reached, as the synthetic agents took them. */
+  "large-reached": () => world.reached(),
+  /** The coordinator's own acts, through its tool: it reads, moves turns, sets an order, and asks the owner for two things. */
+  "coordinator-acts": async ({ streams }) => {
+    const [a, b, c] = streams.map((scope) => world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope).id);
+    let n = 0;
+    const act = async (kind, fields, seen = {}) => {
+      const reading = await world.call("docs", "team_coordinate");
+      return world.call("docs", "team_coordinate", {
+        act: kind,
+        request: `walk-${++n}`,
+        seen: { authority: reading.authority.revision, ...seen(reading) },
+        ...fields,
+      });
+    };
+    await act("move-turns", { from: a, to: b, turns: 6, reason: "Checkout is waiting on a fixture, and mobile has a review round left." }, (r) => ({ turns: r.turns.revision }));
+    await act("set-order", { workstreams: [streams[1], streams[0]], reason: "Mobile sign-in blocks the release notes." }, (r) => ({ order: r.order.revision }));
+    await act("escalate", { run: c, limit: 24, words: "Help pages needs eight more turns to check the links in the new billing section.", reason: "No other run can spare them." }, () => ({}));
+    await act("escalate", { words: "Should the release notes wait for the tax fixture, or ship without the checkout section?", reason: "It changes the goal, which is yours." }, () => ({}));
+    world.say("docs", "agent", "I moved 6 unused turns from Checkout to Mobile app and put Mobile app first. Two things need you: more turns for Help pages, and whether the release notes wait for the tax fixture.");
+    world.changed();
+  },
+  /** Another window of the owner's moves turns meanwhile: what this page showed is now stale. */
+  "coordinator-moved-elsewhere": ({ streams }) => {
+    const [a, , c] = streams.map((scope) => world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope).id);
+    world.runs.moveTurns({ project: world.project, from: a, to: c, amount: 1, revision: world.runs.turnsRevision(world.project) });
+    world.changed();
   },
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */
@@ -823,7 +895,8 @@ let code = 0;
 try {
   const child = spawn(electron, [resolve(import.meta.dirname, args.only === "room" ? "room.cjs" : args.only === "setup" ? "setup.cjs" : "window.cjs")], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
-    windowsHide: true,
+    // The desktop rehearsal shows its window: it is pressed with the real pointer.
+    windowsHide: args.room !== "desktop",
     env: {
       ...process.env,
       TEAM_PREVIEW_PROFILE: join(dir, "profile"),
@@ -847,7 +920,8 @@ try {
       child.send({ id, error: String(error?.stack ?? error) });
     }
   });
-  const killed = setTimeout(() => child.kill(), 540_000);
+  // The desktop rehearsal presses at a person's pace through several window sizes.
+  const killed = setTimeout(() => child.kill(), args.room === "desktop" ? 1_800_000 : 540_000);
   code = await new Promise((r) => child.on("close", r));
   clearTimeout(killed);
   if (code !== 0) throw Error(`The preview window failed (${code}).`);

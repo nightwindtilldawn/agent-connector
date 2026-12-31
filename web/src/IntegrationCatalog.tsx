@@ -2,11 +2,12 @@ import { useRef, useState } from "react";
 import { setupProviders as apiProviders } from "../../src/api-routes/provider-catalog.ts";
 import { SettingsHeaderActions } from "./settingsParts.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { sourceForIntegration } from "./usage-sources.ts";
 import { apiLabel, ApiSetupLink } from "./ApiSetupLink.tsx";
 import { moveIntegration } from "./integration-list.ts";
 import { Actions, Button, CardHelp, Dialog, Notice, TextField, Segmented, PlusIcon, Badge } from "./ui/index.ts";
 
-export type CatalogEntry = { id: string; title: string; preview?: boolean; connection?: string };
+export type CatalogEntry = { id: string; title: string; short?: string; preview?: boolean; connection?: string };
 const views = [
   ["available", "Available"],
   ["added", "Added"],
@@ -56,6 +57,7 @@ export function IntegrationCatalog({
         <Button
           variant="primary"
           icon={<PlusIcon />}
+          id="integration-catalog"
           className="catalog-open"
           onClick={() => {
             search("");
@@ -99,7 +101,7 @@ export function IntegrationCatalog({
             const known = entries.some((e) => e.id === id);
             return (
               <div className="catalog-line" key={id} data-integration={id}>
-                <AgentLogo agent={id} size={22} />
+                <AgentLogo agent={sourceForIntegration(id)} size={22} />
                 <div>
                   <strong>{title}</strong>
                   <small>

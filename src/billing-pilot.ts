@@ -1,5 +1,5 @@
 // Only the normal opener can convert the pilot. Read-only diagnostics still
-// refuse an unconverted 51. No account, prompt or hold is reconstructed.
+// refuse an unconverted pilot. No account, prompt or hold is reconstructed.
 import type { Db } from "./db.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { writeTransaction } from "./transaction.ts";
@@ -50,29 +50,31 @@ function verify(db: Db) {
 const version = (db: Db) => Number(db.prepare("PRAGMA user_version").get()?.user_version);
 
 export function upgradeBillingPilot(db: Db, baseline: () => Db) {
+  const prior = version(db);
   if (
-    version(db) !== 51 ||
-    db.prepare("SELECT 1 FROM sqlite_schema WHERE name='team_autonomy'").get() ||
+    (prior !== 51 && prior !== 53) ||
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(prior === 51 ? "team_autonomy" : "team_coordination") ||
     !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='billing_gateway_prompts'").get()
   )
     return;
   const ref = baseline();
   try {
-    const billing = MIGRATIONS.find((m) => m.version === 53)!;
-    billing.up(ref);
+    // The later pilot already included Team and Development, but used 53 for billing.
+    if (prior === 53) for (const n of [51, 52]) MIGRATIONS.find((m) => m.version === n)!.up(ref);
+    MIGRATIONS.find((m) => m.version === 54)!.up(ref);
     if (!matches(db, ref)) return; // existing foreign-version refusal, before any write
     db.exec("PRAGMA synchronous=FULL; PRAGMA recursive_triggers=ON");
     writeTransaction(db, () => {
-      if (version(db) !== 51 || !matches(db, ref)) throw Error("Billing trial ledger changed during upgrade.");
+      if (version(db) !== prior || !matches(db, ref)) throw Error("Billing trial ledger changed during upgrade.");
       verify(db);
-      for (const n of [51, 52]) {
+      for (const n of prior === 51 ? [51, 52, 53] : [53]) {
         const migration = MIGRATIONS.find((m) => m.version === n)!;
         migration.up(ref);
         migration.up(db);
       }
       if (!matches(db, ref)) throw Error("Unexpected billing upgrade result.");
       verify(db);
-      db.exec("PRAGMA user_version=53");
+      db.exec("PRAGMA user_version=54");
     });
   } finally {
     ref.close();

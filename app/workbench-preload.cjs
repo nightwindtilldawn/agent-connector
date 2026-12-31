@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("agentConnector", {
       }
     : {}),
   setupAgent: (request) => ipcRenderer.invoke("agents:setup", request),
+  displays: () => ipcRenderer.invoke("notifications:displays"),
   shortcut: {
     /** The shortcut that works now, and the last problem, if any. */
     get: () => ipcRenderer.invoke("shortcut:get"),

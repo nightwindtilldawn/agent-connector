@@ -52,7 +52,7 @@ export function AgentWorkspace({
   const [saved, setSaved] = useState(readIntegrations);
   const [problem, setProblem] = useState("");
   const order = saved ?? entries.filter((e) => !e.preview).map((e) => e.id);
-  const long = entries.some((entry) => order.includes(entry.id) && entry.title.length > 18);
+  const long = entries.some((entry) => order.includes(entry.id) && (entry.short ?? entry.title).length > 18);
   const panes = order.flatMap((id) => entries.filter((e) => e.id === id));
   const current = active;
   const missing = !entries.some((p) => p.id === active);
@@ -140,13 +140,14 @@ export function AgentWorkspace({
           }}
         >
           <div
+            data-missing-provider={missing && !refreshing ? current : undefined}
             aria-busy={refreshing || registry === undefined || (!quotas && !quotaFailed) || (!reading.usage && !reading.failed)}
             className={"agent-workspace" + (panes.length > 6 || long ? " agent-many" : "")}
           >
             <div className="integration-switch">
               {!!panes.length && (
                 <div className="agent-select">
-                  {order.includes(current) && <AgentLogo agent={current} size={23} />}
+                  {order.includes(current) && <AgentLogo agent={sourceForIntegration(current)} size={23} />}
                   <Picker
                     label="Provider"
                     name="integrations"
@@ -161,7 +162,7 @@ export function AgentWorkspace({
               )}
               {!!panes.length && (
                 <nav aria-label="Providers" className="agent-nav" style={{ gridTemplateColumns: "repeat(" + panes.length + ",minmax(0,1fr))" }}>
-                  {panes.map(({ id, title }) => (
+                  {panes.map(({ id, title, short }) => (
                     <Button
                       variant="quiet"
                       key={id}
@@ -181,8 +182,8 @@ export function AgentWorkspace({
                         e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
                       }}
                     >
-                      <AgentLogo agent={id} size={21} />
-                      {title}
+                      <AgentLogo agent={sourceForIntegration(id)} size={21} />
+                      {short ?? title}
                     </Button>
                   ))}
                 </nav>
@@ -304,7 +305,7 @@ export function AgentPage({
       <div className="agent-hero">
         <AgentBanner agent={agent} />
         <div className="agent-mark" aria-hidden="true">
-          <AgentLogo agent={agent} size={42} />
+          <AgentLogo agent={sourceForIntegration(agent)} size={42} />
         </div>
         <div>
           <h3>{title}</h3>
@@ -347,6 +348,7 @@ export function AgentPage({
             )}
             {children}
             <IntegrationDetails
+              agent={agent}
               open={detailsOpen}
               show={showDetails}
               title={title}

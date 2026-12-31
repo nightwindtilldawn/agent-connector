@@ -1,10 +1,10 @@
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { NativeReleaseView } from "../../src/api-types.ts";
-import { AGENTS, api } from "./api.ts";
+import { AGENTS, api, defaultAgents } from "./api.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { Period, SourceReport, UsageCard, UsageContext } from "./AgentUsage.tsx";
 import { LimitsPanel, type usePlanLimits } from "./Limits.tsx";
-import { aggregate, usageEdges } from "./agent-usage.ts";
+import { aggregate, cursorCoverage, usageEdges } from "./agent-usage.ts";
 import { usageSources, integrationForSource, isBuildRelease } from "./usage-sources.ts";
 import { describeRule, dollars } from "./billing-draft.ts";
 import { useUsage } from "./usageRead.ts";
@@ -128,13 +128,14 @@ function Activity({
   const read = useCallback(
     async (signal: AbortSignal) => {
       const edges = usageEdges(days, new Date(today));
-      return { edges, ...usageSources(Object.keys(AGENTS), await api.agentUsage(edges, signal)) };
+      return { edges, ...usageSources(defaultAgents, await api.agentUsage(edges, signal)) };
     },
     [days, today],
   );
   const { value: current, updatedAt, request, loading, failure } = useUsage(changes, read);
   const usage = current?.usage;
   const total = usage && aggregate(usage.models);
+  const coverage = cursorCoverage(usage?.availability?.["grok-acp"]);
   const [metric, pick] = useState<Metric>("tokens");
   const [refresh, tick] = useState(0);
   return (
@@ -193,11 +194,12 @@ function Activity({
                 )}
               </div>
               <CardHelp>
-                {!total && "No token activity recorded in this period. "}Only reported activity is included. Other costs may appear on your bill.
+                {coverage ?? (total ? "Only reported activity is included." : "No token activity recorded in this period.")} Other costs may appear on your
+                bill.
               </CardHelp>
             </>
           )}
-          {(current?.ids ?? Object.keys(AGENTS)).map((id) => (
+          {(current?.ids ?? defaultAgents).map((id) => (
             <UsageCard
               key={id}
               sourceLabel={

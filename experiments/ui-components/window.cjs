@@ -106,8 +106,20 @@ app
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_NOTIFICATIONS) {
+      await require("../notifications/settings.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_ACCESS) {
+      await require("./access.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_POLISH) {
       await require("./polish.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_SEARCH) {
+      await require("./search.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);
     }
     if (process.env.UI_PREVIEW_CATALOG) {
@@ -255,9 +267,9 @@ app
           if (page === "agents") {
             await run("document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
             await wait("document.querySelector('.agent-pane:not([hidden]) [data-profile=grok]')");
-            const countGrok = "[...document.querySelectorAll('#settings-panel .agent-profile')].filter(c=>c.getAttribute('aria-label')?.startsWith('Grok')).length";
+            const countGrok = "document.querySelectorAll('#settings-panel .agent-profile[data-profile=grok]').length";
             const grokDetails = "(document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')?.closest('details'))";
-            const picker = "document.querySelector('#settings-panel .agent-profile[aria-label=\"Grok Build\"]')";
+            const picker = "document.querySelector('#settings-panel .agent-profile[aria-label=\"Cursor (Grok Build)\"]')";
             const auto = picker + ".querySelector('[role=switch][aria-labelledby=grok-acp-startup]')";
             const integration = picker + ".querySelector('.agent-details')";
             const drawer = await run(integration+".tagName==='DIALOG'");
@@ -288,6 +300,7 @@ app
             w.webContents.sendInputEvent({type:"keyDown",keyCode:"Space"});
             w.webContents.sendInputEvent({type:"keyUp",keyCode:"Space"});
             await wait(integration+".open", "Integration details by keyboard");
+            if (await run(picker+".innerText.includes('Managed helper')") || !await run("!!"+grokDetails)) failures.push("Expected only Trusted Local in Offline sessions");
             if (await run(grokDetails+"?.open")) failures.push("Offline controls opened automatically");
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=true;void 0");
             const duration = "[...document.querySelectorAll('[data-profile=duration-preview] summary')].find(el => el.textContent.includes('Session duration'))";
@@ -331,10 +344,10 @@ app
                 await wait(auto+".getAttribute('aria-checked')==='false'", "startup target cleared");
               }
               await run(picker+".scrollIntoView({block:'center'});void 0");
-              if (await run(picker+".innerText.includes('Offline helper only')")) {
+              if (await run(picker+".innerText.includes('Trusted Local only')")) {
                 await toggleDetails(false);
                 await run(picker+".scrollIntoView({block:'center'});void 0");
-                await shot(`${LABEL}-${theme}-${size}-grok-helper`);
+                await shot(`${LABEL}-${theme}-${size}-grok-local`);
                 if(!drawer) await toggleDetails(true);
               }
               const select = picker+".querySelector('[name=grok-mode]')";
@@ -558,7 +571,7 @@ app
     }
 
     if (process.env.UI_PREVIEW_CHECKS) {
-      // A running synthetic helper owns its workspace. Start refresh checks with an editable folder.
+      // A running synthetic Trusted Local session owns its workspace. Start refresh checks with an editable folder.
       process.send?.("edit-workspace");
       // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
       // tooltip, turning while it reads, and no other refresh button on the page.

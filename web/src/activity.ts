@@ -11,7 +11,7 @@
 // Limits: one per agent, its fullest window (a product's share of a total
 // doesn't count), in the top bar's agent order. Agents with only a balance
 // (DeepSeek) or no reading are left out: they have no limit to run into.
-import { AGENTS, projectName, type QuotaReading, type Session } from "./api.ts";
+import { AGENTS, importedGrok, projectName, type QuotaReading, type Session } from "./api.ts";
 
 export interface WorkingRow {
   key: string;
@@ -66,9 +66,33 @@ export interface LimitItem {
 }
 
 /** The order plan limits take, in the strip and in the top bar's rings; an agent not listed goes after, by name. */
-const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
+const ORDER = ["claude", "codex", "grok-acp", "grok", "grok-bot", "deepseek", "antigravity"];
 const rank = (agent: string) => (ORDER.includes(agent) ? ORDER.indexOf(agent) : ORDER.length);
 export const byAgentOrder = (a: { agent: string }, b: { agent: string }) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent);
+
+/** Closed transcripts and background quota refreshes don't indicate an open client.
+ * Keep balance controls accessible even if the CLI has since closed. */
+export function dashboardReadings(quotas: QuotaReading[], sessions: Pick<Session, "agent" | "state">[]) {
+  const open = new Set(sessions.filter((s) => s.state !== "closed").map((s) => s.agent));
+  const main: QuotaReading[] = [];
+  const other: QuotaReading[] = [];
+  for (const q of quotas) {
+    const inactive = importedGrok(q.agent) && !open.has(q.agent) && !q.balances?.length && !q.pools?.length;
+    (inactive ? other : main).push(q);
+  }
+  // An entry point to the managed report, never an estimate from a different
+  // account. Only explicitly opening that report reads the reviewed allowance.
+  if ((other.length || sessions.some((s) => s.agent === "grok-acp")) && !main.some((q) => q.agent === "grok-acp")) {
+    main.push({
+      agent: "grok-acp",
+      windows: [],
+      observedAt: null,
+      source: "",
+      notice: "Open Cursor usage to check the shared weekly allowance.",
+    });
+  }
+  return { main, other };
+}
 
 export function limitItems(quotas: QuotaReading[]): LimitItem[] {
   const out: LimitItem[] = [];
