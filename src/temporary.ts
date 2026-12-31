@@ -1,6 +1,7 @@
 // The creator records a disposable folder only while it alone owns all
 // handles, or after the last external user has stopped. No prefix scan of the system temp folder or saved paths.
 // Built-ins only: also used by the stand-alone deployment command.
+import { randomInt } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -97,8 +98,13 @@ export async function retryTemporaryCleanup(dataDir: string) {
       throw error;
     }
     const base = realpathSync.native(tmpdir());
+    // A fixed first page of locked folders must not starve later releases.
+    const names = readdirSync(dir);
+    const limit = 32;
+    const start = names.length > limit ? randomInt(names.length) : 0;
     let tried = 0;
-    for (const name of readdirSync(dir)) {
+    for (let i = 0; i < names.length; i++) {
+      const name = names[(start + i) % names.length]!;
       const match = /^(ac-(?:rehearse|restores|grok)-[a-zA-Z0-9]{6})\.([1-9]\d*)$/.exec(name);
       if (!match) continue;
       try {
@@ -113,7 +119,10 @@ export async function retryTemporaryCleanup(dataDir: string) {
         if (!file.isFile() || file.nlink !== 1 || file.size > 4096) continue;
         const expected = readFileSync(receipt, "utf8");
         const path = join(base, match[1]!);
-        if (!expected.startsWith("[" + JSON.stringify(path) + ",")) continue;
+        if (!expected.startsWith("[" + JSON.stringify(path) + ",")) {
+          console.warn("[temporary files] Receipt incomplete or for another temporary folder:", name);
+          continue;
+        }
         try {
           await discard(path, expected);
         } catch (error) {
@@ -123,7 +132,7 @@ export async function retryTemporaryCleanup(dataDir: string) {
       } catch (error) {
         warnCleanup(error);
       }
-      if (++tried === 32) break;
+      if (++tried === limit) break;
     }
   } catch (error) {
     warnCleanup(error);

@@ -28,13 +28,16 @@ test("the rollback rehearsal cannot inherit Grok startup or the caller's home or
     join(root, "src", "main.ts"),
     `
     import {writeFileSync} from "node:fs";
+    import {execFileSync} from "node:child_process";
     const e=process.env;
     writeFileSync("observed.json",JSON.stringify([e.AGENT_CONNECTOR_DATA,e.HOME,e.TEMP,e.TMP,${JSON.stringify(keys)}.some(k=>k in e)]));
+    writeFileSync("version.txt",execFileSync("git",["--version"],{windowsHide:true}));
   `,
   );
   const host = rehearsalHost(data, root, home);
   await assert.rejects(host.start("engine"), /ended before it answered/);
   assert.deepEqual(JSON.parse(readFileSync(join(root, "observed.json"), "utf8")), [data, home, home, home, false]);
+  assert.match(readFileSync(join(root, "version.txt"), "utf8"), /^git version /);
 });
 
 function isolated(t: TestContext) {
@@ -99,6 +102,16 @@ test("an interrupted copy is recovered, a live one, a child and an uncertain Gro
   await live.release();
   await retryTemporaryCleanup(data);
   assert.ok(!existsSync(live.path));
+});
+
+test("one start bounds cleanup, and a second can finish an interrupted backlog", async (t) => {
+  const { data, queue, crash } = isolated(t);
+  crash(`for (let i=0;i<35;i++) scratch(data,"rehearse",1);`);
+  assert.equal(readdirSync(queue).length, 35);
+  await retryTemporaryCleanup(data);
+  assert.equal(readdirSync(queue).length, 3);
+  await retryTemporaryCleanup(data);
+  assert.deepEqual(readdirSync(queue), []);
 });
 
 test("a directory replaced even at the same path or redirected to recovery data is skipped", async (t) => {

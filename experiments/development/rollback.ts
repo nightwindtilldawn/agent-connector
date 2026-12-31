@@ -1509,8 +1509,18 @@ async function real(scope: { after(fn: () => void): void }) {
   const [former, next] = [git("rev-parse", "origin/main"), git("rev-parse", "HEAD")];
   git("clone", "--quiet", "--no-checkout", root, folder);
   git("switch", "--quiet", "--detach", former);
-  // Every restart, including recovery, gets the same allowlisted environment as
-  // the engine tests. A private home by itself still inherits automatic launches.
+  // Keep the command's own Git and scratch out of the user's home as well.
+  // The engines get a separate allowlist on every restart through rehearsalHost.
+  const parentHome = join(lab, "command");
+  mkdirSync(parentHome);
+  for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "TMP", "TEMP", "TMPDIR"]) {
+    const saved = process.env[name];
+    process.env[name] = parentHome;
+    scope.after(() => {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    });
+  }
   const history = new DeploymentHistory(dataDir);
   const host = rehearsalHost(dataDir, folder, join(lab, "home"));
   scope.after(() => history.close());
