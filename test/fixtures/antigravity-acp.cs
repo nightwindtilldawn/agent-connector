@@ -11,6 +11,8 @@ using System.Web.Script.Serialization;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 static class AntigravityAcp {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     const string Session = "0b7c2f4e-3a51-4b7e-9f0e-5d2a6c1e8f90";
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     static bool muse = Environment.GetEnvironmentVariable("MUSE_HOME") != null;
@@ -100,6 +102,7 @@ static class AntigravityAcp {
         try {
             if (args.Length == 1 && args[0] == "login") {
                 if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected) return 11;
+                if (GetConsoleWindow() == IntPtr.Zero || IsWindowVisible(GetConsoleWindow())) return 12;
                 Console.WriteLine("Agent Connector sign-in window test. No input needed.");
                 return File.Exists(Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"), "cancel-login")) ? 1 : 0;
             }
