@@ -7,6 +7,15 @@ import { viewAt } from "../web/src/workspace.ts";
 import { chargeTotals } from "../web/src/agent-usage.ts";
 import { AGENTS, defaultAgents } from "../web/src/api.ts";
 
+test("Cursor shows remapped Build history without listing an inactive CLI card", () => {
+  const listed = usageSources(defaultAgents, {
+    models: [{ agent: "grok-acp", model: "grok-4.7-build", origin: "grok", input: 10, output: 5, requests: null, period: 0 }],
+    charges: [],
+  });
+  assert.ok(listed.ids.includes("grok-acp"));
+  assert.ok(!listed.ids.includes("grok") && !listed.ids.includes("grok-bot"));
+});
+
 test("Cursor replaces empty import cards, while recorded CLI or Bot usage keeps its own report", () => {
   const empty = usageSources(defaultAgents, { models: [], charges: [] });
   assert.ok(empty.ids.includes("grok-acp"));
