@@ -5,7 +5,7 @@ import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -457,7 +457,8 @@ test("an ambiguous or removed workspace clears the stored folder, including afte
 });
 
 test("changing UUID capitalization keeps one session across restart", () => {
-  const id = "15151515-0000-4000-8000-000000000015";
+  const id = "abcdef15-0000-4000-8000-000000000015";
+  assert.notEqual(id.toUpperCase(), id);
   const ledger = join(root, "uuid-case.db");
   writeMeta(id, { title: "Original case", workspacePaths: [CWD] });
   const listed = (db: ReturnType<typeof openDb>) =>
@@ -639,7 +640,12 @@ test("readable transcript changes notify without a trailing newline and after an
   writeMeta(rewritten, { title: "Equal length rewrite" });
   writeTranscript(rewritten, home, [{ role: "user", message: { content: "aaaa" } }]);
   const equal = watch();
+  const source = join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", rewritten, rewritten + ".jsonl");
+  const original = statSync(source);
   writeTranscript(rewritten, home, [{ role: "user", message: { content: "bbbb" } }]);
+  // Guarantee a distinct mtime even when both writes land on one Windows clock tick.
+  utimesSync(source, original.atime, new Date(original.mtimeMs + 2000));
+  assert.equal(statSync(source).size, original.size);
   assert.equal(equal.engine.poll() > 0, true);
   assert.equal(equal.changes() > 0, true);
   assert.deepEqual(
@@ -647,7 +653,7 @@ test("readable transcript changes notify without a trailing newline and after an
     ["bbbb"],
   );
   const beforeRemoval = equal.changes();
-  rmSync(join(root, "grok", "agent-host-daemon", "projects", home, "agent-transcripts", rewritten, rewritten + ".jsonl"));
+  rmSync(source);
   equal.engine.poll();
   assert.equal(equal.changes(), beforeRemoval + 1);
   assert.deepEqual(conversationView(equal.db, equal.engine, `grok-build:${rewritten}`, 300, false, undefined, equal.integrations)?.items, []);
