@@ -112,6 +112,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Removed
 
+- Retire the Grok Build Managed helper and ignore its old workspace startup variable. Keep Cursor-backed sessions, Trusted Local, reviewed Team startup and history.
+
 - Retired the unused initiative inbox, settings and agent protocol. Team and the Workbench use
   [session organization](docs/session-organization.md). When earlier records exist, owners can inspect
   them under **Workbench → Projects → Earlier decisions**, close proposals, detach associations and
@@ -120,6 +122,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   `?view=board-legacy` now open the Task workspace, preserving saved session links and browser history.
 
 ### Fixed
+
+- The simulated Muse sign-in keeps its interactive console hidden. Local and CI tests now report leftover temporary entries, reclaim their own directory and check for surviving Windows processes.
 
 - Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
 - Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
