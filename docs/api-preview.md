@@ -25,7 +25,7 @@ Standard text list prices in USD per million tokens, first revision. Create a ne
 | [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) | 0.30 | 0.03 | 2.50 |
 | [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) | 0.25 | 0.025 | 1.50 |
 
-DeepSeek estimates use peak rates. The preview checks scoped monthly reports on open, after turns and periodically while open. Reports include complete UTC day buckets through an exclusive cutoff, including a final partial day when covered. Totals round once to cents. Gross estimates retain a conservative budget floor, even when a small report rounds to zero. Minor differences adjust the statement automatically. Differences above the greater of 5% or $0.50 pause new requests. A fresh statement cannot clear an owner pause. No payment allocation is inferred.
+DeepSeek estimates use peak rates. The preview checks scoped monthly reports on open, after turns and periodically while open. Reports include complete UTC day buckets through an exclusive cutoff, including a final partial day when covered. Totals round once to cents. The budget holds 120% of unreported estimates. Complete statements replace the covered amounts. When both totals round to zero, the fractional estimate still counts without its buffer. Minor differences adjust the statement automatically. Differences above the greater of 5% or $0.50 pause new requests. A fresh statement cannot clear an owner pause. No payment allocation is inferred.
 
 | Source | Collector contract for future supervised use |
 | --- | --- |
@@ -46,7 +46,7 @@ Run with `--inspect YYYY-MM 1 TOTAL_TOKENS DISPLAYED_CENTS` and compare the resu
 
 If the reporting worker cannot write a conflicting amount, it retries on the next poll and on close. If the worker exits without a clean reporting shutdown, the next launch conservatively pauses potentially affected statements before allowing any project to spend.
 
-The monthly spending floor includes all GPT projects and keys in this profile, even when a project report rounds to zero. History and displayed estimates stay scoped to the selected account. A conflicting total for the same reporting period pauses new spending across projects and restarts. Repeating either total cannot clear it. Resolution requires later coverage or a trusted correction. A fully closed month may need manual investigation.
+The monthly budget includes all GPT projects and keys in this profile. History and displayed estimates stay scoped to the selected account. A conflicting total for the same reporting period pauses new spending across projects and restarts. Repeating either total cannot clear it. Resolution requires later coverage or a trusted correction. A fully closed month may need manual investigation.
 
 In the Windows desktop app, choose OpenAI and save an inference key with positive monthly and per-prompt limits. **Open GPT chat** uses a separate local ledger and history. **Open offline chat** remains available for simulation. The supervised route is implemented for owner qualification. Hosted behavior has not been verified.
 

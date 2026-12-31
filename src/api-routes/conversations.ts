@@ -141,7 +141,6 @@ function runtime(opts: Omit<Options, "store" | "read"> & { store: Pick<Accounts,
     current: authorized,
     read: opts.read,
     intervalMs: opts.intervalMs,
-    grossFloor: !!access,
     pauseOnConflict: !!access,
     ...(access && account.reporting
       ? {

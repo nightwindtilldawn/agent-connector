@@ -116,7 +116,7 @@ test("Claude reads only the pinned workspace every five hours, even while spendi
   assert.equal(requests.length, 2);
   await f.prompt();
   assert.equal(r.view()?.estimatedMicros, 30000);
-  assert.equal(r.view()?.budgetCents, 3);
+  assert.equal(r.view()?.budgetCents, 4);
   assert.equal(r.view()?.reportedCents, null);
   const period = 5 * 3600000;
   async function tick(expected: number) {
@@ -139,7 +139,7 @@ test("Claude reads only the pinned workspace every five hours, even while spendi
   await tick(8);
   assert.equal(r.view()?.discrepancy, false);
   assert.ok(r.view()?.ownerPaused && r.view()?.blocked);
-  assert.equal(r.view()?.budgetCents, 3);
+  assert.equal(r.view()?.budgetCents, 0);
   r.stop();
   t.mock.timers.tick(period);
   assert.equal(requests.length, 8);
@@ -227,7 +227,7 @@ test("gross provider costs replace only covered estimates, with included, paid a
     unknownCents: 2,
     through: now,
     reportStatus: "current",
-    budgetCents: 8,
+    budgetCents: 9,
     reservedCents: 0,
     stopCents: 99,
     ownerPaused: false,
@@ -242,7 +242,7 @@ test("gross provider costs replace only covered estimates, with included, paid a
   assert.equal(costs.view().includedCents, null);
   assert.equal(costs.view().paidCents, null);
   assert.equal(costs.view().unknownCents, 6);
-  assert.equal(costs.view().budgetCents, 9);
+  assert.equal(costs.view().budgetCents, 10);
   costs.close();
   f.db.close();
   const fresh = openDb(f.file);
@@ -250,7 +250,7 @@ test("gross provider costs replace only covered estimates, with included, paid a
     const restart = f.watch({ db: fresh });
     assert.equal(restart.view().reportedCents, 6);
     assert.equal(restart.view().unknownCents, 6);
-    assert.equal(restart.view().budgetCents, 9);
+    assert.equal(restart.view().budgetCents, 10);
   } finally {
     fresh.close();
   }
@@ -510,7 +510,7 @@ test("missing usage retains the full reservation and excludes the interval from 
   assert.equal(costs.view().reportStatus, "deferred");
   assert.equal(costs.view().reportedCents, null);
   assert.equal(costs.view().estimatedMicros, 30_000);
-  assert.equal(costs.view().budgetCents, 3);
+  assert.equal(costs.view().budgetCents, 4);
   assert.equal(costs.view().reservedCents, 80);
   assert.equal(costs.view().blocked, true);
 });

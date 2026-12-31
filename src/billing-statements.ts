@@ -46,10 +46,11 @@ export function gatewayBalance(db: Db, provider: string, month: string) {
     if (!db.prepare("SELECT 1 FROM billing_current_statements WHERE provider=? AND paused=1").get(provider)) return;
   }
   // Each statement replaces the previous total for that account and month. Keep uncovered
-  // prompts at their metered cost. A discrepancy in a prior month still blocks the provider.
+  // prompts at their metered cost plus a temporary 20% buffer. A discrepancy in a prior month still blocks the provider.
   const statements = db.prepare("SELECT * FROM billing_current_statements WHERE provider=? AND (month=? OR paused=1)").all(provider, month);
   let providerCents: number | null = null;
   let adjustmentMicros = 0;
+  let uncoveredMicros = Number(costs.micros);
   let paused = !!costs.disputed || waiting;
   for (const s of statements) {
     if (s.paused) paused = true;
@@ -57,11 +58,21 @@ export function gatewayBalance(db: Db, provider: string, month: string) {
     providerCents = (providerCents ?? 0) + Number(s.reported);
     // An aggregate correction can replace estimates, never erase a definitive prompt charge.
     const delta = Math.max(Number(s.reported), Number(s.confirmed)) * microsPerCent - Number(s.estimated_micros);
-    // Never free budget on a disputed downward correction.
-    adjustmentMicros += s.paused ? Math.max(0, delta) : delta;
+    // Keep the hold on a disputed downward correction. Confirmed task charges
+    // already count separately and were never part of the provisional total.
+    if (s.paused && delta < 0) continue;
+    uncoveredMicros -= Number(s.estimated_micros) - Number(s.confirmed) * microsPerCent;
+    // If both totals round to zero the cent-resolution report cannot resolve
+    // a fractional cost. Keep those micros unbuffered until the next report.
+    if (s.reported === 0 && Number(s.estimated_micros) < microsPerCent / 2) continue;
+    adjustmentMicros += delta;
   }
   const estimatedMicros = Number(costs.micros);
-  return { estimatedMicros, providerCents, adjustmentMicros, budgetCents: Math.ceil((estimatedMicros + adjustmentMicros) / microsPerCent), paused };
+  // One fifth of the uncovered total. Round only the aggregate, never each
+  // prompt. Statement comparison and historical estimates stay unpadded.
+  const bufferMicros = Math.ceil(uncoveredMicros / 5);
+  const budgetCents = Math.ceil((estimatedMicros + adjustmentMicros + bufferMicros) / microsPerCent);
+  return { estimatedMicros, providerCents, adjustmentMicros, budgetCents, paused };
 }
 
 export class BillingStatements {

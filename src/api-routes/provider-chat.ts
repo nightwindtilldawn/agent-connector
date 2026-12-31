@@ -134,7 +134,6 @@ function chatRuntime(
     account,
     current: authorized,
     intervalMs,
-    grossFloor: true,
     pauseOnConflict: !!gpt,
     read: !account.reporting
       ? undefined

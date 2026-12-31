@@ -116,7 +116,33 @@ test("completion must cover all reports and commit before the reservation is rel
   f.db.exec("DROP TRIGGER no_completion");
   assert.equal(await f.requests.complete(id, 2), "provisional");
   assert.equal(f.state().reserved, 0);
-  assert.equal(f.state().gateway?.budgetCents, 4);
+  assert.equal(f.state().gateway?.budgetCents, 5);
+});
+
+test("only unreported usage carries a 20% buffer until automatic reconciliation", async (t) => {
+  const f = fixture(t, 1000, 250);
+  await f.finish(10000, 0);
+  const first = f.statement(97);
+  assert.equal(f.state().gateway?.budgetCents, 120);
+  const reports: Statement[] = [];
+  const stop = f.statements.schedule(async () => reports);
+  t.after(stop);
+  await setImmediate();
+  t.mock.timers.tick(24 * 60 * 60_000);
+  await setImmediate();
+  assert.equal(f.state().gateway?.budgetCents, 120);
+  await f.finish(500, 0);
+  reports.push(first);
+  t.mock.timers.tick(5 * 60 * 60_000);
+  await setImmediate();
+  assert.equal(f.state().gateway?.budgetCents, 103); // 97 reported + 5 * 1.2
+  assert.equal(f.statements.record(first), "replay");
+  assert.equal(f.state().gateway?.budgetCents, 103);
+  reports[0] = f.statement(108);
+  t.mock.timers.tick(5 * 60 * 60_000);
+  await setImmediate();
+  assert.equal(f.state().gateway?.budgetCents, 108);
+  assert.equal(f.state().gateway?.estimatedMicros, 1050000);
 });
 
 test("5% or 50 cents is inclusive, configurable and symmetric", () => {
@@ -139,7 +165,7 @@ test("cumulative statements replace only covered estimates and cannot double app
   await f.finish();
   assert.equal(f.statements.record(first), "adjusted");
   assert.equal(f.statements.record(first), "replay");
-  assert.deepEqual(f.state().gateway, { estimatedMicros: 40000, providerCents: 5, adjustmentMicros: 30000, budgetCents: 7, paused: false });
+  assert.deepEqual(f.state().gateway, { estimatedMicros: 40000, providerCents: 5, adjustmentMicros: 30000, budgetCents: 8, paused: false });
   assert.equal(f.statements.record(f.statement(3)), "adjusted");
   assert.equal(f.state().gateway?.budgetCents, 3);
   assert.equal(f.state().charged, 0);
@@ -179,7 +205,7 @@ test("a significant discrepancy pauses queued and new spending across wrappers u
   assert.equal(f.statements.record(large), "paused");
   assert.equal(await waiting, "blocked");
   assert.equal(sent, false);
-  assert.equal(f.state().gateway?.budgetCents, 1100);
+  assert.equal(f.state().gateway?.budgetCents, 1320);
   assert.equal(f.state().blocked, true);
   assert.ok("error" in (await f.run()));
   assert.equal(f.statements.record({ ...large, account: "other" }), "deferred");
@@ -333,7 +359,7 @@ test("rollback, post-settlement conflicts and bad statements never silently chan
   assert.throws(() => f.statements.record({ ...s, through: Date.now() }));
   f.db.exec("CREATE TEMP TRIGGER deny_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ROLLBACK,'interrupted'); END");
   assert.throws(() => f.statements.record(s));
-  assert.equal(f.state().gateway?.budgetCents, 2);
+  assert.equal(f.state().gateway?.budgetCents, 3);
   assert.equal(f.state().blocked, true);
   assert.ok("error" in (await f.run()));
   f.db.exec("DROP TRIGGER deny_audit");

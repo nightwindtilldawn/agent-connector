@@ -118,7 +118,7 @@ function controller(options: Runtime, supervised: boolean, prior?: Prior) {
     const { gateway, reserved, pending, blocked, charged, override } = row();
     const limit = override ?? monitored;
     const stopCents = threshold(limit.monthlyCents, limit.stopPercent);
-    const budgetCents = charged + Math.max(gateway?.budgetCents ?? 0, supervised ? Math.ceil((gateway?.estimatedMicros ?? 0) / 10_000) : 0);
+    const budgetCents = charged + (gateway?.budgetCents ?? 0);
     const exhausted =
       budgetCents + (prior ? reserved : 0) + (challenge ? 5 : requestCeiling) >
       (prior && !approved ? threshold(extended.monthlyCents, extended.stopPercent) : stopCents);

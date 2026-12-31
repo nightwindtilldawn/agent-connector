@@ -57,7 +57,6 @@ export function trialReports(db: Db, saved: () => Account | undefined, transport
       account: lease,
       store,
       current: () => current(lease),
-      grossFloor: true,
       pauseOnConflict: true,
       ...(settings && {
         workspace,

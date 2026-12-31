@@ -26,7 +26,6 @@ interface Options {
   filter?: CostFilter;
   readCosts?: Parameters<typeof claudeReports>[3];
   tolerance?: Tolerance;
-  grossFloor?: boolean;
   pauseOnConflict?: boolean;
   intervalMs?: number;
 }
@@ -273,12 +272,8 @@ export function conversationCosts(options: Options) {
     const rule = row.override ?? state.rule;
     const ownerPaused = rule.mode !== "monitored" || rule.sources.length !== 1 || rule.sources[0] !== "api";
     const stopCents = threshold(rule.monthlyCents, rule.stopPercent);
-    // Spending protection covers all accounts for this provider, including
-    // outstanding reservations. Statements only change the ledger adjustment.
-    // Rounded reports cannot establish that fractional usage was free. Apply
-    // the floor across projects and key changes, but keep estimates scoped.
-    const floor = options.grossFloor ? Math.ceil((row.gateway?.estimatedMicros ?? 0) / 10000) : 0;
-    const budgetCents = row.charged + Math.max(floor, row.gateway?.budgetCents ?? 0);
+    // The ledger reconciles all accounts for this provider. Reservations count separately.
+    const budgetCents = row.charged + (row.gateway?.budgetCents ?? 0);
     const missing =
       options.pauseOnConflict &&
       !!db

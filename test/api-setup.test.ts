@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -108,7 +108,7 @@ test("unknown providers, cross-provider commands, duplicate credentials and inva
 test("Windows vault persists encrypted provider settings, rejects stale writers and rolls back key rotation with the limits", {
   skip: process.platform !== "win32",
 }, (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "ac-api-setup-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-api-setup-")));
   const file = join(dir, "api-accounts", "accounts.sqlite");
   const id = "deepseek-api";
   const settings = providerSetup(dir);

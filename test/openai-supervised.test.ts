@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -24,7 +24,7 @@ const key = "synthetic-inference";
 const project = "proj_example";
 const admin = "sk-admin-synthetic-test";
 function temp(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ac-gpt-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-gpt-")));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }));
   return dir;
 }

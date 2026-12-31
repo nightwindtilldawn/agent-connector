@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -24,7 +24,7 @@ type Options = Parameters<typeof claudeRuntime>[0];
 test("supervised desktop verifies a key separately, sends only one approved greeting and keeps the hold across reopen", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "ac-supervised-test-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-supervised-test-")));
   const file = join(root, "test.sqlite");
   const store = windowsAccounts(root);
   const secret = "sk-ant-synthetic-" + randomUUID() + ".abc_+==";
@@ -182,7 +182,7 @@ test("supervised desktop verifies a key separately, sends only one approved gree
   assert.equal(calls, 1);
 });
 test("supervised restart retires only stopped, unsent tasks and never a committed hold", { skip: process.platform !== "win32" }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "ac-unsent-test-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-unsent-test-")));
   const file = join(root, "test.sqlite");
   const store = windowsAccounts(root);
   let db = openDb(file);
@@ -337,7 +337,7 @@ test("Claude estimates from the final measured output without requiring a redund
   assert.ok(changed);
   assert.equal(v.status, "completed");
   assert.equal(v.estimatedMicros, 19995);
-  assert.equal(v.budgetCents, 2);
+  assert.equal(v.budgetCents, 3);
   assert.equal(v.reservedCents, 0);
   assert.equal(v.reportedCents, null);
 });
@@ -376,7 +376,7 @@ test("text streams accept empty optional metadata, including compact SSE field s
 
 for (const pauseAt of ["before dispatch", "after lost reply"] as const)
   test("analysis requires a greeting and preserves the approved limit on pause " + pauseAt, { skip: process.platform !== "win32" }, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "ac-analysis-pause-"));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-analysis-pause-")));
     const file = join(root, "test.sqlite");
     let db = openDb(file);
     const store = windowsAccounts(root);
@@ -478,7 +478,7 @@ for (const scenario of ["streaming", "stalled", "changed before dispatch", "shor
     const silent = scenario === "stalled";
     const changed = scenario === "changed before dispatch";
     const boundary = scenario === "short first gap";
-    const root = mkdtempSync(join(tmpdir(), "ac-owner-prompt-"));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-owner-prompt-")));
     const db = openDb(join(root, "test.sqlite"));
     const store = windowsAccounts(root);
     const account = store.enable(store.add({ provider: "claude-agent", label: "Fixture", inference: "sk-ant-synthetic-" + randomUUID() }).id);
@@ -685,7 +685,7 @@ for (const scenario of analysisCases)
   );
 
 async function analysisAfterFailure(t: TestContext, { client, limited, text, status }: (typeof analysisCases)[number]) {
-  const root = mkdtempSync(join(tmpdir(), "ac-trial-http-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-trial-http-")));
   const db = openDb(join(root, "test.sqlite"));
   const store = windowsAccounts(root);
   let attempts = 0;
@@ -850,7 +850,7 @@ async function analysisAfterFailure(t: TestContext, { client, limited, text, sta
   if (status !== "completed") assert.match(final.notice ?? "", /Usage was measured/);
   assert.equal(final.lastMeasurement?.provisional, true);
   assert.equal(final.estimatedMicros, limited ? 8076 : 19995);
-  assert.equal(final.budgetCents, limited ? 1 : 2);
+  assert.equal(final.budgetCents, limited ? 1 : 3);
   assert.equal(final.reservedCents, 4);
   assert.equal(final.stopCents, 8);
   assert.equal(final.requests, 2);

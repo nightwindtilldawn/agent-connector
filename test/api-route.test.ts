@@ -234,11 +234,11 @@ test("a completely metered prompt releases the parent provisionally and permits 
   assert.equal(s.state().billing.pending, 0);
   assert.equal(s.state().billing.reserved, 0);
   assert.equal(s.state().billing.charged, 0);
-  assert.deepEqual(s.state().billing.gateway, { estimatedMicros: 40000, providerCents: null, adjustmentMicros: 0, budgetCents: 4, paused: false });
+  assert.deepEqual(s.state().billing.gateway, { estimatedMicros: 40000, providerCents: null, adjustmentMicros: 0, budgetCents: 5, paused: false });
   const next = f.launch();
   assert.ok("id" in (await next.open()));
   assert.equal(next.state().billing.pending, 1);
-  assert.equal(next.state().billing.gateway?.budgetCents, 4);
+  assert.equal(next.state().billing.gateway?.budgetCents, 5);
 });
 test("a short allowance never strands the prompt or offers an unaffordable follow-up", async (t) => {
   const f = fixture(t);
@@ -253,7 +253,7 @@ test("a short allowance never strands the prompt or offers an unaffordable follo
   assert.ok("id" in (await s.open()));
   assert.equal(s.state().approval, undefined);
   assert.equal(s.state().billing.pending, 0);
-  assert.equal(s.state().billing.gateway?.budgetCents, 3);
+  assert.equal(s.state().billing.gateway?.budgetCents, 4);
 });
 test("offline gateway reports close successive prompts and feed the scheduled provider comparison", async (t) => {
   const f = fixture(t);
@@ -413,7 +413,7 @@ test("declining the optional follow-up settles only the completed first request"
   const row = f.db.prepare("SELECT estimate,observed,reserved,charged,stopping FROM billing_tasks WHERE id=?").get(usage!.id)!;
   assert.deepEqual({ ...row }, { estimate: 2, observed: usage!.at, reserved: 10, charged: null, stopping: 0 });
   assert.equal(s.state().billing.reserved, 0);
-  assert.equal(s.state().billing.gateway?.budgetCents, 2);
+  assert.equal(s.state().billing.gateway?.budgetCents, 3);
   s.close();
 });
 

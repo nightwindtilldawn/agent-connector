@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, linkSync, unlinkSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, readFileSync, writeFileSync, linkSync, unlinkSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { supervisedConversations } from "../src/api-routes/conversations.ts";
 import { offlineConversations, rehearsalRequest } from "../experiments/api-route-offline/conversation-host.ts";
@@ -50,7 +50,7 @@ const client: Client = {
   },
 };
 function directory(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "ac-offline-chats-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-offline-chats-")));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
   return root;
 }

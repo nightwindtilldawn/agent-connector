@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -93,7 +93,7 @@ test("offline accounts reject non-fixtures, duplicate roles and unsafe metadata 
 test("Windows owner-only vault survives reopen, isolates sealed roles and observes revocation from another handle", {
   skip: process.platform !== "win32",
 }, (t) => {
-  const root = mkdtempSync(join(tmpdir(), "account synthetic-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "account synthetic-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "api-accounts", "accounts.sqlite");
   const a = windowsAccounts(root);
@@ -138,7 +138,7 @@ test("Windows owner-only vault survives reopen, isolates sealed roles and observ
 });
 
 test("the Windows backend refuses an existing vault inheriting ordinary directory permissions", { skip: process.platform !== "win32" }, (t) => {
-  const root = mkdtempSync(join(tmpdir(), "account-permissions-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "account-permissions-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "api-accounts"));
   assert.throws(() => windowsAccounts(root), /store is unavailable/);

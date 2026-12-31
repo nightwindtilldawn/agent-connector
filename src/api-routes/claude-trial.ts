@@ -214,7 +214,7 @@ export function claudeTrial(
       notice: row.pending ? "An unfinished request is still reserved. Check your Anthropic workspace." : undefined,
       estimatedMicros: (row.gateway?.estimatedMicros ?? 0) + unsettledMicros,
       reportedCents: row.gateway?.providerCents ?? null,
-      budgetCents: row.charged + Math.max(row.gateway?.budgetCents ?? 0, Math.ceil((row.gateway?.estimatedMicros ?? 0) / 10_000)),
+      budgetCents: row.charged + (row.gateway?.budgetCents ?? 0),
       reservedCents: row.reserved,
       stopCents: row.override ? threshold(row.override.monthlyCents, row.override.stopPercent) : 4,
       requests,
