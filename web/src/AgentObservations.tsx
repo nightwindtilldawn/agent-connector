@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { CandidatePage } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
+import { Actions, Button, DisclosureRow, Notice, SettingsGroup } from "./ui/index.ts";
 
 /** Unverified agent observations. Each cites an exact span; the text shown is read from the cited revision now. */
 export function AgentObservations({ enrollment, changes }: { enrollment: string; changes: EventTarget }) {
@@ -43,18 +43,18 @@ export function AgentObservations({ enrollment, changes }: { enrollment: string;
 
   if (!page?.rows.length && !before && !error) return null;
   return (
-    <section className="ui-group agent-observations" aria-label="Agent observations">
-      <h4 className="ui-group-title">Agent observations</h4>
-      <p className="ui-group-help">Agents proposed these from shared records. They are unverified and change no record.</p>
+    <SettingsGroup
+      id="agent-observations"
+      className="agent-observations"
+      title="Agent observations"
+      help="Agents proposed these from shared records. They are unverified and change no record."
+    >
       {page?.rows.map((row) => (
-        <Disclosure
+        <DisclosureRow
           key={row.id}
-          summary={
-            <>
-              {row.excerpt === null ? "Cited text unavailable" : `“${row.excerpt}”`} · {row.status === "dismissed" ? "Dismissed" : "Unverified"}
-              {row.excerpt !== null && !row.current && " · Source since corrected"}
-            </>
-          }
+          label={row.excerpt === null ? "Cited text unavailable" : `“${row.excerpt}”`}
+          help={row.excerpt !== null && !row.current && "Source since corrected"}
+          meta={row.status === "dismissed" ? "Dismissed" : "Unverified"}
         >
           <dl>
             <dt>Source</dt>
@@ -73,27 +73,31 @@ export function AgentObservations({ enrollment, changes }: { enrollment: string;
             <dd>{new Date(row.proposedAt).toLocaleString()}</dd>
           </dl>
           {row.status === "candidate" && (
-            <Button type="button" disabled={busy} onClick={() => dismiss(row.id)}>
-              Dismiss
-            </Button>
+            <Actions>
+              <Button type="button" disabled={busy} onClick={() => dismiss(row.id)}>
+                Dismiss
+              </Button>
+            </Actions>
           )}
-        </Disclosure>
+        </DisclosureRow>
       ))}
-      {(before || page?.next) && (
-        <Actions>
-          {before && (
-            <Button type="button" onClick={() => setBefore(null)}>
-              Latest observations
-            </Button>
-          )}
-          {page?.next && (
-            <Button type="button" onClick={() => setBefore(page.next)}>
-              Older observations
-            </Button>
-          )}
-        </Actions>
+      {(before || page?.next || error) && (
+        <div className="ui-row ui-row--stack">
+          {error && <Notice tone="danger">{error}</Notice>}
+          <Actions align="end">
+            {before && (
+              <Button type="button" onClick={() => setBefore(null)}>
+                Latest observations
+              </Button>
+            )}
+            {page?.next && (
+              <Button type="button" onClick={() => setBefore(page.next)}>
+                Older observations
+              </Button>
+            )}
+          </Actions>
+        </div>
       )}
-      {error && <Notice tone="danger">{error}</Notice>}
-    </section>
+    </SettingsGroup>
   );
 }

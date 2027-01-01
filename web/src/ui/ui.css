@@ -170,6 +170,52 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-number--steps .ui-number-range { flex-basis: 100%; text-align: start; }
 .ui-number-range { grid-column: 1; font-size: var(--font-size-xs); color: var(--color-fg-muted); text-align: right; font-variant-numeric: tabular-nums; }
 
+/* ---- Soft fields: inside `ui-soft-fields` a field has no frame. Its fill and the line under it say where to type ----
+   The line alone meets 3:1, so an empty field is still found. The border stays, transparent: Windows high contrast draws it. */
+.ui-soft-fields :is(.ui-input, .ms-input, .ui-picker) {
+  border-color: transparent; border-radius: var(--radius-lg);
+  background: linear-gradient(var(--field-line), var(--field-line)) 0 100% / 100% var(--border-width) no-repeat border-box border-box, var(--field-fill);
+}
+.ui-soft-fields :is(.ui-input, .ms-input):not(textarea) { height: var(--control-height-lg); }
+.ui-soft-fields :is(.ui-input, .ms-input):not(select) { padding-inline: var(--space-2-5); }
+.ui-soft-fields .ui-input-group > .ui-input { padding-inline-start: calc(var(--space-2) * 2 + var(--icon-size-sm)); }
+.ui-soft-fields .ui-form-row > .ui-button { height: var(--control-height-lg); }
+.ui-soft-fields :is(.ui-input, .ms-input):hover:not(:disabled), .ui-soft-fields .ui-picker:hover:not(:disabled) {
+  --field-fill: color-mix(in srgb, var(--color-fg-primary) 12%, transparent);
+  --field-line: var(--color-fg-secondary);
+  background: linear-gradient(var(--field-line), var(--field-line)) 0 100% / 100% var(--border-width) no-repeat border-box border-box, var(--field-fill);
+}
+.ui-soft-fields :is(.ui-input, .ms-input):focus-visible { --field-line: var(--color-focus-ring); }
+.ui-soft-fields .ui-input[aria-invalid="true"] { --field-line: var(--color-danger-fg); border-color: var(--color-danger-fg); }
+.ui-soft-fields :is(.ui-input, .ms-input, .ui-picker):disabled { --field-fill: var(--color-bg-disabled); --field-line: var(--color-border-subtle); }
+.ui-soft-fields select option { background: var(--color-bg-raised); color: var(--color-fg-primary); }
+/* A number: a stronger fill and a stronger value, with its unit inside the field. */
+.ui-soft-fields .ui-number:not(.ui-number--steps) { grid-template-columns: minmax(0, 1fr); width: 176px; max-width: 100%; row-gap: var(--space-1); }
+.ui-soft-fields .ui-number:not(.ui-number--steps) > .ui-input {
+  --field-fill: color-mix(in srgb, var(--color-fg-primary) 13%, transparent);
+  grid-area: 1 / 1; width: 100%; height: calc(var(--control-height-lg) + var(--space-1)); padding-inline: var(--space-3); text-align: start; appearance: textfield;
+  font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold);
+}
+.ui-soft-fields .ui-number:not(.ui-number--steps) > .ui-input:hover:not(:disabled) { --field-fill: color-mix(in srgb, var(--color-fg-primary) 18%, transparent); }
+.ui-soft-fields .ui-number > .ui-input:disabled { --field-fill: var(--color-bg-disabled); }
+.ui-soft-fields .ui-number > .ui-input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.ui-soft-fields .ui-number:not(.ui-number--steps):has(> .ui-number-unit) > .ui-input { padding-inline-end: calc(var(--space-8) * 2 + var(--space-5)); }
+.ui-soft-fields .ui-number:not(.ui-number--steps) > .ui-number-unit { grid-area: 1 / 1; justify-self: end; margin-inline-end: var(--space-3); pointer-events: none; }
+.ui-soft-fields .ui-number:has(> .ui-input:disabled) > .ui-number-unit { color: var(--color-fg-disabled); }
+.ui-soft-fields .ui-number:not(.ui-number--steps) > .ui-number-range { text-align: start; }
+/* A short code, in groups. */
+.ui-field--code > .ui-input { width: 168px; max-width: 100%; font-family: var(--font-mono); }
+
+/* ---- Soft actions: inside `ui-soft-actions` an ordinary or a destructive button is a fill, not an outline ---- */
+.ui-soft-actions .ui-button:not(.ui-button--primary, .ui-button--danger, .ui-button--danger-quiet, .ui-button--quiet, .ui-picker) {
+  border-color: transparent; background: color-mix(in srgb, var(--color-fg-primary) 11%, transparent);
+}
+.ui-soft-actions .ui-button:not(.ui-button--primary, .ui-button--danger, .ui-button--danger-quiet, .ui-button--quiet, .ui-picker):hover { background: color-mix(in srgb, var(--color-fg-primary) 16%, transparent); }
+.ui-soft-actions .ui-button:not(.ui-button--primary, .ui-button--danger, .ui-button--danger-quiet, .ui-button--quiet, .ui-picker):active { background: color-mix(in srgb, var(--color-fg-primary) 20%, transparent); }
+.ui-soft-actions .ui-button--danger-quiet { border-color: transparent; background: var(--color-danger-bg); }
+.ui-soft-actions .ui-button--danger-quiet:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--color-danger-fg) 8%, var(--color-danger-bg)); }
+.ui-soft-actions .ui-button:not(.ui-button--quiet, .ui-picker):is(:disabled, [aria-disabled="true"]) { border-color: transparent; background: var(--color-bg-disabled); }
+
 /* ---- Segmented control and choice cards ---- */
 .ui-segmented {
   display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: var(--space-0-5); gap: var(--space-0-5);
@@ -291,6 +337,31 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   content:""; position:absolute; inset:0 var(--row-gutter) auto;
   border-top: var(--border-width) solid var(--color-border-subtle);
 }
+/* A row that opens in place: a navigation row's size, hover and chevron, with what it holds under it. */
+.ui-disclosure-row { position: relative; }
+.ui-disclosure-row > summary {
+  display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-height-lg); padding-block: var(--space-2-5);
+  color: var(--color-fg-primary); cursor: pointer; list-style: none;
+}
+.ui-disclosure-row > summary::-webkit-details-marker { display: none; }
+.ui-disclosure-row > summary:hover { background: var(--color-bg-hover); }
+.ui-disclosure-row > summary:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-inset); border-radius: var(--radius-md); }
+.ui-disclosure-row > summary > .ui-chevron { transition: transform var(--duration-normal) var(--easing-standard); }
+.ui-disclosure-row[open] > summary > .ui-chevron { transform: rotate(90deg); }
+.ui-disclosure-row-meta { flex: none; max-width: 50%; text-align: end; font-size: var(--font-size-md); color: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
+.ui-disclosure-row-meta--warning { color: var(--color-warning-fg); }
+.ui-disclosure-row-body { display: flex; flex-direction: column; gap: var(--gap-stack); padding-block: var(--space-1) var(--space-5); font-size: var(--font-size-md); line-height: var(--line-height-normal); color: var(--color-fg-secondary); }
+.ui-disclosure-row-body > :is(p, dl) { margin: 0; }
+.ui-disclosure-row-body > .ui-footnote { margin: 0; }
+.ui-disclosure-row-body > .ui-row:last-child { border-bottom: 0; }
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > .ui-disclosure-row { margin-inline: calc(-1 * var(--row-gutter)); }
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > .ui-disclosure-row > :is(summary, .ui-disclosure-row-body) { padding-inline: var(--row-gutter); }
+.ui-group-body > .ui-disclosure-row:first-child > summary { border-start-start-radius: var(--row-corner); border-start-end-radius: var(--row-corner); }
+.ui-group-body > .ui-disclosure-row:last-child:not([open]) > summary { border-end-start-radius: var(--row-corner); border-end-end-radius: var(--row-corner); }
+.ui-group-body > * + .ui-disclosure-row::before { content: ""; position: absolute; inset: 0 var(--row-gutter) auto; border-top: var(--border-width) solid var(--color-border-subtle); }
+.ui-group-body > .ui-disclosure-row + .ui-row { border-top: var(--border-width) solid var(--color-border-subtle); }
+.ui-group-body > .ui-row:has(+ :is(.ui-disclosure-row, .ui-nav-row)) { border-bottom: 0; }
+@media (prefers-reduced-motion: reduce) { .ui-disclosure-row > summary > .ui-chevron { transition: none; } }
 .ui-nav-text { flex: 1; min-width: 0; }
 .ui-nav-row :is(.ui-row-help, .ms-help) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; }
 .ui-chevron { flex: none; width: var(--icon-size-md); height: var(--icon-size-md); color: var(--color-fg-muted); }

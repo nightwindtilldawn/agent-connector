@@ -108,9 +108,8 @@ test("Settings pages use the shared button, checkbox and disclosure, and fields 
     assert.deepEqual(fields, [], `${file} has a field without the shared style: use a field component or className="ui-input"`);
     const checks = tags(text, "input").filter((tag) => /type="checkbox"/.test(tag));
     assert.deepEqual(checks, [], `${file} draws its own checkbox: use <Checkbox>`);
-    // Project Trusted's mode is a native radio group (docs/ui-components.md, "Exceptions").
     const radios = tags(text, "input").filter((tag) => /type="radio"/.test(tag));
-    if (file !== "ProjectTrust.tsx") assert.deepEqual(radios, [], `${file} draws its own radio button: use <ChoiceList> or <Segmented>`);
+    assert.deepEqual(radios, [], `${file} draws its own radio button: use <RadioChoices>, <ChoiceList> or <Segmented>`);
     assert.deepEqual(tags(text, "details"), [], `${file} draws its own disclosure: use <Disclosure>`);
   }
 });
@@ -173,23 +172,17 @@ const NATIVE = {
   "BoardOffers.tsx": { button: 3, input: 1, select: 1, details: 2 },
   "BoardReviews.tsx": { details: 1 },
   "BoardRoles.tsx": { details: 1 },
-  "ClaudeTaskSettings.tsx": { textarea: 1 },
   "ConversationPane.tsx": { button: 2 },
-  "EvidenceSearch.tsx": { input: 1, select: 1 },
   "ImportGrouping.tsx": { button: 3, input: 2, select: 1 },
-  "KnowledgeSettings.tsx": { select: 1 },
   "Messages.tsx": { button: 21, input: 1, select: 2, details: 1 },
   "MessagingPermissions.tsx": { input: 1, select: 3 },
   "MessagingSettings.tsx": { input: 1 },
   "OpenInApp.tsx": { button: 1 },
   "OperationApprovals.tsx": { details: 2 },
-  "OwnerRecords.tsx": { input: 1, textarea: 1, select: 2 },
   "ProjectSettings.tsx": { details: 1 },
-  "ProjectTrust.tsx": { input: 2, select: 1 },
   "ReplyBox.tsx": { button: 2, textarea: 1 },
   "RequestCard.tsx": { input: 1 },
   "RunPlan.tsx": { button: 2, select: 1 },
-  "SessionMemory.tsx": { input: 1 },
   "Sidebar.tsx": { button: 9, input: 2, details: 1 },
   "Stats.tsx": { details: 1 },
   "TaskCard.tsx": { button: 3, details: 5 },

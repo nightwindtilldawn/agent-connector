@@ -1,6 +1,6 @@
 import type { RegistryView } from "../../src/api-types.ts";
 import { installationState, offlineState } from "./registry-view.ts";
-import { Card, CardHelp, Disclosure, Footnote, StatusItem, StatusList, CopyField } from "./ui/index.ts";
+import { CopyField, Disclosure, DisclosureRow, Footnote, SettingsGroup, StatusItem, StatusList } from "./ui/index.ts";
 
 const labels: Record<string, string> = {
   "image-x64": "Windows image format",
@@ -35,62 +35,70 @@ const outcome = {
 export function ClientEvidence({ clients, now }: { clients: NonNullable<RegistryView["clients"]>; now: number }) {
   const { installations, checks } = clients;
   return (
-    <Card title="Local compatibility">
-      <CardHelp>Review the last recorded files and checks. These records cannot confirm what is running now.</CardHelp>
-      {installations.length === 0 ? (
-        <Footnote>No installation in recent history. Check the client location if a scan was expected.</Footnote>
-      ) : (
-        <Disclosure summary="Installation identities" meta={String(installations.length)}>
-          {installations.map((item) => (
-            <Disclosure key={item.slot} summary={name(item.displayHarness ?? item.harness) + " · " + item.slot.slice(0, 8)} meta={version(item.version)}>
+    <SettingsGroup
+      id="local-compatibility"
+      title="Local compatibility"
+      help="The last recorded files and checks. These records cannot confirm what is running now."
+      about="Recent Registry history only. Opening these details never starts a check."
+    >
+      <DisclosureRow
+        label="Installation identities"
+        meta={installations.length}
+        tone={installations.some((item) => item.state !== "recorded") ? "warning" : undefined}
+      >
+        {installations.length === 0 && <p>No installation in recent history. Check the client location if a scan was expected.</p>}
+        {installations.map((item) => (
+          <Disclosure key={item.slot} summary={name(item.displayHarness ?? item.harness) + " · " + item.slot.slice(0, 8)} meta={version(item.version)}>
+            <StatusList>
+              <StatusItem label="Inventory" tone={item.state === "recorded" ? "neutral" : "warning"} value={advice[installationState(item, now)]} />
+            </StatusList>
+            <Footnote>Recorded {date(item.at)}</Footnote>
+            <CopyField label="Installation slot" value={item.slot} />
+            {item.fingerprint && <CopyField label="Installation fingerprint" value={item.fingerprint} />}
+            {item.build && <CopyField label="Build SHA-256" value={item.build} />}
+          </Disclosure>
+        ))}
+      </DisclosureRow>
+      <DisclosureRow
+        label="Offline check history"
+        meta={checks.length}
+        tone={checks.some((check) => offlineState(check, now) !== "passed") ? "warning" : undefined}
+      >
+        {checks.length === 0 ? (
+          <p>No offline checks in recent history.</p>
+        ) : (
+          <p>Each result belongs to one exact check profile. A matching version alone cannot link it to an installation above.</p>
+        )}
+        {checks.map((check) => {
+          const state = offlineState(check, now);
+          return (
+            <Disclosure
+              key={check.subject}
+              summary={name(check.displayHarness ?? check.harness) + " · " + (labels[check.operation] ?? check.operation)}
+              meta={state === "passed" ? "Passed" : state === "failed" ? "Failed" : state === "expired" ? "Expired" : "Unknown"}
+            >
               <StatusList>
-                <StatusItem label="Inventory" tone={item.state === "recorded" ? "neutral" : "warning"} value={advice[installationState(item, now)]} />
+                <StatusItem
+                  label="Result"
+                  tone={state === "passed" ? "neutral" : "warning"}
+                  value={state === "failed" ? (failed[check.operation] ?? outcome.failed) : outcome[state]}
+                />
               </StatusList>
-              <Footnote>Recorded {date(item.at)}</Footnote>
-              <CopyField label="Installation slot" value={item.slot} />
-              {item.fingerprint && <CopyField label="Installation fingerprint" value={item.fingerprint} />}
-              {item.build && <CopyField label="Build SHA-256" value={item.build} />}
+              <Footnote>
+                {version(check.version)} · Checked {date(check.at)} ·{" "}
+                {state === "failed"
+                  ? "Review required"
+                  : state === "unknown"
+                    ? "Verification unavailable"
+                    : check.expires === null
+                      ? "Expiry unknown"
+                      : "Expiry " + date(check.expires)}
+              </Footnote>
+              <CopyField label="Check profile" value={check.subject} />
             </Disclosure>
-          ))}
-        </Disclosure>
-      )}
-      {checks.length === 0 ? (
-        <Footnote>No offline checks in recent history.</Footnote>
-      ) : (
-        <Disclosure summary="Offline check history" meta={String(checks.length)}>
-          <Footnote>Each result belongs to one exact check profile. A matching version alone cannot link it to an installation above.</Footnote>
-          {checks.map((check) => {
-            const state = offlineState(check, now);
-            return (
-              <Disclosure
-                key={check.subject}
-                summary={name(check.displayHarness ?? check.harness) + " · " + (labels[check.operation] ?? check.operation)}
-                meta={state === "passed" ? "Passed" : state === "failed" ? "Failed" : state === "expired" ? "Expired" : "Unknown"}
-              >
-                <StatusList>
-                  <StatusItem
-                    label="Result"
-                    tone={state === "passed" ? "neutral" : "warning"}
-                    value={state === "failed" ? (failed[check.operation] ?? outcome.failed) : outcome[state]}
-                  />
-                </StatusList>
-                <Footnote>
-                  {version(check.version)} · Checked {date(check.at)} ·{" "}
-                  {state === "failed"
-                    ? "Review required"
-                    : state === "unknown"
-                      ? "Verification unavailable"
-                      : check.expires === null
-                        ? "Expiry unknown"
-                        : "Expiry " + date(check.expires)}
-                </Footnote>
-                <CopyField label="Check profile" value={check.subject} />
-              </Disclosure>
-            );
-          })}
-        </Disclosure>
-      )}
-      <Footnote>Recent Registry history only. Opening these details never starts a check.</Footnote>
-    </Card>
+          );
+        })}
+      </DisclosureRow>
+    </SettingsGroup>
   );
 }

@@ -215,7 +215,7 @@ app
           await visit(page);
           await sleep(page === "agents" ? 1500 : 700);
           if (process.env.UI_PREVIEW_COMPAT) {
-            const card = "document.querySelector('[aria-label=\"Local compatibility\"]')";
+            const card = "document.querySelector('[aria-labelledby=local-compatibility]')";
             await wait(card, "compatibility card");
             const first = card + ".querySelector('summary')";
             await run(first + ".focus()");

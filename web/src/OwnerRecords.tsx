@@ -5,7 +5,7 @@ import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { LeaveDialog } from "./KnowledgeLeave.tsx";
-import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
+import { Actions, Button, DisclosureRow, Notice, Select, SettingsGroup, TextArea, TextField } from "./ui/index.ts";
 
 export function OwnerRecords({
   enrollment,
@@ -145,38 +145,38 @@ export function OwnerRecords({
     }
   }
   return (
-    <section className="ui-group owner-records">
-      <h4 className="ui-group-title">Owner submissions</h4>
-      <p className="ui-group-help">Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest.</p>
-      {(before || nextRecords) && (
-        <Actions>
-          {before && (
-            <Button type="button" onClick={() => page()}>
-              Latest records
-            </Button>
-          )}
-          {nextRecords && (
-            <Button type="button" onClick={() => page(nextRecords)}>
-              Older records
-            </Button>
-          )}
-        </Actions>
-      )}
-      {selected?.sharedCollection && <p className="ui-group-help">This record is shared with Claude. Authorized tasks can read the corrected text.</p>}
-      {!selected && intake && (
-        <label className="ui-field">
-          Record audience
-          <select className="ui-input" value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
+    <SettingsGroup
+      id="owner-records"
+      className="owner-records"
+      title="Your records"
+      about="Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest. It stays private until you share a revision."
+      actions={
+        (before || nextRecords) && (
+          <Actions>
+            {before && (
+              <Button type="button" onClick={() => page()}>
+                Latest records
+              </Button>
+            )}
+            {nextRecords && (
+              <Button type="button" onClick={() => page(nextRecords)}>
+                Older records
+              </Button>
+            )}
+          </Actions>
+        )
+      }
+    >
+      <div className="ui-row ui-row--stack record-form">
+        {!selected && intake && (
+          <Select label="Who can read it" value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
             <option value="">Owner only</option>
             <option value={intake.id}>Claude task collection · {intake.name}</option>
-          </select>
-        </label>
-      )}
-      {rows.length > 0 && (
-        <label className="ui-field">
-          Recent records
-          <select
-            className="ui-input"
+          </Select>
+        )}
+        {rows.length > 0 && (
+          <Select
+            label="Record"
             value={selected?.item ?? ""}
             disabled={busy}
             onChange={(e) => {
@@ -190,13 +190,12 @@ export function OwnerRecords({
                 {row.body.slice(0, 70)}
               </option>
             ))}
-          </select>
-        </label>
-      )}
-      <label className="ui-field">
-        Excerpt (up to 4,000 characters)
-        <textarea
-          className="ui-input"
+          </Select>
+        )}
+        <TextArea
+          label="Excerpt"
+          placeholder="Up to 4,000 characters"
+          help={selected?.sharedCollection && "This record is shared with Claude. Authorized tasks can read the corrected text."}
           value={body}
           maxLength={4000}
           disabled={busy}
@@ -206,12 +205,10 @@ export function OwnerRecords({
             setRetryId(crypto.randomUUID());
           }}
         />
-      </label>
-      {selected && (
-        <label className="ui-field">
-          Reason for correction (up to 500 characters)
-          <input
-            className="ui-input"
+        {selected && (
+          <TextField
+            label="Reason for correction"
+            placeholder="Up to 500 characters"
             value={grounds}
             maxLength={500}
             disabled={busy}
@@ -221,33 +218,59 @@ export function OwnerRecords({
               setRetryId(crypto.randomUUID());
             }}
           />
-        </label>
-      )}
-      <Actions>
-        <Button type="button" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
-          {selected ? "Apply correction" : "Save submission"}
-        </Button>
-        {selected && (
-          <Confirm
-            key={selected.id}
-            label="Delete record"
-            confirmLabel="Delete text"
-            question="Delete the text, reasons and digests for all revisions? Revision IDs, links and timestamps remain."
-            danger
-            disabled={busy || !!loadError}
-            onConfirm={() => save(true)}
-          />
         )}
-      </Actions>
+        {error && <Notice tone="danger">{error}</Notice>}
+        {loadError && (
+          <Notice
+            tone="danger"
+            actions={
+              <Button
+                type="button"
+                onClick={() => {
+                  setOlder(undefined);
+                  setBefore(undefined);
+                  setVersion((v) => v + 1);
+                }}
+              >
+                Refresh latest
+              </Button>
+            }
+          >
+            {loadError}
+          </Notice>
+        )}
+        <Actions align="end">
+          {selected && (
+            <Confirm
+              key={selected.id}
+              label="Delete record"
+              confirmLabel="Delete text"
+              question="Delete the text, reasons and digests for all revisions? Revision IDs, links and timestamps remain."
+              danger
+              disabled={busy || !!loadError}
+              onConfirm={() => save(true)}
+            />
+          )}
+          <Button type="button" variant="primary" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
+            {selected ? "Apply correction" : "Save submission"}
+          </Button>
+        </Actions>
+      </div>
       {current && (
-        <div className="ms-panel">
-          {current.sharedWithSessions ? (
-            <p>Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above.</p>
-          ) : history.some((row) => row.item === current.item && row.sharedWithSessions) ? (
-            <p>An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision.</p>
-          ) : body !== current.body || grounds ? (
-            <p>Save changes and select the saved revision to share it with authorized sessions.</p>
-          ) : (
+        <div className="ui-row">
+          <div className="ui-row-text">
+            <span className="ui-row-label">Sharing</span>
+            <span className="ui-row-help">
+              {current.sharedWithSessions
+                ? "Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above."
+                : history.some((row) => row.item === current.item && row.sharedWithSessions)
+                  ? "An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision."
+                  : body !== current.body || grounds
+                    ? "Save changes and select the saved revision to share it with authorized sessions."
+                    : "Private"}
+            </span>
+          </div>
+          {!current.sharedWithSessions && !history.some((row) => row.item === current.item && row.sharedWithSessions) && body === current.body && !grounds && (
             <Confirm
               key={current.id}
               label="Share with sessions"
@@ -269,7 +292,7 @@ export function OwnerRecords({
         </div>
       )}
       {(history.length > 0 || older) && (
-        <Disclosure summary={`Revision history (${history.length} shown)`}>
+        <DisclosureRow label="Revision history" meta={`${history.length} shown`}>
           {(older || nextHistory) && (
             <Actions>
               {older && (
@@ -295,28 +318,8 @@ export function OwnerRecords({
               </li>
             ))}
           </ol>
-        </Disclosure>
+        </DisclosureRow>
       )}
-      {loadError && (
-        <Notice
-          tone="danger"
-          actions={
-            <Button
-              type="button"
-              onClick={() => {
-                setOlder(undefined);
-                setBefore(undefined);
-                setVersion((v) => v + 1);
-              }}
-            >
-              Refresh latest
-            </Button>
-          }
-        >
-          {loadError}
-        </Notice>
-      )}
-      {error && <Notice tone="danger">{error}</Notice>}
       {dialogHost && leave && (
         <LeaveDialog
           host={dialogHost}
@@ -330,6 +333,6 @@ export function OwnerRecords({
           }}
         />
       )}
-    </section>
+    </SettingsGroup>
   );
 }

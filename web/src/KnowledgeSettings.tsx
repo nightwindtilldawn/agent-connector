@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Ref } from "react";
 import type { LeaveGuard } from "./Settings.tsx";
-import { Confirm } from "./settingsParts.tsx";
-import { RefreshButton, Button, Notice, SettingsGroup } from "./ui/index.ts";
+import { Confirm, folderName } from "./settingsParts.tsx";
+import { Button, EmptyState, FieldMessage, FolderIcon, Notice, RefreshButton, Select, SettingsGroup } from "./ui/index.ts";
 import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
@@ -74,127 +74,146 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
     }
   }
 
+  const active = loadError ? null : view?.active;
   return (
-    <div className="ui-page knowledge-page" ref={setDialogHost}>
-      <SettingsGroup
-        id="knowledge-enrollment"
-        title="Project enrollment"
-        help="Enroll a registered project to manage its records and Shared Memory. Enrollment alone gives no agent access."
-      >
-        <div hidden={!!loadError}>
-          {view?.active ? (
-            <>
-              <div className="ui-row">
-                <div className="ui-row-text">
-                  <span className="ui-row-label">Enrolled project</span>
-                  <span className="ui-row-help">
-                    <bdi>{view.active.root}</bdi>
-                  </span>
-                </div>
+    <div className="ui-page knowledge-page ui-soft-actions" ref={setDialogHost}>
+      <div className="manage-stack">
+        <SettingsGroup id="knowledge-enrollment" title="Project enrollment" about="Enroll a registered project to manage its records and Shared Memory.">
+          {loadError && (
+            <div className="ui-row ui-row--stack">
+              <Notice
+                tone="danger"
+                actions={
+                  <RefreshButton
+                    label="Refresh project enrollment"
+                    disabled={busy}
+                    busy={retrying}
+                    onClick={() => {
+                      retry(true);
+                      setVersion((v) => v + 1);
+                    }}
+                  />
+                }
+              >
+                {loadError}
+              </Notice>
+            </div>
+          )}
+          {active && (
+            <div className="ui-row">
+              <FolderIcon className="ui-row-mark" />
+              <div className="ui-row-text">
+                <span className="ui-row-label">{folderName(active.root)}</span>
+                <span className="ui-row-help">
+                  <bdi>{active.root}</bdi>
+                </span>
+                {!active.available && (
+                  <FieldMessage tone="warning">The original project is unavailable. Withdraw the enrollment to choose a project again.</FieldMessage>
+                )}
               </div>
-              {view.active.available && !loadError && (
-                <MemoryEntry key={"viewer-" + view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />
-              )}
-              {!view.active.available && (
-                <Notice tone="warning">The original project is unavailable. Withdraw the enrollment to choose a project again.</Notice>
-              )}
               <Confirm
-                key={"withdraw-" + view.active.id}
+                key={"withdraw-" + active.id}
                 label="Withdraw enrollment"
                 confirmLabel="Withdraw access"
-                question={`Withdraw access to ${view.active.root}? Session grants end. Records and contributions stay stored until you delete them.`}
+                question={`Withdraw access to ${active.root}? Session grants end. Records and contributions stay stored until you delete them.`}
+                danger
                 disabled={busy}
                 onConfirm={change}
               />
-              {!loadError && (
-                <SessionMemory
-                  key={view.active.id + (view.active.available ? "-online" : "-unavailable")}
-                  changes={changes}
-                  enrollment={view.active.id}
-                  root={view.active.root}
-                  available={view.active.available}
-                />
-              )}
-              {!view.active.available && <TaskLeaveGuard guard={guard} taskDraft={taskDraft} dialogHost={dialogHost} />}
-              {view.active.available && (
-                <OwnerRecords
-                  dialogHost={dialogHost}
-                  guard={guard}
-                  taskDraft={taskDraft}
-                  changes={changes}
-                  key={view.active.id}
-                  enrollment={view.active.id}
-                  intake={intake?.enrollment === view.active.id ? intake : undefined}
-                />
-              )}
-              {view.active.available && <EvidenceSearch key={"search-" + view.active.id} changes={changes} enrollment={view.active.id} />}
-              {view.active.available && <AgentObservations key={"observations-" + view.active.id} changes={changes} enrollment={view.active.id} />}
-            </>
-          ) : (
+            </div>
+          )}
+          {active?.available && <MemoryEntry key={"viewer-" + active.id} changes={changes} enrollment={active.id} root={active.root} />}
+          {!loadError &&
             view &&
+            !view.active &&
             (view.projects.length ? (
-              <div className="ui-form-row knowledge-enroll">
-                <label className="ui-field">
-                  <span className="ui-field-label">Registered project</span>
-                  <select className="ui-input" value={root} disabled={busy} onChange={(e) => setRoot(e.target.value)}>
+              <div className="ui-row ui-row--stack">
+                <div className="ui-form-row">
+                  <Select label="Registered project" value={root} disabled={busy} onChange={(e) => setRoot(e.target.value)}>
                     <option value="">Choose a project</option>
                     {view.projects.map((p) => (
                       <option key={p}>{p}</option>
                     ))}
-                  </select>
-                </label>
-                <Button variant="primary" disabled={busy || !root} onClick={change}>
-                  Enroll project
-                </Button>
+                  </Select>
+                  <Button variant="primary" disabled={busy || !root} onClick={change}>
+                    Enroll project
+                  </Button>
+                </div>
+                <span className="ui-row-help">Enrollment alone gives no agent access.</span>
               </div>
             ) : (
-              <p className="ui-empty">Register a local project in Messaging settings to make it available here.</p>
-            ))
-          )}
-          {view?.withdrawn.map((w) => (
-            <div key={w.id} className="ui-row ui-row--stack">
-              <span className="ui-row-help">
-                {w.label ?? "Earlier enrollment"} · Withdrawn {new Date(w.withdrawnAt).toLocaleString()} · {w.id}
-              </span>
-              <Confirm
-                label="Delete retained revisions"
-                confirmLabel="Delete retained text"
-                question={`Delete retained record and contribution text, reasons and digests for ${w.label ?? w.id}? Revision IDs, links and timestamps remain.`}
-                disabled={busy}
-                danger
-                onConfirm={() => erase(w.id)}
-              />
+              <EmptyState>Register a local project in Messaging settings to make it available here.</EmptyState>
+            ))}
+          {error && (
+            <div className="ui-row ui-row--stack">
+              <FieldMessage urgent>{error}</FieldMessage>
             </div>
-          ))}
-          {view && (
-            <ClaudeTaskSettings
-              key={view.active?.id ?? "no-project"}
-              draft={taskDraft}
-              changes={changes}
-              enrollment={view.active?.available ? view.active.id : null}
-              setIntake={setIntake}
-            />
           )}
-        </div>
-        {(loadError || error) && (
-          <Notice
-            tone="danger"
-            actions={
-              <RefreshButton
-                label="Refresh project enrollment"
-                disabled={busy}
-                busy={retrying}
-                onClick={() => {
-                  retry(true);
-                  setVersion((v) => v + 1);
-                }}
+        </SettingsGroup>
+        {/* The editors stay mounted, with their drafts, while the enrollment can't be read. */}
+        <div hidden={!!loadError}>
+          <div className="manage-stack">
+            {view?.active && (
+              <>
+                {!loadError && (
+                  <SessionMemory
+                    key={view.active.id + (view.active.available ? "-online" : "-unavailable")}
+                    changes={changes}
+                    enrollment={view.active.id}
+                    root={view.active.root}
+                    available={view.active.available}
+                  />
+                )}
+                {!view.active.available && <TaskLeaveGuard guard={guard} taskDraft={taskDraft} dialogHost={dialogHost} />}
+                {view.active.available && (
+                  <OwnerRecords
+                    dialogHost={dialogHost}
+                    guard={guard}
+                    taskDraft={taskDraft}
+                    changes={changes}
+                    key={view.active.id}
+                    enrollment={view.active.id}
+                    intake={intake?.enrollment === view.active.id ? intake : undefined}
+                  />
+                )}
+                {view.active.available && <EvidenceSearch key={"search-" + view.active.id} changes={changes} enrollment={view.active.id} />}
+                {view.active.available && <AgentObservations key={"observations-" + view.active.id} changes={changes} enrollment={view.active.id} />}
+              </>
+            )}
+            {!!view?.withdrawn.length && (
+              <SettingsGroup id="knowledge-withdrawn" title="Withdrawn projects">
+                {view.withdrawn.map((w) => (
+                  <div key={w.id} className="ui-row">
+                    <div className="ui-row-text">
+                      <span className="ui-row-label">{w.label ?? "Earlier enrollment"}</span>
+                      <span className="ui-row-help">
+                        Withdrawn {new Date(w.withdrawnAt).toLocaleString()} · {w.id}
+                      </span>
+                    </div>
+                    <Confirm
+                      label="Delete retained revisions"
+                      confirmLabel="Delete retained text"
+                      question={`Delete retained record and contribution text, reasons and digests for ${w.label ?? w.id}? Revision IDs, links and timestamps remain.`}
+                      disabled={busy}
+                      danger
+                      onConfirm={() => erase(w.id)}
+                    />
+                  </div>
+                ))}
+              </SettingsGroup>
+            )}
+            {view && (
+              <ClaudeTaskSettings
+                key={view.active?.id ?? "no-project"}
+                draft={taskDraft}
+                changes={changes}
+                enrollment={view.active?.available ? view.active.id : null}
+                setIntake={setIntake}
               />
-            }
-          >
-            {loadError || error}
-          </Notice>
-        )}
-      </SettingsGroup>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

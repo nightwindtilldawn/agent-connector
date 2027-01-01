@@ -18,7 +18,8 @@ test("owner search defaults to phrases and previews the actual match without int
   const { EvidencePreview, EvidenceSearch, EvidenceQuote } = await vite.ssrLoadModule("/src/EvidenceSearch.tsx");
   const form = renderToStaticMarkup(createElement(EvidenceSearch, { enrollment: "synthetic", changes: new EventTarget() }));
   assert.match(form, /<option[^>]*value="phrase"[^>]*selected/);
-  assert.match(form, /value="all">All terms/);
+  assert.match(form, /value="phrase"[^>]*>Exact phrase/);
+  assert.match(form, /value="all">All words/);
   const render = (quote: string, query: string) => renderToStaticMarkup(createElement(EvidencePreview, { quote, terms: evidenceTerms(query, "all") }));
   assert.equal(render("说明 wait_ID：仅限本地", "wait wait_id"), "说明 <mark>wait_ID</mark>：仅限本地");
   assert.equal(render("🌨️ <script> X%_", "X%_ <script>"), "🌨️ <mark>&lt;script&gt;</mark> X%_");

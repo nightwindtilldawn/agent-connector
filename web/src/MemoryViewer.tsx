@@ -20,15 +20,7 @@ export function MemoryEntry({ enrollment, root, changes }: { enrollment: string;
   if (!desktop) return null;
   return (
     <>
-      <div className="ui-framed-groups">
-        <NavRow
-          opensDialog
-          icon={<BranchIcon />}
-          label="Memory viewer"
-          summary="Read only · Explore records, evidence and history."
-          onOpen={() => setOpen(true)}
-        />
-      </div>
+      <NavRow opensDialog icon={<BranchIcon />} label="Memory viewer" onOpen={() => setOpen(true)} />
       <Dialog panel open={open} title="Memory viewer" className="memory-explorer" stepEscape onClose={() => setOpen(false)}>
         <Suspense fallback={<Spinner />}>
           <Explorer close={() => setOpen(false)} enrollment={enrollment} root={root} changes={changes} />

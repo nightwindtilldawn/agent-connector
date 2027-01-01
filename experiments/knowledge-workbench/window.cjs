@@ -58,10 +58,14 @@ app
       const code = readFileSync(join(memory,"display-code"),"utf8").replaceAll("-","").toUpperCase();
       const field = ".session-code input[type=text]";
       await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
+      // A whole code is looked up by itself. Part of one asks nothing, and a wrong one stays to be corrected.
       await input(field, "ab", "HTMLInputElement");
-      await wait(button("Check session") + ".disabled");
+      await wait("!document.querySelector('.session-pair') && !document.querySelector('.session-code input').hasAttribute('aria-invalid')");
+      await input(field, "0000-0000-0000", "HTMLInputElement");
+      await wait("document.querySelector('.session-code input[aria-invalid=true]')?.value==='0000-0000-0000' && document.querySelector('.session-code .ui-field-message')");
+      await input(field, "zzzz-zzzz-zzzz", "HTMLInputElement");
+      await wait("document.querySelector('.session-code .ui-field-message')?.textContent.includes('0–9 and a–f')");
       await input(field, code.slice(0,4)+"-"+code.slice(4,8)+" "+code.slice(8), "HTMLInputElement");
-      await click(button("Check session"));
       await wait("document.querySelector('.session-pair')?.textContent.includes('synthetic-project')");
       await wait("document.querySelector('.session-pair')?.textContent.includes('client routing')");
       await wait("document.querySelector('.session-memory').scrollWidth<=document.querySelector('.session-memory').clientWidth+1");
@@ -89,7 +93,8 @@ app
       await run("window.outage=false;window.fetch=uiFetch;void 0;");
       await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
       await input(field, code, "HTMLInputElement");
-      await click(button("Check session"));
+      await wait("document.querySelector('.session-pair')");
+      await wait("document.activeElement===document.querySelector('.session-pair')");
       await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
       await click(options+"[1]");
       await click(options+"[2]");
@@ -153,7 +158,7 @@ app
       writeFileSync(join(memory,"restored"),"",{flag:"wx"});
       await wait("document.querySelector('.session-grant')?.textContent.includes('Read only · Inherited from project')");
       await click(button("Revoke access"));
-      await wait("document.querySelector('.memory-exclusions summary')?.textContent.includes('(1)') && !document.querySelector('.session-grant')");
+      await wait("document.querySelector('.memory-exclusions .ui-disclosure-row-meta')?.textContent==='1' && !document.querySelector('.session-grant')");
       writeFileSync(join(memory,"excluded"),"",{flag:"wx"});
       await waitFile("finished");
       await click("document.querySelector('.memory-history summary')");
@@ -168,7 +173,7 @@ app
       await input(".memory-exclusions select","claude","HTMLSelectElement");
       await input(".memory-exclusions input",offline,"HTMLInputElement");
       await click(button("Exclude session"));
-      await wait("document.querySelector('.memory-exclusions summary')?.textContent.includes('(2)') && document.querySelector('.memory-exclusions').textContent.includes("+JSON.stringify(offline)+")");
+      await wait("document.querySelector('.memory-exclusions .ui-disclosure-row-meta')?.textContent==='2' && document.querySelector('.memory-exclusions').textContent.includes("+JSON.stringify(offline)+")");
       // An exclusion revision invalidates prior unsaved policy consent.
       await wait("!document.querySelector('.memory-policy') && Array.from(document.querySelectorAll('button')).filter(e=>e.textContent.trim()==='Edit policy').length===1");
       await click(button("Edit policy"));
@@ -196,7 +201,7 @@ app
       await click(button("Switch to Manual"));
       await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Policy saved.' && document.querySelector('.session-memory').textContent.includes('No sessions have access')");
       writeFileSync(join(memory,"disabled"),"",{flag:"wx"});
-      await wait("document.querySelector('.session-code') && document.querySelector('.memory-exclusions summary')?.textContent.includes('(2)')");
+      await wait("document.querySelector('.session-code') && document.querySelector('.memory-exclusions .ui-disclosure-row-meta')?.textContent==='2'");
       console.log("Project Trusted passed draft, manual save, provider choices, consent reset, offline exclusion, inheritance, revocation, history and offline switch to Manual.");
     }
     // Inspect the new control in each theme using the product's actual CSS and native color resolution.
@@ -208,9 +213,10 @@ app
           if (theme==='system') root.removeAttribute('data-theme'); else root.setAttribute('data-theme',theme);
           const css = getComputedStyle(input);
           const probe = document.createElement('span');
-          probe.style.cssText = 'color:var(--color-fg-primary);background:var(--color-bg-surface)';
+          probe.style.cssText = 'color:var(--color-fg-primary);background:color-mix(in srgb, var(--color-fg-primary) 8%, transparent);transition:none';
           input.parentElement.append(probe);
           const expected = getComputedStyle(probe);
+          // A field's fill is a share of the text colour over the surface it is on (ui-soft-fields).
           const mismatch = css.color !== expected.color || css.backgroundColor !== expected.backgroundColor;
           const diagnostic = mismatch ? [theme,css.color,css.backgroundColor,expected.color,expected.backgroundColor] : null;
           probe.remove();
@@ -227,19 +233,17 @@ app
     await click(button("Save submission"));
     await wait("document.querySelector('.owner-records select')?.options.length===2");
     await input(".evidence-search input", "CONTROL", "HTMLInputElement");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary mark')?.textContent==='control'");
     const search = (query) => input(".evidence-search input", query, "HTMLInputElement");
     await search("轮询 cache_id");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search [role=status]')?.textContent.includes('No current excerpts found')");
     const match = (mode) => input(".evidence-search select", mode, "HTMLSelectElement");
     await match("all");
-    await wait("!document.querySelector('.evidence-search [role=status]')");
+    // The mode searches again by itself: every word is somewhere in the excerpt.
+    await wait("document.querySelector('.evidence-search summary mark')?.textContent==='轮询'");
     await search("a b c d e f g h i");
-    await wait("document.querySelector('.evidence-search [role=alert]') && document.querySelector('.evidence-search button').disabled");
+    await wait("document.querySelector('.evidence-search [role=alert]') && !document.querySelector('.evidence-search :is(details, [role=status])')");
     await search("轮询 cache_id");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary mark')?.textContent==='轮询'");
     await click("document.querySelector('.evidence-search summary')");
     await wait("document.querySelector('.evidence-search details[open] code')?.textContent.length===36");
@@ -248,7 +252,6 @@ app
     await match("phrase");
     await wait("!document.querySelector('.evidence-search details')");
     await search("CONTROL");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary mark')?.textContent==='control'");
     await run(
       "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
@@ -286,7 +289,6 @@ app
     await click(button("Apply correction"));
     await wait("document.querySelector('.evidence-search [role=status]')?.textContent.includes('No current excerpts found')");
     await input(".evidence-search input", "Revised", "HTMLInputElement");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary')?.textContent==='Revised synthetic observation'");
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
     await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
