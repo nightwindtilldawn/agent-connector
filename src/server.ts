@@ -53,7 +53,7 @@ import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { SessionRecords } from "./knowledge/session-records.ts";
-import { memorySnapshot } from "./knowledge/viewer.ts";
+import { memorySnapshot, projectMemoryGraph } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
@@ -761,6 +761,8 @@ export function startServer({
             if (!desktopOwner) return json(res, 403, { error: "Open the memory viewer in the desktop app." });
             if (method !== "GET") return json(res, 405, { error: "Read only." });
             try {
+              if (url.searchParams.get("scope") === "graph")
+                return json(res, 200, projectMemoryGraph(url.searchParams.get("enrollment") ?? "", curation, sharedRecords));
               return json(res, 200, memorySnapshot(url.searchParams, curation, sharedRecords));
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });

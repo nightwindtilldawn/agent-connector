@@ -1,4 +1,4 @@
-import type { KnowledgeRevision, MemorySnapshot } from "../../src/api-types.ts";
+import type { KnowledgeRevision, MemorySnapshot, MemoryScope, ProjectMemoryGraph } from "../../src/api-types.ts";
 
 export type MemoryRow = {
   key: string;
@@ -29,7 +29,8 @@ export function revisionRow(r: KnowledgeRevision, historical = false): MemoryRow
   };
 }
 
-export function memoryRows(page: MemorySnapshot): MemoryRow[] {
+type SourceRows = { [K in MemoryScope]: { scope: K; rows: ProjectMemoryGraph[K]["rows"] } }[MemoryScope];
+export function memoryRows(page: SourceRows): MemoryRow[] {
   switch (page.scope) {
     case "records":
       return page.rows.map((r) => revisionRow(r));

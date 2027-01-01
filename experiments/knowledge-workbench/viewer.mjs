@@ -18,7 +18,11 @@ export async function rehearse({ db, project, origin, dir, bearer, baseline }) {
     owner.change({ action: "submit", item, enrollment, id: item, body, predecessor: null });
     return item;
   }
-  add("A workstream has its own leader and turn budget.");
+  const revised = add("Each workstream has a leader.");
+  owner.change({ action: "correct", enrollment, item: revised, id: randomUUID(), predecessor: revised,
+    body: "A workstream has its own leader and turn budget.", grounds: "Private planning note." });
+  const published = owner.read(enrollment, revised).rows[0];
+  shared.share(enrollment, published.id, published.digest, randomUUID());
   add("Each worker uses an isolated checkout.");
   add("Budget changes need explicit owner approval.");
   add("Use a distinct session for independent review.");
