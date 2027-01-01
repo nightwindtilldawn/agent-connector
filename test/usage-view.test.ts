@@ -389,3 +389,34 @@ test("Cursor report and summary agree, and the warning does not leak to other in
     assert.doesNotMatch(render(createElement(UsageSummary, { agent: "codex", onOpen() {} })), /Cursor desktop|Tokens unavailable/);
   }
 });
+
+test("Cursor desktop snapshot stays labeled, does not inflate totals, and respects the model and provider", () => {
+  const render = (agent: string, filter = "", historic = false) => {
+    const usage = {
+      models: historic ? [{ agent: "grok-acp", period: 0, model: "grok-4.7", input: 10, output: 5, requests: null }] : [],
+      charges: [],
+      availability: { "grok-acp": "unavailable" },
+      cursorReading: { at: checked, model: "grok-4.7", input: 120, output: 18, cacheRead: 90, cacheWrite: 10 },
+    };
+    const value = { usage, edges: usageEdges(7), days: 7 };
+    return renderToStaticMarkup(
+      createElement(
+        UsageContext.Provider,
+        { value },
+        filter ? null : createElement(UsageSummary, { agent }),
+        createElement(SourceReport, { agent, filter, setFilter() {} }),
+      ),
+    );
+  };
+  const only = render("grok-acp");
+  assert.match(only, /Latest desktop reading/);
+  assert.match(only, /138/);
+  assert.doesNotMatch(only, /238|No recorded tokens|Recorded tokens ·/);
+  const both = render("grok-acp", "", true);
+  assert.match(both, /15/);
+  assert.match(both, /Recorded tokens/);
+  assert.match(both, /Single reading, excluded from totals/);
+  assert.doesNotMatch(both, /153 tokens/);
+  assert.doesNotMatch(render("grok-acp", "other"), /Latest desktop reading/);
+  assert.doesNotMatch(render("codex"), /Latest desktop reading/);
+});
