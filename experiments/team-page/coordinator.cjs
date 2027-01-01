@@ -21,8 +21,21 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   const FREE = "Docs and reviews";
   const sendable = () => run(`(()=>{const b=${button("Send", ".team-compose")};return Boolean(b)&&b.getAttribute("aria-disabled")!=="true"})()`);
   /** `see`: the part of the overview the picture is of, brought to the top of what scrolls. */
-  const picture = async (label, theme, see) => {
+  const picture = async (label, theme, see, zoomed = false) => {
     await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
+    if (zoomed)
+      for (const window of ZOOMED) {
+        await at(window);
+        await sleep(220);
+        const opener = `document.querySelector('.team:not([data-side=open]) [aria-label^="Show the overview"]')`;
+        if (await run(`Boolean(${opener})`)) await click(opener);
+        await sleep(200);
+        await run(`${see}?.scrollIntoView({ block: "start" }); void 0`);
+        const file = `coordinator-${label}-${theme}-${Math.round(window[0] / window[2])}x${Math.round(window[1] / window[2])}`;
+        await fits(file);
+        await shot(file);
+      }
+    if (zoomed) await at([...wide, 1]);
     for (const at of [wide, [390, 800]]) {
       await size(at);
       await sleep(180);
@@ -124,7 +137,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   const ASKING = "Be asked by workstream leaders";
   if (!pictures) {
     check((await run(`${tick(ASKING)}?.checked`)) === false, "The power to be asked by leaders isn't offered, or is ticked before the owner ticked it");
-    check(await run(says("A request changes nothing by itself and starts no turn.", "dialog[open]")), "The form doesn't say that a leader's request changes nothing");
+    check(await run(says("A request changes nothing by itself. It wakes the coordinator only for a run you let pay for that.", "dialog[open]")), "The form doesn't say that a leader's request changes nothing");
   }
   await sheet("authority-form", tick("Set which workstream goes first"));
   check((await ask({ step: "coordinator-view" })).authority === null, "An authority stood before the owner wrote one");
@@ -377,6 +390,34 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   await room();
   await openAsked();
   const stood = await runs(streams);
+
+  // ---- what waking the coordinator came to: nothing is said of it until a run pays for it ----
+  const WOKEN = `[...document.querySelectorAll(${JSON.stringify(`${SIDE} details`)})].find((d) => d.querySelector("summary")?.textContent.includes("Coordinator wake-ups"))`;
+  const woken = (text) => `Boolean(${WOKEN}?.textContent.includes(${JSON.stringify(text)}))`;
+  check(!(await run(`Boolean(${WOKEN})`)), "The page reports wake-ups of a coordinator that no run pays for");
+  await ask({ step: "coordinator-woken", streams });
+  const openWoken = async () => {
+    await wait(WOKEN, "Coordinator wake-ups, in the overview");
+    if (!(await run(`${WOKEN}.open`))) await click(`${WOKEN}.querySelector("summary")`, "Coordinator wake-ups");
+  };
+  for (const theme of THEMES) {
+    await room("", theme);
+    await openWoken();
+    for (const text of [
+      "In the last 24 hours the coordinator was woken 3 times, and leaders 1 time for its answers.",
+      "Checkout: 2 of 5 used. 1 decision waits to be told. Its session is in a turn.",
+      "Mobile app: 1 used, none allowed now.",
+      "3 turns measured: 5.2K input, 148K cached input, 2.9K output tokens.",
+      "1 turn not measured",
+      "2 decisions were read in a turn that was going on anyway, with no wake-up.",
+      "Coordinator woken for Checkout, about what a leader asks the coordinator and about a plan the coordinator may approve.",
+      "Tokens not measured",
+    ])
+      check(await run(woken(text)), `The report of wake-ups doesn't say "${text}"`);
+    await picture("woken", theme, WOKEN, true);
+  }
+  await room();
+  await openAsked();
 
   // ---- withdrawing the authority and removing the coordinator change no run, and no draft goes anywhere by itself ----
   await click(button("Manage authority", COORDINATOR));

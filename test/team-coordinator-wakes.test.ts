@@ -644,8 +644,8 @@ test("the owner's view counts wake-ups and their tokens, and says what it couldn
   assert.deepEqual(first.tokens, { input: 410, cached: 41_000, output: 120 });
   assert.deepEqual([first.coordinator, first.leaders, first.unmeasured, first.hours], [1, 0, 0, 24]);
   assert.deepEqual(
-    first.recent.map((w) => [w.to, w.reasons, w.state, w.tokens]),
-    [["coordinator", ["coordination-asked"], "answered", { input: 410, cached: 41_000, output: 120 }]],
+    first.recent.map((w) => [w.answer, w.reasons, w.state, w.tokens]),
+    [[false, ["coordination-asked"], "answered", { input: 410, cached: 41_000, output: 120 }]],
   );
   // A turn whose client reports no usage is not measured, and isn't counted as nothing.
   await g.ask("a", "And this.", "decision");

@@ -246,18 +246,18 @@ test("what waking the coordinator came to is said with what couldn't be measured
         {
           id: "w1",
           run: "r1",
-          to: "coordinator",
+          answer: false,
           reasons: ["coordination-asked", "coordination-plan"],
           state: "answered",
           at: 7,
           tokens: { input: 1200, cached: 80_000, output: 950 },
         },
-        { id: "w2", run: "gone", to: "leader", reasons: ["coordination-answered"], state: "sent", at: 6, tokens: null },
+        { id: "w2", run: "gone", answer: true, reasons: ["coordination-answered"], state: "sent", at: 6, tokens: null },
       ],
     },
     names,
   )!;
-  assert.equal(said.meta, "3 wake-ups in 24 hours");
+  assert.equal(said.meta, "3");
   assert.deepEqual(
     said.runs.map((r) => [r.says, r.waits]),
     [
@@ -266,7 +266,7 @@ test("what waking the coordinator came to is said with what couldn't be measured
     ],
   );
   assert.deepEqual(said.lines, [
-    "In the last 24 hours the coordinator was woken 3 times, and a leader 1 time for its answer.",
+    "In the last 24 hours the coordinator was woken 3 times, and leaders 1 time for its answers.",
     "3 turns measured: 1.2K input, 80K cached input, 950 output tokens.",
     "1 turn not measured: still going on, or its client's log doesn't say what it used.",
     "2 decisions were read in a turn that was going on anyway, with no wake-up.",
@@ -286,7 +286,7 @@ test("what waking the coordinator came to is said with what couldn't be measured
   // Every state and every hold has words.
   const each = (state: (typeof WAKE_STATES)[number]) =>
     wakeupsSaid(
-      { ...none, coordinator: 1, recent: [{ id: "w", run: "r1", to: "coordinator", reasons: ["coordination-turns"], state, at: 1, tokens: null }] },
+      { ...none, coordinator: 1, recent: [{ id: "w", run: "r1", answer: false, reasons: ["coordination-turns"], state, at: 1, tokens: null }] },
       names,
     )!.recent[0]!.used;
   for (const state of WAKE_STATES) assert.doesNotMatch(each(state), /undefined/);

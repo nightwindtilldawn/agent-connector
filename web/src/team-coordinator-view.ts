@@ -112,21 +112,21 @@ export function wakeupsSaid(w: CoordinatorWakeups | undefined, names: Names): Wa
   const all = w.coordinator + w.leaders;
   const known = all - w.unmeasured;
   return {
-    meta: `${times(w.coordinator, "wake-up")} in ${w.hours} hours`,
+    meta: String(w.coordinator),
     runs: w.runs.map((r) => ({
       run: r.run,
       says: `${names.stream(r.workstream)}: ${r.allowed ? `${r.used} of ${r.allowed} used` : `${r.used} used, none allowed now`}.`,
       waits: r.waiting ? `${times(r.waiting, "decision waits", "decisions wait")} to be told${r.hold ? `. ${wakeHold(r.hold)}` : ""}.` : "",
     })),
     lines: [
-      `In the last ${w.hours} hours the coordinator was woken ${times(w.coordinator, "time")}, and a leader ${times(w.leaders, "time")} for its answer.`,
+      `In the last ${w.hours} hours the coordinator was woken ${times(w.coordinator, "time")}, and leaders ${times(w.leaders, "time")} for its answers.`,
       ...(known ? [`${times(known, "turn")} measured: ${tokensSaid(w.tokens)}.`] : []),
       ...(w.unmeasured ? [`${times(w.unmeasured, "turn")} not measured: still going on, or its client's log doesn't say what it used.`] : []),
       ...(w.withoutWake ? [`${times(w.withoutWake, "decision was", "decisions were")} read in a turn that was going on anyway, with no wake-up.`] : []),
     ],
     recent: w.recent.map((r) => ({
       id: r.id,
-      says: `${r.to === "coordinator" ? "Coordinator" : "Leader"} woken for ${names.run(r.run) ?? "a run that ended"}, ${wakeFor({ causes: r.reasons.map((reason) => ({ reason, subject: "", task: null, at: r.at })) })}.`,
+      says: `${r.answer ? "Leader" : "Coordinator"} woken for ${names.run(r.run) ?? "a run that ended"}, ${wakeFor({ causes: r.reasons.map((reason) => ({ reason, subject: "", task: null, at: r.at })) })}.`,
       at: r.at,
       used: `${(WOKEN as Partial<Record<WakeState, string>>)[r.state] ?? "Not sent"} · ${r.tokens ? tokensSaid(r.tokens) : "Tokens not measured"}`,
     })),

@@ -2604,7 +2604,8 @@ export interface CoordinationWakeup {
   id: string;
   /** The run that paid a turn for it. */
   run: string;
-  to: "coordinator" | "leader";
+  /** Whether it told a leader the answer to what it asked. Otherwise it went to the coordinator. */
+  answer: boolean;
   reasons: WakeReason[];
   state: WakeState;
   at: number;

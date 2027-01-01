@@ -133,13 +133,17 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   const END_OPEN = "Also when the leader has open offers or undecided reviews";
   const ROUNDS = "Let the leader manage review rounds";
   const HOLD = "Hold a task after";
+  const WAKE = "Wake the project's coordinator for this run";
+  const MOST = "Wake it, at most";
   if (!pictures) {
     // Each newer term is offered, off, and says in plain words what it does and doesn't do.
-    for (const label of [FAMILIAR, HAND_ON, END_OPEN, ROUNDS]) check((await run(`${box(label)}?.checked`)) === false, `"${label}" isn't offered, or is ticked before the owner ticked it`);
+    for (const label of [FAMILIAR, HAND_ON, END_OPEN, ROUNDS, WAKE]) check((await run(`${box(label)}?.checked`)) === false, `"${label}" isn't offered, or is ticked before the owner ticked it`);
     check(await run(`${box(END_OPEN)}.disabled`), "What a handoff may end can be ticked before the handoff is allowed");
     check(!(await run(`Boolean(${number(HOLD)})`)), "The number of rounds is asked before the owner lets the leader manage them");
     check(await run(section("No session is created: with nobody left, the run waits for you.")), "The form doesn't say that no session is created to lead");
     check(await run(section("for this workstream (")) && (await run(section("and the gone leader's role for it ends."))), "The form doesn't name the role a handoff gives, or say that the gone leader's ends");
+    check(!(await run(`Boolean(${number(MOST)})`)), "The number of wake-ups is asked before the owner lets the run pay for any");
+    check(await run(section("Each wake-up uses one of this run's turns.")), "The form doesn't say whose turns waking the coordinator uses");
     check(await run(section("Off, two change requests in a row wait for you.")), "The form doesn't say what stays the owner's while the leader doesn't manage rounds");
     // The session that leads this run isn't offered as its own stand-in, and the others are, in both lists.
     check(!(await run(`Boolean(${box(LEADS)})`)), "The run's own leader is offered as its stand-in");
@@ -192,6 +196,21 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   check((await run(`${number(HOLD)}.value`)) === "3", "The keyboard didn't enter the number of rounds");
   // The field says what it counts and what it takes, to a screen reader too.
   check(await run(`(() => { const el = ${number(HOLD)}; return (el.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" | "); })()`).then((said) => said.includes("rounds") && said.includes("2–5") && said.includes("no finding was closed")), "The number of rounds isn't described by its unit, its range and its help");
+  // Then the coordinator, with its own number.
+  await tap("Tab");
+  same(await hasFocus(), WAKE, "Tab from the number of rounds");
+  await tap("Space", " ");
+  await wait(number(MOST), "the number of wake-ups, once the run pays for them");
+  check((await run(`${number(MOST)}.value`)) === "5", "The number of wake-ups doesn't begin at the engine's own");
+  await tap("Tab");
+  same(await hasFocus(), MOST, "Tab from the box for the coordinator");
+  await run(`document.activeElement.select(); void 0`);
+  await insert("21");
+  check(await run(section("Allow 1 to 20 wake-ups of the coordinator.")), "A number the engine refuses isn't said to be one");
+  check(await run(`${SAVE("Allow")}.disabled`), "A number the engine refuses can be saved");
+  await run(`document.activeElement.select(); void 0`);
+  await insert("3");
+  check(!(await run(`${SAVE("Allow")}.disabled`)), "A number the engine takes can't be saved");
   // Taking the handoff back takes what it may end with it, and that can't be ticked alone.
   await run(`${box(HAND_ON)}.scrollIntoView({ block: "center" }); void 0`);
   await mouse(box(HAND_ON));
@@ -201,6 +220,7 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   check((await run(`${box(HAND_ON)}.checked`)) && (await run(`${box(END_OPEN)}.checked`)), "The pointer didn't tick the handoff and what it may end again");
   await pictured("form-succession", box(FAMILIAR), { zoomed: true, block: "center" });
   await pictured("form-rounds", box(ROUNDS), { zoomed: true, block: "center" });
+  await pictured("form-wakes", box(WAKE), { zoomed: true, block: "center" });
   // Nothing of it is the engine's until it is saved.
   check((await view(RUN)).policy === null, "A policy was written before the owner pressed Allow");
 
@@ -212,6 +232,8 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   same(first.succession, "familiar", "Who leads after them, as the engine holds it");
   same({ endOpen: first.workstreamHandoff?.endOpen, role: Boolean(first.workstreamHandoff?.role) }, { endOpen: true, role: true }, "The handoff of this workstream's run, as the engine holds it");
   same(first.reviewRounds, 3, "The review rounds, as the engine holds them");
+  same(first.coordinatorWakes, 3, "The wake-ups of the coordinator, as the engine holds them");
+  check(await run(line("The project's coordinator is woken for this run when something waits for its decision: at most 3 times, each for one of this run's turns.")), "What is allowed doesn't say that the coordinator is woken, and on whose turns");
   check(await run(line(`If the leader is gone, leading passes to: ${ELSEWHERE}, then to a session that knows the run's work.`)), "What is allowed doesn't say who leads after the listed session");
   check(await run(section("Its successor leads this workstream as")) && (await run(section("and the gone leader's role for it ends. The offers and undecided reviews open under that leader end with it."))), "What is allowed doesn't say what a handoff gives and ends");
   check(await run(line("The leader manages review rounds. After 3 in a row without progress a task is held, and the leader may ask an arbiter.")), "What is allowed doesn't say after how many rounds a task is held");
@@ -221,8 +243,9 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   // ---- the form over what stands shows everything it says, so that changing one thing changes nothing else ----
   await openForm("Change what is allowed");
   await wait(section("Leave empty to keep the end at"), "the form over what stands");
-  for (const label of [FAMILIAR, HAND_ON, END_OPEN, ROUNDS]) check(await run(`${box(label)}.checked`), `"${label}" isn't ticked in the form over a policy that has it`);
+  for (const label of [FAMILIAR, HAND_ON, END_OPEN, ROUNDS, WAKE]) check(await run(`${box(label)}.checked`), `"${label}" isn't ticked in the form over a policy that has it`);
   check((await run(`${number(HOLD)}.value`)) === "3", "The form over the policy doesn't show its number of rounds");
+  check((await run(`${number(MOST)}.value`)) === "3", "The form over the policy doesn't show its number of wake-ups");
   check(await run(`${box(ELSEWHERE, 1)}.checked`), "The form over the policy doesn't show the session that stands by");
   await pictured("form-standing", STANDBY, { zoomed: true });
 

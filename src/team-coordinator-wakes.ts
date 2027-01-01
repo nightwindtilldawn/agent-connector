@@ -324,10 +324,10 @@ export class CoordinatorWakes {
       const used = this.tokensOf(w);
       if (used) for (const k of ["input", "cached", "output"] as const) tokens[k] += used[k];
       else unmeasured++;
-      const to = reasons[0] === "coordination-answered" ? "leader" : "coordinator";
-      sent.push({ id: w.id, run: w.run, to, reasons: [...new Set(reasons)], state: w.state, at: Number(w.handed_at), tokens: used });
+      const answer = reasons[0] === "coordination-answered";
+      sent.push({ id: w.id, run: w.run, answer, reasons: [...new Set(reasons)], state: w.state, at: Number(w.handed_at), tokens: used });
     }
-    const coordinator = sent.filter((w) => w.to === "coordinator").length;
+    const coordinator = sent.filter((w) => !w.answer).length;
     return {
       runs,
       hours: REPORT_HOURS,

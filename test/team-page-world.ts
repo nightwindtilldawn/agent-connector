@@ -8,7 +8,7 @@ import "./team/homes.ts";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claude } from "../src/agents/claude.ts";
-import { PLAN_SCHEMA, type PlanProposal, type PlanTask, type SessionReadiness, WORK_WAKE_REASONS } from "../src/api-types.ts";
+import { type CoordinatorWakeups, PLAN_SCHEMA, type PlanProposal, type PlanTask, type SessionReadiness, WORK_WAKE_REASONS } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
@@ -462,7 +462,19 @@ export function teamWorld(
     clock: () => Date.now() + heldFor,
   });
   // The project coordinator's authority (ADR 0012), joined as src/compose.ts joins it.
+  /** What waking the coordinator came to, as a walk sets it: the page's part of it. The engine's is tested by itself (test/team-coordinator-wakes.test.ts). */
+  let wakeups: CoordinatorWakeups = {
+    runs: [],
+    hours: 24,
+    coordinator: 0,
+    leaders: 0,
+    tokens: { input: 0, cached: 0, output: 0 },
+    unmeasured: 0,
+    withoutWake: 0,
+    recent: [],
+  };
   const coordination = new TeamCoordination(db, {
+    wakeups: () => wakeups,
     claims,
     runs,
     plans,
@@ -553,6 +565,7 @@ export function teamWorld(
     streams,
     state,
     coordination,
+    wakeupsAre: (report: CoordinatorWakeups) => void (wakeups = report),
     autonomy,
     /** The session's client reports the tool list as it is now, as a connected one does by itself; or no longer. */
     reports: (p: Player, on = true) => void (on ? reported.add(p) : reported.delete(p)),
