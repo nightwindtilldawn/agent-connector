@@ -13,9 +13,12 @@ import type { PlanBody } from "./plan.ts";
 const STOP_MS = 30_000;
 /** start.cmd builds the page first. */
 const START_MS = 180_000;
-/** What a session's own program has in its surroundings. The application gets none of it. */
+/**
+ * What a session's own program has in its surroundings. The application gets none of it. With
+ * NoDefaultCurrentDirectoryInExePath, which Claude Code sets, cmd finds no program in the folder it runs in.
+ */
 const SESSION =
-  /^(CLAUDE|CLAUDECODE|AI_AGENT|GIT_|WT_|NO_COLOR|FORCE_COLOR|MSYS|MINGW|npm_|NODE_OPTIONS|ELECTRON_|ANTHROPIC_|OPENAI_|CODEX_|SHLVL$|TERM|OLDPWD$|PWD$)/i;
+  /^(CLAUDE|CLAUDECODE|AI_AGENT|GIT_|WT_|NO_COLOR|FORCE_COLOR|MSYS|MINGW|npm_|NODE_OPTIONS|ELECTRON_|ANTHROPIC_|OPENAI_|CODEX_|SHLVL$|TERM|OLDPWD$|PWD$|NoDefaultCurrentDirectoryInExePath$)/i;
 export const clean = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION.test(k)));
 
 interface Process {
@@ -90,7 +93,7 @@ export class LocalHost implements Host {
   async start(how: PlanBody["start"]): Promise<void> {
     const [command, args] =
       how === "app"
-        ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", "start.cmd"]]
+        ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", ".\\start.cmd"]]
         : [process.execPath, [join(this.folder, "src", "main.ts")]];
     const child = spawn(command, args, { cwd: this.folder, env: clean(), detached: true, stdio: "ignore", windowsHide: true });
     let ended: number | null | undefined;

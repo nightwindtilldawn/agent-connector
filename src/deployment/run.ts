@@ -67,11 +67,16 @@ export function outcome(d: Deployment): string {
 
 const settling = (file: string, at: string) => `node "${file}" recover --folder "${at}"`;
 
-/** Copies this folder to where nothing replaces it, and goes on there. */
+/**
+ * Copies what this needs to where nothing replaces it, and goes on there. This folder alone isn't enough: it reads
+ * rules from files all over `src`, and they read others. `main.ts` stays out: without it a copy knows that it is one,
+ * also when somebody runs the command below by hand.
+ */
 function fromCopy(args: string[]): Promise<number> {
   const tool = join(dataDir, "checkpoints", "tool", `${Date.now()}-${process.pid}`);
+  const src = resolve(import.meta.dirname, "..");
   mkdirSync(join(tool, "app"), { recursive: true });
-  cpSync(import.meta.dirname, join(tool, "src", "deployment"), { recursive: true });
+  cpSync(src, join(tool, "src"), { recursive: true, filter: (from) => resolve(from) !== join(src, "main.ts") });
   cpSync(resolve(import.meta.dirname, "../../app/engine.mjs"), join(tool, "app", "engine.mjs"));
   writeFileSync(join(tool, "package.json"), '{ "type": "module" }\n');
   console.log(`If this is cut short, settle it with:\n  ${settling(join(tool, "src", "deployment", "run.ts"), folder)}`);
