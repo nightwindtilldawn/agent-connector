@@ -61,6 +61,16 @@ export class OwnerCuration {
     return this.page(enrollment, item, before);
   }
 
+  /** Resolve pinned versions to their owner items even after multiple private corrections. */
+  itemsOf(enrollment: string, revisions: string[]) {
+    if (!this.enrollment.permits(enrollment)) throw unavailable();
+    const rows = this.db
+      .prepare(`SELECT id, item FROM knowledge_revisions
+      WHERE enrollment=? AND body IS NOT NULL AND id IN (SELECT value FROM json_each(?))`)
+      .all(enrollment, JSON.stringify(revisions));
+    return new Map(rows.map((r) => [String(r.id), String(r.item)]));
+  }
+
   search(request: unknown): EvidencePage {
     if (!request || typeof request !== "object") throw unavailable();
     const { enrollment, query, before, match = "phrase" } = request as Record<string, unknown>;

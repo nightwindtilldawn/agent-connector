@@ -1,5 +1,5 @@
-import { useEffect, useState, useRef, type ReactNode } from "react";
-import type { MemoryQuery, MemoryScope, MemorySnapshot } from "../../src/api-types.ts";
+import { useEffect, useState, useRef, useMemo, type ReactNode } from "react";
+import type { MemoryQuery, MemoryScope, MemorySnapshot, ProjectMemoryGraph } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import {
@@ -11,6 +11,7 @@ import {
   CloseIcon,
   PinIcon,
   ListIcon,
+  TeamIcon,
   InfoHelp,
   IconButton,
   ChevronLeftIcon,
@@ -28,19 +29,22 @@ import {
 import { brief, connections, memoryRows, revisionRow, stamp, type MemoryRow, type Link } from "./memory-model.ts";
 import { Mark as HistoryMark } from "./SettingsLinks.tsx";
 import { MemoryMap, Reasoning } from "./MemoryGraph.tsx";
+import { ProjectGraph } from "./ProjectGraph.tsx";
+import { networkOf, related } from "./memory-network.ts";
 import "./memory-explorer.css";
 
 const tabs = [
   ["map", "Memory map"],
+  ["graph", "Universal graph"],
   ["reason", "Reasoning"],
   ["library", "Library"],
   ["history", "History"],
 ] as const;
 type Tab = (typeof tabs)[number][0];
 const sources = [
+  ["shared", "Shared preview"],
   ["records", "Owner records"],
   ["observations", "Observations"],
-  ["shared", "Shared preview"],
 ] as const;
 const scopeHelp = {
   records: "Latest saved wording. A correction does not automatically replace an earlier shared copy.",
@@ -48,8 +52,9 @@ const scopeHelp = {
   observations: "Unverified citations from agent tasks. A reference to an earlier revision can outlive a correction.",
 };
 
-type Result = { query: MemoryQuery; page?: MemorySnapshot; at: number; checking?: boolean };
-function useMemory(changes: EventTarget, query: MemoryQuery) {
+type ViewQuery = MemoryQuery | { scope: "graph"; enrollment: string; selected?: never; before?: never };
+type Result = { query: ViewQuery; page?: MemorySnapshot | ProjectMemoryGraph; at: number; checking?: boolean };
+function useMemory(changes: EventTarget, query: ViewQuery) {
   const [result, update] = useState<Result>();
   const [events] = useState(() => new EventTarget());
   useEffect(() => {
@@ -85,7 +90,11 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
         const started = generation,
           at = Date.now();
         try {
-          const page = await api.memoryViewer(focus ? { ...query, selected: focus } : query, signal);
+          const page =
+            query.scope === "graph"
+              ? await api.projectMemoryGraph(query.enrollment, signal)
+              : await api.memoryViewer(focus ? { ...query, selected: focus } : query, signal);
+          if (page.scope !== query.scope) throw new Error("Memory source changed");
           return { page, started, at };
         } catch (error) {
           if (started === generation) throw error;
@@ -99,7 +108,7 @@ function useMemory(changes: EventTarget, query: MemoryQuery) {
           update((old) => (old?.page && !old.checking ? { ...old, checking: true } : old));
           return;
         }
-        if (page.scope !== "shared") focus ??= page.selected;
+        if (page.scope !== "shared" && page.scope !== "graph") focus ??= page.selected;
         update({ query, page, at });
       },
       () => {
@@ -263,7 +272,7 @@ function Inspector({
       <span className="mx-meta">{stamp(row.at)}</span>
       {row.reason && (
         <div className="mx-panel">
-          <strong>{row.kind === "Contribution" ? "Reported grounds" : "Correction reason"}</strong>
+          <strong>{row.kind === "Contribution" ? "Reported grounds" : "Correction reason · Owner only"}</strong>
           <p>{row.reason}</p>
         </div>
       )}
@@ -273,19 +282,21 @@ function Inspector({
         </p>
       )}
       {hasEarlierShare && !row.shared && <Notice tone="warning">A previous version of the owner record is still shared.</Notice>}
-      <Actions peers>
-        {tab !== "map" && <Button onClick={() => show("map")}>Show on map</Button>}
-        {tab !== "reason" && (
-          <Button variant="primary" onClick={() => show("reason")}>
-            Trace reasoning
-          </Button>
-        )}
-        {!shared && tab === "map" && <Button onClick={() => show("history")}>History</Button>}
-      </Actions>
+      {tab !== "graph" && (
+        <Actions peers>
+          {tab !== "map" && <Button onClick={() => show("map")}>Show on map</Button>}
+          {tab !== "reason" && (
+            <Button variant="primary" onClick={() => show("reason")}>
+              Trace reasoning
+            </Button>
+          )}
+          {!shared && tab === "map" && <Button onClick={() => show("history")}>History</Button>}
+        </Actions>
+      )}
       {links.some((l) => l.row) && (
         <div className="mx-stack">
-          <strong>Related revisions</strong>
-          {links.map((l) => (l.row ? <ListRow key={l.name} label={l.name} help={brief(l.text)} onSelect={() => l.row && pick(l.row)} /> : null))}
+          <strong>{tab === "graph" ? "Recorded links" : "Related revisions"}</strong>
+          {links.map((l) => (l.row ? <ListRow key={l.name + l.row.key} label={l.name} help={brief(l.text)} onSelect={() => l.row && pick(l.row)} /> : null))}
         </div>
       )}
       {links.some((l) => l.citationId) && (
@@ -314,15 +325,19 @@ function Inspector({
 }
 
 export default function MemoryExplorer({ changes, enrollment, root, close }: { close: () => void; changes: EventTarget; enrollment: string; root: string }) {
-  const [query, setQuery] = useState<MemoryQuery>({ enrollment, scope: "records" });
+  const [query, setQuery] = useState<MemoryQuery>({ enrollment, scope: "shared" });
   const [tab, show] = useState<Tab>("map");
   const [term, search] = useState("");
   const [revision, inspect] = useState<string>();
   const [sharedKey, selectShared] = useState<string>();
-  const { result, refresh, pending } = useMemory(changes, query);
+  const universal = tab === "graph";
+  const graphQuery = useMemo(() => ({ enrollment, scope: "graph" as const }), [enrollment]);
+  const [graphSelection, selectNode] = useState<{ key: string }>();
+  const { result, refresh, pending } = useMemory(changes, universal ? graphQuery : query);
   const { scope } = query,
     shared = scope === "shared";
-  const page = result?.page;
+  const page = result?.page?.scope === "graph" ? undefined : result?.page;
+  const graph = useMemo(() => (result?.page?.scope === "graph" ? networkOf(result.page) : undefined), [result?.page]);
   const rows = page ? memoryRows(page) : [];
   const versions = page && page.scope !== "shared" ? page.history.rows.map((r) => revisionRow(r, true)) : [];
   const selected = pending ? query.selected : page?.scope === "shared" ? sharedKey : page?.selected;
@@ -330,6 +345,16 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   const row = !pending && base ? (revision ? versions.find((r) => r.id === revision) : base) : undefined;
   const links = page && row ? connections(page, row, versions) : [];
   const match = term.toLowerCase().trim();
+  const matches = useMemo(
+    () => graph?.nodes.filter((r) => !match || [r.text, r.reason, r.author, r.kind, r.visibility].some((v) => v?.toLowerCase().includes(match))) ?? [],
+    [graph, match],
+  );
+  const active = matches.find((r) => r.key === graphSelection?.key) ?? matches[0];
+  function selectGraph(r: MemoryRow) {
+    jump.current = "inspect";
+    // Reselecting the same node should reveal its details again on a small screen.
+    selectNode({ key: r.key });
+  }
   const visible = rows.filter((r) => !match || [r.text, r.reason, r.author].some((value) => value?.toLowerCase().includes(match)));
 
   function reset(next: MemoryScope, before?: string) {
@@ -360,7 +385,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   const jump = useRef<"work" | "inspect" | null>(null);
   useEffect(() => {
     const target = jump.current;
-    if (!target || !page || pending) return;
+    if (!target || (!page && !graph) || pending) return;
     jump.current = null;
     const panel = layout.current;
     if (panel && panel.clientWidth <= 720) panel.querySelector(target === "inspect" ? ".mx-inspect" : ".mx-work")?.scrollIntoView({ block: "start" });
@@ -398,7 +423,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   ) : (
     <EmptyState>No matches on this page.</EmptyState>
   );
-  const marks = { map: <BranchIcon />, reason: <PinIcon />, library: <ListIcon />, history: <HistoryMark name="reset" /> };
+  const marks = { map: <BranchIcon />, graph: <TeamIcon />, reason: <PinIcon />, library: <ListIcon />, history: <HistoryMark name="reset" /> };
   const viewTitle = tabs.find(([id]) => tab === id)?.[1];
   return (
     <div className="mx-layout" ref={layout}>
@@ -414,8 +439,8 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
         </div>
         <div className="mx-search" ref={fields}>
           <TextField
-            aria-label="Filter this page"
-            placeholder="Search this page"
+            aria-label={universal ? "Search graph" : "Filter this page"}
+            placeholder={universal ? "Search graph" : "Search this page"}
             type="search"
             maxLength={200}
             value={term}
@@ -431,7 +456,10 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
         </div>
         <RefreshButton label="Refresh memory" onClick={refresh} busy={pending || result?.checking} />
         <InfoHelp label="About the memory viewer">
-          This desktop view refreshes automatically. Search applies to the displayed page. Press Ctrl+K to search. {scopeHelp[scope]}
+          This desktop view refreshes automatically. Press Ctrl+K to search.{" "}
+          {universal
+            ? "Only you can see this combined graph. Solid lines indicate citations, versions or a common reporter. They do not prove agreement."
+            : scopeHelp[scope]}
         </InfoHelp>
         <IconButton label="Close memory viewer" icon={<CloseIcon />} onClick={close} />
       </header>
@@ -450,9 +478,43 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
           </div>
           <nav className="mx-modes mx-nav" aria-label="Memory view">
             {tabs.map(([id, name]) =>
-              shared && id === "history" ? null : <ListRow key={id} label={name} mark={marks[id]} selected={tab === id} onSelect={() => show(id)} />,
+              shared && id === "history" ? null : (
+                <ListRow
+                  key={id}
+                  label={name}
+                  mark={marks[id]}
+                  selected={tab === id}
+                  onSelect={() => {
+                    jump.current = null;
+                    if (universal !== (id === "graph")) {
+                      search("");
+                      selectNode(undefined);
+                    }
+                    show(id);
+                  }}
+                />
+              ),
             )}
           </nav>
+          {graph && matches.length > 0 && (
+            <div className="mx-browse">
+              <div className="mx-line">
+                <span className="mx-kicker">All sources</span>
+                <span className="mx-meta">{matches.length}</span>
+              </div>
+              <div className="mx-list">
+                {matches.map((r) => (
+                  <ListRow
+                    key={r.key}
+                    label={brief(r.text, 45)}
+                    help={r.kind + " · " + r.visibility}
+                    selected={r.key === active?.key}
+                    onSelect={() => selectGraph(r)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
           {tab !== "library" && !!page && rows.length > 0 && (
             <div className="mx-browse">
               <div className="mx-line">
@@ -485,7 +547,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
             <h2>{viewTitle}</h2>
             <span className="mx-meta">
               <StatusDot tone="info" />
-              {sources.find(([id]) => scope === id)?.[1]}
+              {universal ? "All sources" : sources.find(([id]) => scope === id)?.[1]}
               {base && (
                 <>
                   {" "}
@@ -494,17 +556,46 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
               )}
             </span>
           </div>
-          <div className="mx-modes mx-sources">
-            <Segmented peers label="Record source" value={scope} options={sources} onChange={(s) => reset(s)} />
-          </div>
+          {universal ? (
+            <Badge tone="info">Owner view · Includes private records</Badge>
+          ) : (
+            <div className="mx-modes mx-sources">
+              <Segmented peers label="Record source" value={scope} options={sources} onChange={(s) => reset(s)} />
+            </div>
+          )}
         </div>
         {!result ? (
           <div className="mx-fallback">
             <Spinner label="Loading memory" />
           </div>
+        ) : graph ? (
+          !graph.nodes.length ? (
+            <div className="mx-fallback">
+              <EmptyState>No records in this enrolled project yet.</EmptyState>
+            </div>
+          ) : (
+            <>
+              <ProjectGraph network={graph} rows={matches} active={active} select={selectGraph} />
+              {active && (
+                <Inspector
+                  row={active}
+                  links={related(graph.edges, active)}
+                  tab="graph"
+                  show={show}
+                  pick={(r) => {
+                    search("");
+                    selectGraph(r);
+                  }}
+                  shared={!!active.shared}
+                  hasEarlierShare={!active.shared && graph.edges.some((e) => e.relation === "Earlier version of" && e.to === active)}
+                  navigation={active.kind === "Observation" || active.kind === "Shared copy" ? <Badge>{active.visibility}</Badge> : undefined}
+                />
+              )}
+            </>
+          )
         ) : !page ? (
           <div className="mx-fallback">
-            <Notice tone="danger" actions={<Button onClick={() => reset(scope)}>Return to latest</Button>}>
+            <Notice tone="danger" actions={<Button onClick={() => (universal ? refresh() : reset(scope))}>Return to latest</Button>}>
               Memory is unavailable. Check enrollment and try again.
             </Notice>
           </div>
@@ -514,9 +605,9 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
               {query.before
                 ? "This page is empty."
                 : scope === "observations"
-                  ? "No observations for this enrollment."
+                  ? "No task citations yet. Direct agent contributions appear in Shared preview."
                   : shared
-                    ? "No records are shared with sessions."
+                    ? "Nothing is shared yet. Open Universal graph to check the other sources."
                     : "No owner records yet. Check Observations or Shared preview for agent contributions."}
               {query.before && <Button onClick={() => reset(scope)}>Latest records</Button>}
             </EmptyState>
