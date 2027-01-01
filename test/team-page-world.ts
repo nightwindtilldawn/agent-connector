@@ -8,7 +8,7 @@ import "./team/homes.ts";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claude } from "../src/agents/claude.ts";
-import { PLAN_SCHEMA, type PlanProposal, type PlanTask, type SessionReadiness, WAKE_REASONS } from "../src/api-types.ts";
+import { PLAN_SCHEMA, type PlanProposal, type PlanTask, type SessionReadiness, WORK_WAKE_REASONS } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
@@ -309,7 +309,7 @@ export function teamWorld(
     ),
     teamShows(db),
   ];
-  for (const reason of WAKE_REASONS) {
+  for (const reason of WORK_WAKE_REASONS) {
     wakes.stands.register(reason, stands[reason]);
     wakes.shows.register(reason, shows[reason]);
   }

@@ -48,6 +48,7 @@ import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
 import { bars, type TeamLeadership } from "./team-leadership.ts";
+import { COORDINATOR_WAKES_MAX } from "./team-coordinator-wakes-schema.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
 import { BACKGROUND_WAIT } from "./team-waits.ts";
@@ -67,6 +68,8 @@ export const AUTONOMY_LIMITS = {
   acts: { max: 200, default: 40 },
   /** Review rounds in a row without progress before a task is held for its leader, where the owner turned that on (0 is off). */
   reviewRounds: { min: 2, max: 5, default: 2 },
+  /** Wake-ups of the project's coordinator a run may pay for, over the whole run (0 is off): the default is for the page's own switch. */
+  coordinatorWakes: { min: 1, max: COORDINATOR_WAKES_MAX, default: 5 },
 } as const;
 
 // What the owner's page reads is in the shared contract (src/api-types.ts), which the page can import.
@@ -113,6 +116,11 @@ const written = z.strictObject({
   actsMax: z.number().int().min(1).max(AUTONOMY_LIMITS.acts.max).default(AUTONOMY_LIMITS.acts.default),
   /** Off unless the owner says a number: a policy written without it lets no leader manage review rounds. */
   reviewRounds: z.union([z.literal(0), z.number().int().min(AUTONOMY_LIMITS.reviewRounds.min).max(AUTONOMY_LIMITS.reviewRounds.max)]).default(0),
+  /**
+   * How many times the run may wake the project's coordinator on its own turns (src/team-coordinator-wakes.ts). Off
+   * unless the owner says a number, for every run by itself: a policy written without it wakes nobody.
+   */
+  coordinatorWakes: z.number().int().min(0).max(AUTONOMY_LIMITS.coordinatorWakes.max).default(0),
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
 /** A policy given with the goal, for a run that doesn't exist yet: it has no earlier end to keep. */
@@ -137,6 +145,7 @@ interface PolicyRow {
   grace_ms: number;
   acts_max: number;
   review_rounds: number;
+  coordinator_wakes: number;
   withdrawn_at: number | null;
 }
 
@@ -154,6 +163,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   graceMs: Number(r.grace_ms),
   actsMax: Number(r.acts_max),
   reviewRounds: Number(r.review_rounds),
+  coordinatorWakes: Number(r.coordinator_wakes),
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
@@ -184,6 +194,8 @@ export interface TeamAutonomyDeps {
   provider?: (agent: string) => string;
   /** Whether an agent's client is offered the review tool now. Without it, nobody is passed over for that. */
   reviews?: (agent: string) => boolean;
+  /** Told inside the write in which the owner wrote a run's policy, after it. */
+  wrote?: (run: string, at: number) => void;
   onChange?: () => void;
   clock?: () => number;
 }
@@ -452,8 +464,8 @@ export class TeamAutonomy {
     }
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds, coordinator_wakes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
@@ -469,7 +481,9 @@ export class TeamAutonomy {
         command.graceMinutes * 60_000,
         command.actsMax,
         command.reviewRounds,
+        command.coordinatorWakes,
       );
+    this.deps.wrote?.(run.id, now);
   }
 
   // ---- the leader's part ----
@@ -500,6 +514,8 @@ export class TeamAutonomy {
             failover: hands(policy, this.scopeOf(run.id) ?? ""),
             // After how many review rounds in a row without progress a task is held for this leader. 0: the owner decides disputes.
             reviewRounds: policy.reviewRounds,
+            // How many times this run may wake the project's coordinator, each on one of its own turns. 0: it can't.
+            coordinatorWakes: policy.coordinatorWakes,
           },
         };
       });

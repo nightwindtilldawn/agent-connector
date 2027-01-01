@@ -2139,7 +2139,8 @@ export interface TeamPlan {
 
 /**
  * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next four are for the worker
- * or the reviewer a task names. The last four are gathered for the leader. `work-open`: the session's turn ended with
+ * or the reviewer a task names. The four after those are gathered for the leader. The ones that begin with
+ * `coordination` are between a run and the project's coordinator (`COORDINATOR_WAKE_REASONS`). `work-open`: the session's turn ended with
  * a claim it holds unfinished: not reported blocked, and nothing proposed that waits for a review. `task-stalled`: a
  * task of the run that nobody is acting on, because its offer or claim ended, nothing was ever offered, or the
  * session it waits for ended its turns without doing anything about it.
@@ -2154,8 +2155,26 @@ export const WAKE_REASONS = [
   "task-stalled",
   "task-done",
   "plan-decided",
+  "coordination-asked",
+  "coordination-plan",
+  "coordination-turns",
+  "coordination-answered",
 ] as const;
 export type WakeReason = (typeof WAKE_REASONS)[number];
+/**
+ * What the project's coordinator is woken for, where the owner let a run pay for it (docs/team-autonomy.md, "Waking
+ * the coordinator"): a leader's open request, a plan it may approve, and a run that is down to its last two turns
+ * while another has turns to give. Each is a decision that is the coordinator's to make now.
+ */
+export const COORDINATOR_WAKE_REASONS = ["coordination-asked", "coordination-plan", "coordination-turns"] as const satisfies readonly WakeReason[];
+export type CoordinatorWakeReason = (typeof COORDINATOR_WAKE_REASONS)[number];
+/** Those, and the leader's own for the coordinator's answer to what it asked. */
+export type CoordinationWakeReason = CoordinatorWakeReason | "coordination-answered";
+/** What a run's own sessions are woken for, by its work (src/team-work.ts). */
+export type WorkWakeReason = Exclude<WakeReason, CoordinationWakeReason>;
+export const WORK_WAKE_REASONS = WAKE_REASONS.filter(
+  (r): r is WorkWakeReason => r !== "coordination-answered" && !(COORDINATOR_WAKE_REASONS as readonly WakeReason[]).includes(r),
+);
 
 /** One event a wake-up stands for, with the record it is about. Each is checked by itself before the send. */
 export interface WakeCause {
@@ -2392,6 +2411,11 @@ export interface AutonomyPolicy {
    * progress the task is held for the leader, who may then ask an independent arbiter.
    */
   reviewRounds: number;
+  /**
+   * The most wake-ups of the project's coordinator this run pays for, over the whole run, each with one of its own
+   * turns (docs/team-autonomy.md, "Waking the coordinator"). 0: off, so nobody is woken for what its leader asks.
+   */
+  coordinatorWakes: number;
   withdrawnAt: number | null;
 }
 
@@ -2561,6 +2585,63 @@ export interface CoordinationView {
   order: { revision: number; workstreams: string[] };
   /** The project's turn limits: their version, what its open runs are allowed together and what they used. */
   turns: { revision: number; authorized: number; used: number };
+  /** What waking the coordinator came to. Absent where the engine has no such wake-ups. */
+  wakeups?: CoordinatorWakeups;
+}
+
+/** Tokens one turn used, as its client's own log counts them. */
+export interface TurnTokens {
+  /** Input that wasn't read from the cache, with what was written to it. */
+  input: number;
+  /** Input read from the cache. */
+  cached: number;
+  /** Output, with reasoning. */
+  output: number;
+}
+
+/** One wake-up that left for coordination: to the coordinator, or to a leader for the answer to what it asked. */
+export interface CoordinationWakeup {
+  id: string;
+  /** The run that paid a turn for it. */
+  run: string;
+  to: "coordinator" | "leader";
+  reasons: WakeReason[];
+  state: WakeState;
+  at: number;
+  /** What the turn it started used. Null where that isn't known: no such turn is recorded, or its client reports no usage. */
+  tokens: TurnTokens | null;
+}
+
+/**
+ * What waking the coordinator came to (GET /api/v1/working-state/coordination): how often, and the tokens it used.
+ * Read from the wake-ups, the turn records and the usage the agents' own logs report. What isn't known is counted as
+ * not measured, never as zero.
+ */
+export interface CoordinatorWakeups {
+  /** The project's runs that haven't ended and whose policy pays for some now, or that paid for one. */
+  runs: Array<{
+    run: string;
+    workstream: string;
+    /** How many the owner allows this run now. 0: off, withdrawn or past its time. */
+    allowed: number;
+    /** How many it paid for. One that definitely didn't arrive isn't counted. */
+    used: number;
+    /** Decisions waiting to be told, and why the wake-up for them waits. */
+    waiting: number;
+    hold: WakeHold | null;
+  }>;
+  /** Everything in the last `hours` hours. */
+  hours: number;
+  /** Wake-ups to the coordinator, and to leaders for an answer. */
+  coordinator: number;
+  leaders: number;
+  /** The sums over those that could be measured, and how many couldn't. */
+  tokens: TurnTokens;
+  unmeasured: number;
+  /** Decisions that were shown in a turn the session had anyway, or beside another: no wake-up was paid for them. */
+  withoutWake: number;
+  /** The newest, newest first. */
+  recent: CoordinationWakeup[];
 }
 
 // The consolidated report (src/team-report.ts, docs/team-report.md): GET /api/v1/working-state/report?project=&hours=.

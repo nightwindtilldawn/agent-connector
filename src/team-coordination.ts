@@ -31,6 +31,7 @@ import {
   type CoordinationRequest,
   type CoordinationStop,
   type CoordinationView,
+  type CoordinatorWakeups,
   type LeadershipEligibility,
   type PlanProposal,
   type TaskInput,
@@ -39,7 +40,7 @@ import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
 import { SESSION_KEY } from "./messaging/principal.ts";
-import { APART, executionError, executionMode, participantRefusal, targetEpoch } from "./team-execution.ts";
+import { APART, COORDINATE_TOOL, executionError, executionMode, participantRefusal, targetEpoch } from "./team-execution.ts";
 import { CONCERNS } from "./team-coordination-schema.ts";
 import { COORDINATION, type TeamPlans } from "./team-plans.ts";
 import type { Allowed, TeamRuns } from "./team-runs.ts";
@@ -50,7 +51,7 @@ import { ClaimError } from "./working-errors.ts";
 import { grantedActions, roleTemplate } from "./working-roles.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
 
-export const COORDINATE_TOOL = "team_coordinate";
+export { COORDINATE_TOOL };
 
 /** The bounds of an authority itself. Each is a limit on what the owner can set, not a default. */
 export const COORDINATION_LIMITS = {
@@ -255,6 +256,10 @@ export interface CoordinationDeps {
   identity: (project: string) => string | null;
   /** Told inside the write that answered a leader's request, so that its run's leader hears of it (src/team-attention.ts). */
   answered?: (request: CoordinationRequestRow) => void;
+  /** Told inside the write in which the owner wrote an authority: what waited before it may be the coordinator's to decide now. */
+  granted?: (project: string, at: number) => void;
+  /** What waking the coordinator came to, for the owner's view (src/team-coordinator-wakes.ts). Without it the view says nothing of it. */
+  wakeups?: (project: string, at: number) => CoordinatorWakeups;
   /**
    * Whether a session could lead a run now, and what it lacks (src/team-leadership.ts): the reading the owner's page
    * is given. Without it the coordinator's reading says nothing of it. It refuses and allows nothing here.
@@ -444,6 +449,7 @@ export class TeamCoordination {
           actsMax as number,
         );
       this.audit.record({ kind: "user" }, "team-coordination-grant", project, `revision ${revision}`, Object.keys(powers).join(","), at);
+      this.deps.granted?.(project, at);
       return this.view(project, at);
     });
   }
@@ -540,6 +546,7 @@ export class TeamCoordination {
         authorized: this.deps.runs.turnsAuthorized(project),
         used: Number(this.db.prepare("SELECT coalesce(sum(turns_used), 0) AS n FROM team_runs WHERE project = ? AND state <> 'ended'").get(project)?.n ?? 0),
       },
+      ...(this.deps.wakeups && { wakeups: this.deps.wakeups(project, at) }),
     };
   }
 
@@ -1163,18 +1170,94 @@ export class TeamCoordination {
   /**
    * The authority that lets the project's coordinator be asked and woken for one workstream, at a time: the newest
    * revision, standing, with that power, covering the workstream. Null when there is none. A plain read, for the
-   * module that records a leader's request and raises the coordinator's wake-ups (src/team-attention.ts).
+   * module that records a leader's request (src/team-attention.ts).
    */
   attending(project: string, workstream: string, at = this.clock()): { revision: number; designation: string; session: string } | null {
     const row = this.newest(project);
-    if (!row || !workstream || this.stop(row, at) !== null) return null;
-    if (!(JSON.parse(row.powers) as CoordinationPowers).attention) return null;
+    return row && this.stop(row, at) === null ? this.covers(row, workstream) : null;
+  }
+
+  /**
+   * The same for what raises the coordinator's wake-ups (src/team-coordinator-wakes.ts), which has to tell a pause
+   * from an end. Null: nobody can be asked for this workstream, and under this revision nobody will be again.
+   * `now` false: only not at this moment, as while everything is paused or the folder can't be verified. The cap on
+   * acts says nothing here: an answer isn't an act.
+   */
+  askable(project: string, workstream: string, at = this.clock()): { revision: number; designation: string; session: string; now: boolean } | null {
+    const row = this.newest(project);
+    const who = row && !this.over(row, at) ? this.covers(row, workstream) : null;
+    return who && { ...who, now: this.stop(row, at, false) === null };
+  }
+
+  /** Whether a revision is over for good: withdrawn, past its time, or its coordinator removed. Every other stop passes. */
+  private over(row: AuthorityRow, at: number): boolean {
+    return row.withdrawn_at !== null || at >= Number(row.until) || !this.sessionOf(row);
+  }
+
+  private sessionOf(row: AuthorityRow): string | null {
+    const session = this.db.prepare("SELECT session FROM work_designations WHERE id = ? AND state = 'live'").get(row.designation)?.session;
+    return typeof session === "string" ? session : null;
+  }
+
+  /** Who may be asked for a workstream under a revision: one with the power for it, whose scope has the workstream. */
+  private covers(row: AuthorityRow, workstream: string): { revision: number; designation: string; session: string } | null {
+    if (!workstream || !(JSON.parse(row.powers) as CoordinationPowers).attention) return null;
+    const project = row.project;
     const covered =
       (JSON.parse(row.scope) as Array<{ workstream: string }>).some((s) => s.workstream === workstream) ||
       !!this.db.prepare("SELECT 1 FROM team_coordination_acts WHERE project = ? AND revision = ? AND workstream = ?").get(project, row.revision, workstream);
-    if (!covered) return null;
-    const session = this.db.prepare("SELECT session FROM work_designations WHERE id = ? AND state = 'live'").get(row.designation)?.session;
-    return typeof session === "string" ? { revision: Number(row.revision), designation: row.designation, session } : null;
+    const session = covered ? this.sessionOf(row) : null;
+    return session === null ? null : { revision: Number(row.revision), designation: row.designation, session };
+  }
+
+  /**
+   * What the coordinator of a project decides by, read by the engine itself. "later": not at this moment. "no": not
+   * under this authority any more, also because every act it allows is used.
+   */
+  private attendant(project: string, at: number): Standing | "later" | "no" {
+    const row = this.newest(project);
+    const session = row && !this.over(row, at) ? this.sessionOf(row) : null;
+    if (!row || session === null) return "no";
+    const why = this.stop(row, at);
+    if (why !== null) return why === "acts-used" ? "no" : "later";
+    return {
+      who: { project, designation: row.designation, session },
+      row,
+      powers: JSON.parse(row.powers) as CoordinationPowers,
+      scope: new Map(this.authorityOf(row).scope.map((w) => [w.workstream, { created: !!w.created }])),
+      allowed: { policy: row.revision, reason: UNDER },
+      at,
+    };
+  }
+
+  /** Whether the coordinator may decide a run's waiting plan, by the rule its own act is refused by. */
+  decidesPlan(run: string, proposal: PlanProposal, at = this.clock()): "may" | "later" | "no" {
+    const r = this.db.prepare("SELECT project, state, leader_scope FROM team_runs WHERE id = ?").get(run) as
+      | { project: string; state: string; leader_scope: string }
+      | undefined;
+    if (!r) return "no";
+    const s = this.attendant(r.project, at);
+    if (typeof s === "string") return s;
+    if (!s.powers.plans) return "no";
+    const refused = this.planRefusal(s, { project: r.project, state: r.state, scope: r.leader_scope }, proposal);
+    return !refused ? "may" : refused.code === "run-paused" ? "later" : "no";
+  }
+
+  /**
+   * Whether the coordinator could move turns to a run: it may move turns, and another run in scope has one it didn't
+   * use and needn't keep (TeamRuns.moveTurns). One that is paused gives none until it is resumed.
+   */
+  couldFund(run: string, at = this.clock()): "may" | "later" | "no" {
+    const project = this.db.prepare("SELECT project FROM team_runs WHERE id = ?").get(run)?.project;
+    const s = typeof project === "string" ? this.attendant(project, at) : "no";
+    if (typeof s === "string") return s;
+    if (!s.powers.turns) return "no";
+    const spare = (
+      this.db
+        .prepare("SELECT leader_scope, state FROM team_runs WHERE project = ? AND id <> ? AND state <> 'ended' AND turn_limit > max(1, turns_used)")
+        .all(s.row.project, run) as Array<{ leader_scope: string; state: string }>
+    ).filter((r) => s.scope.has(r.leader_scope));
+    return spare.some((r) => r.state === "running") ? "may" : spare.length ? "later" : "no";
   }
 
   // ---- what can be decided now ----
@@ -1253,6 +1336,7 @@ export class TeamCoordination {
     });
     return {
       ok: true,
+      project: mine.project,
       authority: {
         revision: mine.revision,
         objective: mine.objective,
@@ -1404,8 +1488,15 @@ export class TeamCoordination {
   }
 }
 
-/** The coordinator's tool: a reading, or one act. In no list until an owner designates a coordinator that may direct. */
-export function teamCoordinateTool(coordination: Pick<TeamCoordination, "any" | "coordinate">): AgentTool {
+/**
+ * The coordinator's tool: a reading, or one act. In no list until an owner designates a coordinator that may direct.
+ * `waits`: what waits for the caller that it wasn't told of yet (src/team-coordinator-wakes.ts), with its project, or
+ * null. The answer to an act names it, so a coordinator at work hears in this turn of what came since it read.
+ */
+export function teamCoordinateTool(
+  coordination: Pick<TeamCoordination, "any" | "coordinate">,
+  waits?: (caller: AgentCaller) => { project: string; coordination: unknown } | null,
+): AgentTool {
   const id = { type: "string", maxLength: 200 };
   return {
     name: COORDINATE_TOOL,
@@ -1458,7 +1549,10 @@ export function teamCoordinateTool(coordination: Pick<TeamCoordination, "any" | 
       const caller = callerOf(call);
       const current = caller.current;
       caller.current = () => !!current?.() && (call.sessionExpiresAt?.() ?? call.grantExpiresAt) > Date.now();
-      return coordination.coordinate(caller, call.args ?? {});
+      const args = call.args ?? {};
+      const out = await coordination.coordinate(caller, args);
+      const more = args.act !== undefined && out.ok ? waits?.(caller) : null;
+      return more ? { ...out, ...more } : out;
     },
   };
 }

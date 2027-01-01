@@ -145,6 +145,8 @@ export interface TeamRunsDeps {
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
    */
   acted?: (run: string) => void;
+  /** Inside the transaction that counted a turn on a run, after it. It is the messenger's own, so it only writes rows. */
+  counted?: (run: string) => void;
   /** Inside the owner's approval of a task as it now stands, before `acted`: what stood on it unsaid is said. */
   approved?: (task: string) => void;
   /**
@@ -1526,14 +1528,17 @@ export class TeamRuns {
     if (open.some((r) => !placed.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
     const scoped = placed.some((r) => executionMode(this.db, r.project) === "workstreams");
     if (scoped && (where.projects.length !== 1 || where.project !== where.projects[0])) return refused(TEAM_REFUSALS.unplaced);
-    const its = scoped ? placed.filter((r) => r.id === binding.run) : placed;
+    // A wake-up of the project's coordinator is the one delivery a run pays for outside itself: every check below is
+    // that run's, as for a delivery to one of its own (src/team-delivery.ts).
+    const payer = binding.run ?? binding.attend_run;
+    const its = scoped ? placed.filter((r) => r.id === payer) : placed;
     if (binding.sender_run && open.some((r) => r.id === binding.sender_run && r.state === "paused"))
       return refused("The sender's Team run is paused. Wait for the owner to resume it.");
     // An approved project pair may include a single-mode recipient. A scoped sender still requires one
     // unambiguous budget there, and a delayed handoff cannot switch to a replacement run.
     if (binding.sender_run && !binding.run && (scoped || its.length !== 1 || its[0].id !== binding.single_run))
       return refused("A Team participant needs a recipient with a confirmed active run. Check the assignment before sending.");
-    if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder, this.deps.checkout))
+    if (payer && checkoutHeld(this.db, payer, binding.recipient, where.folder, this.deps.checkout))
       return refused("The recipient's checkout is in use. Wait for the other session to finish or choose a separate checkout.");
     // The guards allowed the message between two projects. Where they aren't asked again, it goes nowhere else.
     const moved = its.length ? request.moved?.() : undefined;
@@ -1549,6 +1554,8 @@ export class TeamRuns {
       this.db
         .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at, handed_at) VALUES (?, ?, ?, 'reserved', ?, ?)")
         .run(request.messageId, r.id, where.folder, request.now, this.clock());
+    // What follows from a run having fewer turns left is written with the turn, or not at all.
+    for (const r of owed) this.deps.counted?.(r.id);
     return { ok: true };
   }
 

@@ -499,6 +499,8 @@ export interface TeamPlansDeps {
    * undoes the decision.
    */
   decided?: (decision: { run: string; plan: string; state: "approved" | "declined"; at: number }) => void;
+  /** Told inside the write that recorded a plan an agent proposed: the project's coordinator may be the one to decide it. */
+  proposed?: (run: string, at: number) => void;
   /**
    * Told inside the transaction in which the owner showed agents a workstream that was hidden: a run led for it alone
    * can be asked for a plan again, though nothing about the run changed.
@@ -604,6 +606,7 @@ export class TeamPlans {
     if (scope && !("existing" in proposal.workstream && proposal.workstream.existing === scope)) throw noPlanRequest();
     this.supersede(run.id, at, "session");
     this.insert(run.id, { author: "session", session: caller.session, designation: run.leader as string }, proposal, at);
+    this.deps.proposed?.(run.id, at);
     return PLAN_RECEIVED;
   }
 

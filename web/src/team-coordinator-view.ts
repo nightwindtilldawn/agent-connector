@@ -10,7 +10,12 @@ import type {
   CoordinationRequest,
   CoordinationStop,
   CoordinationView,
+  CoordinatorWakeups,
+  TurnTokens,
+  WakeState,
 } from "../../src/api-types.ts";
+import { compactTokens } from "./statsModel.ts";
+import { wakeFor, wakeHold } from "./team-view.ts";
 
 /** The limits of the form, which are the engine's own (src/team-coordination.ts, COORDINATION_LIMITS). */
 export const COORDINATION_FORM = {
@@ -35,7 +40,7 @@ export const POWERS: ReadonlyArray<{ id: CoordinationPower; label: string; help?
   {
     id: "attention",
     label: "Be asked by workstream leaders",
-    help: "A leader of a workstream it covers may ask it for turns, a place in the order, a dependency or a decision. A request changes nothing by itself and starts no turn.",
+    help: "A leader of a workstream it covers may ask it for turns, a place in the order, a dependency or a decision. A request changes nothing by itself. It wakes the coordinator only for a run you let pay for that.",
   },
 ];
 
@@ -72,6 +77,60 @@ export function requestSaid(r: CoordinationRequest, names: Names): { title: stri
 export function requestsWaiting(requests: ReadonlyArray<Pick<CoordinationRequest, "state">>): string {
   const open = requests.filter((r) => r.state === "open").length;
   return open ? `${open} waiting` : "None waiting";
+}
+
+/** Tokens as the page writes them: what was sent in, how much of it came from the cache, and what came out. */
+const tokensSaid = (t: TurnTokens): string =>
+  `${compactTokens(t.input)} input, ${compactTokens(t.cached)} cached input, ${compactTokens(t.output)} output tokens`;
+const times = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const WOKEN: Record<Exclude<WakeState, "waiting" | "cancelled">, string> = {
+  sending: "Sent, not read yet",
+  sent: "Sent, not read yet",
+  answered: "Read",
+  unanswered: "Not answered",
+  uncertain: "It can't be told whether it arrived",
+  refused: "Didn't arrive",
+};
+
+export interface WakeupsSaid {
+  /** Beside the heading: how many wake-ups of the coordinator there were. */
+  meta: string;
+  /** A line for each run that pays for some or paid for one. */
+  runs: Array<{ run: string; says: string; waits: string }>;
+  /** What it came to in the time the report covers, a sentence for each thing. */
+  lines: string[];
+  recent: Array<{ id: string; says: string; at: number; used: string }>;
+}
+
+/**
+ * What waking the coordinator came to, or null where no run pays for it and none did. A turn whose tokens aren't known
+ * is said to be that, never counted as none.
+ */
+export function wakeupsSaid(w: CoordinatorWakeups | undefined, names: Names): WakeupsSaid | null {
+  if (!w || (!w.runs.length && !w.coordinator && !w.leaders)) return null;
+  const all = w.coordinator + w.leaders;
+  const known = all - w.unmeasured;
+  return {
+    meta: `${times(w.coordinator, "wake-up")} in ${w.hours} hours`,
+    runs: w.runs.map((r) => ({
+      run: r.run,
+      says: `${names.stream(r.workstream)}: ${r.allowed ? `${r.used} of ${r.allowed} used` : `${r.used} used, none allowed now`}.`,
+      waits: r.waiting ? `${times(r.waiting, "decision waits", "decisions wait")} to be told${r.hold ? `. ${wakeHold(r.hold)}` : ""}.` : "",
+    })),
+    lines: [
+      `In the last ${w.hours} hours the coordinator was woken ${times(w.coordinator, "time")}, and a leader ${times(w.leaders, "time")} for its answer.`,
+      ...(known ? [`${times(known, "turn")} measured: ${tokensSaid(w.tokens)}.`] : []),
+      ...(w.unmeasured ? [`${times(w.unmeasured, "turn")} not measured: still going on, or its client's log doesn't say what it used.`] : []),
+      ...(w.withoutWake ? [`${times(w.withoutWake, "decision was", "decisions were")} read in a turn that was going on anyway, with no wake-up.`] : []),
+    ],
+    recent: w.recent.map((r) => ({
+      id: r.id,
+      says: `${r.to === "coordinator" ? "Coordinator" : "Leader"} woken for ${names.run(r.run) ?? "a run that ended"}, ${wakeFor({ causes: r.reasons.map((reason) => ({ reason, subject: "", task: null, at: r.at })) })}.`,
+      at: r.at,
+      used: `${(WOKEN as Partial<Record<WakeState, string>>)[r.state] ?? "Not sent"} · ${r.tokens ? tokensSaid(r.tokens) : "Tokens not measured"}`,
+    })),
+  };
 }
 
 const WHY: Record<CoordinationStop, string> = {

@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
+import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
@@ -3501,6 +3502,13 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 59,
     description: "Development coordination: the branch a check's run was for, by its service's own word",
     up: developmentRunBranchSchema,
+  },
+  {
+    // The number is this branch's until it lands. It makes no table: a column of a run's policy, four reasons a
+    // wake-up can have, three columns of a delivery's binding, and the debit's rule and the draining view with them.
+    version: 60,
+    description: "Team: a run may pay for waking the project's coordinator, and what such a wake-up is for and bound to",
+    up: (db) => teamCoordinatorWakesSchema(db, redefine),
   },
 ];
 

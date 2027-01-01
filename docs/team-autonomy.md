@@ -37,6 +37,7 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `graceMinutes` | How long a session must have been gone before another is named | 1 to 60, default 10 |
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
 | `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
+| `coordinatorWakes` | For a workstream's run: the most times it pays a turn to wake the project's coordinator ([Waking the coordinator](#waking-the-coordinator)) | 0 (off), or up to 20 |
 
 Every field is off when it is left out. A policy with only `minutes` allows nothing.
 
@@ -268,6 +269,49 @@ once the owner writes another policy, nothing of the one before is shown, also b
 handoff view is kept in memory like the grace count. After a restart
 it is absent until a pass has looked.
 
+## Waking the coordinator
+
+Off unless the owner sets `coordinatorWakes` for a run. Without it a [project coordinator](adr/0012-project-coordinator-and-team-conversation.md)
+reads what waits for it when it next has a turn. With it, a run may start that turn, and pays for it: one of the run's
+own turns for each wake-up, within its turn limit. The number is the most this run pays for, over the whole run. One
+that definitely never arrived gives its turn and its place back. One nobody can tell of keeps both.
+
+**What wakes it.** Only a decision that is the coordinator's to make at that moment, under an authority that stands
+and covers the run's workstream:
+
+| Reason | Arises when | Gone when |
+| --- | --- | --- |
+| `coordination-asked` | The run's leader records a request with `ask-coordinator` | It was answered, taken back or lapsed |
+| `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced |
+| `coordination-turns` | The run has one or two turns left and unfinished work, the authority has `turns`, and another run in scope has a turn to give | The limit changed, the work is done, or nobody has a turn to give |
+
+A plan the owner wrote is the owner's to decide and wakes nobody. Nor does progress, a note, a finished or a stalled
+task, CI, or a notification: those stay in what the coordinator reads anyway. When the coordinator answers a request,
+the leader that asked is told the same way (`coordination-answered`), as with any other of its own run's wake-ups.
+
+**No polling.** Each reason arises inside the write that creates it: the request, the plan, the turn that was counted,
+the policy or the authority. No model is asked whether there is something to do. The engine's pass only delivers what
+has arisen.
+
+**One wake-up for many.** What comes within a minute goes together. A decision is told once. A coordinator in a turn
+isn't sent a second prompt: `list_tasks` and `team_coordinate` show what waits, in the same turn, also beside each
+act's answer. What was shown there is settled in every run of the project and costs nothing. Only what it never saw
+is sent after the turn. Nothing is steered into a turn that is already running.
+
+**Little to read.** The wake-up is a fixed sentence that names `team_coordinate`, whose reading has the ids and the
+numbers the coordinator decides by. It doesn't send the session through the project's whole task list. A session whose
+client doesn't offer that tool isn't woken: the wake-up waits as `not-ready`.
+
+**What stops it.** The reason, the authority at its revision, the coordinator's designation and the run's policy are
+read again when the wake-up is decided, when the turn is reserved and right before the handoff, and storage refuses the
+charge where they don't hold. A pause, the run's turn limit, billing, the session's access and its folder hold it as
+they hold any wake-up. It raises no limit, and nothing here spends anything a provider's own settings don't allow.
+
+**What it came to.** The Team page's "Coordinator wake-ups", and `wakeups` in `GET /api/v1/working-state/coordination`,
+say how many each run paid for and why one waits, and for the last 24 hours how often the coordinator and the leaders
+were woken and the tokens of the turns that followed: input, input from the cache and output, as each client's own log
+counts them. A turn whose tokens aren't known is counted as not measured, never as none.
+
 ## What it never does
 
 - It never spends anything and never changes billing. A turn limit counts deliveries. Whether a delivery may cost
@@ -333,6 +377,8 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   leader's role ends, and under it "Also when the leader has open offers or undecided reviews". What is allowed
   reads back as a line of its own. Where the leader's role has changed since, the line says so and the box opens
   unticked.
+- **The coordinator.** For a workstream's run the form has "Wake the project's coordinator for this run", off unless
+  ticked, and with it the most times.
 - **A handoff that waits.** While the leader is gone and nobody leads in its place, the section says who is gone,
   since when, and for each session passed over what it lacks.
 - **Naming a leader.** In the Leader dialog, a session about to be named that couldn't lead now is said with what
@@ -357,6 +403,9 @@ Allowing and changing work in the desktop app only, as the engine says where it 
 - [src/team-autonomy-tools.ts](../src/team-autonomy-tools.ts): `team_run`.
 - [src/team-leadership.ts](../src/team-leadership.ts): what leading asks, who knows a run's work, and the owner's
   reading.
+- [src/team-coordinator-wakes.ts](../src/team-coordinator-wakes.ts) and its
+  [schema](../src/team-coordinator-wakes-schema.ts): what wakes the coordinator, who pays, and what it came to. The
+  wake-ups themselves are those of [Team](team.md#wake-ups).
 - `GET` and `POST /api/v1/working-state/autonomy`, and `autonomy` on the run's `start` action.
 - `GET /api/v1/working-state/leadership`.
 - [test/team/autonomy.test.ts](../test/team/autonomy.test.ts): each act rehearsed with test agents and a real engine.

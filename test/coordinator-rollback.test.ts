@@ -920,7 +920,8 @@ function olden(file: string) {
   const db = openDb(file);
   db.exec("PRAGMA foreign_keys = OFF");
   const now = made(db);
-  for (const o of now) if (o.type === "trigger") db.exec(`DROP TRIGGER "${o.name}"`);
+  // A later version may have made a view anew, over columns this one doesn't know: that version's own are made below.
+  for (const o of [...now].reverse()) if (o.type === "trigger" || o.type === "view") db.exec(`DROP ${o.type} "${o.name}"`);
   for (const o of now) if (o.type === "index" && !had.has(`index ${o.name}`)) db.exec(`DROP INDEX "${o.name}"`);
   for (const o of [...now].reverse()) if (o.type === "table" && !had.has(`table ${o.name}`)) db.exec(`DROP TABLE "${o.name}"`);
   for (const o of then) {
@@ -929,7 +930,13 @@ function olden(file: string) {
     // The newest first: a later column's own check may name an earlier one, which then can't go before it.
     for (const column of columns(db, o.name).reverse()) if (!known.includes(column)) db.exec(`ALTER TABLE "${o.name}" DROP COLUMN "${column}"`);
     assert.deepEqual(columns(db, o.name), known, `${o.name} has the columns that version knew`);
+    // A later version may have widened a rule of the table, which its definition carries: that version's own is back.
+    if ((db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(o.name) as { sql: string }).sql === o.sql) continue;
+    db.exec(`PRAGMA legacy_alter_table = ON; ALTER TABLE "${o.name}" RENAME TO "${o.name}__later"; ${o.sql};
+      INSERT INTO "${o.name}" SELECT * FROM "${o.name}__later"; DROP TABLE "${o.name}__later"; PRAGMA legacy_alter_table = OFF`);
+    for (const i of then) if (i.type === "index" && i.sql && made(db).every((m) => m.name !== i.name)) db.exec(i.sql);
   }
+  for (const o of then) if (o.type === "view") db.exec(o.sql!);
   for (const o of then) if (o.type === "trigger") db.exec(o.sql!);
   db.exec(`PRAGMA user_version = ${COORDINATOR - 1}`);
   db.close();

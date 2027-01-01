@@ -483,6 +483,7 @@ const steps = {
         graceMinutes: Math.round(policy.graceMs / 60_000),
         actsMax: policy.actsMax,
         reviewRounds: policy.reviewRounds,
+        coordinatorWakes: policy.coordinatorWakes,
         ...change,
       });
     } catch (error) {
