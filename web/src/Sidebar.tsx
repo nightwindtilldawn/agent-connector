@@ -22,6 +22,7 @@ import { AGENTS, sessionReportsTokens, formatTokens, projectName, timeAgo, type 
 import { SessionTitle } from "./SessionTitle.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
+import { Menu } from "./ui/index.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { counted } from "./words.ts";
 import {
@@ -192,62 +193,21 @@ function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObjec
 // ---- Rename and hide a bar or archive a session ----
 
 function ItemMenu({ label, onRename, onHide, session }: { label: string; onRename: () => void; onHide: () => void; session?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-    const outside = (e: PointerEvent) => {
-      if (!menu.current?.contains(e.target as Node) && !button.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
-  const keys = (e: ReactKeyboardEvent) => {
-    e.stopPropagation();
-    const items = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      setOpen(false);
-      button.current?.focus();
-    } else if (e.key === "Tab") setOpen(false);
-  };
-  const pick = (action: () => void) => {
-    setOpen(false);
-    action();
-  };
   return (
-    <span className={`item-menu ${open ? "open" : ""}`}>
-      <button
-        type="button"
-        ref={button}
-        className="item-menu-button"
-        aria-label={`Actions for ${label}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((o) => !o);
-        }}
-      >
-        ⋯
-      </button>
-      {open && (
-        <div ref={menu} className="item-menu-list" role="menu" aria-label={`Actions for ${label}`} onKeyDown={keys}>
-          <button type="button" role="menuitem" onClick={() => pick(onRename)}>
-            Rename
-          </button>
-          <button type="button" role="menuitem" onClick={() => pick(onHide)}>
-            {session ? "Archive session" : "Hide bar"}
-          </button>
-        </div>
-      )}
-    </span>
+    <Menu
+      contextual
+      variant="quiet"
+      size="sm"
+      className="item-menu-button"
+      label={`Actions for ${label}`}
+      items={[
+        { id: "rename", label: "Rename" },
+        { id: "hide", label: session ? "Archive session" : "Hide bar" },
+      ]}
+      onChoose={(action) => (action === "rename" ? onRename() : onHide())}
+    >
+      ⋯
+    </Menu>
   );
 }
 

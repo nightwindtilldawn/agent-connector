@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { ClaudeTaskView, KnowledgeRevision } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
@@ -6,10 +6,12 @@ import { Actions, RefreshButton, Button, Checkbox, Notice } from "./ui/index.ts"
 
 export function ClaudeTaskSettings({
   enrollment,
+  draft,
   changes,
   setIntake,
 }: {
   enrollment: string | null;
+  draft: Ref<boolean>;
   changes: EventTarget;
   setIntake: (value: { id: string; name: string; enrollment: string } | undefined) => void;
 }) {
@@ -19,6 +21,8 @@ export function ClaudeTaskSettings({
   const [next, setNext] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [prompt, setPrompt] = useState("");
+  const [submitted, setSubmitted] = useState("");
+  useImperativeHandle(draft, () => !!prompt.trim() && prompt !== submitted, [prompt, submitted]);
   const [observe, setObserve] = useState(false);
   const [answer, setAnswer] = useState("");
   const [pending, setPending] = useState(false);
@@ -30,6 +34,12 @@ export function ClaudeTaskSettings({
   useEffect(() => () => task.current?.abort(), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
+    // Keep the text across a folder outage, but never carry a selection or opt-in through it.
+    if (!enrollment) {
+      task.current?.abort();
+      setSelected([]);
+      setObserve(false);
+    }
     const stop = watchQuery(
       changes,
       async (signal) => {
@@ -109,7 +119,10 @@ export function ClaudeTaskSettings({
         { enrollment, collection: collection.id, epoch, prompt, ...(allowObservations && { observe: true }) },
         controller.signal,
       );
-      if (!controller.signal.aborted) setAnswer(res.answer);
+      if (!controller.signal.aborted) {
+        setSubmitted(prompt);
+        setAnswer(res.answer);
+      }
     } catch (e) {
       if (!controller.signal.aborted) setError((e as Error).message);
     } finally {

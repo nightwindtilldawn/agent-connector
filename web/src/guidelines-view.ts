@@ -25,6 +25,8 @@ export interface EditorState {
   saving: GuidelinesDraft | null;
   /** Why the last save wasn't made, in the engine's words. Cleared by the next save or by discarding. */
   refused: string | null;
+  /** The response was lost. Only a fresh read can establish whether the submitted text is current. */
+  unconfirmed?: boolean;
 }
 
 export const EDITOR_IDLE: EditorState = { draft: null, saving: null, refused: null };
@@ -38,6 +40,8 @@ export type EditorEvent =
   | { type: "saved"; version: number }
   /** The engine refused the save, or it never arrived. */
   | { type: "refused"; message: string }
+  | { type: "unconfirmed" }
+  | { type: "read" }
   /** The owner gave up the unsaved text, to see the saved one. */
   | { type: "discard" };
 
@@ -96,7 +100,7 @@ export function editorStep(state: EditorState, event: EditorEvent, current: Guid
   switch (event.type) {
     case "typed":
       if (state.saving) return state;
-      return { ...state, draft: { text: event.text, base: state.draft?.base ?? current?.version ?? 0 } };
+      return { ...(state.unconfirmed ? EDITOR_IDLE : state), draft: { text: event.text, base: state.draft?.base ?? current?.version ?? 0 } };
     case "save": {
       if (!state.draft || !guidelinesEditor(current, state).canSave) return state;
       return { draft: state.draft, saving: { ...state.draft }, refused: null };
@@ -106,6 +110,13 @@ export function editorStep(state: EditorState, event: EditorEvent, current: Guid
       const kept = state.draft && state.draft.text !== state.saving.text ? { text: state.draft.text, base: event.version } : null;
       return { draft: kept, saving: null, refused: null };
     }
+    case "unconfirmed":
+      return state.saving ? { ...state, saving: null, unconfirmed: true } : state;
+    case "read":
+      // A matching revision establishes what is current, not who wrote it.
+      return state.unconfirmed && state.draft && current && !current.unreadable && current.version === state.draft.base + 1 && current.text === state.draft.text
+        ? EDITOR_IDLE
+        : state;
     case "refused":
       if (!state.saving) return state;
       return { draft: state.draft, saving: null, refused: event.message };
@@ -154,7 +165,7 @@ export class GuidelinesDrafts {
     const before = this.get(project);
     const state = editorStep(before, event, current);
     if (state === before) return;
-    if (event.type === "saved") this.saved.add(project);
+    if (event.type === "saved" || event.type === "read") this.saved.add(project);
     if (state.draft || state.saving) this.states.set(project, state);
     else this.states.delete(project);
     const kept = [...new Set([...this.states.keys(), ...this.saved])].sort();
