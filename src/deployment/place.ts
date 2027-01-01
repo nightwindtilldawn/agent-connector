@@ -11,6 +11,8 @@ import { setTimeout as wait } from "node:timers/promises";
 const BUSY_MS = 5_000;
 const BUSY = new Set(["EBUSY", "EPERM", "EACCES"]);
 const codeOf = (error: unknown) => (error as { code?: string }).code ?? "";
+/** Whether it may be over in a moment: another program has the file open, or is putting a new one in its place. A full drive isn't. */
+export const passes = (error: unknown): boolean => BUSY.has(codeOf(error)) || codeOf(error) === "ENOENT";
 
 /** The clock that files are stamped by moves in steps of up to 16 ms: of two writes within one, the second can't be seen. */
 const STEP_MS = 50;

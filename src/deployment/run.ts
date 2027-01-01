@@ -8,7 +8,8 @@
 //   node src/deployment/run.ts history                       what is on record
 //
 // `carry` and `recover` run from a copy beside the checkpoints: they replace the very files they were started from, and
-// an earlier version may not have them. `--json` gives plain data. The data folder is the engine's (AGENT_CONNECTOR_DATA).
+// an earlier version may not have them. `--json` gives plain data. The data folder is the engine's (AGENT_CONNECTOR_DATA),
+// and the installation is where this file is. `--folder` and `--data-folder` name others: a copy is told both.
 import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -20,9 +21,13 @@ import { type Ask, planDeployment, planRestoration, type PlanBody, upgraded } fr
 import { backWrong } from "./types.ts";
 
 const COPIED = "AGENT_CONNECTOR_DEPLOY_FROM";
-const dataDir = dataDirOf();
-/** The installation: where this was started from, or where the copy's first program was. */
-const folder = process.env[COPIED] ?? resolve(import.meta.dirname, "../..");
+const FOLDERS = ["--folder", "--data-folder"];
+/** What a command is about, by whole paths: a copy runs in another folder, and its command may be given in another shell. */
+interface Where {
+  /** The installation. */
+  at: string;
+  dataDir: string;
+}
 
 /** A plan in the owner's words. The page shows the same facts. */
 export function words(plan: Plan): string {
@@ -65,19 +70,26 @@ export function outcome(d: Deployment): string {
   return `${d.id}: ${said}${down}${d.detail ? ` ${d.detail}` : ""}${wrong.join("")}`;
 }
 
-const settling = (file: string, at: string) => `node "${file}" recover --folder "${at}"`;
+const settling = (file: string, { at, dataDir }: Where) => `node "${file}" recover --folder "${at}" --data-folder "${dataDir}"`;
 
-/** Copies this folder to where nothing replaces it, and goes on there. */
-function fromCopy(args: string[]): Promise<number> {
-  const tool = join(dataDir, "checkpoints", "tool", `${Date.now()}-${process.pid}`);
+/**
+ * Copies what this needs to where nothing replaces it, and goes on there. This folder alone isn't enough: it reads
+ * rules from files all over `src`, and they read others. `main.ts` stays out: without it a copy knows that it is one,
+ * also when somebody runs the command below by hand.
+ */
+function fromCopy(argv: string[], where: Where): Promise<number> {
+  const tool = join(where.dataDir, "checkpoints", "tool", `${Date.now()}-${process.pid}`);
+  const src = resolve(import.meta.dirname, "..");
   mkdirSync(join(tool, "app"), { recursive: true });
-  cpSync(import.meta.dirname, join(tool, "src", "deployment"), { recursive: true });
+  cpSync(src, join(tool, "src"), { recursive: true, filter: (from) => resolve(from) !== join(src, "main.ts") });
   cpSync(resolve(import.meta.dirname, "../../app/engine.mjs"), join(tool, "app", "engine.mjs"));
   writeFileSync(join(tool, "package.json"), '{ "type": "module" }\n');
-  console.log(`If this is cut short, settle it with:\n  ${settling(join(tool, "src", "deployment", "run.ts"), folder)}`);
-  const child = spawn(process.execPath, ["--no-warnings", join(tool, "src", "deployment", "run.ts"), ...args], {
+  const file = join(tool, "src", "deployment", "run.ts");
+  console.log(`If this is cut short, settle it with:\n  ${settling(file, where)}`);
+  const args = argv.filter((x, i) => !FOLDERS.includes(x) && !FOLDERS.includes(argv[i - 1] ?? ""));
+  const child = spawn(process.execPath, ["--no-warnings", file, ...args, "--folder", where.at, "--data-folder", where.dataDir], {
     // Outside the installation: a folder that is a program's own can't be replaced.
-    ...{ cwd: tool, env: { ...process.env, [COPIED]: folder }, stdio: "inherit", windowsHide: true },
+    ...{ cwd: tool, env: { ...process.env, [COPIED]: where.at }, stdio: "inherit", windowsHide: true },
   });
   return new Promise((done) => child.on("exit", (code) => done(code ?? 1)));
 }
@@ -85,8 +97,23 @@ function fromCopy(args: string[]): Promise<number> {
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const option = (name: string) => (rest.includes(name) ? (rest[rest.indexOf(name) + 1] ?? null) : null);
-  const at = option("--folder") ?? folder;
-  if ((command === "carry" || command === "recover") && !process.env[COPIED] && existsSync(join(import.meta.dirname, "../main.ts"))) return fromCopy(argv);
+  const wrong = (why: string) => {
+    console.error(why);
+    return 2;
+  };
+  const original = existsSync(join(import.meta.dirname, "../main.ts"));
+  const from = option("--folder") ?? process.env[COPIED] ?? (original ? resolve(import.meta.dirname, "../..") : null);
+  const named = option("--data-folder");
+  // A copy that somebody runs by hand knows neither, and would look in the usual places.
+  if (!from || (!original && !process.env[COPIED] && !named))
+    return wrong("This is a copy of the command. Name the installation with --folder, and its data folder with --data-folder.");
+  // Made anew it would be empty, and then nothing in it was ever cut short.
+  if (rest.includes("--data-folder") && !(named && existsSync(named))) return wrong(`There is no data folder ${named ?? "named"}.`);
+  const where: Where = { at: resolve(from), dataDir: resolve(named ?? dataDirOf()) };
+  const { at, dataDir } = where;
+  // The application that is started, and what asks it, read it from here.
+  if (dataDir !== dataDirOf()) process.env.AGENT_CONNECTOR_DATA = dataDir;
+  if ((command === "carry" || command === "recover") && !process.env[COPIED] && original) return fromCopy(argv, where);
   mkdirSync(dataDir, { recursive: true });
   const history = new DeploymentHistory(dataDir);
   const host = new LocalHost(dataDir, at);
@@ -121,7 +148,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const carry: Carry = {
-      ...{ dataDir, history, host, say: (text) => console.log(text), settle: settling(import.meta.filename, at) },
+      ...{ dataDir, history, host, say: (text) => console.log(text), settle: settling(import.meta.filename, where) },
       approve: async (plan, since) => {
         if (await host.running()) return approveThroughEngine(dataDir, plan, (t) => console.log(t));
         // Asked again while everything stands still: not for long.
