@@ -10,6 +10,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Checkpoint, Version } from "./history.ts";
+import { passes } from "./place.ts";
 
 export const LEDGER = "ledger.db";
 /** What an earlier version has no place for, beside the ledger (src/deployment/kept.ts). */
@@ -20,8 +21,9 @@ export const isKey = (name: string) => ["agent-key", "workbench-key", "browser-s
 export const isSetting = (name: string) => (/\.json$/.test(name) && name !== "server.json") || isKey(name);
 /** Folders kept with them: the clients' helpers, and the app's own window settings without its caches. */
 const FOLDERS = ["antigravity-channel", "claude-channel", "deepseek-channel", "deepseek-plugin", "app"];
-/** `LOCK` is empty, and the app keeps it locked until the last of its processes has ended. It makes it again by itself. */
-const CACHE = /Cache$|^lockfile$|^LOCK$|^Singleton|^Crashpad$/i;
+const CACHE = /Cache$|^lockfile$|^Singleton|^Crashpad$/i;
+/** The app's own lock files, by their path. They are empty, locked until its last process has ended, and made again by it. */
+const LOCKS = /^app\/(?:.+\/)?LOCK$/;
 /** What it doesn't hold, on purpose, and why. The preview says so. */
 export const LEFT_OUT: Readonly<Record<string, string>> = {
   snapshots: "What turns changed. It stays in place, and an earlier ledger only refers to what is there already.",
@@ -120,7 +122,10 @@ export function kept(dataDir: string): string[] {
     }
   };
   for (const f of FOLDERS) if (existsSync(join(dataDir, f))) walk(join(dataDir, f));
-  return out.map((f) => f.replaceAll("\\", "/")).sort();
+  return out
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => !LOCKS.test(f))
+    .sort();
 }
 
 /** Room for what a run writes: a checkpoint and the ledger that is prepared, and as much again to spare. Null when there is enough, else what is missing. */
@@ -166,6 +171,7 @@ export async function takeCheckpoint(from: {
       } catch (error) {
         if (!existsSync(source)) break; // gone since it was listed
         wrong = `${path} can't be copied. (${(error as Error).message})`;
+        if (!passes(error)) throw new Error(wrong);
       }
       if (Date.now() > end) throw new Error(wrong);
     }
