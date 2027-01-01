@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { AgentUsage, NativeReleaseView } from "../../src/api-types.ts";
+import { cursorQuota } from "../../src/grok-usage.ts";
 import { paidLabels } from "../../src/billing-types.ts";
 import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
@@ -104,18 +105,7 @@ export function BuildAllowance({ reading }: { reading: Weekly }) {
         <small>No current shared reading for this setup. Check Usage in the Grok dashboard.</small>
       </>
     );
-  const { observedAt, usedPercent, resetAt } = reading;
-  return (
-    <Allowance
-      quota={{
-        agent: "grok-acp",
-        observedAt,
-        source: "Grok Bot cache",
-        notice: "Shared across Grok apps for included models.",
-        windows: [{ id: "weekly", name: "Shared weekly", short: "Week", usedPercent, resetAt, windowSeconds: 604800 }],
-      }}
-    />
-  );
+  return <Allowance quota={cursorQuota(reading)} />;
 }
 
 export function AccountSummary({
@@ -133,11 +123,14 @@ export function AccountSummary({
   build: boolean;
   weeklyAllowance?: Weekly;
 }) {
+  const shared = build && !failed && quotas?.find((q) => q.validUntil !== undefined);
   return (
     <div className="usage-account">
       <div>
         {!build && failed && <Notice tone="warning">Account refresh failed. Any readings shown are from the last successful update.</Notice>}
-        {build ? (
+        {shared ? (
+          <Allowance quota={shared} />
+        ) : build ? (
           <BuildAllowance reading={weeklyAllowance} />
         ) : quotas?.length ? (
           quotas.map((q) => <Allowance key={q.agent} quota={q} failed={failed} />)
