@@ -466,13 +466,14 @@ export function Workspace({
   }
   async function act(run: () => Promise<unknown>, local?: (reason: string | null) => void) {
     // A project editor reports beside its own control. A delayed save there must never dismiss another form.
+    const origin = binding.current;
     if (!local) notify("");
     try {
       const done = (await run()) as { result?: { state?: string; reason?: string } };
       const refusal = notApplied(done?.result ?? {});
       if (local) local(refusal);
       else if (refusal) notify(refusal);
-      else {
+      else if (origin === binding.current) {
         notify("Changes saved.");
         popup("");
       }
@@ -596,7 +597,8 @@ export function Workspace({
   const [overlay, show] = useState<"left" | "right">(),
     [modal, showModal] = useState(""),
     [reference, focusEvidence] = useState<number>();
-  const binding = useRef("");
+  // A reopened dialog is a new interaction even when the task and revision are identical.
+  const binding = useRef({ task: "" });
   function identity() {
     return t
       ? JSON.stringify([
@@ -614,7 +616,7 @@ export function Workspace({
   function popup(name: string) {
     if (modal === IMPORT && !name) org.close();
     if (modal === TASK_FORM && !name) forms.close();
-    binding.current = identity();
+    binding.current = { task: identity() };
     showModal(name);
   }
   const [expanded, expand] = useState<string[]>([]),
@@ -2765,7 +2767,7 @@ export function Workspace({
     if (modal === OPERATIONS) return <OperationsPanel changes={changes} operations={operations} />;
     const own = groupingDialog();
     if (own) return own;
-    if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
+    if (binding.current.task !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
     if (!t) return <p>Task no longer available.</p>;
     if (modal === DECISIONS || modal === RECORD)
       return (

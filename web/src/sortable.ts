@@ -34,7 +34,7 @@ const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").ma
 export function sortGesture(e: ReactPointerEvent, id: string, o: SortOptions) {
   if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !o.container) return;
   // Never from a text field, a menu or the resize handle.
-  if ((e.target as HTMLElement).closest("input, textarea, select, .item-menu, [role=separator], [data-no-drag]")) return;
+  if ((e.target as HTMLElement).closest("input, textarea, select, .ui-menu, [role=separator], [data-no-drag]")) return;
   e.stopPropagation(); // a row's press is not its bar's
 
   const list = [...o.container.querySelectorAll<HTMLElement>(o.items)];

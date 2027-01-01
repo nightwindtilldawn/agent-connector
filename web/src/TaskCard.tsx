@@ -47,7 +47,7 @@ export function TaskCard({
 }: {
   task: BoardTask;
   byId: Map<string, BoardTask>;
-  act: (run: () => Promise<unknown>) => void;
+  act: (run: () => Promise<unknown>) => Promise<void>;
   /** What the offers on a card need; absent when the running engine keeps none. */
   offers?: { modeOf: (project: string) => AgentWriteMode; sessions: Session[] };
 }) {
