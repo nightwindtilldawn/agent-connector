@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { CoordinatorWakeups, TeamWake, WakeReason } from "../src/api-types.ts";
 import { COORDINATOR_WAKE_REASONS, TEAM_DEFAULTS } from "../src/api-types.ts";
+import { Billing } from "../src/billing.ts";
 import { COORDINATOR_WAKE_TEXT, wakeText } from "../src/team-wakes.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 import { engine, type EngineOptions, LEAD, OTHER, REVIEWER, type Setup, task, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
@@ -509,6 +510,41 @@ test("a stop that passes lets the wake-up go afterwards, and one that doesn't dr
   g.s.pass(601 * 60_000);
   await g.s.timers();
   assert.equal(g.s.teamAutonomy.view(g.a.run).why, "expired");
+});
+
+test("the provider's billing setting decides for the coordinator as for anybody: until the owner allows it nothing leaves or is charged", async (t) => {
+  const g = await ground(t, { providerManaged: true });
+  const billing = new Billing(g.s.db);
+  g.allow(g.a.run, 5);
+  await g.ask("a");
+  for (let i = 0; i < 3; i++) await g.pass();
+  const waits = () => g.wakes().find((w) => w.recipient === COORD && w.state === "waiting");
+  assert.deepEqual([waits()?.hold, g.used(g.a.run), g.left().length], ["billing", 0, 0]);
+  assert.deepEqual(
+    g.report().runs.map((r) => [r.used, r.waiting, r.hold]),
+    [[0, 1, "billing"]],
+  );
+  const all = g.s.integrations.all();
+  const change = {
+    provider: "test",
+    revision: billing.view(all).revision,
+    rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+    acceptProviderBilling: true,
+  };
+  assert.equal(billing.change({ kind: "user" }, change, all), undefined);
+  await g.settles();
+  assert.equal(g.left().length, 1);
+});
+
+test("a coordinator whose access the owner takes away is told nothing, and no run pays", async (t) => {
+  const g = await ground(t);
+  g.allow(g.a.run, 5);
+  await g.ask("a");
+  const before = g.used(g.a.run);
+  const [agent, sessionId] = COORD.split(":") as [string, string];
+  g.s.access.revoke({ kind: "session", agent, sessionId });
+  for (let i = 0; i < 3; i++) await g.pass();
+  assert.deepEqual([g.left().length, g.used(g.a.run)], [0, before]);
 });
 
 test("storage refuses to charge a run for waking somebody who isn't its coordinator, or past what its owner allowed", async (t) => {

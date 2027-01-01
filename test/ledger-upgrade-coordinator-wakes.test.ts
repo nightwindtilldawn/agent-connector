@@ -117,8 +117,8 @@ test("after the upgrade a cause is still one, the new reasons are taken and no o
   };
   const attends = { attend_run: "r1", attend_wake: "w-2", attend_revision: 1 };
   for (const missing of Object.keys(attends)) assert.throws(bind(`m-${missing}`, { ...attends, [missing]: null }), /CHECK/);
-  for (const more of [{ run: "r1" }, { single_run: "r1" }, { sender: "codex:a" }])
-    assert.throws(bind("m-more", { ...attends, ...more }), /CHECK|ABORT|constraint/i);
+  const others: Array<Record<string, string>> = [{ run: "r1" }, { single_run: "r1" }, { sender: "codex:a" }];
+  for (const more of others) assert.throws(bind("m-more", { ...attends, ...more }), /CHECK/);
   assert.throws(() => db.prepare("UPDATE team_autonomy SET coordinator_wakes = 5").run(), /only withdrawn/);
   const policy = (wakes: number) => () =>
     db

@@ -49,6 +49,20 @@ Conflicts: the report names a task that waits on another run's task, a session w
 
 The drawing of the coordinator's overview, of Activity and of the receipt is held by the `coordinator` rehearsal. The tests hold their rules (`web/src/team-coordinator-view.ts`, `web/src/team-receipt.ts`).
 
+### Waking the coordinator
+
+The owner's terms of 1 January 2027 ([ADR 0012](adr/0012-project-coordinator-and-team-conversation.md), "Waking the coordinator"). What decides is `src/team-coordinator-wakes.ts`; what delivers is `src/team-wakes.ts`.
+
+| Requirement | Implemented in | Evidence | Status |
+|---|---|---|---|
+| Off by default and set per run | `coordinatorWakes` in `src/team-autonomy.ts` | CW1, CW21, CW23, `autonomy` | Held by test and rehearsal |
+| The requesting run's turns pay, within its limit, billing and access | `attendingWake`, `team_delivery_debit` (`src/team-coordinator-wakes-schema.ts`), `TeamRuns.admit` | CW2, CW7, CW9, CW11, CW12, CW13, CW15, CW20 | Held by test |
+| Event-driven, with no model polled | `CoordinatorWakes.raise`, called in the writes themselves | CW2, CW3, CW4, CW17 | Held by test |
+| One wake-up for a decision, and one for several | `TeamWakes.arise`, the grouping time | CW2, CW7, CW16 | Held by test |
+| Only an actionable decision wakes it | the three reasons and their `stands` | CW3, CW4, CW17, CW20 | Held by test |
+| A coordinator at work is told in the turn it has | `TeamWakes.watching`, `CoordinatorWakes.waits` | CW5, CW6 | Held by test |
+| Frequency and tokens are reported, and what isn't known is said to be | `CoordinatorWakes.report` | CW18, CW24, `coordinator` | Held by test and rehearsal. No real client's numbers were read |
+
 ### Left: navigation
 
 | Requirement | Implemented in | Evidence | Status |
@@ -260,6 +274,30 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CA11 | `test/team-attention.test.ts` | "a request whose authority's time has passed is lapsed for everybody from then, also before the engine's pass records it" |
 | CA12 | `test/coordinator-rollback.test.ts` | "what leaders asked the coordinator stays on record after a restoration and waits for nobody, also what a run started since asked" |
 | CO27 | `test/team-coordination.test.ts` | "an ended coordinator's role is kept with the authority that names it: housekeeping and the board go on past retention, and a role no authority names is removed as before" |
+| CW1 | `test/team-coordinator-wakes.test.ts` | "nothing wakes the coordinator until the owner says so for a run, whatever waits for it" |
+| CW2 | `test/team-coordinator-wakes.test.ts` | "a leader's request wakes the coordinator once, on a turn of the run that asked, and the answer wakes that leader" |
+| CW3 | `test/team-coordinator-wakes.test.ts` | "a plan an agent proposed wakes the coordinator only where its authority lets it approve that plan" |
+| CW4 | `test/team-coordinator-wakes.test.ts` | "a run with its last two turns wakes the coordinator only while another run has turns to give" |
+| CW5 | `test/team-coordinator-wakes.test.ts` | "a coordinator at work isn't sent a second prompt: its next answer names what came, and nobody pays for that" |
+| CW6 | `test/team-coordinator-wakes.test.ts` | "what it never read in its turn is sent after it, and list_tasks tells it as well" |
+| CW7 | `test/team-coordinator-wakes.test.ts` | "each run pays for its own: one that can't holds up nobody, and one read settles what waits in every run" |
+| CW8 | `test/team-coordinator-wakes.test.ts` | "with no session left in any run, what was asked still goes as a coordinator's wake-up, on the run that asked" |
+| CW9 | `test/team-coordinator-wakes.test.ts` | "the owner's number is the most a run pays for, and raising it lets what waited go" |
+| CW10 | `test/team-coordinator-wakes.test.ts` | "a stop that passes lets the wake-up go afterwards, and one that doesn't drops what it was for" |
+| CW11 | `test/team-coordinator-wakes.test.ts` | "the provider's billing setting decides for the coordinator as for anybody: until the owner allows it nothing leaves or is charged" |
+| CW12 | `test/team-coordinator-wakes.test.ts` | "a coordinator whose access the owner takes away is told nothing, and no run pays" |
+| CW13 | `test/team-coordinator-wakes.test.ts` | "storage refuses to charge a run for waking somebody who isn't its coordinator, or past what its owner allowed" |
+| CW14 | `test/team-coordinator-wakes.test.ts` | "an ordinary message to the coordinator is charged to no run, and nobody in a run reaches it unasked" |
+| CW15 | `test/team-coordinator-wakes.test.ts` | "one that definitely didn't arrive gives its turn and its place back, and one nobody can tell of keeps both" |
+| CW16 | `test/team-coordinator-wakes.test.ts` | "a restart between the event and the send loses nothing and sends nothing twice" |
+| CW17 | `test/team-coordinator-wakes.test.ts` | "progress, notes and finished tasks never wake the coordinator" |
+| CW18 | `test/team-coordinator-wakes.test.ts` | "the owner's view counts wake-ups and their tokens, and says what it couldn't measure" |
+| CW19 | `test/team-coordinator-wakes.test.ts` | "the coordinator's wake-up is a fixed text with its own id, and names the one tool it decides with" |
+| CW20 | `test/team-coordinator-wakes.test.ts` | "between the decision and the handoff …: nothing is handed over, and the turn is given back (eleven tests, one for each thing taken away)" |
+| CW21 | `test/ledger-upgrade-coordinator-wakes.test.ts` | "what a ledger held of wake-ups, deliveries and policies is there after the upgrade, with every rule it had" |
+| CW22 | `test/ledger-upgrade-coordinator-wakes.test.ts` | "after the upgrade a cause is still one, the new reasons are taken and no others, and a binding says all of it or nothing" |
+| CW23 | `test/team-autonomy-view.test.ts` | "waking the coordinator is off until the owner ticks it, for a workstream's run alone, within the engine's own limits" |
+| CW24 | `test/team-coordinator-view.test.ts` | "what waking the coordinator came to is said with what couldn't be measured, never as nothing" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |
 | CV2 | `test/team-coordinator-view.test.ts` | "what the form sends is what the engine takes, and the view it answers reads back as the form" |
 | CV3 | `test/team-coordinator-view.test.ts` | "a form that can't be saved says what is missing, and sends nothing" |
