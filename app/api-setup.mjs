@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join, extname } from "node:path";
 
-// The ordinary workbench may only open the editor. No key or account data
+// The ordinary workbench may read numeric spend and setup status. No keys or account identifiers
 // passes through its renderer, browser APIs, engine, request logs or history.
 const providers = new Set(["claude-agent", "openai-api", "deepseek-api", "xai-api", "gemini-api"]);
 const origin = "https://api-setup.invalid";
@@ -31,9 +31,11 @@ function command(node, root, provider, input) {
   });
 }
 
+export const spendingSummary = (node, root) => command(node, root, "summary", null);
+
 // A new nonpersistent partition serves only built assets from disk. Even the
 // top-level document uses no sockets, bearer, service worker or external URLs.
-export async function setupWindow({ parent, provider, node, theme, root, workspace = false, check = false }) {
+export async function setupWindow({ parent, provider, node, theme, root, workspace = false, limitsOnly = false, reporting = false, check = false }) {
   if (!providers.has(provider) || process.platform !== "win32" || !root || !node) throw Error("Unavailable.");
   const local = session.fromPartition("api-setup-" + randomUUID(), { cache: false });
   local.setPermissionCheckHandler(() => false);
@@ -63,7 +65,7 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
   const win = new BrowserWindow({
     parent,
     modal: !!parent,
-    title: workspace ? "Agent Connector · API conversation" : "Agent Connector · API account",
+    title: limitsOnly ? "Agent Connector · Spending limits" : workspace ? "Agent Connector · API conversation" : "Agent Connector · API account",
     width: workspace ? 980 : 640,
     height: workspace ? 800 : 720,
     minWidth: 360,
@@ -177,7 +179,7 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
     busy = true;
     try {
       const view = await command(node, root, provider, input);
-      return current(event) && view ? { view, theme, workspace } : null;
+      return current(event) && view ? { view, theme, workspace, limitsOnly, reporting } : null;
     } catch {
       return null;
     } finally {

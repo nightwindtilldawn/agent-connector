@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { apiLabel, SpendingContext, figures } from "./spending.ts";
+export { apiLabel } from "./spending.ts";
+import { Fragment, useState, useContext } from "react";
 import { setupProviders as apiProviders, type SetupProvider } from "../../src/api-routes/provider-catalog.ts";
-import { Button, FieldMessage, SettingsGroup, SettingRow } from "./ui/index.ts";
+import { Button, NavRow, FieldMessage, SettingsGroup, SettingRow } from "./ui/index.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
-
-export const apiLabel = (provider: (typeof apiProviders)[number]) => (provider.id === "xai-api" ? "xAI" : provider.name) + " API";
 
 export function ApiSetupLink({ agent }: { agent?: string }) {
   const open = typeof window !== "undefined" && window.agentConnector?.openApiSetup;
+  const spend = useContext(SpendingContext);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const providers = apiProviders.filter((p) => agent === undefined || p.agent === agent);
@@ -21,29 +22,51 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
       setError(true);
     } finally {
       setBusy(false);
+      spend.refresh();
     }
   }
-  const rows = providers.map((p) => (
-    <SettingRow
-      key={p.id}
-      id={"api-" + p.id + (agent ? "-agent" : "")}
-      label={
-        <span className="billing-name">
-          <AgentLogo agent={p.agent} size={16} />
-          {apiLabel(p)}
-        </span>
-      }
-      help={open ? "Separate key and budget · Saving sends no requests" : "Requires desktop API setup"}
-    >
-      {open ? (
-        <Button size="sm" disabled={busy} onClick={() => edit(p.id)}>
-          Key &amp; budget
-        </Button>
-      ) : (
-        <span>Unavailable</span>
-      )}
-    </SettingRow>
-  ));
+  const rows = providers.map((p) => {
+    const info = figures(spend.rows?.find((r) => r.id === p.id));
+    const available = typeof window !== "undefined" && !!window.agentConnector?.apiSpending;
+    return (
+      <Fragment key={p.id}>
+        <SettingRow
+          id={"api-" + p.id + (agent ? "-agent" : "")}
+          label={
+            <span className="billing-name">
+              <AgentLogo agent={p.agent} size={16} />
+              {apiLabel(p)}
+            </span>
+          }
+          help={
+            available
+              ? spend.loading
+                ? "Reading setup…"
+                : info.account
+              : open
+                ? "Separate key and budget · Saving sends no requests"
+                : "Requires desktop API setup"
+          }
+        >
+          {open ? (
+            <Button size="sm" aria-label={available ? "Manage " + apiLabel(p) : undefined} disabled={busy} onClick={() => edit(p.id)}>
+              {available ? "Manage" : "Key & budget"}
+            </Button>
+          ) : (
+            <span>Unavailable</span>
+          )}
+        </SettingRow>
+        {available && (
+          <NavRow
+            id={"spend-" + (agent ? "agent" : "billing") + "-" + p.id}
+            label="API spending"
+            summary={spend.loading ? "Reading…" : info.summary}
+            onOpen={() => spend.open(p.id)}
+          />
+        )}
+      </Fragment>
+    );
+  });
   const content = (
     <>
       {rows}

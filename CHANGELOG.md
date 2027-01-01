@@ -13,6 +13,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **[API spending](docs/api-workbench.md#spending-in-settings).** Open a provider from Integrations or compare local API budgets in Usage. Review daily estimates, holds and reports, then adjust limits in the private Windows editor.
 - **[Private API conversations](docs/api-workbench.md).** Set up OpenAI and Anthropic in Windows Settings and open supervised chats from New session. Unreported estimates count toward the budget with a 20% buffer. With reporting enabled, open chats check provider costs every five hours and replace covered estimates automatically. Schema 54 upgrades the recognized billing trial without replaying requests.
 - [Shared Memory checkpoints](docs/ordinary-mcp-memory.md#contribution-checkpoints) prompt agents to share a reusable finding with evidence after checked work. Existing permissions apply. Automatic submissions have duplicate checks and limits per session and project.
 

@@ -91,3 +91,31 @@ export function validSetupKey(key: unknown): key is string {
   // Never claim provider verification from a prefix. Reject known non-inference credentials.
   return typeof key === "string" && /^[!-~]{8,4096}$/.test(key) && !/^(sk-ant-|sk-admin-|https?:\/\/)/i.test(key);
 }
+
+/** Only this projection crosses into the desktop Workbench. */
+export interface LedgerSummary {
+  month: string;
+  daily: { day: string; micros: number }[];
+  recent: {
+    at: number;
+    disputed: boolean;
+    held: number | null;
+    confirmed: number | null;
+    micros: number | null;
+    input: number | null;
+    output: number | null;
+  }[];
+  blocked: boolean;
+  confirmed: number;
+  estimated: number;
+  reserved: number;
+  counted: number;
+  reported: number | null;
+  paid: number | null;
+  included: number | null;
+}
+export interface Spending {
+  id: SetupProvider;
+  limits: (ApiLimits & { saved: boolean }) | null | "unavailable";
+  ledger?: LedgerSummary | null | "unavailable";
+}
