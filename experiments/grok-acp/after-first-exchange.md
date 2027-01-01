@@ -59,7 +59,7 @@ node experiments/grok-acp/coding-check.mjs <absolute-path-to-grok.exe>
 The client asks before each read because of the reviewed settings, not because of `--tools Edit`, which has no effect. Connector answers without a card and never grants standing access:
 
 - **Allowed:** ordinary files up to 1 MB inside the workspace. A path that does not exist is left to the client to report.
-- **Declined:** links, folders, hidden files, names that look like secrets, other drives and network paths, and anything outside the workspace.
+- **Declined:** links, folders, hidden files, [names that suggest a secret](../../docs/antigravity-cli.md#what-a-session-does), other drives and network paths, and anything outside the workspace.
 - **Session ends:** a read that completes without permission, a changed or repeated report, or any tool other than a read, a to-do update or a single edit.
 
 Each request appears in the conversation and the audit log. The file's text is not stored. Declining ends the turn because the client treats it as a cancellation. An allowed file's text goes to the provider, like the rest of the conversation. If a future build stopped asking, Connector could only end the session after the read, so repeat both checks for every build and use an account that cannot reach sensitive files.

@@ -3,11 +3,25 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
+/** A file or a folder that may be where a secret is kept. */
+const SECRET = /(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i;
+/** The tokens of a style sheet are colours and sizes. */
+const STYLE = /\.(?:css|less|sass|scss)$/i;
+const PROGRAM = /\.(?:[cm]?[jt]sx?|cc?|cpp|cs|go|hpp|h|java|kt|php|py|rb|rs|svelte|swift|vue)$/i;
+/**
+ * In a program's own name, what the program does with secrets, or that it tests one. Add a word only if it can't say
+ * whose, which or where a secret is: "secrets_local.py", "token_api.py" and "api-key.ts" may hold one.
+ */
+const WORKS_ON =
+  /(?<=^|[._-])(?:(?:credentials?|secrets?|tokens?|key)[_-](?:algorithm|cache|chain|descriptor|file|identifier|management|manager|provider|ring|usage)s?|(?:tokens?|key)\.(?:spec|test))(?=[._-])/gi;
+
 function ordinaryName(path: string) {
   const parts = path.split(sep);
   if (parts.some((p) => !p || p.startsWith(".") || /[. ]$|[/:*?"<>|\p{Cc}\p{Cf}]/u.test(p) || /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(p)))
     return false;
-  return !/(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i.test(path);
+  if (STYLE.test(path)) return true;
+  const name = parts.pop()!;
+  return !SECRET.test([...parts, PROGRAM.test(name) ? name.replace(WORKS_ON, "") : name].join(sep));
 }
 
 export function readIdentity(workspace: string, file: unknown): string | undefined {
