@@ -207,7 +207,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     if(width===1280){
       await run("window.usageCase=undefined");
       const ring=q('.topbar [data-agent="grok-acp"] .ring-hit');
-      await wait(ring);
+      await wait(ring+"?.querySelector('.ring-value span:last-child')?.textContent==='75%'","Verified Cursor percentage in toolbar");
       if(await run("!!document.querySelector('.topbar :is([data-agent=grok],[data-agent=grok-bot])')"))
         throw Error("Inactive Grok sources took toolbar slots");
       await click(ring);

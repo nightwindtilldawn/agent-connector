@@ -42,6 +42,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
+import { cursorQuota } from "./grok-usage.ts";
 import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
@@ -463,6 +464,21 @@ export function startServer({
       notify();
     }
   }, 2000).unref();
+
+  // Project only the desktop's validated reading. Keep the catalog and account identity
+  // private, and leave the quota service's billing, registry and history inputs untouched.
+  function displayQuotas(desktop: boolean) {
+    const list = quotas?.list() ?? [];
+    if (!desktop) return list;
+    try {
+      const catalog = nativeReleases.find((r) => r.legacy);
+      const reading = catalog && grokBuildAllowance(catalog.view());
+      if (reading) return [...list, cursorQuota(reading)];
+    } catch {
+      // A broken optional catalog must not hide other providers' limits.
+    }
+    return list;
+  }
 
   const server = boundServer ?? createServer();
   server.on("request", async (req, res) => {
@@ -1353,7 +1369,7 @@ export function startServer({
             requests.cards().filter((card) => desktopOwner || !desktopSession(card.agent)),
           );
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
-        if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        if (path === "/api/quotas") return json(res, 200, displayQuotas(desktopOwner));
         // Read-only: what the registry holds about each signed-in account. It changes nothing and reaches no service.
         if (path === "/api/registry") {
           return registry
@@ -1616,7 +1632,7 @@ export function startServer({
           const error = quotas.balances.setToolbarCurrency(agent, account, currency);
           if (error) return json(res, 400, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/balances/stop-counting" && quotas) {
           const { key } = await readBody(req);
@@ -1624,7 +1640,7 @@ export function startServer({
           const error = quotas.balances.stopCounting(key);
           if (error) return json(res, 409, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/balances/reference" && quotas) {
           const { key } = await readBody(req);
@@ -1632,11 +1648,11 @@ export function startServer({
           const error = quotas.balances.resetReference(key);
           if (error) return json(res, 404, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/quotas/refresh") {
           await quotas?.refresh(true);
-          return json(res, 200, quotas?.list() ?? []);
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         const hookSwitch = /^\/api\/hooks\/(claude|codex)$/.exec(path);
         if (hookSwitch) {

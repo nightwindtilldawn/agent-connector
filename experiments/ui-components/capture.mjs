@@ -131,9 +131,22 @@ const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
 // Desktop setup preview. No installation, stored trust, billing edit or subprocess.
 const { profileQuery } = await import("../../src/execution-profile.ts");
 const { releaseProfile, operations, trialPrompt } = await import("../../src/grok-native-policy.ts");
+// The disposable Bot account matches this desktop catalog. Its cache is
+// deliberately different from the CLI percentage in the same rehearsal.
+const sharedCursor = !!args["agents-only"] && !!process.env.UI_PREVIEW_USAGE;
+if (sharedCursor) {
+  const {cachePath,component,grokBotDir}=await import("../../src/agents/grok-bot.ts");
+  const put=(key,schemaVersion,value)=>writeFileSync(cachePath(grokBotDir(),key),JSON.stringify(key)+"\n"+JSON.stringify({schemaVersion,value}));
+  put("sand.client.slice.client-meta.account-slot",1,"preview|example");
+  put("sand.client.slice.account."+component("preview|example")+".weekly-usage.cache",3,{
+    kind:"present",selectedTeamId:null,expiresAtMs:Date.now()+600_000,
+    reading:{readAtMs:Date.now()-60_000,usage:{unifiedPlanName:"Plus",isTeamSeat:false,isSandTrial:false,
+      hasNonZeroIncludedLimit:true,percentUsed:25,nextResetMs:Date.now()+86400_000}},
+  });
+}
 const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-4.7", build:"a".repeat(64),
   file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
-  workspace:"D:\\Example\\Workspace", account:"example", tenant:"personal", expires:Date.now()+3600000 };
+  workspace:"D:\\Example\\Workspace", account:sharedCursor?"preview|example":"example", tenant:"personal", expires:Date.now()+3600000 };
 const {descriptor} = releaseProfile(candidate);
 for(const op of operations) registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"preview"}});
 const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."},
@@ -153,12 +166,13 @@ let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
 const nativeReleases={
+  legacy:sharedCursor,
   revision:()=>"preview",
   async listModels(input){
     if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
     return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new","claude-sonnet-4-5","gpt-5.4-mini","gpt-5.4-"+ "extended-context-".repeat(4)+"preview"];
   },
-  view:()=>({provider:"Grok Build",...(args["agents-only"] && {weeklyAllowance:{observedAt:Date.now()-60_000,validUntil:Date.now()+600_000,resetAt:Date.now()+86400_000,usedPercent:25}}),canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
+  view:()=>({provider:"Grok Build",...(args["agents-only"] && !sharedCursor && {weeklyAllowance:{observedAt:Date.now()-60_000,validUntil:Date.now()+600_000,resetAt:Date.now()+86400_000,usedPercent:25}}),canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true})),
     ...(args["agents-only"]?[{...candidate,setup:"second-install",id:"earlier",mode:"owner",version:"2.0.9",expires:candidate.expires-1000,qualified:true}]:[])]}),
   startupDecision(input){

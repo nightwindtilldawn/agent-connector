@@ -40,7 +40,7 @@ Account readings cover the provider’s own window. Open the source below the al
 
 ### Cursor (Grok Build) and imported history
 
-Open **Integrations → Cursor → View usage** for Cursor (Grok Build) sessions. Settings search accepts both **Cursor** and **Grok Build**. The Cursor shortcut in the toolbar opens the same usage report. A dash means the toolbar has no verified percentage. Open the report to check the shared weekly allowance.
+Open **Integrations → Cursor → View usage** for Cursor (Grok Build) sessions. Settings search accepts both **Cursor** and **Grok Build**. The Cursor shortcut in the toolbar opens the same usage report. The desktop toolbar, Agent HUD and Usage report show the same verified shared weekly allowance for included models. The toolbar and HUD show the percentage remaining. Usage also shows the percentage used, the time of the reading and the reset. A dash means no verified percentage is available. An expired reading disappears even while idle. Paired browsers receive no shared Cursor allowance.
 
 Grok CLI and Grok Bot return to the toolbar when their sessions are open and a reading exists. Balance controls stay available after a session closes. To inspect inactive readings, open **Usage → Allowances → Other Grok accounts**. Original sessions keep their names. **Usage → Activity** shows a separate CLI or Bot report only when that source still has non-Build usage or charges in the selected period. Historical `grok-*-build` CLI transcripts stay in the ledger under their original `grok` agent and appear on the Cursor report, labelled as CLI transcripts. The Cursor model picker uses the same Cursor totals.
 

@@ -2,6 +2,7 @@
 import { StrictMode, useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { subscribe, type Session } from "./api.ts";
+import { useCurrentQuotas } from "./currentQuotas.ts";
 import { getFinished, noteFinished, setFinished, useFinished } from "./finished.ts";
 import { useNotificationDrag } from "./notification-drag.ts";
 import { stripReads } from "./strip-reads.ts";
@@ -132,7 +133,8 @@ function Strip() {
     if (focus && !box.current?.contains(document.activeElement)) focusing(false);
   });
   const finished = useFinished();
-  const model = useMemo(() => notifications(snapshot ?? empty, finished, prefs), [snapshot, finished, prefs]);
+  const quotas = useCurrentQuotas(snapshot?.quotas ?? null);
+  const model = useMemo(() => notifications({ ...(snapshot ?? empty), quotas }, finished, prefs), [snapshot, quotas, finished, prefs]);
   const { waiting, working, done } = model;
   const recent = useRef(new Map<string, Activity>());
   useEffect(() => {
