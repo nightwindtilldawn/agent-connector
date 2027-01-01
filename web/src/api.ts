@@ -30,6 +30,7 @@ export interface Summary {
   total: TokenTotals;
   byAgent: Array<{ agent: string } & TokenTotals>;
   byModel: Array<{ agent: string; model: string } & TokenTotals>;
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 /** One file a measured turn changed (workspace snapshots before and after it). */
@@ -671,7 +672,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
-    statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
+    statsNote: "Earlier Grok CLI Build transcripts count toward Cursor. Current sessions contribute only when token counts are available.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },

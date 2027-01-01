@@ -6,7 +6,8 @@ import type { AgentUsage as Usage, ModelUsage, NativeReleaseView } from "../../s
 import { AGENTS, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
-import { aggregate, amount, series } from "./agent-usage.ts";
+import { aggregate, amount, cursorCoverage, series } from "./agent-usage.ts";
+import { originLabel } from "../../src/grok-usage.ts";
 import { Button, ChevronRightIcon, Picker, Disclosure, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
 export const UsageContext = createContext<{
@@ -114,18 +115,15 @@ function useReport(agent: string, filter: string) {
   const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
   const charges = context.chargesBySource ? (context.chargesBySource.get(agent) ?? []) : costsFor(usage, agent);
-  const missing = usage ? "Unreported" : failed ? "Unavailable" : "Reading…";
+  const coverage = agent === "grok-acp" ? cursorCoverage(usage?.availability?.[agent]) : null;
+  const missing = usage ? (coverage && !total ? "Unavailable" : "Unreported") : failed ? "Unavailable" : "Reading…";
   const status = failed
     ? usage
       ? "Refresh failed. Showing the previous reading."
       : "Usage unavailable. Refresh to retry."
     : refreshing || !usage
       ? "Reading usage…"
-      : !total
-        ? filter
-          ? "No recorded tokens for this model in this period."
-          : "No recorded tokens in this period."
-        : null;
+      : (coverage ?? (total ? null : filter ? "No recorded tokens for this model in this period." : "No recorded tokens in this period."));
   return { ...context, rows, total, missing, status, charges };
 }
 
@@ -208,7 +206,7 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
   const models = usageModels(usage, agent, filter);
   const profile = profileFor(agent);
   const byType = group === "type";
-  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => row.model))];
+  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => (row.origin ? row.model + "\0" + row.origin : row.model)))];
   return (
     <>
       <AccountSummary
@@ -221,7 +219,6 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
       />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
-        {agent === "grok-acp" && <CardHelp>Only reported turns from managed Grok Build sessions are counted. Earlier sessions may be missing.</CardHelp>}
         <div className="usage-heading">
           <h4>Token usage</h4>
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}
@@ -254,15 +251,18 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
                 <span>Token share</span>
               </div>
               {groups.map((id) => {
-                const counts = byType ? total : aggregate(rows.filter((r) => r.model === id))!;
+                const [model, origin] = byType ? [id, undefined] : id.split("\0");
+                const counts = byType ? total : aggregate(rows.filter((r) => r.model === model && (r.origin ?? "") === (origin ?? "")))!;
                 const share = total.tokens ? (100 * counts.tokens) / total.tokens : null;
-                const source = !byType && profile.source?.(id);
+                const source = !byType && profile.source?.(model);
+                const recorded = originLabel(origin);
                 return (
                   <div className="usage-row" key={id}>
                     <div>
-                      <strong>{byType ? id : label(id, models)}</strong>
+                      <strong>{byType ? id : label(model, models)}</strong>
                       <small>
                         {source && source + " · "}
+                        {recorded && recorded + " · "}
                         {counts.requests === null ? "Requests unavailable" : amount(counts.requests, exact) + " requests"}
                       </small>
                     </div>
@@ -294,6 +294,11 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
           </>
         )}
         <Disclosure summary="How usage is counted">
+          {agent === "grok-acp" && (
+            <CardHelp>
+              Cursor combines measured sessions, managed turns and earlier Grok CLI Build transcripts. Sessions without measurements are excluded.
+            </CardHelp>
+          )}
           <CardHelp>
             Recorded input includes cache reads and writes. Output includes reasoning. Token share divides each row’s input plus output by all tokens in the
             selected period and model.

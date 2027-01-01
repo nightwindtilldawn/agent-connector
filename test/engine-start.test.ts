@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import * as gate from "../src/deployment/gate.ts";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
 import { engineEnvironment } from "./fixtures/engine-environment.ts";
+import { appBearer } from "../app/engine.mjs";
 import { freePort } from "./workbench-client.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-start-"));
@@ -313,4 +314,34 @@ test("the hook sends only the hook key: an old engine's server.json without one 
   assert.equal(code, 0); // never blocks the agent: it asks in its own terminal
   assert.deepEqual(seen, [], "the hook contacted an engine without a hook key");
   assert.match(readFileSync(join(dataDir, "hook.log"), "utf8"), /no hook key/);
+});
+
+test("legacy Grok workspace cannot auto-open or expose a helper alongside Trusted Local and Cursor", { skip: process.platform !== "win32" }, async () => {
+  const dataDir = join(root, "retired");
+  const port = await freePort();
+  const instance = engine(dataDir, port, undefined, {
+    AGENT_CONNECTOR_GROK_ACP_WORKSPACE: homes,
+    // A source file cannot pass the release pin or launch a client.
+    AGENT_CONNECTOR_GROK_ACP_EXE: import.meta.filename,
+  });
+  try {
+    await until("engine startup", () => instance.output().includes("Workbench:"));
+    const info = readServerFile(dataDir)!;
+    assert.equal(info.pid, instance.child.pid);
+    const key = readFileSync(join(dataDir, "workbench-key"), "utf8").trim();
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/workbench/launchers`, {
+      headers: { authorization: "Bearer " + appBearer(key, info) },
+    });
+    assert.equal(response.status, 200);
+    const { launchers, releaseLists } = await response.json();
+    assert.deepEqual(
+      launchers.filter((l: { id: string }) => l.id.startsWith("grok")).map((l: { id: string }) => l.id),
+      ["grok-local"],
+    );
+    assert.ok(releaseLists.some((list: { provider: string }) => list.provider === "Grok Build"));
+    assert.doesNotMatch(instance.output(), /managed Grok/i);
+  } finally {
+    instance.child.kill();
+    await instance.exited;
+  }
 });

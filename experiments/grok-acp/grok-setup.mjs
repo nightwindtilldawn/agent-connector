@@ -33,7 +33,7 @@ const VALUED = ["--workspace", "--client", "--model"];
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
 const { config } = await source("config.ts");
-const { GROK_BUILD } = await source("grok-managed.ts");
+const { GROK_BUILD } = await source("grok-build.ts");
 const { modelCost }=await source("grok-model-info.ts");
 const { trialConfig, clientModel } = await source("grok-native-policy.ts");
 const { grokPolicy } = await source("grok-policy.ts");

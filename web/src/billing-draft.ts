@@ -13,7 +13,7 @@ export type BillingDraft = Fields & {
 export type Drafts = Map<string | null, BillingDraft>;
 
 export const dollars = (n: number) => (n / 100).toFixed(2);
-function parseAmount(text: string) {
+export function parseAmount(text: string) {
   const [whole, decimals = ""] = text.split(".");
   return /^\d{1,10}(?:\.\d{1,2})?$/.test(text) ? Number(whole) * 100 + Number(decimals.padEnd(2, "0")) : NaN;
 }

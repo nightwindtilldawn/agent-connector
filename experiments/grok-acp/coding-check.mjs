@@ -14,7 +14,7 @@ import { PassThrough } from "node:stream";
 import { setTimeout as wait } from "node:timers/promises";
 import { openDb } from "../../src/db.ts";
 import { grokStdioArguments, LOCAL_MODEL, prepareLoopbackJob } from "../../src/grok-loopback.ts";
-import { GROK_BUILD } from "../../src/grok-managed.ts";
+import { GROK_BUILD } from "../../src/grok-build.ts";
 import { trialConfig } from "../../src/grok-native-policy.ts";
 import { privateEnvironment } from "../../src/grok-native-process.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";

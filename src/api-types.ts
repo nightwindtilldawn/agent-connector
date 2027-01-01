@@ -143,11 +143,15 @@ export interface ModelUsage {
   requests: number | null;
   input: number;
   output: number;
+  /** Original recorder when the display agent differs, or when a host file supplied the turn. */
+  origin?: string;
 }
 
 export interface AgentUsage {
   models: ModelUsage[];
   charges: { integration: string; source: import("./billing-types.ts").PaidSource; cents: number | null; pending: number }[];
+  /** Missing measurements stay distinct from a recorded zero. */
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 export interface NativeReleaseView {

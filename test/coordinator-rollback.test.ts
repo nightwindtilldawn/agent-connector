@@ -885,6 +885,11 @@ function olden(file: string) {
     .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND (sql LIKE '%team_coordination%' OR sql LIKE '%team_turn_revisions%')")
     .all() as Array<{ name: string }>;
   for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
+  // This synthetic checkpoint predates both coordination (53) and API billing (54).
+  db.exec(`DROP VIEW billing_current_statements;
+    DROP TABLE billing_gateway_statements;
+    DROP TABLE billing_gateway_usage;
+    DROP TABLE billing_gateway_prompts;`);
   for (const table of [...TABLES].reverse()) db.exec(`DROP TABLE IF EXISTS ${table}`);
   db.exec(`PRAGMA user_version = ${COORDINATOR - 1}`);
   db.close();

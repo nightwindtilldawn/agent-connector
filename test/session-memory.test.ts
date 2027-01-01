@@ -76,6 +76,110 @@ function setup(t: TestContext) {
   return { db, providers, memory, owner, run, session, approve, pending, enrollment, projects, root, nested, id };
 }
 const finding = { body: "Synthetic bluebird fact", grounds: "observed in an isolated test" };
+const lesson = {
+  checkpoint: "incident",
+  body: "The retry timer must stop when the synthetic stream closes.",
+  grounds: "Disconnect rehearsal: no second request after closing the stream.",
+};
+
+test("checkpoint checks both permissions on every call, including a replay, without affecting explicit submissions", windows, async (t) => {
+  const { session, approve, run, owner, db } = setup(t);
+  const writer = session(),
+    reader = session(),
+    both = session();
+  await approve(writer, false, true);
+  await approve(reader, true, false);
+  assert.ok((await run(writer, "contribute", lesson)).error);
+  assert.ok((await run(reader, "contribute", lesson)).error);
+  assert.ok((await run(both, "contribute", lesson)).error);
+  assert.ok((await run(writer, "contribute", finding)).revision);
+  const id = await approve(both);
+  const a = await run(both, "contribute", lesson);
+  assert.ok(a.revision);
+  assert.deepEqual(await run(both, "contribute", lesson), a);
+  assert.ok((await run(both, "contribute", { ...lesson, grounds: "Other test: changed result" })).error);
+  owner("revoke", { id });
+  assert.ok((await run(both, "contribute", lesson)).error);
+  assert.equal(owner("list").rows.length, 2);
+  const audit = new AuditLog(db).recent();
+  assert.ok(!JSON.stringify(audit).includes(lesson.body));
+  assert.ok(audit.some((e) => e.action === "project_memory_contribute" && e.reason === "incident"));
+});
+
+test("competing eligible sessions save one checkpoint, without exposing another author's handle or granting a retry after exclusion", windows, async (t) => {
+  const { fresh, save, rule, owner, run } = configured(t);
+  save([{ ...rule, contribute: true }]);
+  const sessions = [fresh(), fresh()];
+  const replies = await Promise.all(sessions.map((s) => run(s, "contribute", lesson)));
+  const i = replies.findIndex((r) => r.revision);
+  assert.ok(i >= 0);
+  assert.deepEqual(replies[1 - i], { skipped: true });
+  const winner = sessions[i];
+  owner("exclude", { agent: winner.principal.agent, sessionId: winner.principal.sessionId });
+  assert.ok((await run(winner, "contribute", lesson)).error);
+  assert.ok((await run({ ...winner, sessionBinding: {} }, "contribute", lesson)).error);
+  assert.equal(owner("list").rows.length, 1);
+});
+
+test("checkpoint limits survive reconnect and restart, suppress duplicates across sessions and stay out of explicit contributions", windows, async (t) => {
+  const { db, providers, rule, save, fresh: connect, run, owner } = configured(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const fresh = () => {
+    const expiry = now + 600000;
+    return { ...connect(), sessionExpiresAt: () => expiry, grantExpiresAt: expiry };
+  };
+  save([{ ...rule, contribute: true }]);
+  const a = fresh(),
+    b = fresh();
+  const submit = (who: ToolCall, body: string, host?: SessionMemory) => run({ ...who, idempotencyKey: randomUUID() }, "contribute", { ...lesson, body }, host);
+  const different = (n: number) => `Cache version ${n} waits for a complete snapshot before reading the index.`;
+  const skip = { skipped: true };
+  assert.ok((await submit(a, lesson.body)).revision);
+  const restarted = new SessionMemory(
+    db,
+    () => {},
+    () => providers,
+  );
+  assert.deepEqual(await submit({ ...a, sessionBinding: {} }, different(1), restarted), skip);
+  assert.deepEqual(await submit(b, "  " + lesson.body.toUpperCase().replace(" ", "  "), restarted), skip);
+  assert.deepEqual(await submit(b, lesson.body.slice(0, -1) + " safely.", restarted), skip);
+  assert.ok((await submit(b, different(1))).revision);
+  now += 3600001;
+  const again = { ...fresh(), principal: a.principal };
+  assert.ok((await submit(again, different(2))).revision);
+  now += 3600001;
+  assert.deepEqual(await submit({ ...fresh(), principal: a.principal }, different(3)), skip);
+  for (const n of [3, 4, 5]) assert.ok((await submit(fresh(), different(n))).revision);
+  assert.deepEqual(await submit(fresh(), different(6)), skip);
+  assert.equal(owner("list").rows.length, 6);
+  assert.ok((await run(fresh(), "contribute", finding)).revision);
+  now += 86400000;
+  assert.ok((await submit(fresh(), different(6))).revision);
+  assert.equal(owner("list").rows.length, 8);
+});
+
+test("checkpoints reject private and low-signal material and roll back on a late loss of access", windows, async (t) => {
+  const { session, approve, owner, run } = setup(t);
+  const a = session();
+  await approve(a);
+  for (const change of [
+    { body: "Done." },
+    { body: "All tests passed for the synthetic bluebird project." },
+    { grounds: "I checked this and it worked." },
+    { grounds: "Reproduction: " + lesson.body },
+    { grounds: "test: see https://example.invalid/sample" },
+    { body: "The maintainer is someone@example.invalid for this release." },
+  ]) {
+    assert.deepEqual(await run(a, "contribute", { ...lesson, ...change }), { skipped: true });
+  }
+  for (const change of [{ checkpoint: "other" }, { grounds: "A check: C:\\private\\notes shows the output." }]) {
+    assert.ok((await run(a, "contribute", { ...lesson, ...change })).error);
+  }
+  let checks = 0;
+  assert.ok((await run({ ...a, transportCurrent: () => ++checks < 3 }, "contribute", lesson)).error);
+  assert.equal(owner("list").rows.length, 0);
+});
 
 test("offline enrollment leaves per-session revoke available without showing records or reviving a grant", windows, async (t) => {
   const { session, approve, owner, run } = setup(t);

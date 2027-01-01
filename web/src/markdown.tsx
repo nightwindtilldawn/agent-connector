@@ -9,6 +9,7 @@ import { chartSpec } from "./rich/chart-spec.ts";
 import { CopyButton } from "./rich/CopyButton.tsx";
 import { Diagram } from "./rich/Diagram.tsx";
 import { Figure } from "./rich/Figure.tsx";
+import { formula } from "./rich/formula.ts";
 import { Fold } from "./rich/Fold.tsx";
 import { useColoured } from "./rich/highlight.tsx";
 import { closed, type Definitions, definitionsOf, MAX_DEPTH, MAX_MARKDOWN, parseInline, parseMarkdown, webAddress, written } from "./rich/parse.ts";
@@ -62,6 +63,15 @@ function Fenced({ node, source }: { node: Code; source: string }) {
   const lang = (node.lang ?? "").toLowerCase();
   const block = <CodeBlock code={node.value} lang={lang} about={node.meta} />;
   if (!closed(node, source)) return block;
+  if (lang === "math") {
+    const expression = formula(node.value);
+    if (!expression) return block;
+    return (
+      <Figure name="Formula" about={node.meta} copy={node.value}>
+        <div className="rich-formula">{expression}</div>
+      </Figure>
+    );
+  }
   const code = (
     <div className="md-code">
       <Source code={node.value} lang={lang === "mermaid" ? "" : "json"} />
@@ -141,8 +151,16 @@ function draw(node: Nodes, c: Context, depth: number): ReactNode {
   switch (node.type) {
     case "text":
       return node.value;
-    case "paragraph":
+    case "paragraph": {
+      if (node.children.length === 1 && node.children[0].type === "text") {
+        const text = node.children[0].value.trim();
+        if (text.startsWith("$$") && text.endsWith("$$") && text.length > 4) {
+          const expression = formula(text.slice(2, -2));
+          if (expression) return <div className="rich-formula">{expression}</div>;
+        }
+      }
       return <p>{inside()}</p>;
+    }
     case "heading":
       // The page has its own first and second headings; an answer's begin below them.
       return node.depth === 1 ? <h3>{inside()}</h3> : node.depth === 2 ? <h4>{inside()}</h4> : node.depth === 3 ? <h5>{inside()}</h5> : <h6>{inside()}</h6>;

@@ -13,6 +13,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **[API spending](docs/api-workbench.md#spending-in-settings).** Open a provider from Integrations or compare local API budgets in Usage. Review daily estimates, holds and reports, then adjust limits in the private Windows editor.
+- **[Private API conversations](docs/api-workbench.md).** Set up OpenAI and Anthropic in Windows Settings and open supervised chats from New session. Unreported estimates count toward the budget with a 20% buffer. With reporting enabled, open chats check provider costs every five hours and replace covered estimates automatically. Schema 54 upgrades the recognized billing trial without replaying requests.
+- [Shared Memory checkpoints](docs/ordinary-mcp-memory.md#contribution-checkpoints) prompt agents to share a reusable finding with evidence after checked work. Existing permissions apply. Automatic submissions have duplicate checks and limits per session and project.
+
 - Team now groups sessions under stronger workstream and agent headings. Each agent shows its first five
   sessions plus any selected or waiting sessions. Search reveals every match, and folded agents show a waiting count.
 
@@ -110,6 +114,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Removed
 
+- Retire the Grok Build Managed helper and ignore its old workspace startup variable. Keep Cursor-backed sessions, Trusted Local, reviewed Team startup and history.
+
 - Retired the unused initiative inbox, settings and agent protocol. Team and the Workbench use
   [session organization](docs/session-organization.md). When earlier records exist, owners can inspect
   them under **Workbench → Projects → Earlier decisions**, close proposals, detach associations and
@@ -123,6 +129,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Guidelines checks the current revision after losing a save response. Refused task offers keep the recipient, and delayed responses leave newer dialogs alone.
 - Leaving Knowledge asks before discarding unsent Claude task text, alongside any unfinished owner excerpt or correction.
 
+- The simulated Muse sign-in keeps its interactive console hidden. Local and CI tests now report leftover temporary entries, reclaim their own directory and check for surviving Windows processes.
+- **Cursor (Grok Build) reports token amounts again.** Historical `grok-*-build` CLI transcripts stay stored as Grok CLI events and appear on the Cursor usage report with that original source. That restoration is separate from live tracking: current host-native sessions count only from a readable `usage.json` or, when that file is absent, a daemon `updates.jsonl` the CLI reader never discovers. Encrypted session stores are not opened. Statistics and Usage both mark missing current measurements as unavailable rather than zero, even when historical totals are present. One bad turn no longer drops the rest of a usage file, and a later unreadable rewrite keeps the last known good rows. Inactive CLI and Bot accounts stay separate. Managed ACP recording is unchanged and still writes each prompt once.
 - Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
 - Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
 - Development keeps unfinished branch and check edits across tabs and reopening. Overview keeps an unfinished workstream name. Refreshing an unchanged Team policy keeps the edited duration.
