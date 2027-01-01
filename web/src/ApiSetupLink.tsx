@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { apiProviders, type ApiProvider } from "../../src/api-routes/provider-catalog.ts";
+import { setupProviders as apiProviders, type SetupProvider } from "../../src/api-routes/provider-catalog.ts";
 import { Button, FieldMessage, SettingsGroup, SettingRow } from "./ui/index.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 
@@ -11,7 +11,7 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
   const [error, setError] = useState(false);
   const providers = apiProviders.filter((p) => agent === undefined || p.agent === agent);
   if (!providers.length) return null;
-  async function edit(id: ApiProvider) {
+  async function edit(id: SetupProvider) {
     if (!open || busy) return;
     setBusy(true);
     setError(false);
@@ -33,7 +33,7 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
           {apiLabel(p)}
         </span>
       }
-      help={open ? "Separate key and budget · Live API spending off" : "Requires desktop API setup"}
+      help={open ? "Separate key and budget · Saving sends no requests" : "Requires desktop API setup"}
     >
       {open ? (
         <Button size="sm" disabled={busy} onClick={() => edit(p.id)}>

@@ -91,6 +91,7 @@ declare global {
     agentConnector?: {
       displays?: () => Promise<{ id: string; label: string }[]>;
       shortcut: ShortcutBridge;
+      openApiChat?: (provider: string) => Promise<boolean>;
       openApiSetup?: (provider: string) => Promise<boolean>;
     };
   }

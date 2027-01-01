@@ -31,8 +31,13 @@ function ledger(t, { monthlyCents = 100, taskCents = 100, busyMs = 5000 } = {}) 
   assert.equal(billing.change(owner, { revision: 0, provider: null, rule, acceptOvershoot: true }, [target]), undefined);
   const children = [];
   t.after(async () => {
-    for (const c of children) c.kill();
-    await wait(50);
+    // Windows retains SQLite handles until the child actually exits.
+    await Promise.all(children.map(async (child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }));
     if (db.isOpen) db.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
@@ -205,8 +210,10 @@ test("task and monthly limits count each cent once", async (t) => {
 
 test("the same attempt and the same receipt from several processes count once", async (t) => {
   const l = ledger(t);
-  const id = await l.task();
+  // Keep process startup outside the metered interval. This test races
+  // request writers, not the guard's independent one-second polling timer.
   const procs = await l.fleet(4);
+  const id = await l.task();
   const request = { task: id, attempt: "one", fingerprint: "f", ceiling: 30 };
   const admitted = await l.race(procs, { mode: "admit", request });
   assert.equal(count(admitted, (r) => r.result?.ok && !r.result.replayed), 1);

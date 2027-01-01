@@ -22,6 +22,7 @@ export type Sample = keyof typeof samples;
 export const validPrompt = (text: unknown): text is string =>
   typeof text === "string" && text.length <= 8000 && !!text.trim() && !/[\p{Cs}\p{Cc}]/u.test(text.replace(/[\n\t]/g, "")) && !/sk-ant-/i.test(text);
 export interface ConversationView {
+  supervised?: { workspace?: string; reporting: boolean; rehearsal: boolean };
   id: string;
   sessions: { id: string; title: string }[];
   maxOutput: number;

@@ -362,7 +362,7 @@ export function AgentPage({
           </SettingsGroup>
           {(agent === "claude" || apiProviders.some((p) => p.agent === agent)) && (
             <SettingsGroup id={agent + "-api"} title="API connection">
-              {agent === "claude" ? <ApiAgentRow /> : <ApiSetupLink agent={agent} />}
+              {agent === "claude" && !window.agentConnector?.openApiSetup ? <ApiAgentRow /> : <ApiSetupLink agent={agent} />}
               <Jump to="billing" mark="wallet" label="Spending controls" agent={agent} />
             </SettingsGroup>
           )}

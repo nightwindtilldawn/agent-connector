@@ -26,6 +26,7 @@ import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, r
 import { notificationFlight } from "./notification-flight.mjs";
 import { notificationOptions, notificationWindow } from "./notification-window.mjs";
 import { Shortcut } from "./shortcut.mjs";
+import { setupWindow } from "./api-setup.mjs";
 import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
@@ -246,6 +247,29 @@ function main() {
   }
 
   const fromWorkbench = (event) => !!win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
+  let setupOpen = false;
+  ipcMain.handle("api-setup:open", async (event, provider, workspace = false) => {
+    if (
+      typeof workspace !== "boolean" ||
+      (workspace && !["openai-api", "claude-agent"].includes(provider)) ||
+      setupOpen ||
+      !fromWorkbench(event) ||
+      !win.isFocused() ||
+      !sameOrigin(event.senderFrame.url) ||
+      process.platform !== "win32"
+    )
+      return false;
+    setupOpen = true;
+    try {
+      const editor = await setupWindow({ parent: win, provider, workspace, node: findNode().file, theme: windowTheme, root: process.env.LOCALAPPDATA });
+      if (!editor.isDestroyed()) await new Promise((done) => editor.once("closed", done));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setupOpen = false;
+    }
+  });
   // The page's theme (light or dark, System already resolved): the title bar's controls follow it at once.
   ipcMain.on("theme:set", (event, value) => {
     const theme = themeName(value);
