@@ -126,6 +126,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **The deployment command works from Claude Code's shell and while the app is still closing.** `carry` and `recover` go on from a copy that now has every file they need; before, both ended at once. The command they print for settling a deployment that was cut short names the installation and the data folder, so it works from any shell. The app starts again also where a shell tells Windows not to look for programs in the current folder. A checkpoint leaves out the app's own `LOCK` files, waits up to 5 s for a file another program has open, and names the file if that doesn't help.
 - The last session’s menu opens clear of its trigger. A second click closes the menu safely.
 - Guidelines checks the current revision after losing a save response. Refused task offers keep the recipient, and delayed responses leave newer dialogs alone.
 - Leaving Knowledge asks before discarding unsent Claude task text, alongside any unfinished owner excerpt or correction. It still asks while the project folder is unavailable.
