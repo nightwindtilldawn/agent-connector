@@ -9,6 +9,9 @@ import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
 import { BillingRequests, pendingStops, requireSync } from "./billing-requests.ts";
+import { BillingStatements, gatewayBalance, gatewayScope } from "./billing-statements.ts";
+import { offlineTariff, supervisedTariff, supervisedGPT } from "./api-routes/pricing.ts";
+import { textModels } from "./api-routes/provider-models.ts";
 
 // Only the trusted adapter supplies proof. Its maximum must cover the entire
 // operation (including retries and fallback), never a plan window or balance.
@@ -19,6 +22,12 @@ export interface BillingCapability {
   provider?: string;
   /** Trusted API gateway. Each attempt also needs its own committed hold. */
   requestMetered?: true;
+  /** Internal opt-in for the offline gateway. Ordinary meter estimates cannot settle. */
+  offlinePricing?: { account: string; tariff: string };
+  /** Desktop fixture accounts only. Never eligible for supervised carry. */
+  previewPricing?: { account: string; tariff: string };
+  /** Separate, durable desktop gateway. Never inferred from an offline quote. */
+  supervisedPricing?: { account: string; tariff: string };
   note?: string;
   /** A restriction, never proof. These routes cannot submit remote or billed requests. */
   localOnly?: true;
@@ -110,11 +119,29 @@ interface Task {
 
 export class Billing {
   readonly requests: BillingRequests;
+  readonly statements: BillingStatements;
   private readonly db: Db;
   private readonly audit: AuditLog;
-  constructor(db: Db) {
+  // A separately approved desktop turn can budget the full amount of a
+  // stopped, unresolved request. This concession is local to one guard.
+  // Ordinary handles, restarts and the original task remain stopped.
+  private readonly carry?: Readonly<{
+    provider: string;
+    account: string;
+    tariff: string;
+    task: string;
+    fingerprint: string;
+    revision: number;
+    measured?: Readonly<{ task: string; fingerprint: string; input: number; output: number; micros: number }>;
+  }>;
+  constructor(db: Db, carry?: Billing["carry"]) {
+    if (carry) {
+      if (!db.location() || !supervisedTariff(carry.tariff)) throw Error("Invalid supervised reservation.");
+      this.carry = Object.freeze({ ...carry, measured: carry.measured && Object.freeze({ ...carry.measured }) });
+    }
     this.db = db;
     this.audit = new AuditLog(db);
+    this.statements = new BillingStatements(db);
     this.requests = new BillingRequests(db, (provider, period) => ({ rule: this.effective(provider), ...this.totals(provider, period) }));
   }
   private atomic<T>(fn: () => T): T {
@@ -139,6 +166,49 @@ export class Billing {
   // All enabled sources share the provider's monthly allowance. An unresolved
   // reservation from any earlier month blocks the next until a receipt arrives.
   private totals(provider: string, period: string) {
+    const carry = this.carry;
+    const held =
+      carry &&
+      provider === carry.provider &&
+      this.global().revision === carry.revision &&
+      this.db
+        .prepare(`SELECT t.reserved FROM billing_tasks t JOIN billing_gateway_prompts g ON g.task=t.id
+        JOIN billing_request_holds h ON h.task=t.id
+        WHERE t.id=? AND t.provider=? AND t.integration=t.provider AND t.month=? AND t.mode='monitored' AND t.source='api'
+        AND t.stopping=1 AND t.request_metered=1 AND t.charged IS NULL AND t.estimate=0 AND t.reserved=4 AND t.stop_at=3
+        AND g.scope=? AND g.tariff=? AND g.completed IS NULL AND g.disputed=0 AND g.micros IS NULL
+        AND h.fingerprint=? AND h.state='unresolved' AND h.ceiling=3
+        AND (SELECT COUNT(*) FROM billing_request_holds WHERE task=t.id)=1`)
+        .get(carry.task, provider, period, gatewayScope(provider, carry.account), carry.tariff, carry.fingerprint);
+    // A measured but unclosed turn stays fully reserved. It must have one
+    // priced receipt on this account, with no dispute or missing usage.
+    const measured =
+      held &&
+      carry.measured &&
+      this.db
+        .prepare(`SELECT t.reserved FROM billing_tasks t
+      JOIN billing_gateway_prompts g ON g.task=t.id JOIN billing_request_holds h ON h.task=t.id
+      JOIN billing_gateway_usage u ON u.task=h.task AND u.attempt=h.attempt
+      WHERE t.id=? AND t.provider=? AND t.integration=t.provider AND t.month=? AND t.mode='monitored' AND t.source='api'
+      AND t.stopping=1 AND t.request_metered=1 AND t.charged IS NULL AND t.estimate=h.cents AND t.reserved=4 AND t.stop_at=3
+      AND g.scope=? AND g.tariff=? AND g.completed IS NULL AND g.disputed=0 AND g.micros IS NULL
+      AND h.fingerprint=? AND h.state='reported' AND h.cents<=h.ceiling AND h.ceiling=3
+      AND u.input=? AND u.output=? AND u.micros=?
+      AND h.cents=CAST((u.micros+9999)/10000 AS INTEGER)
+      AND (SELECT COUNT(*) FROM billing_request_holds WHERE task=t.id)=1`)
+        .get(
+          carry.measured.task,
+          provider,
+          period,
+          gatewayScope(provider, carry.account),
+          carry.tariff,
+          carry.measured.fingerprint,
+          carry.measured.input,
+          carry.measured.output,
+          carry.measured.micros,
+        );
+    const carried = held ? carry.task : undefined;
+    const exposure = (held ? Number(held.reserved) : 0) + (measured ? Number(measured.reserved) : 0);
     const row = this.db
       .prepare(`SELECT
     COALESCE(SUM(CASE WHEN charged IS NULL THEN MAX(reserved,estimate) ELSE 0 END),0) reserved,
@@ -146,16 +216,25 @@ export class Billing {
     COALESCE(SUM(charged) FILTER(WHERE month=?),0) charged, COUNT(*) FILTER(WHERE charged IS NULL) pending,
     MIN(observed) FILTER(WHERE charged IS NULL) oldest, MAX(observed) FILTER(WHERE charged IS NULL) latest,
     COUNT(*) FILTER(WHERE (charged IS NULL AND (month<>? OR stopping=1)) OR (mode='strict' AND charged>reserved)) blocked
-    FROM billing_tasks WHERE provider=? AND (month=? OR charged IS NULL OR (mode='strict' AND charged>reserved))`)
-      .get(period, period, provider, period)!;
+    FROM billing_tasks WHERE provider=? AND id IS NOT ? AND id IS NOT ? AND (month=? OR charged IS NULL OR (mode='strict' AND charged>reserved))
+    AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)`)
+      .get(period, period, provider, carried ?? null, measured ? carry!.measured!.task : null, period)!;
     const included = this.db.prepare("SELECT 1 FROM billing_included_pending WHERE provider=?").get(provider);
+    const gateway = gatewayBalance(this.db, provider, period);
     return {
+      gateway,
       charged: Number(row.charged),
-      estimated: Number(row.estimated),
-      reserved: Number(row.reserved),
-      pending: Number(row.pending) + Number(!!included),
+      carried,
+      estimated: Number(row.estimated) + (gateway?.budgetCents ?? 0) + exposure,
+      reserved: Number(row.reserved) + exposure,
+      pending: Number(row.pending) + Number(!!included) + Number(!!held) + Number(!!measured),
       blocked:
-        !!included || !!row.blocked || (!!row.pending && (this.requests.stopPending(provider) || !fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
+        (!!carry && (!held || (!!carry.measured && !measured))) ||
+        !!gateway?.paused ||
+        !!included ||
+        !!row.blocked ||
+        (!!held && this.requests.stopPending(provider)) ||
+        (!!row.pending && (this.requests.stopPending(provider) || !fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
     };
   }
   view(integrations: AgentIntegration[], readings: QuotaReading[] = [], editable = false): BillingView {
@@ -163,7 +242,7 @@ export class Billing {
       providers = new Map<string, BillingView["providers"][number]>();
     for (const i of integrations) {
       const id = i.billing?.provider ?? i.id;
-      const { charged, reserved, pending, blocked } = this.totals(id, period);
+      const { charged, reserved, pending, blocked, gateway } = this.totals(id, period);
       const entry: BillingView["providers"][number] = providers.get(id) ?? {
         id,
         name: i.name ?? id,
@@ -173,6 +252,7 @@ export class Billing {
         strict: [],
         monitored: [],
         charged,
+        ...(gateway && { gateway }),
         reserved,
         pending,
         blocked,
@@ -247,8 +327,10 @@ export class Billing {
       this.db.prepare("UPDATE billing_policy SET revision=? WHERE provider=''").run(revision);
       // An edit withdraws outstanding work under the affected rule, including a
       // rapid Off/On change between polls. Keep reservations until settled.
-      if (provider) this.db.prepare("UPDATE billing_tasks SET stopping=1 WHERE charged IS NULL AND provider=?").run(provider);
-      else this.db.exec("UPDATE billing_tasks SET stopping=1 WHERE charged IS NULL AND provider NOT IN (SELECT provider FROM billing_policy)");
+      const withdraw =
+        "UPDATE billing_tasks SET stopping=1 WHERE charged IS NULL AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)";
+      if (provider) this.db.prepare(withdraw + " AND provider=?").run(provider);
+      else this.db.exec(withdraw + " AND provider NOT IN (SELECT provider FROM billing_policy)");
       this.audit.record(
         actor,
         "billing-policy",
@@ -396,6 +478,7 @@ export class Billing {
     meter: Meter | undefined,
     start: Reading | undefined,
     requestMetered: boolean,
+    pricing?: BillingCapability["offlinePricing"],
   ) {
     if (requestMetered) requireSync(this.db);
     return this.atomic(() => {
@@ -424,7 +507,7 @@ export class Billing {
       const period = month(),
         totals = this.totals(provider, period);
       if (totals.blocked) return decide("Usage is stale or unresolved. Paid turns are paused.");
-      const available = r.monthlyCents - totals.charged - totals.reserved;
+      const available = r.monthlyCents - totals.charged - totals.reserved - (totals.gateway?.budgetCents ?? 0);
       const strict = r.mode === "strict";
       if (strict && (!meter.guaranteed?.includes(p.source) || !cents(p.enforcedMaximumCents) || !p.enforcedMaximumCents))
         return decide("Strict Budget requires a provider-guaranteed maximum.");
@@ -436,12 +519,19 @@ export class Billing {
         .prepare(`INSERT INTO billing_tasks (id,provider,integration,source,month,mode,reserved,stop_at,opened,observed,request_metered)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, provider, integration, p.source, period, r.mode, amount, stop, start.at, start.at, Number(requestMetered));
+      if (pricing)
+        this.db
+          .prepare("INSERT INTO billing_gateway_prompts(task,scope,tariff) VALUES(?,?,?)")
+          .run(id, gatewayScope(provider, pricing.account), pricing.tariff);
       return decide(undefined, id + " reserved USD cents=" + amount);
     });
   }
   private observe(id: string, sample?: Reading, beforeRead?: ReturnType<BillingRequests["snapshot"]>): "continue" | "stop" | "done" {
     return this.atomic(() => {
-      const t = this.db.prepare("SELECT * FROM billing_tasks WHERE id=? AND charged IS NULL").get(id) as Task | undefined;
+      const t = this.db
+        .prepare(`SELECT * FROM billing_tasks WHERE id=? AND charged IS NULL
+        AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)`)
+        .get(id) as Task | undefined;
       if (!t) return "done";
       const audit = (result: string, reason: string) => this.audit.record(system, "billing-meter", t.provider, result, id + " / " + t.source + " / " + reason);
       // A final, task-bound receipt supersedes estimates, even following a
@@ -464,17 +554,18 @@ export class Billing {
       // even when the provider continues generating after cancellation.
       // Only request reports advance a gateway estimate. An earlier poll can be overtaken by a
       // report, and a fresh poll must never refresh an old hold or erase a later observation.
+      const streaming = !!rows && rows.pending === 1 && rows.requests <= 2 && rows.latest === rows.oldest && this.requests.streamFresh(id, rows.oldest);
       const usableEstimate =
         sample?.kind === "estimate" &&
         fresh(sample.at) &&
         (rows
-          ? beforeRead && sample.cents >= beforeRead.reported && sample.cents <= t.estimate && (rows.oldest === null || fresh(rows.oldest))
+          ? beforeRead && sample.cents >= beforeRead.reported && sample.cents <= t.estimate && (rows.oldest === null || fresh(rows.oldest) || streaming)
           : sample.at >= t.observed && sample.cents >= t.estimate);
       if (usableEstimate && !rows) this.db.prepare("UPDATE billing_tasks SET estimate=?,observed=? WHERE id=?").run(sample.cents, sample.at, id);
       if (t.stopping) return "stop";
       let reason: string | undefined;
       if (rows && pendingStops(this.db).has(id)) reason = "retry interrupted stop";
-      else if (!usableEstimate || !fresh(t.observed)) reason = "unreliable usage";
+      else if (!usableEstimate || (!fresh(t.observed) && !streaming)) reason = "unreliable usage";
       else {
         const r = this.effective(t.provider),
           totals = this.totals(t.provider, t.month);
@@ -508,6 +599,10 @@ export class Billing {
       id,
       source,
       (s) => {
+        if (!this.db.isOpen) {
+          active.delete(id);
+          return "done";
+        }
         const pending = pendingStops(this.db);
         try {
           const action = this.observe(id, s, beforeRead);
@@ -537,15 +632,56 @@ export class Billing {
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
     const localOnly = i.billing?.localOnly === true;
     const requestMetered = i.billing?.requestMetered === true;
+    const supervised = i.billing?.supervisedPricing;
+    if (this.carry && (!supervised || this.carry.provider !== provider || this.carry.account !== supervised.account || this.carry.tariff !== supervised.tariff))
+      throw Error("Reservation belongs to another supervised gateway.");
+    const preview = i.billing?.previewPricing;
+    const pricing = preview ? { ...preview } : supervised ? { ...supervised } : i.billing?.offlinePricing && { ...i.billing.offlinePricing };
+    if (preview) {
+      if (
+        supervised ||
+        i.billing?.offlinePricing ||
+        !requestMetered ||
+        !i.workbench?.desktopOnly ||
+        provider !== i.id ||
+        !this.db.location() ||
+        pricing?.account !== "offline-conversation-fixture" ||
+        !textModels.some((m) => m.provider === provider && m.tariff === pricing.tariff) ||
+        !this.db.prepare("SELECT 1 FROM preview_owner WHERE provider=?").get(provider)
+      )
+        throw Error("Invalid preview gateway.");
+      requireSync(this.db);
+    } else if (supervised) {
+      if (
+        i.billing?.offlinePricing ||
+        !requestMetered ||
+        !i.workbench?.desktopOnly ||
+        provider !== i.id ||
+        !this.db.location() ||
+        !pricing ||
+        !(
+          (provider !== "openai-api" && supervisedTariff(pricing.tariff)) ||
+          (supervisedGPT(provider, pricing.tariff) &&
+            !this.carry &&
+            this.db.prepare("SELECT 1 FROM gpt_profile WHERE provider=? AND account=?").get(provider, pricing.account))
+        ) ||
+        !pricing.account
+      )
+        throw Error("Invalid supervised gateway.");
+      requireSync(this.db);
+    } else if (pricing && (!requestMetered || !offlineTariff(pricing.tariff) || this.db.location() !== null))
+      throw Error("Offline pricing requires an isolated in-memory gateway.");
     if (requestMetered && (localOnly || i.billing?.providerManaged)) throw Error("Request metering requires a dedicated API route.");
     if (localOnly && (i.billing?.providerManaged || i.billing?.meter)) throw Error("Local-only routes cannot declare a paid transport.");
     const meter = i.billing?.meter;
     // Only one workbench owns a ledger. A restarted engine never resumes a turn.
     if (usable(meter)) {
       const pending = this.db
-        .prepare("SELECT id,source,request_metered FROM billing_tasks WHERE integration=? AND provider=? AND charged IS NULL")
+        .prepare(`SELECT id,source,request_metered FROM billing_tasks WHERE integration=? AND provider=? AND charged IS NULL
+          AND NOT EXISTS (SELECT 1 FROM billing_gateway_prompts WHERE task=billing_tasks.id AND completed IS NOT NULL)`)
         .all(i.id, provider) as Pick<Task, "id" | "source" | "request_metered">[];
       for (const t of pending) {
+        if (t.id === this.carry?.task || t.id === this.carry?.measured?.task) continue;
         if (t.request_metered && (!requestMetered || requestMonitors.get(this.db)?.has(t.id))) continue;
         this.monitor(meter, t.id, t.source, provider, !!t.request_metered, true);
       }
@@ -611,7 +747,7 @@ export class Billing {
       if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {
-        reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start, requestMetered);
+        reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start, requestMetered, pricing);
       } catch {
         return deny(unavailable);
       }

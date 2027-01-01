@@ -1,5 +1,9 @@
 # Concurrent API requests and missing usage
 
+For the real SDK, see the [Claude Agent desktop rehearsal](../../docs/claude-agent-offline.md).
+The investigation below is historical. The [approved offline policy](../../docs/api-funded-routes.md)
+now covers provisional settlement, reservations and reconciliation.
+
 Independent offline investigation for [#202](https://github.com/nightwindtilldawn/agent-connector/pull/202) at `1fa950f`. Run `node --test experiments/api-route-offline/requests.test.mjs`. All nine cases passed on Windows with Node 24.19.0. Everything here is synthetic. This directory is outside production and the default test glob. It creates no provider connection, real account, billing ledger, key or permission.
 
 ## Result

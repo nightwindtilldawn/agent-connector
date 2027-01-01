@@ -205,6 +205,7 @@ function Spending({ session, view }: Props) {
         />
         <StatusItem tone="neutral" label="Budget on hold" value={usd(view.reservedCents)} />
       </StatusList>
+      <CardHelp>Completed estimates count against the budget with a 20% buffer. Matching reports replace those estimates and their buffer.</CardHelp>
       {view.reservedCents > 0 && <CardHelp>Holds reduce the available budget before sending. Only measured tokens count toward the cost shown below.</CardHelp>}
       {view.lastMeasurement && (
         <CardHelp>

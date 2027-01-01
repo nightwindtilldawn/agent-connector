@@ -7,10 +7,12 @@ import { quoteSample, sendSample, type SampleRequest, type SampleTransport } fro
 import type { BillingRequests, ReportResult } from "../../src/billing-requests.ts";
 import type { PromptGateway } from "../../src/api-routes/gateway.ts";
 
+const sample: SampleRequest = Object.freeze({ model: "sample", input: 100, maxOutput: 100 });
+export const sampleCeiling = quoteSample("initial", sample)!.ceiling;
+
 export async function loopbackRequest(ledger: BillingRequests, gateway: PromptGateway, attempt: string, transport: SampleTransport) {
   const host = "127.0.0.1";
   const token = "Bearer " + randomUUID();
-  const sample: SampleRequest = { model: "sample", input: 100, maxOutput: 100 };
   const body = JSON.stringify(sample);
   let consumed = false;
   const server = createServer({ maxHeaderSize: 4096 }, (req, res) => {
@@ -44,14 +46,15 @@ export async function loopbackRequest(ledger: BillingRequests, gateway: PromptGa
         const writes: Promise<ReportResult>[] = [];
         const sent = await ledger.forward({ task, attempt, identity, ceiling }, gateway.current, (report) => {
           // The scripted exchange has exactly one usage record per attempt. No provider receipt is synthesized.
-          const result = sendSample(gateway, attempt, sample, transport, (cents, evidence) => {
-            writes.push(report({ receipt: JSON.stringify([task, attempt]), cents, evidence }));
+          const result = sendSample(gateway, attempt, sample, transport, (cents, evidence, tokens) => {
+            writes.push(report({ receipt: JSON.stringify([task, attempt]), cents, evidence, tokens }));
           });
           if (result !== "sent") throw Error("Sample dispatch refused.");
         });
         const results = await Promise.all(writes);
         const state = gateway.snapshot();
-        const ok = sent === "sent" && !state.pending && !state.stopped && results.includes("counted") && results.every((r) => r === "counted" || r === "replay");
+        const ok = sent === "sent" && !state.pending && !state.unreliable && (!state.stopped || state.atLimit) &&
+          results.includes("counted") && results.every((r) => r === "counted" || r === "replay");
         if (!ok) {
           gateway.stop("Usage not confirmed.");
           ledger.stop(task);

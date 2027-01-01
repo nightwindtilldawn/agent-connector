@@ -16,6 +16,9 @@ import { modelCost, modelName } from "../../src/grok-model-info.ts";
 import { AgentPage, AgentWorkspace, SessionActions, useAgentDraft } from "./AgentWorkspace.tsx";
 import { nativeModes, resolveChoice, type Draft } from "./release-choice.ts";
 import { ClaudeSettings, useClaudeSession } from "./ClaudeSession.tsx";
+import { SpendingContext, useSpending } from "./spending.ts";
+import { ApiSpending } from "./ApiSpending.tsx";
+import { setupProviders, type SetupProvider } from "../../src/api-routes/provider-catalog.ts";
 import { Mark, navigation, destination, SettingsLinks, ProviderChoice } from "./SettingsLinks.tsx";
 import { UsageWorkspace, type Limits } from "./UsageWorkspace.tsx";
 import { NativeSetup } from "./NativeSetup.tsx";
@@ -182,7 +185,7 @@ export function SettingsDialog({
     if (open && section === "messaging") select((id) => (!id || id === "all" ? "claude" : id));
   }, [open, section]);
   const [days, setDays] = useState(7);
-  const [usageView, setUsageView] = useState<"activity" | "allowance" | "budget">("activity");
+  const [usageView, setUsageView] = useState<"activity" | "allowance" | "budget" | "api">("activity");
   const [source, setSource] = useState<string>();
   // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
   const [sub, setSub] = useState<Subpage | null>(null);
@@ -209,18 +212,42 @@ export function SettingsDialog({
   const focusTab = useRef<SettingsSection | null>(null);
   // Bound section history to this visit. Nested editors still own their own Back action.
   const [history, setHistory] = useState<
-    { id: SettingsSection; provider: string; source?: string; usageView: typeof usageView; scroll: number; focus: string; notificationOrigin?: string }[]
+    {
+      id: SettingsSection;
+      provider: string;
+      source?: string;
+      usageView: typeof usageView;
+      scroll: number;
+      focus: string;
+      spending?: SetupProvider;
+      notificationOrigin?: string;
+    }[]
   >([]);
   const last = history.at(-1);
+  const [spending, setSpending] = useState<SetupProvider>();
+  const route = setupProviders.find((p) => p.id === spending);
+  const spend = useSpending(open && ["agents", "usage", "billing"].includes(section), (id) =>
+    choose("agents", setupProviders.find((p) => p.id === id)?.agent, false, undefined, false, undefined, id),
+  );
   const restore = useRef({ scroll: 0, focus: "" });
   const [landing, setLanding] = useState<string>();
   const [revision, revise] = useState(0);
-  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false, notificationOrigin?: string) {
+  function choose(to: SettingsSection, agent?: string, direct = false, target?: string, back = false, notificationOrigin?: string, api?: SetupProvider) {
     openMenu(false);
     const next = agent ?? (direct && to === "agents" ? firstIntegration() : direct && (to === "usage" || to === "capabilities") ? "all" : provider);
     if (to === "usage" && suspended) return;
     const selected = next === "all" && to === "agents" ? firstIntegration() : (!next || next === "all") && to === "messaging" ? "claude" : next;
-    if (!sub && to === section && selected === provider && !target && !back && !(to === "usage" && source)) {
+    if (
+      !(section === "usage" && usageView === "api") &&
+      !spending &&
+      !api &&
+      !sub &&
+      to === section &&
+      selected === provider &&
+      !target &&
+      !back &&
+      !(to === "usage" && source)
+    ) {
       if (direct) setHistory([]);
       return;
     }
@@ -232,7 +259,8 @@ export function SettingsDialog({
       usageView,
       scroll: here?.scrollTop ?? 0,
       notificationOrigin,
-      focus: document.activeElement?.getAttribute("data-return") ?? "",
+      spending,
+      focus: document.activeElement?.getAttribute("data-return") ?? (document.activeElement?.id.startsWith("spend-") ? document.activeElement.id : ""),
     };
     leave(() => {
       restore.current = back && last ? last : { scroll: 0, focus: "" };
@@ -241,11 +269,22 @@ export function SettingsDialog({
         sub.back();
         setSub(null);
       }
+      setSpending(back ? last?.spending : api);
       setLanding(back ? last?.notificationOrigin : to === "usage" && target ? "settings-title" : target);
       select(selected);
       if (to === "usage") {
         setSource(back ? last?.source : selected === "all" ? undefined : sourceForIntegration(selected));
-        setUsageView(back && last ? last.usageView : target === "usage-allowance" ? "allowance" : target === "usage-budget" ? "budget" : "activity");
+        setUsageView(
+          back && last
+            ? last.usageView
+            : target === "usage-allowance"
+              ? "allowance"
+              : target === "usage-budget"
+                ? "budget"
+                : target === "usage-api"
+                  ? "api"
+                  : "activity",
+        );
       }
       if (to === section) revise((v) => v + 1);
       onSection(to);
@@ -264,9 +303,14 @@ export function SettingsDialog({
   // A deferred navigation (after Discard or Save) can commit after the next frame. Follow the actual selection.
   useLayoutEffect(() => {
     if (focusTab.current !== section) return;
+    if (spending) {
+      focusTab.current = null;
+      subHeading.current?.focus({ preventScroll: true });
+      return;
+    }
     focusTab.current = null;
     focusCategory(tabList.current);
-  }, [section]);
+  }, [section, spending]);
   // A subpage's title takes the focus when it opens, so the keyboard and screen readers follow the page.
   const subHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -298,6 +342,7 @@ export function SettingsDialog({
         let item = document.getElementById(target);
         // Only the isolated Claude Agent host owns a Monitored Budget. After integration
         // discovery settles, ordinary installations offer the existing API requirements.
+        if (!item && target === "claude-api-preview") item = document.getElementById("api-claude-agent-agent");
         if (!item && target === "claude-agent-budget") {
           item = document.getElementById("claude-api-preview");
           if (root.querySelector("[data-missing-provider=claude-agent]")) select("claude");
@@ -317,7 +362,13 @@ export function SettingsDialog({
         row.scrollIntoView({ block: "nearest" });
         return;
       }
-      const origin = Array.from(root.querySelectorAll<HTMLElement>("[data-return]")).find((el) => el.dataset.return === focus && el.offsetWidth);
+      if (focus.startsWith("spend-usage-")) {
+        const group = document.getElementById(focus)?.closest("details");
+        if (group && !group.open) group.open = true;
+      }
+      const origin = Array.from(root.querySelectorAll<HTMLElement>('[data-return],[id^="spend-"]')).find(
+        (el) => (el.dataset.return === focus || el.id === focus) && el.offsetWidth,
+      );
       if (focus && (!origin || origin.closest('[aria-busy="true"]'))) return;
       root.scrollTop = scroll;
       if (!origin && root.scrollTop + 1 < scroll) return;
@@ -337,6 +388,7 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (!open) {
+      setSpending(undefined);
       setHistory([]);
       openMenu(false);
       return;
@@ -476,66 +528,87 @@ export function SettingsDialog({
               ) : null}
               <div className="manage-title">
                 <h2 id="settings-title" tabIndex={-1} ref={subHeading}>
-                  {sub?.title ?? destination(section)}
+                  {route ? "API spending" : (sub?.title ?? destination(section))}
                 </h2>
                 <div className="manage-actions">
                   {!sub && section === "capabilities" && <ProviderChoice all />}
+                  {route && !suspended && !(last?.id === "usage" && last.usageView === "api") && (
+                    <Button variant="quiet" onClick={() => choose("usage", "all", false, "usage-api")}>
+                      All providers
+                    </Button>
+                  )}
+                  {section === "usage" && !source && usageView !== "api" && window.agentConnector?.apiSpending && (
+                    <Button data-return="usage-api" onClick={() => choose("usage", "all", false, "usage-api")}>
+                      API spending
+                    </Button>
+                  )}
                   <div className="settings-head-actions" ref={setHeaderSlot} />
                 </div>
               </div>
-              <SettingsHeaderSlot.Provider value={headerSlot}>
-                <div className="management-content ui-framed-groups" key={revision}>
-                  {(section === "general" || section === "notifications") && (
-                    <div className="manage-stack">
-                      <SettingsGroup id="main-general" title="General">
-                        <General theme={theme} setTheme={setTheme} />
-                      </SettingsGroup>
-                      <SettingsGroup id="main-notifications" title="Notifications">
-                        <NotificationSettings shortcut={<ShortcutRow />} />
-                      </SettingsGroup>
-                    </div>
-                  )}
-                  {section === "messaging" && <MessagingSettings onSubpage={setSub} initialTarget={landing} />}
-                  {(section === "usage" || last?.id === "usage") && (
-                    <Activity mode={section === "usage" ? "visible" : "hidden"}>
-                      <UsageWorkspace
-                        changes={changes}
-                        limits={limits}
-                        view={usageView}
-                        select={setUsageView}
-                        source={source}
-                        open={(id) => {
-                          setSource(id);
-                          select((id && integrationForSource(id)) ?? "all");
+              <SpendingContext.Provider value={spend}>
+                <SettingsHeaderSlot.Provider value={headerSlot}>
+                  <div className="management-content ui-framed-groups" key={revision}>
+                    {(section === "general" || section === "notifications") && (
+                      <div className="manage-stack">
+                        <SettingsGroup id="main-general" title="General">
+                          <General theme={theme} setTheme={setTheme} />
+                        </SettingsGroup>
+                        <SettingsGroup id="main-notifications" title="Notifications">
+                          <NotificationSettings shortcut={<ShortcutRow />} />
+                        </SettingsGroup>
+                      </div>
+                    )}
+                    {section === "messaging" && <MessagingSettings onSubpage={setSub} initialTarget={landing} />}
+                    {(section === "usage" || last?.id === "usage") && (
+                      <Activity mode={section === "usage" ? "visible" : "hidden"}>
+                        <UsageWorkspace
+                          changes={changes}
+                          limits={limits}
+                          view={usageView}
+                          select={setUsageView}
+                          source={source}
+                          open={(id) => {
+                            setSource(id);
+                            select((id && integrationForSource(id)) ?? "all");
+                          }}
+                          onBilling={() => choose("billing")}
+                        />
+                      </Activity>
+                    )}
+                    {section === "billing" && (
+                      <div className="manage-stack">
+                        <BillingSettings ref={guard} initialTarget={landing} />
+                      </div>
+                    )}
+                    {section === "capabilities" && (
+                      <>
+                        <RegistrySettings changes={changes} />
+                        <BillingPreview />
+                      </>
+                    )}
+                    {section === "knowledge" && <KnowledgeSettings changes={changes} guard={guard} />}
+                    {section === "agents" && route && (
+                      <ApiSpending
+                        profile={route}
+                        select={(p) => {
+                          setSpending(p.id);
+                          select(p.agent);
                         }}
-                        onBilling={() => choose("billing")}
                       />
-                    </Activity>
-                  )}
-                  {section === "billing" && (
-                    <div className="manage-stack">
-                      <BillingSettings ref={guard} initialTarget={landing} />
-                    </div>
-                  )}
-                  {section === "capabilities" && (
-                    <>
-                      <RegistrySettings changes={changes} />
-                      <BillingPreview />
-                    </>
-                  )}
-                  {section === "knowledge" && <KnowledgeSettings changes={changes} guard={guard} />}
-                  {section === "agents" && (
-                    <Agents
-                      guard={guard}
-                      changes={changes}
-                      hooks={hooks}
-                      setHooks={setHooks}
-                      onOpenSession={(key) => leave(() => onOpenSession(key))}
-                      onClaude={() => leave(onClaude)}
-                    />
-                  )}
-                </div>
-              </SettingsHeaderSlot.Provider>
+                    )}
+                    {section === "agents" && !route && (
+                      <Agents
+                        guard={guard}
+                        changes={changes}
+                        hooks={hooks}
+                        setHooks={setHooks}
+                        onOpenSession={(key) => leave(() => onOpenSession(key))}
+                        onClaude={() => leave(onClaude)}
+                      />
+                    )}
+                  </div>
+                </SettingsHeaderSlot.Provider>
+              </SpendingContext.Provider>
             </div>
           </div>
         </div>
