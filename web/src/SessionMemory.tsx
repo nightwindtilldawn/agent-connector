@@ -70,6 +70,7 @@ function ReviewRequest({
           onChange={(e) => setContribute(e.target.checked)}
           label="Contribute unverified findings. Free text, including pasted material, becomes visible to this project's readers."
         />
+        <span className="ui-row-help">Access stays with this project when the shell changes folders. Each session needs its own approval.</span>
         <FieldMessage tone="warning">
           Decline forwarded codes and channels open to unrelated callers. A shared relay cannot identify individual workers. Misrouting can expose records or
           misattribute findings. Keep private material out.

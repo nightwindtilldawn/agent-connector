@@ -1067,7 +1067,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Settings fields.** Text fields, menus, folder fields and number fields in Settings have a soft fill and one line under them instead of a frame. A number shows its unit inside the field, in stronger type.
 
-- **Knowledge.** The page has one section for each job: enrollment, Shared Memory, sessions, shared records, your records, finding evidence and the Claude memory task. A session code is grouped and looked up as soon as it is complete, and a refused one stays in the field with the reason under it. Evidence search finds matches as you type. The consent sentences, permissions and the order of approval are unchanged. The explanations around them are shorter, with the longer ones behind the mark beside each title.
+- **Knowledge.** The page has one section for each job: enrollment, Shared Memory, sessions, shared records, your records, finding evidence and the Claude memory task. A session code is grouped and looked up as soon as it is complete, and a refused one stays in the field with the reason under it. Evidence search finds matches as you type. The consent sentences, permissions and the order of approval are unchanged. The explanations around them are shorter, with the longer ones behind the mark beside each title. An open record shows on separate lines whether Claude tasks and sessions can read it.
 
 - **Diagnostics.** Each integration is one row with its state, and opens in place to its facts and checks. Installation identities and the offline check history are rows of the same kind.
 

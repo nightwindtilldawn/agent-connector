@@ -183,7 +183,7 @@ export function ClaudeTaskSettings({
           <>
             <div className="ui-row ui-row--stack">
               <span className="ui-row-label">{collection.name}</span>
-              <span className="ui-row-help">Existing records are private until shared. New ones use the audience chosen at submission.</span>
+              <span className="ui-row-help">Claude tasks read only records shared here. New ones use the audience chosen at submission.</span>
               {records.length > 0 && (
                 <fieldset className="ui-fieldset ui-stack">
                   <legend className="ui-legend">Record access</legend>
@@ -195,7 +195,7 @@ export function ClaudeTaskSettings({
                         const checked = e.target.checked;
                         setSelected((ids) => (checked ? [...ids, row.item] : ids.filter((id) => id !== row.item)));
                       }}
-                      label={`${row.body.slice(0, 75)} · ${collection.classified.includes(row.item) ? "Shared" : "Private"}`}
+                      label={`${row.body.slice(0, 75)} · ${collection.classified.includes(row.item) ? "Shared with Claude" : "Not shared with Claude"}`}
                     />
                   ))}
                   <Actions>
@@ -203,7 +203,7 @@ export function ClaudeTaskSettings({
                       Share selected
                     </Button>
                     <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: false })}>
-                      Make selected private
+                      Stop sharing selected
                     </Button>
                     {next && (
                       <Button

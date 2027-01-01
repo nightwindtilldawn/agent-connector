@@ -50,7 +50,7 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
           <span className="ui-row-label">Access</span>
           <span className="ui-row-help">
             {mode === "project"
-              ? "Eligible sessions get access on their next Memory call."
+              ? "Eligible sessions get access on their next Memory call, and keep it through reconnects and restarts."
               : "You approve each session with a code. A replacement connection needs a new approval."}
           </span>
         </div>
@@ -96,6 +96,11 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
         </>
       )}
       <div className="ui-row ui-row--stack">
+        {mode === "project" && (
+          <span className="ui-row-help">
+            Readers see shared excerpts and unverified findings. Contributions become visible to current and future project readers.
+          </span>
+        )}
         {mode === "project" && (
           <FieldMessage tone="warning">
             Connector can’t verify who receives shared records. Forwarding or misrouting can expose them or misattribute findings. Keep private material out.

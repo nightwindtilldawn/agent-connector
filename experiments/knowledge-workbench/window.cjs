@@ -59,14 +59,29 @@ app
       const field = ".session-code input[type=text]";
       await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
       // A whole code is looked up by itself. Part of one asks nothing, and a wrong one stays to be corrected.
-      await input(field, "ab", "HTMLInputElement");
+      await run(`(() => {
+        const send = window.fetch.bind(window);
+        window.lookups = 0;
+        window.fetch = (url, options) => {
+          if (String(url)==='/api/v1/knowledge/session-memory' && JSON.parse(options.body).action==='inspect') window.lookups++;
+          return send(url, options);
+        };
+      })()`);
+      const lookups = async count => {
+        const seen = await run("window.lookups");
+        if (seen !== count) throw Error("Expected " + count + " code lookups, saw " + seen);
+      };
+      for (const part of ["ab", "0000-0000-000"]) await input(field, part, "HTMLInputElement");
       await wait("!document.querySelector('.session-pair') && !document.querySelector('.session-code input').hasAttribute('aria-invalid')");
+      await lookups(0);
       await input(field, "0000-0000-0000", "HTMLInputElement");
       await wait("document.querySelector('.session-code input[aria-invalid=true]')?.value==='0000-0000-0000' && document.querySelector('.session-code .ui-field-message')");
       await input(field, "zzzz-zzzz-zzzz", "HTMLInputElement");
       await wait("document.querySelector('.session-code .ui-field-message')?.textContent.includes('0–9 and a–f')");
+      await lookups(1);
       await input(field, code.slice(0,4)+"-"+code.slice(4,8)+" "+code.slice(8), "HTMLInputElement");
       await wait("document.querySelector('.session-pair')?.textContent.includes('synthetic-project')");
+      await lookups(2);
       await wait("document.querySelector('.session-pair')?.textContent.includes('client routing')");
       await wait("document.querySelector('.session-memory').scrollWidth<=document.querySelector('.session-memory').clientWidth+1");
       const options = "document.querySelectorAll('.session-pair input[type=checkbox]')";
@@ -96,6 +111,7 @@ app
       await wait("document.querySelector('.session-pair')");
       await wait("document.activeElement===document.querySelector('.session-pair')");
       await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
+      await wait("document.querySelector('.session-pair').innerText.includes('stays with this project when the shell changes folders')");
       await click(options+"[1]");
       await click(options+"[2]");
       // Retain the actual grant result, but simulate a failed records page
@@ -141,6 +157,8 @@ app
       const consent=policy('input[type=checkbox]:not([aria-label])');
       await click(codexRead);
       await wait(save+".disabled");
+      // What saving leads to is in the form itself, not only behind the mark beside the title.
+      await wait("['through reconnects and restarts','visible to current and future project readers'].every(text=>document.querySelector('.memory-policy').innerText.includes(text))");
       await wait("document.querySelector('.memory-policy').textContent.includes('future eligible local session')");
       await click(consent);
       await click(claudeWrite);
@@ -323,17 +341,31 @@ app
       await click(button("Trust this Claude configuration"));
       await click(button("Create Task evidence collection"));
       const check = "document.querySelector('.claude-task input[type=checkbox]')";
+      // The open record follows both permissions, each on its own line, without being selected again.
+      const says = (row, text) => "document.querySelector('.owner-records ." + row + "')?.innerText.includes(" + JSON.stringify(text) + ")";
+      const listed = (text) => "document.querySelector('.claude-task fieldset')?.textContent.includes('· " + text + "')";
+      const sharedNote = "document.querySelector('.owner-records')?.innerText.includes('Authorized Claude tasks can read the corrected text')";
+      await wait(says("record-claude", "Not shared with Claude tasks") + " && " + says("record-sessions", "Not shared with sessions") + " && !(" + sharedNote + ")");
       await click(check);
       await click(button("Share selected"));
-      await wait("document.querySelector('.claude-task fieldset')?.textContent.includes('· Shared')");
-      // Selecting a record copies the listed row. Reselect until the list has refreshed after sharing.
-      const sharedNote = "document.querySelector('.owner-records')?.textContent.includes('Authorized tasks can read the corrected text')";
-      for (let attempt = 0; !(await run("Boolean(" + sharedNote + ")")); attempt++) {
-        if (attempt === 40) throw Error("UI check timed out: " + sharedNote);
-        await run("(()=>{const editorRecord=document.querySelector('.owner-records select'); editorRecord.selectedIndex=0; editorRecord.dispatchEvent(new Event('change',{bubbles:true}));})()");
-        await run("(()=>{const picker=Array.from(document.querySelectorAll('.owner-records select')).find(s=>s.options[0].text==='New submission'); picker.selectedIndex=1; picker.dispatchEvent(new Event('change',{bubbles:true}));})()");
-        await new Promise((r) => setTimeout(r, 250));
-      }
+      await wait(listed("Shared with Claude"));
+      await wait(says("record-claude", "Authorized tasks can read this record") + " && " + says("record-sessions", "Not shared with sessions") + " && " + sharedNote);
+      if (await run("/\\bprivate\\b/i.test(document.querySelector('.owner-records').innerText)")) throw Error("A record Claude can read is called private.");
+      // A correction still names the audience the record was opened with, so this one is refused.
+      const opened = await run("document.querySelector('.owner-records textarea').value");
+      await input(".owner-records textarea", "Correction for the earlier audience");
+      await input(".owner-records input", "Synthetic reason", "HTMLInputElement");
+      await click(button("Apply correction"));
+      await wait("document.querySelector('.owner-records [role=alert]')?.textContent.includes('audience changed')");
+      await input(".owner-records textarea", opened);
+      await input(".owner-records input", "", "HTMLInputElement");
+      await click(check);
+      await click(button("Stop sharing selected"));
+      await wait(listed("Not shared with Claude"));
+      await wait(says("record-claude", "Not shared with Claude tasks") + " && " + says("record-sessions", "Not shared with sessions") + " && !(" + sharedNote + ")");
+      await click(check);
+      await click(button("Share selected"));
+      await wait(listed("Shared with Claude") + " && " + sharedNote);
       await input(".claude-task textarea", "Synthetic memory task");
       await input(".owner-records textarea", "Unsent excerpt");
       await click("document.querySelector('#settings-tab-agents')");

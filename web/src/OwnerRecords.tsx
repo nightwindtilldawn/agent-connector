@@ -131,6 +131,8 @@ export function OwnerRecords({
     }
   }
   const current = rows.find((row) => row.id === selected?.id);
+  // What is shown is the record as last read. `selected` stays as it was opened: a correction names that state.
+  const latest = rows.find((row) => row.item === selected?.item);
   async function share(row: KnowledgeRevision) {
     if (busy || row.id !== current?.id || body !== row.body || grounds || row.sharedWithSessions) return;
     setBusy(true);
@@ -149,7 +151,7 @@ export function OwnerRecords({
       id="owner-records"
       className="owner-records"
       title="Your records"
-      about="Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest. It stays private until you share a revision."
+      about="Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest. Sharing with Claude tasks and sharing with sessions are separate. Neither happens until you choose it."
       actions={
         (before || nextRecords) && (
           <Actions>
@@ -195,7 +197,7 @@ export function OwnerRecords({
         <TextArea
           label="Excerpt"
           placeholder="Up to 4,000 characters"
-          help={selected?.sharedCollection && "This record is shared with Claude. Authorized tasks can read the corrected text."}
+          help={latest?.sharedCollection && "Authorized Claude tasks can read the corrected text."}
           value={body}
           maxLength={4000}
           disabled={busy}
@@ -256,10 +258,22 @@ export function OwnerRecords({
           </Button>
         </Actions>
       </div>
-      {current && (
-        <div className="ui-row">
+      {latest && (
+        <div className="ui-row record-claude">
           <div className="ui-row-text">
-            <span className="ui-row-label">Sharing</span>
+            <span className="ui-row-label">Claude tasks</span>
+            <span className="ui-row-help">
+              {latest.sharedCollection
+                ? "Authorized tasks can read this record and its corrections. Change this in Claude memory task below."
+                : "Not shared with Claude tasks"}
+            </span>
+          </div>
+        </div>
+      )}
+      {current && (
+        <div className="ui-row record-sessions">
+          <div className="ui-row-text">
+            <span className="ui-row-label">Shared Memory</span>
             <span className="ui-row-help">
               {current.sharedWithSessions
                 ? "Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above."
@@ -267,7 +281,7 @@ export function OwnerRecords({
                   ? "An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision."
                   : body !== current.body || grounds
                     ? "Save changes and select the saved revision to share it with authorized sessions."
-                    : "Private"}
+                    : "Not shared with sessions"}
             </span>
           </div>
           {!current.sharedWithSessions && !history.some((row) => row.item === current.item && row.sharedWithSessions) && body === current.body && !grounds && (
