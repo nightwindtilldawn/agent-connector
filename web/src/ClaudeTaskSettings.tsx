@@ -46,7 +46,7 @@ export function ClaudeTaskSettings({
       async (signal) => {
         const scope = await api.claudeTaskView(enrollment, [], signal);
         if (!scope.available || !enrollment || !scope.collection) return { scope, rows: [], next: null };
-        const page = await api.knowledgeRecords(enrollment, undefined, before);
+        const page = await api.knowledgeRecords(enrollment, before);
         const live = await api.claudeTaskView(
           enrollment,
           page.rows.map((row) => row.item),

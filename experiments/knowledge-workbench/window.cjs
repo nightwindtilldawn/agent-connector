@@ -63,7 +63,10 @@ app
         const send = window.fetch.bind(window);
         window.lookups = 0;
         window.fetch = (url, options) => {
-          if (String(url)==='/api/v1/knowledge/session-memory' && JSON.parse(options.body).action==='inspect') window.lookups++;
+          if (String(url)==='/api/v1/knowledge/session-memory' && JSON.parse(options.body).action==='inspect') {
+            window.lookups++;
+            window.ownerHeaders = options.headers;
+          }
           return send(url, options);
         };
       })()`);
@@ -321,6 +324,38 @@ app
       await click(button("Share this revision"));
       await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==='Revised synthetic observation'");
       if (await run("document.querySelector('.session-memory').textContent.includes('Synthetic criterion changed')")) throw Error("Private correction reason appeared in shared records.");
+      // The shared revision falls off the first page of a long history. The record still says it is shared, on every page.
+      await run(`(async () => {
+        const headers = window.ownerHeaders;
+        const read = async url => (await fetch(url, {headers})).json();
+        const enrollment = (await read('/api/v1/knowledge/enrollment')).active.id;
+        const [row] = (await read('/api/v1/knowledge/records?enrollment='+enrollment)).rows;
+        for (let n = 1, predecessor = row.id; n <= 50; n++) {
+          const id = crypto.randomUUID();
+          const body = n===50 ? row.body : 'Synthetic revision '+n;
+          const answer = await fetch('/api/v1/knowledge/records', {method:'POST', headers, body: JSON.stringify({action:'correct',enrollment,item:row.item,id,predecessor,body,grounds:'Synthetic'})});
+          if (!answer.ok) throw Error('Correction '+n+' failed: '+answer.status);
+          predecessor = id;
+        }
+      })()`);
+      const pick = index => run("(()=>{const records=document.querySelector('.owner-records select');records.selectedIndex="+index+";records.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      const sessions = text => "document.querySelector('.owner-records .record-sessions')?.innerText.includes("+JSON.stringify(text)+")";
+      const shown = count => "document.querySelector('.owner-records .ui-disclosure-row-meta')?.textContent==='"+count+" shown'";
+      const offered = "Boolean("+button("Share with sessions")+")";
+      // The record is still open as it was before those corrections. Its status stays in view, and it can't be shared as it is.
+      await wait(shown(50)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await pick(0);
+      await pick(1);
+      await wait(shown(50)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await click(button("Older revisions"));
+      await wait(shown(2)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await click(button("Latest revisions"));
+      await wait(shown(50)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await click(button("Stop sharing"));
+      await click(button("Remove from Shared Memory"));
+      await wait(shown(50)+" && "+sessions("Not shared with sessions")+" && "+offered);
+      await click(button("Older revisions"));
+      await wait(shown(2)+" && "+sessions("Not shared with sessions")+" && "+offered);
       console.log("Paired Workbench passed session code, consent, contribute-only access, revocation, contribution deletion, exact share and private correction checks.");
     }
     if (process.env.KNOWLEDGE_BILLING_BLOCKED === "true") {

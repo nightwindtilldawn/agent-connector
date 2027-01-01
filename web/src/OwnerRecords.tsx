@@ -30,6 +30,8 @@ export function OwnerRecords({
   const [nextHistory, setNextHistory] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   const [history, setHistory] = useState<KnowledgeRevision[]>([]);
+  // Whether sessions can read any earlier revision of the open record. Unknown until its history was read.
+  const [earlierShare, setEarlierShare] = useState<boolean>();
   const [selected, setSelected] = useState<KnowledgeRevision | null>(null);
   const [version, setVersion] = useState(0);
   const [body, setBody] = useState("");
@@ -52,11 +54,12 @@ export function OwnerRecords({
       changes,
       () =>
         Promise.all([
-          api.knowledgeRecords(enrollment, undefined, before),
-          selected ? api.knowledgeRecords(enrollment, selected.item, older) : Promise.resolve({ rows: [], next: null }),
+          api.knowledgeRecords(enrollment, before),
+          selected ? api.knowledgeHistory(enrollment, selected.item, older) : Promise.resolve({ rows: [], next: null, hasEarlierShare: undefined }),
         ]),
       ([list, revisions]) => {
         setRows(list.rows);
+        setEarlierShare(revisions.hasEarlierShare);
         setHistory(revisions.rows);
         setNextRecords(list.next);
         setNextHistory(revisions.next);
@@ -70,6 +73,7 @@ export function OwnerRecords({
         }
       },
       (failure) => {
+        setEarlierShare(undefined);
         setNextHistory(null);
         setNextRecords(null);
         setRows([]);
@@ -96,6 +100,7 @@ export function OwnerRecords({
     setBody(row?.body ?? "");
     setGrounds("");
     setHistory([]);
+    setEarlierShare(undefined);
     setError("");
     setRetryId(crypto.randomUUID());
   }
@@ -270,21 +275,25 @@ export function OwnerRecords({
           </div>
         </div>
       )}
-      {current && (
+      {latest && (
         <div className="ui-row record-sessions">
           <div className="ui-row-text">
             <span className="ui-row-label">Shared Memory</span>
             <span className="ui-row-help">
-              {current.sharedWithSessions
+              {latest.sharedWithSessions
                 ? "Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above."
-                : history.some((row) => row.item === current.item && row.sharedWithSessions)
-                  ? "An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision."
-                  : body !== current.body || grounds
-                    ? "Save changes and select the saved revision to share it with authorized sessions."
-                    : "Not shared with sessions"}
+                : earlierShare === undefined
+                  ? "Checking for shared revisions…"
+                  : earlierShare
+                    ? "An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision."
+                    : !current
+                      ? "Not shared with sessions. This record has a newer revision. Select it again to share that one."
+                      : body !== current.body || grounds
+                        ? "Not shared with sessions. Save changes and select the saved revision to share it."
+                        : "Not shared with sessions"}
             </span>
           </div>
-          {!current.sharedWithSessions && !history.some((row) => row.item === current.item && row.sharedWithSessions) && body === current.body && !grounds && (
+          {current && !current.sharedWithSessions && earlierShare === false && body === current.body && !grounds && (
             <Confirm
               key={current.id}
               label="Share with sessions"

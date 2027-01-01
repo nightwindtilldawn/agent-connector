@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CandidatePage, EvidencePage, KnowledgeCandidate, KnowledgeRevision, KnowledgePage } from "../api-types.ts";
+import type { CandidatePage, EvidencePage, KnowledgeCandidate, KnowledgeHistory, KnowledgeRevision, KnowledgePage } from "../api-types.ts";
 import type { Db } from "../db.ts";
 import { evidenceTerms, MAX_EVIDENCE_TERMS } from "../evidence-terms.ts";
 import { AuditLog } from "../messaging/audit.ts";
@@ -59,6 +59,11 @@ export class OwnerCuration {
 
   read(enrollment: string, item?: string | null, before?: string | null): KnowledgePage {
     return this.page(enrollment, item, before);
+  }
+
+  /** A page of one record's revisions, with whether sessions can still read any earlier one, on this page or not. */
+  history(enrollment: string, item: string, before?: string | null): KnowledgeHistory {
+    return this.snapshot(() => ({ ...this.page(enrollment, item, before), hasEarlierShare: this.hasEarlierShare(enrollment, item) }));
   }
 
   /** Resolve pinned versions to their owner items even after multiple private corrections. */

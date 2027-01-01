@@ -318,10 +318,10 @@ export const api = {
   dismissCandidate: (enrollment: string, id: string) => post<{ ok: true }>("/api/v1/knowledge/candidates", { action: "dismiss", enrollment, id }),
   searchKnowledge: (enrollment: string, query: string, before: string | null, signal: AbortSignal, match: EvidenceMatch = "phrase") =>
     post<import("../../src/api-types.ts").EvidencePage>("/api/v1/knowledge/search", { enrollment, query, before, match }, signal),
-  knowledgeRecords: (enrollment: string, item?: string, before?: string) =>
-    get<import("../../src/api-types.ts").KnowledgePage>(
-      "/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(item && { item }), ...(before && { before }) }),
-    ),
+  knowledgeRecords: (enrollment: string, before?: string) =>
+    get<import("../../src/api-types.ts").KnowledgePage>("/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(before && { before }) })),
+  knowledgeHistory: (enrollment: string, item: string, before?: string) =>
+    get<import("../../src/api-types.ts").KnowledgeHistory>("/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, item, ...(before && { before }) })),
   changeKnowledgeRecord: (data: {
     intakeCollection?: string;
     expectedCollection?: string | null;
