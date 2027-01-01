@@ -73,8 +73,17 @@ Each surface is qualified on its own; **no session identifier is assumed to be v
 |---|---|---|
 | **Grok CLI** (ordinary TUI sessions) | the `grok` program in a terminal (1.0.98 tested); sessions under `~/.grok/sessions/`, open ones listed in `~/.grok/active_sessions.json` | session discovery and routing-level binding on the integration branch |
 | **ACP-hosted Grok sessions** | sessions run by `grok agent stdio|serve|leader` for an ACP client | one owned by Agent Connector is the separate **Managed Grok Build** integration (`grok-acp`, [its record](../experiments/grok-acp/README.md)); someone else's ACP-hosted session stays not integrated, and doesn't appear in the open-session registry (§4) |
-| **Grok Build** | see the note below | the SDK and remote sessions: not integrated. The pinned Grok Build 2.0.15 program is what Managed Grok Build runs |
+| **Grok Build** (externally launched host sessions) | sessions the user opens in Grok Build; `meta.json` under `~/.grok/agent-host-daemon/sessions/` | discovered and organized view-only (`grok-build`). No identity, messaging, Team tools or memory. Live conversation blobs stay unread |
+| **Grok Build** (SDK, managed, remote) | see the note below | Managed Grok Build (`grok-acp`) is separate. The SDK and remote sessions stay not integrated. The pinned Grok Build 2.0.15 program is what Managed Grok Build runs |
 | **Grok Bot** | a separate product with its own cache (`src/agents/grok-bot.ts`) | view-only; its routines and webhooks are a separate future surface |
+
+External sessions keep the first ledger spelling of their UUID so existing placements survive a restart.
+If two workspace paths ever claim the same encoded project directory for one session, Connector withholds
+that directory's transcript. A move to a distinct directory can still show its own transcript. This check
+uses paths observed since discovery and any previous workspace still recorded by an earlier version.
+The preview reads complete records from the last 4 MiB and clips long text and tool inputs.
+The daemon's measurements appear in session details and count once toward Cursor. Measurements found
+only in the alternate `agent-host` store contribute to totals without identifying a daemon or managed chat.
 
 **Naming conflict to resolve.** Grok's own documentation on this machine calls the `grok` CLI itself "Grok Build"
 (`~/.grok/docs/user-guide/01-getting-started.md`: "Grok Build is a terminal-based AI coding assistant"; the
