@@ -147,6 +147,12 @@ export interface TeamRunsDeps {
   acted?: (run: string) => void;
   /** Inside the transaction that counted a turn on a run, after it. It is the messenger's own, so it only writes rows. */
   counted?: (run: string) => void;
+  /**
+   * Inside the transaction in which a run of the project came to have other turns left than before, by anything but a
+   * turn counted on it: a limit was set, turns were moved, a run began, a turn was given back. Another run that is short
+   * may be helped now. `except`: the runs whoever did it has just decided about. It only writes rows.
+   */
+  turnsLeft?: (project: string, except: readonly string[]) => void;
   /** Inside the owner's approval of a task as it now stands, before `acted`: what stood on it unsaid is said. */
   approved?: (task: string) => void;
   /**
@@ -643,6 +649,8 @@ export class TeamRuns {
         )
         .run(id, project, leader.id, leader.scope, goal, turnLimit as number, at);
       this.event(id, "start", allowed ? "engine" : "owner", { leader: leader.id, turnLimit, ...allowed }, at);
+      // (One the coordinator starts is part of its move of turns, which tells it itself.)
+      if (!allowed) this.deps.turnsLeft?.(project, [id]);
       return this.must(id);
     });
   }
@@ -738,6 +746,7 @@ export class TeamRuns {
       if (turnLimit !== Number(r.turn_limit)) {
         this.db.prepare("UPDATE team_runs SET turn_limit = ? WHERE id = ?").run(turnLimit as number, r.id);
         this.event(r.id, "limit", "owner", { from: Number(r.turn_limit), to: turnLimit }, at);
+        this.deps.turnsLeft?.(r.project, []);
       }
       return this.must(r.id);
     });
@@ -811,6 +820,8 @@ export class TeamRuns {
         at,
       );
       this.event(to.id, "turns-received", by, { from: from.id, turns: moved, limit: Number(this.known(to.id).turn_limit), ...allowed }, at);
+      // What the coordinator's own move leaves these two with is no news to it.
+      this.deps.turnsLeft?.(project, allowed ? [from.id, to.id] : []);
       return { from: this.must(from.id), to: this.must(to.id), revision: this.turnsRevision(project) };
     });
   }
@@ -1582,9 +1593,12 @@ export class TeamRuns {
    * replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {
-    if (outcome === "refused")
-      this.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = ? WHERE message = ? AND state IN ('reserved', 'used')").run(now, message);
-    else
+    if (outcome === "refused") {
+      const back = this.db
+        .prepare("UPDATE team_turns SET state = 'returned', settled_at = ? WHERE message = ? AND state IN ('reserved', 'used') RETURNING run")
+        .all(now, message) as Array<{ run: string }>;
+      for (const { run } of back) this.deps.turnsLeft?.(this.known(run).project, [run]);
+    } else
       this.db
         .prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND state = 'reserved'")
         .run(outcome === "queued" ? "used" : "uncertain", now, message);

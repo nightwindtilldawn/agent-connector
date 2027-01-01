@@ -57,9 +57,9 @@ The owner's terms of 1 January 2027 ([ADR 0012](adr/0012-project-coordinator-and
 |---|---|---|---|
 | Off by default and set per run | `coordinatorWakes` in `src/team-autonomy.ts` | CW1, CW21, CW23, `autonomy` | Held by test and rehearsal |
 | The requesting run's turns pay, within its limit, billing and access | `attendingWake`, `team_delivery_debit` (`src/team-coordinator-wakes-schema.ts`), `TeamRuns.admit` | CW2, CW7, CW9, CW11, CW12, CW13, CW15, CW20 | Held by test |
-| Event-driven, with no model polled | `CoordinatorWakes.raise`, called in the writes themselves | CW2, CW3, CW4, CW17 | Held by test |
+| Event-driven, with no model polled | `CoordinatorWakes.raise`, called in the writes themselves | CW2, CW3, CW4, CW17, CW27 | Held by test |
 | One wake-up for a decision, and one for several | `TeamWakes.arise`, the grouping time | CW2, CW7, CW16 | Held by test |
-| Only an actionable decision wakes it | the three reasons and their `stands`; what it decides can be read (`TeamCoordination.tasksOf`) | CW3, CW4, CW17, CW20, CW26, CO28, CO29 | Held by test |
+| Only an actionable decision wakes it | the three reasons and their `stands`; what it decides can be read (`TeamCoordination.tasksOf`) | CW3, CW4, CW17, CW20, CW26, CW28, CW29, CO28, CO29 | Held by test |
 | A coordinator at work is told in the turn it has | `TeamWakes.watching`, `CoordinatorWakes.waits` | CW5, CW6 | Held by test |
 | Frequency and tokens are reported, and what isn't known is said to be | `CoordinatorWakes.report` | CW18, CW24, CW25, `coordinator` | Held by test and rehearsal. No real client's numbers were read |
 
@@ -300,6 +300,9 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CW24 | `test/team-coordinator-view.test.ts` | "what waking the coordinator came to is said with what couldn't be measured, never as nothing" |
 | CW25 | `test/team-coordinator-wakes.test.ts` | "a turn whose log never says it ended is measured as soon as its client is seen idle" |
 | CW26 | `test/team-coordinator-wakes.test.ts` | "a plan in a workstream the owner hid wakes nobody until it can be read" |
+| CW27 | `test/team-coordinator-wakes.test.ts` | "a run that is short, with nobody to help it, is told of in the write in which …" (three tests: a limit is raised, a turn is given back, a run begins) and "a run the owner leaves its last two turns is told of while another has some" |
+| CW28 | `test/team-coordinator-wakes.test.ts` | "what the coordinator's own move leaves a run with is no reason to wake it" |
+| CW29 | `test/team-coordinator-wakes.test.ts` | "a run at the most turns a run may have doesn't pay for a decision that could give it none" |
 | CO28 | `test/team-coordination.test.ts` | "a plan it may decide is shown with its tasks, and with no session one of them names" |
 | CO29 | `test/team-coordination.test.ts` | "a reading stays short whatever the plans hold: one that doesn't fit is read by its id, whole" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |

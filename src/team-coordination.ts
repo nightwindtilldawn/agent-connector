@@ -44,7 +44,7 @@ import { APART, COORDINATE_TOOL, executionError, executionMode, participantRefus
 import { CONCERNS } from "./team-coordination-schema.ts";
 import { COORDINATION, type TeamPlans } from "./team-plans.ts";
 import { type SessionKeys, untold } from "./team-coordinator.ts";
-import { type Allowed, hiddenScope, type TeamRuns } from "./team-runs.ts";
+import { type Allowed, hiddenScope, TURN_LIMIT_MAX, type TeamRuns } from "./team-runs.ts";
 import { askFirst } from "./transaction.ts";
 import type { AgentCaller, AgentOutcome, WorkClaims } from "./working-claims.ts";
 import { callerOf } from "./working-claims-tools.ts";
@@ -1273,12 +1273,14 @@ export class TeamCoordination {
   }
 
   /**
-   * Whether the coordinator could move turns to a run: it may move turns, and another run in scope has one it didn't
-   * use and needn't keep (TeamRuns.moveTurns). One that is paused gives none until it is resumed.
+   * Whether the coordinator could move turns to a run: it may move turns, the run isn't at the most a run may have, and
+   * another one in scope has a turn it didn't use and needn't keep (TeamRuns.moveTurns). One that is paused gives none
+   * until it is resumed.
    */
   couldFund(run: string, at = this.clock()): "may" | "later" | "no" {
-    const project = this.db.prepare("SELECT project FROM team_runs WHERE id = ?").get(run)?.project;
-    const s = typeof project === "string" ? this.attendant(project, at) : "no";
+    const to = this.db.prepare("SELECT project, turn_limit FROM team_runs WHERE id = ?").get(run) as { project: string; turn_limit: number } | undefined;
+    if (!to || Number(to.turn_limit) >= TURN_LIMIT_MAX) return "no";
+    const s = this.attendant(to.project, at);
     if (typeof s === "string") return s;
     if (!s.powers.turns) return "no";
     const spare = (

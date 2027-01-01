@@ -283,14 +283,15 @@ and covers the run's workstream:
 | --- | --- | --- |
 | `coordination-asked` | The run's leader records a request with `ask-coordinator` | It was answered, taken back or lapsed |
 | `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced. It waits while the workstream is hidden from agents |
-| `coordination-turns` | The run has one or two turns left and unfinished work, the authority has `turns`, and another run in scope has a turn to give | The limit changed, the work is done, or nobody has a turn to give |
+| `coordination-turns` | The run has one or two turns left and unfinished work, the authority has `turns`, and another run in scope has a turn to give. Not for a run at 1,000 turns, the most a run may have | The limit changed, the work is done, or nobody has a turn to give |
 
 A plan the owner wrote is the owner's to decide and wakes nobody. Nor does progress, a note, a finished or a stalled
 task, CI, or a notification: those stay in what the coordinator reads anyway. When the coordinator answers a request,
 the leader that asked is told the same way (`coordination-answered`), as with any other of its own run's wake-ups.
 
 **No polling.** Each reason arises inside the write that creates it: the request, the plan, the turn that was counted,
-the policy or the authority. No model is asked whether there is something to do. The engine's pass only delivers what
+the policy, the authority, or what gave another run turns to spare (a limit, a move, a new run, a turn given back).
+What the coordinator's own move leaves its two runs with is no reason. No model is asked whether there is something to do. The engine's pass only delivers what
 has arisen.
 
 **One wake-up for many.** What comes within a minute goes together. A decision is told once. A coordinator in a turn

@@ -126,6 +126,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     acted: () => workClaims.runActed(),
     approved: (task) => workClaims.taskApproved(task),
     counted: (run) => coordinatorWakes.raise(run),
+    turnsLeft: (project, except) => coordinatorWakes.raiseProject(project, undefined, except),
     // A leader whose client isn't given propose_plan could never plan: it isn't given a run that needs one.
     offered: (agent, tool) => offered(agent, tool),
     agents: () => [...new Set([...agents, ...integrations.all()].map((a) => a.id))],

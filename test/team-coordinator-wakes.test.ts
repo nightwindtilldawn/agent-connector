@@ -323,7 +323,6 @@ test("a run with its last two turns wakes the coordinator only while another run
   // The other run has turns again.
   const { turnLimit: limit } = g.s.teamRuns.run(g.b.run)!;
   g.s.teamRuns.setLimit(g.b.run, 20, { limit, revision: g.s.teamRuns.turnsRevision(g.s.project) });
-  g.s.coordinatorWakes.raise(g.a.run);
   await g.pass();
   const [wake] = g.left();
   assert.deepEqual(
@@ -349,6 +348,97 @@ test("a run with its last two turns wakes the coordinator only while another run
   for (let i = 0; i < 3; i++) await g.pass();
   assert.equal(g.left().length, 2);
   assert.equal(g.used(g.a.run), g.s.teamRuns.run(g.a.run)!.turnLimit);
+});
+
+const reviewed = (g: Ground, run: string) => ({
+  limit: g.s.teamRuns.run(run)!.turnLimit,
+  revision: g.s.teamRuns.turnsRevision(g.s.project),
+});
+const told = (g: Ground) => causesOf(g).map((c) => [c.reason, c.state]);
+for (const [what, gives] of [
+  ["the owner raises the other run's limit", (g) => g.s.teamRuns.setLimit(g.b.run, 20, reviewed(g, g.b.run))],
+  [
+    "a turn of the other run is given back",
+    (g) => {
+      const message = g.s.db.prepare("SELECT message FROM team_turns WHERE run = ? AND state IN ('reserved', 'used') LIMIT 1").get(g.b.run)!.message;
+      g.s.teamRuns.limiter.settled!(message as string, "refused", Date.now());
+    },
+  ],
+  [
+    "a run begins in a workstream the authority covers",
+    (g) => {
+      g.s.teamRuns.stop(g.b.run);
+      const { designation, epoch } = g.s.teamRuns.execution(g.s.project).targets.find((x) => x.scope === g.b.scope)!;
+      g.s.teamRuns.start(g.s.project, { goal: "More.", scope: g.b.scope, leader: designation, epoch, turnLimit: 9 });
+    },
+  ],
+] as Array<[string, (g: Ground) => void]>)
+  test(`a run that is short, with nobody to help it, is told of in the write in which ${what}`, async (t) => {
+    const g = await ground(t);
+    // Both are down to what they used and a little, by the owner's limits alone.
+    g.s.teamRuns.setLimit(g.b.run, g.used(g.b.run), reviewed(g, g.b.run));
+    g.s.teamRuns.setLimit(g.a.run, g.used(g.a.run) + 2, reviewed(g, g.a.run));
+    g.allow(g.a.run, 3);
+    for (let i = 0; i < 2; i++) await g.pass();
+    assert.deepEqual(told(g), [], "nobody has a turn to give");
+    // One that is undone leaves nothing behind.
+    g.s.db.exec("BEGIN IMMEDIATE");
+    gives(g);
+    assert.deepEqual(told(g), [["coordination-turns", "waiting"]]);
+    g.s.db.exec("ROLLBACK");
+    assert.deepEqual(told(g), []);
+    gives(g);
+    assert.deepEqual(told(g), [["coordination-turns", "waiting"]]);
+    // A new run's leader is asked for its plan as well, in the same folder: one goes after the other.
+    await g.settles();
+    assert.deepEqual([g.left().length, told(g)], [1, [["coordination-turns", "seen"]]]);
+  });
+
+test("a run the owner leaves its last two turns is told of while another has some", async (t) => {
+  const g = await ground(t);
+  g.allow(g.a.run, 3);
+  g.s.teamRuns.setLimit(g.a.run, g.used(g.a.run) + 2, reviewed(g, g.a.run));
+  assert.deepEqual(told(g), [["coordination-turns", "waiting"]]);
+});
+
+test("what the coordinator's own move leaves a run with is no reason to wake it", async (t) => {
+  const g = await ground(t);
+  g.allow(g.a.run, 5);
+  g.allow(g.b.run, 5);
+  await g.ask("a");
+  await g.pass();
+  await g.comes(async () => {
+    const reading = await g.reading();
+    const [asked] = reading.requests;
+    const spare = g.s.teamRuns.run(g.b.run)!.turnLimit - g.used(g.b.run) - 2;
+    const moved = await g.act("move-turns", { from: g.b.run, to: g.a.run, turns: spare, seen: { turns: reading.turns.revision } });
+    assert.equal(moved.ok, true, JSON.stringify(moved));
+    await g.act("answer", { asked: asked.asked, words: "Moved." });
+  });
+  assert.equal(g.s.teamRuns.run(g.b.run)!.turnLimit - g.used(g.b.run), 2);
+  for (let i = 0; i < 3; i++) await g.pass();
+  assert.deepEqual(
+    causesOf(g).map((c) => c.reason),
+    ["coordination-asked"],
+  );
+  assert.equal(g.left().length, 1);
+});
+
+test("a run at the most turns a run may have doesn't pay for a decision that could give it none", async (t) => {
+  const g = await ground(t, { turns: 1000 });
+  g.allow(g.a.run, 3);
+  const used = g.s.db.prepare("SELECT turns_used AS n FROM team_runs WHERE id = ?").get(g.a.run)!.n as number;
+  g.leave(g.a.run, 2);
+  assert.ok(used < 998);
+  for (let i = 0; i < 3; i++) await g.pass();
+  assert.deepEqual(causesOf(g), []);
+  assert.equal(g.used(g.a.run), 998, "its last two turns are its own");
+  // Below that it can be given some, so there is something to decide.
+  g.s.teamRuns.setLimit(g.a.run, 999, { limit: 1000, revision: g.s.teamRuns.turnsRevision(g.s.project) });
+  assert.deepEqual(
+    causesOf(g).map((c) => c.reason),
+    ["coordination-turns"],
+  );
 });
 
 test("a coordinator at work isn't sent a second prompt: its next answer names what came, and nobody pays for that", async (t) => {

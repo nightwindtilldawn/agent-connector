@@ -12,7 +12,7 @@
 // progress, no status, no report, no check.
 //
 // A cause arises inside the write that makes it true (`raise`): the request, the plan, the turn that was counted, the
-// run's policy, the coordinator's authority. Nothing here looks for work on a timer, and no model is asked anything.
+// run's policy, the coordinator's authority, and whatever gave another run turns to spare. Nothing here looks for work on a timer, and no model is asked anything.
 // The wake-ups themselves (src/team-wakes.ts) do the rest as for any other: one at a time for a session, gathered,
 // behind every hold, and never for what the session has read. Whose turn it costs is proved again in storage
 // (src/team-coordinator-wakes-schema.ts).
@@ -105,12 +105,15 @@ export class CoordinatorWakes {
     if (this.short(r, 0) && this.deps.coordination.couldFund(r.id, at) !== "no") arise("coordination-turns", `${r.id}:${r.limit}@${who.revision}`);
   }
 
-  /** The same for every run of a project: a new authority may cover what waited before it. */
-  raiseProject(project: string, at = this.clock()): void {
+  /**
+   * The same for every run of a project but those in `except`: a new authority may cover what waited before it, and a
+   * run that has turns to give now may help one that is short.
+   */
+  raiseProject(project: string, at = this.clock(), except: readonly string[] = []): void {
     for (const { id } of this.db.prepare("SELECT id FROM team_runs WHERE project = ? AND state <> 'ended' ORDER BY started_at, id").all(project) as Array<{
       id: string;
     }>)
-      this.raise(id, at);
+      if (!except.includes(id)) this.raise(id, at);
   }
 
   /** A request was answered: the leader that asked is told, where its run pays for this. Inside the answer's own write. */
