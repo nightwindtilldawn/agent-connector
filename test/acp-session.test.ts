@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { type AcpDialect, acpSession, bothDeclined, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
@@ -392,7 +393,7 @@ test("coding: a finished action that is not the allowed one closes the session",
     });
     await settle();
     assert.equal(state.disconnected, 1, kind);
-    assert.match(footer() ?? "", /another action/);
+    assert.match(footer() ?? "", /report does not match the action that was allowed/);
   }
 });
 
@@ -566,7 +567,7 @@ test("coding: a change never hides another action or another file", async (t) =>
   f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", locations: [{ path: "other.txt" }] });
   await settle();
   assert.equal(f.state.disconnected, 1);
-  assert.match(f.footer() ?? "", /another action/);
+  assert.match(f.footer() ?? "", /report does not match the action that was allowed/);
 });
 
 test("coding: a deletion or a move shows every file, and may not end with another one", async (t) => {
@@ -607,7 +608,7 @@ test("coding: a deletion or a move shows every file, and may not end with anothe
   f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "completed", locations: [{ path: "other.txt" }] });
   await settle();
   assert.equal(f.state.disconnected, 1);
-  assert.match(f.footer() ?? "", /another action/);
+  assert.match(f.footer() ?? "", /report does not match the action that was allowed/);
 });
 
 test("a file has one name however it is written, unless its folder tells case apart", (t) => {
@@ -758,6 +759,8 @@ test("reads of ordinary workspace files need no card, others are declined", asyn
   assert.equal(await agent.ask(read(join(workspace, ".env"), "r2")), "no");
   // The argument, not only the location, has to stay inside.
   assert.equal(await agent.ask({ ...read(join(workspace, "notes.txt"), "r3"), rawInput: { file_path: "C:\\Windows\\win.ini" } }), "no");
+  // Only a report may give the file as an address.
+  assert.equal(await agent.ask(read(address(join(workspace, "notes.txt")), "r4")), "no");
   assert.equal(await agent.ask(command("dir")), "no");
   assert.equal(await agent.ask(edit(join(workspace, "notes.txt"), "one\n", "two\n")), "no");
   agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
@@ -788,6 +791,7 @@ async function afterRead(
 }
 const located = (file: string) => ({ locations: [{ path: file }] });
 const withPath = (file: string) => ({ ...located(file), rawInput: { Path: file } });
+const address = (file: string) => pathToFileURL(file).href;
 const result = { content: [{ type: "content", content: { type: "text", text: "one\n" } }] };
 
 for (const [name, asked, report] of [
@@ -801,6 +805,10 @@ for (const [name, asked, report] of [
     (file) => ({ rawInput: { Path: file, note: "look" } }),
     (file) => ({ rawInput: { AbsolutePath: file, note: "look" }, ...located(file) }),
   ],
+  ["a line range and the file as its location", withPath, (file) => ({ rawInput: { offset: 1, limit: 20 }, ...located(file) })],
+  ["empty arguments and the file as its location", withPath, (file) => ({ rawInput: {}, ...located(file) })],
+  ["the file's address as its location", withPath, (file) => located(address(file) + "#L1")],
+  ["the file's address as its path", withPath, (file) => ({ rawInput: { uri: address(file) } })],
 ] as [string, (file: string) => Record<string, unknown>, (file: string) => Record<string, unknown>][])
   test("an allowed read may be reported with " + name, async (t) => {
     const { agent, state, texts, lines, row } = await afterRead(t, asked, report);
@@ -828,6 +836,20 @@ for (const [name, report, fields] of [
   ["a list of files", (file) => ({ rawInput: { Path: [file] } }), "rawInput.Path"],
   ["a range that is no number", (file) => ({ rawInput: { Path: file, limit: "5; del x" } }), "rawInput.limit"],
   ["arguments that are text", () => ({ rawInput: "notes.txt" }), "rawInput"],
+  ["a line range for another file", (_, w) => ({ rawInput: { offset: 1 }, ...located(join(w, "other.txt")) }), "rawInput.Path, rawInput.offset"],
+  ["a line range and only the folder", (_, w) => ({ rawInput: { offset: 1 }, ...located(w) }), "rawInput.Path, rawInput.offset"],
+  [
+    "empty arguments and a second location",
+    (file, w) => ({ rawInput: {}, locations: [{ path: file }, { path: join(w, "other.txt") }] }),
+    "rawInput, locations",
+  ],
+  ["empty arguments and a location without a path", (file) => ({ rawInput: {}, locations: [{ path: file }, {}] }), "rawInput.Path"],
+  ["another file's address", (_, w) => located(address(join(w, "other.txt"))), "locations"],
+  ["another file's address as its path", (_, w) => ({ rawInput: { uri: address(join(w, "other.txt")) } }), "rawInput.Path, rawInput.uri"],
+  ["the address of a file elsewhere", () => located("file://server/share/notes.txt"), "locations"],
+  ["the address of a stream of the file", (file) => located(address(file) + ":hidden"), "locations"],
+  ["an address that hides its folders", (_, w) => located(address(w) + "/x%2F..%2Fnotes.txt"), "locations"],
+  ["a web address", () => ({ rawInput: { uri: "https://example.com/notes.txt" } }), "rawInput.Path, rawInput.uri"],
   ["a change", (file) => ({ content: edit(file, "one\n", "two\n").content }), "content"],
   [
     "a change beside other arguments",
@@ -838,7 +860,7 @@ for (const [name, report, fields] of [
   test("an allowed read reported with " + name + " closes the session", async (t) => {
     const { state, texts, footer, lines } = await afterRead(t, withPath, report);
     assert.equal(state.disconnected, 1);
-    assert.match(footer() ?? "", /another action/);
+    assert.match(footer() ?? "", /report does not match the action that was allowed/);
     assert(!texts().some(([role]) => role === "assistant"), "a claimed result is not kept");
     assert.equal(lines.length, 1);
     assert.match(lines[0], /^\[acp\] example-acp:[0-9a-f]{8} closed: a report on an allowed read differs in /);
@@ -933,7 +955,24 @@ test("other arguments for the same file are accepted for a read alone", async (t
     f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed", rawInput });
     await settle();
     assert.equal(f.state.disconnected, 1, kind);
-    assert.match(f.footer() ?? "", /another action/);
+    assert.match(f.footer() ?? "", /report does not match the action that was allowed/);
+  }
+});
+
+test("a file's address is accepted in a report on a read alone", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of ["edit", "delete"]) {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "notes.txt");
+    await f.send("go");
+    await f.agent.prompt(1);
+    const call = kind === "edit" ? edit(file, "one\n", "two\n") : { toolCallId: "d1", kind, title: "Delete file", ...located(file) };
+    const answer = f.agent.ask(call);
+    f.requests.decide((await f.card()).id, { kind: "allow" });
+    assert.equal(await answer, "once");
+    f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed", ...located(address(file)) });
+    await settle();
+    assert.equal(f.state.disconnected, 1, kind);
   }
 });
 

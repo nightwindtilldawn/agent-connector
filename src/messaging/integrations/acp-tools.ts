@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, type BigIntStats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { object } from "../../acp-pipe.ts";
 import type { NativeConversation } from "../../native-session.ts";
 import { managedTeamTools } from "./managed-tools.ts";
@@ -170,20 +171,32 @@ function affected(tool: AcpTool, changes: readonly Diff[], key: Key): string[] |
 /** The arguments that say which part of a file is read. They are compared without case and separators. */
 const RANGE_FIELDS = ["offset", "limit", "line", "startline", "endline", "linestart", "lineend"];
 
+/** A report may give a file's path as a `file:` address. One that can't be turned into a path names no file. */
+function plainPath(path: string) {
+  try {
+    return /^file:/i.test(path) ? fileURLToPath(path) : path;
+  } catch {
+    return path;
+  }
+}
+
 /**
  * Whether other arguments still describe the allowed read: a client may leave them out of its request or write them
- * another way once it has read. Every path has to be an allowed file itself, and at least one has to be there. Besides
- * those only a line range may differ. Anything else has to be in both, unchanged, or the two can't be matched.
+ * another way once it has read. The report has to name an allowed file, in its arguments or as a location, and its
+ * arguments no other path. Besides those only a line range may differ. Anything else has to be in both, unchanged, or
+ * the two can't be matched.
  */
-function sameRead(tool: AcpTool, rawInput: unknown, workspace: string, key: Key) {
-  const reported = object(rawInput),
+function sameRead(tool: AcpTool, report: Record<string, unknown>, workspace: string, key: Key) {
+  const reported = object(report.rawInput),
     asked = tool.rawInput === undefined ? {} : object(tool.rawInput),
-    files = ordinaryRead(tool, workspace);
-  if (!reported || !asked || !files) return false;
+    files = ordinaryRead(tool, workspace),
+    located = targets({ ...tool, rawInput: undefined, locations: report.locations ?? undefined });
+  if (!reported || !asked || !files || !located) return false;
   const isPath = (name: string, value: unknown): value is string => typeof value === "string" && PATH_FIELD.test(name);
   const isRange = (name: string, value: unknown) => RANGE_FIELDS.includes(name.toLowerCase().replace(/[_-]/g, "")) && Number.isSafeInteger(value);
-  const paths = Object.entries(reported).flatMap(([name, value]) => (isPath(name, value) ? [value] : []));
-  if (!paths.length || !paths.every((path) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path)))) return false;
+  const isAllowed = (path: string) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path));
+  const paths = Object.entries(reported).flatMap(([name, value]) => (isPath(name, value) ? [plainPath(value)] : []));
+  if (!paths.every(isAllowed) || ![...paths, ...located.map(plainPath)].some(isAllowed)) return false;
   return [...Object.entries(asked), ...Object.entries(reported)].every(
     ([name, value]) =>
       isPath(name, value) ||
@@ -216,10 +229,10 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
     reported = diffsIn(content);
   if (!approved || !reported) return ["content"];
   const key = fileKeys(workspace);
+  const read = tool.kind === "read" && !approved.length && !reported.length;
   // Without arguments on the card, a change stands for them.
   if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length)) {
-    const read = tool.kind === "read" && !approved.length && !reported.length;
-    if (!read || !sameRead(tool, rawInput, workspace, key)) return differing(tool.rawInput, rawInput);
+    if (!read || !sameRead(tool, update, workspace, key)) return differing(tool.rawInput, rawInput);
   }
   if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return ["content"];
   // A command or a search may name files it came across.
@@ -227,7 +240,7 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
   const files = affected(tool, approved, key);
   const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined }, [], key);
   if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
-  if (!files || !now || now.some((path) => !covered(files, path, key)))
+  if (!files || !now || now.some((path) => !covered(files, read ? plainPath(path) : path, key)))
     return [
       ...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]),
       ...(update.locations === undefined || update.locations === null ? [] : ["locations"]),

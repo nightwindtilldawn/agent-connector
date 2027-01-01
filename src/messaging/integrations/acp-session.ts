@@ -464,7 +464,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         console.warn(
           `[acp] ${AGENT}:${info.sessionId.slice(0, 8)} closed: a report on an allowed ${plainKind(tool.kind)} differs in ${fields.join(", ") || "its files"}`,
         );
-        return reject(NAME + " reported another action than the one that was allowed.");
+        return reject(NAME + "'s report does not match the action that was allowed.");
       }
     }
     if (typeof kind === "string" && kind !== tool.kind) {
