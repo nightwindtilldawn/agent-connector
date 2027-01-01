@@ -35,6 +35,11 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       window.setupChecks.push(r);
       return {value:{ticket:"synthetic",installation:"Private client",...(r.action==="models"?{models:["Muse example"],account:"example"}:{})}};
     }};void 0`);
+    if(process.env.UI_SPENDING){
+      releaseHooks();
+      await require("./spending.cjs")({run,wait,click,shot,sleep,w,key,theme});
+      continue;
+    }
     const api = process.env.UI_PREVIEW_API === "1";
     if(api)await run("window.agentConnector.openApiSetup=async id=>{window.lastProvider=id;return true};void 0");
     await click("document.querySelector('[aria-label=Settings]')");

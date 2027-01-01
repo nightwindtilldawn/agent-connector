@@ -17,14 +17,14 @@ import { ClaudeConversation } from "./ClaudeConversation.tsx";
 import type { ClaudeView, ClaudeAction } from "../../src/api-routes/workbench.ts";
 import { ApiPreview } from "./ApiPreview.tsx";
 import type { PreviewCommand, PreviewView, OpenGPT, OpenClaude } from "../../src/api-routes/provider-catalog.ts";
-import { Actions, Badge, Button, Card, CardHelp, CardSection, Confirm, Disclosure, Notice, StatusList, StatusItem, TextField } from "./ui/index.ts";
+import { Dialog, Actions, Badge, Button, Card, CardHelp, CardSection, Confirm, Disclosure, Notice, StatusList, StatusItem, TextField } from "./ui/index.ts";
 import "./styles.css";
 import "./ui/tokens.css";
 import "./ui/ui.css";
 import "./agent-workspace.css";
 import "./api-setup.css";
 
-type Reply = { view: ApiSetupView; theme: string; workspace: boolean } | null;
+type Reply = { view: ApiSetupView; theme: string; reporting: boolean; limitsOnly: boolean; workspace: boolean } | null;
 declare global {
   interface Window {
     privateApiSetup?: {
@@ -94,7 +94,7 @@ function ClaudeDesktop({ initial }: { initial: ClaudeView }) {
     />
   );
 }
-function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: boolean }) {
+function Editor({ initial, workspace, limitsOnly, reporting }: { reporting: boolean; initial: ApiSetupView; workspace: boolean; limitsOnly: boolean }) {
   const [claudeView, setClaude] = useState<ClaudeView>();
   const claude = initial.provider === "claude-agent";
   const [view, setView] = useState(initial);
@@ -102,6 +102,7 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
   const [perPrompt, prompt] = useState(dollars(initial.taskCents));
   const [percent, stop] = useState(String(initial.stopPercent));
   const [busy, working] = useState(false);
+  const [discard, ask] = useState(false);
   const [chat, openChat] = useState<PreviewView>();
   const [project, setProject] = useState("");
   const reportingFields = useRef<HTMLDivElement | null>(null);
@@ -142,6 +143,11 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
       );
       if (!result || result.view.provider !== provider) throw Error();
       const next = result.view;
+      if (limitsOnly) {
+        closing.current = true;
+        window.close();
+        return;
+      }
       setView(next);
       month(dollars(next.monthlyCents));
       prompt(dollars(next.taskCents));
@@ -202,6 +208,47 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
       working(false);
     }
   }
+  const closing = useRef(false);
+  const dirty = !claudeView && !chat && (entered || changed || !!project);
+  function cancel() {
+    if (busy) return;
+    if (dirty) ask(true);
+    else window.close();
+  }
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    function before(e: BeforeUnloadEvent) {
+      if (closing.current) return;
+      e.preventDefault();
+      e.returnValue = true;
+      if (!busy) ask(true);
+    }
+    window.addEventListener("beforeunload", before);
+    return () => window.removeEventListener("beforeunload", before);
+  }, [dirty, busy]);
+  const confirm = (
+    <Dialog
+      open={discard}
+      onClose={() => ask(false)}
+      title="Discard unsaved changes?"
+      footer={
+        <Actions peers>
+          <Button onClick={() => ask(false)}>Keep editing</Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              closing.current = true;
+              window.close();
+            }}
+          >
+            Discard
+          </Button>
+        </Actions>
+      }
+    >
+      Unsaved changes in this window will be lost.
+    </Dialog>
+  );
   if (claudeView) return <ClaudeDesktop initial={claudeView} />;
   if (chat) return <ApiPreview initial={chat} />;
   const launch = (provider === "openai-api" || claude) && saved && (
@@ -211,7 +258,7 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
         {claude && "Opening chat checks model access with Anthropic. Tools need separate permission."} Changing the key starts a separate history.
       </CardHelp>
       <div ref={reportingFields}>
-        <Disclosure summary={claude ? "Workspace and cost reporting (optional)" : "Project and cost reporting (optional)"}>
+        <Disclosure open={reporting} summary={claude ? "Workspace and cost reporting (optional)" : "Project and cost reporting (optional)"}>
           <CardSection>
             <TextField
               label={claude ? "Dedicated workspace ID" : "Dedicated project ID"}
@@ -239,6 +286,91 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
       {!view.taskCents && <CardHelp>Save positive monthly and per-prompt limits first.</CardHelp>}
     </Card>
   );
+  const fields = (
+    <>
+      <div className="api-limit-fields">
+        <TextField
+          label="Monthly budget"
+          error={Number.isNaN(limits.monthlyCents) ? "Use USD with up to two decimals." : undefined}
+          inputMode="decimal"
+          value={monthly}
+          disabled={busy}
+          onChange={(e) => month(e.currentTarget.value)}
+        />
+        <TextField
+          label="Per prompt"
+          error={
+            Number.isNaN(limits.taskCents) ? "Use USD with up to two decimals." : limits.taskCents > limits.monthlyCents ? "Exceeds monthly budget." : undefined
+          }
+          inputMode="decimal"
+          value={perPrompt}
+          disabled={busy}
+          onChange={(e) => prompt(e.currentTarget.value)}
+        />
+        <TextField
+          label="Stop at %"
+          error={!(limits.stopPercent >= 1 && limits.stopPercent <= 99) ? "Enter 1–99." : undefined}
+          inputMode="numeric"
+          value={percent}
+          disabled={busy}
+          onChange={(e) => stop(e.currentTarget.value)}
+        />
+      </div>
+      {!valid ? (
+        <Notice tone="warning">Enter two positive USD amounts or two zeros. Use up to two decimals. The prompt must fit the month. Stop at 1–99%.</Notice>
+      ) : preview ? (
+        <CardSection>
+          <StatusList wrap>
+            <StatusItem tone="neutral" label="Monthly stop" value={"$" + dollars(threshold(limits.monthlyCents, limits.stopPercent))} />
+            <StatusItem tone="neutral" label="First prompt stop" value={"$" + dollars(preview.stopAt)} />
+          </StatusList>
+          <CardHelp>
+            Up to ${dollars(preview.reserved)} is held before sending. Estimates include a 20% budget buffer until a matching cost report arrives. A stop can
+            take time.
+          </CardHelp>
+        </CardSection>
+      ) : (
+        <CardHelp>No prompt allowance.</CardHelp>
+      )}
+    </>
+  );
+  if (limitsOnly)
+    return (
+      <main className="api-key-editor">
+        <Dialog
+          open
+          title="Edit spending limits"
+          stepEscape
+          onClose={cancel}
+          footer={
+            <Actions peers>
+              <Button disabled={busy} onClick={cancel}>
+                Cancel
+              </Button>
+              <Button variant="primary" disabled={locked} busy={busy} onClick={() => submit()}>
+                Save limits
+              </Button>
+            </Actions>
+          }
+        >
+          <CardHelp>{apiLabel(profile)} · USD · Monitored budget</CardHelp>
+          {!saved && <Notice tone="warning">Key removed. Reopen setup to reconnect.</Notice>}
+          {fields}
+          <Button
+            variant="quiet"
+            disabled={busy}
+            onClick={() => {
+              month("0.00");
+              prompt("0.00");
+            }}
+          >
+            Set both to zero
+          </Button>
+          {message && <Notice tone="danger">{message.text}</Notice>}
+          {confirm}
+        </Dialog>
+      </main>
+    );
   const editor = (
     <div className="ui-stack">
       <Card title="Connection" status={<Badge>Spending off</Badge>}>
@@ -277,32 +409,12 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
       </Card>
       <Card title="Monitored budget" status={<Badge>USD</Badge>}>
         <CardHelp>Only for {profile.name}. Set both amounts to zero to stop new prompts.</CardHelp>
-        <div className="api-limit-fields">
-          <TextField label="Monthly budget" inputMode="decimal" value={monthly} disabled={busy} onChange={(e) => month(e.currentTarget.value)} />
-          <TextField label="Per prompt" inputMode="decimal" value={perPrompt} disabled={busy} onChange={(e) => prompt(e.currentTarget.value)} />
-          <TextField label="Stop at %" inputMode="numeric" value={percent} disabled={busy} onChange={(e) => stop(e.currentTarget.value)} />
-        </div>
-        {!valid ? (
-          <Notice tone="warning">Enter two positive USD amounts or two zeros. Use up to two decimals. The prompt must fit the month. Stop at 1–99%.</Notice>
-        ) : preview ? (
-          <CardSection>
-            <StatusList wrap>
-              <StatusItem tone="neutral" label="Monthly stop" value={"$" + dollars(threshold(limits.monthlyCents, limits.stopPercent))} />
-              <StatusItem tone="neutral" label="First prompt stop" value={"$" + dollars(preview.stopAt)} />
-            </StatusList>
-            <CardHelp>
-              Up to ${dollars(preview.reserved)} is held before sending. Estimates include a 20% budget buffer until a matching cost report arrives. A stop can
-              take time.
-            </CardHelp>
-          </CardSection>
-        ) : (
-          <CardHelp>No prompt allowance.</CardHelp>
-        )}
+        {fields}
       </Card>
       {message && <Notice tone={message.error ? "danger" : "success"}>{message.text}</Notice>}
       <footer className="agent-footer">
         <Actions>
-          <Button disabled={busy} onClick={() => window.close()}>
+          <Button disabled={busy} onClick={cancel}>
             Close
           </Button>
           <Button variant="primary" busy={busy} disabled={locked && !busy} onClick={() => submit()}>
@@ -345,6 +457,7 @@ function Editor({ initial, workspace }: { initial: ApiSetupView; workspace: bool
       <div className="api-setup-columns">
         {workspace && chats}
         {editor}
+        {confirm}
         {!workspace && chats}
       </div>
     </main>
@@ -355,6 +468,6 @@ async function start() {
   const result = await window.privateApiSetup?.read();
   if (!result) throw Error();
   document.documentElement.dataset.theme = result.theme === "dark" ? "dark" : "light";
-  root.render(<Editor initial={result.view} workspace={result.workspace} />);
+  root.render(<Editor initial={result.view} workspace={result.workspace} limitsOnly={result.limitsOnly} reporting={result.reporting} />);
 }
 start().catch(() => root.render(<Notice tone="danger">Private API setup requires the Windows desktop app and access to your encrypted storage.</Notice>));

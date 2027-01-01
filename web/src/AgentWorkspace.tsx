@@ -36,6 +36,67 @@ export function useAgentDraft(agent: string, dirty: boolean) {
   }, [pending, key, dirty]);
 }
 
+export function ProviderTabs({
+  panes,
+  logoFor = sourceForIntegration,
+  current,
+  order,
+  select,
+}: {
+  logoFor?: (id: string) => string;
+  panes: { id: string; title: string; short?: string }[];
+  current: string;
+  order: string[];
+  select: (id: string) => void;
+}) {
+  return (
+    <>
+      {!!panes.length && (
+        <div className="agent-select">
+          {order.includes(current) && <AgentLogo agent={logoFor(current)} size={23} />}
+          <Picker
+            label="Provider"
+            name="integrations"
+            value={panes.some((p) => p.id === current) ? current : ""}
+            onChange={select}
+            options={(!panes.some((p) => p.id === current) ? [{ id: "", title: "Choose provider" }, ...panes] : panes).map((p) => ({
+              id: p.id,
+              label: p.title,
+            }))}
+          />
+        </div>
+      )}
+      {!!panes.length && (
+        <nav aria-label="Providers" className="agent-nav" style={{ gridTemplateColumns: "repeat(" + panes.length + ",minmax(0,1fr))" }}>
+          {panes.map(({ id, title, short }) => (
+            <Button
+              variant="quiet"
+              key={id}
+              data-agent={id}
+              aria-label={title}
+              aria-current={id === current ? "page" : undefined}
+              onKeyDown={(e) => {
+                const dir = ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : ["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 0;
+                if (!dir && e.key !== "Home" && e.key !== "End") return;
+                e.preventDefault();
+                const at = panes.findIndex((p) => p.id === id);
+                const next = e.key === "Home" ? 0 : e.key === "End" ? panes.length - 1 : (at + dir + panes.length) % panes.length;
+                e.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+              }}
+              onClick={(e) => {
+                select(id);
+                e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+              }}
+            >
+              <AgentLogo agent={logoFor(id)} size={21} />
+              {short ?? title}
+            </Button>
+          ))}
+        </nav>
+      )}
+    </>
+  );
+}
 export function AgentWorkspace({
   guard,
   refreshing,
@@ -145,49 +206,7 @@ export function AgentWorkspace({
             className={"agent-workspace" + (panes.length > 6 || long ? " agent-many" : "")}
           >
             <div className="integration-switch">
-              {!!panes.length && (
-                <div className="agent-select">
-                  {order.includes(current) && <AgentLogo agent={sourceForIntegration(current)} size={23} />}
-                  <Picker
-                    label="Provider"
-                    name="integrations"
-                    value={panes.some((p) => p.id === current) ? current : ""}
-                    onChange={select}
-                    options={(!panes.some((p) => p.id === current) ? [{ id: "", title: "Choose provider" }, ...panes] : panes).map((p) => ({
-                      id: p.id,
-                      label: p.title,
-                    }))}
-                  />
-                </div>
-              )}
-              {!!panes.length && (
-                <nav aria-label="Providers" className="agent-nav" style={{ gridTemplateColumns: "repeat(" + panes.length + ",minmax(0,1fr))" }}>
-                  {panes.map(({ id, title, short }) => (
-                    <Button
-                      variant="quiet"
-                      key={id}
-                      data-agent={id}
-                      aria-label={title}
-                      aria-current={id === current ? "page" : undefined}
-                      onKeyDown={(e) => {
-                        const dir = ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : ["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 0;
-                        if (!dir && e.key !== "Home" && e.key !== "End") return;
-                        e.preventDefault();
-                        const at = panes.findIndex((p) => p.id === id);
-                        const next = e.key === "Home" ? 0 : e.key === "End" ? panes.length - 1 : (at + dir + panes.length) % panes.length;
-                        e.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
-                      }}
-                      onClick={(e) => {
-                        select(id);
-                        e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
-                      }}
-                    >
-                      <AgentLogo agent={sourceForIntegration(id)} size={21} />
-                      {short ?? title}
-                    </Button>
-                  ))}
-                </nav>
-              )}
+              <ProviderTabs panes={panes} current={current} order={order} select={select} />
               <IntegrationCatalog order={order} entries={entries} dirty={() => !!pending.size} error={problem} change={change} visit={select} />
             </div>
             <div className="agent-panes">

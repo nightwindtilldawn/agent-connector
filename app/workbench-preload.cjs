@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld("agentConnector", {
   ...(process.platform === "win32" && process.isMainFrame
     ? {
         openApiChat: (provider) => ipcRenderer.invoke("api-setup:open", provider, true),
+        apiSpending: () => ipcRenderer.invoke("api-setup:summary"),
+        editApiLimits: (provider) => ipcRenderer.invoke("api-setup:open", provider, false, "limits"),
+        openApiReporting: (provider) => ipcRenderer.invoke("api-setup:open", provider, true, "reporting"),
         openApiSetup: (provider) => ipcRenderer.invoke("api-setup:open", provider),
       }
     : {}),

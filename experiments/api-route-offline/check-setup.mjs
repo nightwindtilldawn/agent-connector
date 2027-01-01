@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
-import { setupWindow } from "../../app/api-setup.mjs";
+import { setupWindow, spendingSummary } from "../../app/api-setup.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "ac-test-private-settings-"));
 const output = join(import.meta.dirname, "../../dist/api-setup-check");
@@ -91,6 +91,34 @@ app.whenReady().then(async () => {
     await until("document.body.innerText.includes('Saved on this computer')");
     assert.equal(await run("document.querySelectorAll('input')[4].value+document.querySelectorAll('input')[5].value"),"");
     await snap("claude-setup");
+    const summary=async()=> (await spendingSummary(node,root)).find(r=>r.id==="claude-agent");
+    const previous=await summary();
+    assert.equal(previous.limits.saved,true);
+    assert.equal(previous.ledger,null);
+    for(const theme of ["light","dark"]){
+      win.destroy();
+      win=await setupWindow({provider:"claude-agent",node,theme,root,limitsOnly:true,check:true});
+      await until("!!document.querySelector('dialog[open] input')");
+      assert.equal(await run("!!document.querySelector('input[type=password]')"),false);
+      await snap("limits-"+theme);
+      await type(1,"99999999");
+      await until("document.body.innerText.includes('Exceeds monthly')");
+      await click("Cancel");
+      await click("Keep editing");
+      assert.equal(await run("document.querySelectorAll('input')[1].value"),"99999999");
+      if(theme==="dark"){
+        win.setSize(640,940);
+        win.webContents.setZoomFactor(2);
+        await snap("limits-error-zoom");
+      }
+      await type(1,theme==="light"?"0.24":"0.25");
+      await click("Save limits");
+      for(let i=0;i<200&&!win.isDestroyed();i++)await wait(50);
+      assert.ok(win.isDestroyed(),"limit save closes");
+      assert.equal((await summary()).limits.taskCents,theme==="light"?24:25);
+      win=undefined;
+      if(theme==="light")await open("claude-agent");
+    }
     await open("claude-agent","dark",true);
     await click("Open Claude chat");
     await until("!!document.querySelector('textarea')");
