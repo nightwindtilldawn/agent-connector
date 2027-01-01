@@ -62,6 +62,8 @@ Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
 `npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it. After a web build, `node experiments/knowledge-workbench/check.mjs --viewer` rehearses the desktop viewer with synthetic memory and saves screenshots in `dist/viewer`.
 
+[Running tests and checking cleanup](docs/suite-cleanup.md) covers the test runner, temporary folders and synthetic sign-in windows.
+
 `node test/inventory.ts` lists the test files selected locally and across the Windows CI shards, their direct
 experiment imports, PowerShell tests, separate offline contracts and remaining manual experiment scripts and helpers.
 It reads source without running those scripts. CI checks that the file selections agree and every shard runs once.
@@ -183,7 +185,7 @@ Both budget modes allow verified local inference. In those modes purchased credi
 
 **Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. The Grok override covers [Grok Build sessions you open yourself](#your-own-grok-build-sessions). The Antigravity CLI override covers [reviewed CLI sessions](#antigravity-cli). Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
 
-Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. The AppContainer launcher for Grok Build refuses turns in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
+Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
 
 Budget adapters declare supported sources in `BillingCapability`. They bind the engine’s unique billing ID to one operation, read a fresh zero baseline without generating a turn, report cumulative estimated USD cents, cancel that specific operation and report its definitive charge. The engine polls once a second, rejects readings ten seconds old or from the future, and treats a three-second read timeout as lost usage. Missing or unreliable data stops the task and blocks new paid work for that provider pending settlement. Usage windows and shared wallet balances are informational. Only a guaranteed adapter may declare a strict maximum. Audit records contain decisions and amounts without prompt text.
 
@@ -217,13 +219,13 @@ The selected folder is a label. The native client gets a disposable workspace an
 
 Subscription Only blocks local replies. For a disposable test, the **Grok Build (offline)** provider override can use Strict Budget with zero task and monthly amounts and no paid sources while the session is open. No global change is needed. The offline route cannot authorize provider billing. It exposes no peer delivery, MCP relay, Shared Memory, hosted account or recovery. [Implementation and test record](experiments/grok-acp/offline-product.md)
 
-### AppContainer connection check
+### Retired connection check
 
-On Windows, choose **Settings → Integrations → Grok Build → Integration details → Offline sessions** and select an existing local folder under **Managed helper**. **Open Grok Build** runs an offline ACP connection check. The folder labels the connection in Connector. Grok receives no workspace path over ACP. Opening the same folder reuses the connection. **Close session** stops the process tree and removes the disposable profile.
-
-The launcher copies the pinned Grok Build 2.0.15 program from %LOCALAPPDATA%\AgentConnector\GrokQualification\bin\2.0.15\grok.exe and verifies the copy. Windows must support AppContainer creation and the .NET Framework compiler. The child starts with a fresh container identity, zero capabilities, an empty home and no signed-in profile. Connector grants access only to the staged binary directory and scratch home. Files already shared with all Windows app packages can still be readable. Do not put private data in those locations.
-
-Only the ACP initialization handshake runs. No native conversation, model, MCP relay or history opens. All billing modes refuse turns, replies and recovery. Review limits remain configurable for compatibility and cannot enable spending. This restriction applies to this launcher only. The [qualification record](experiments/grok-acp/README.md) distinguishes the offline check from the separate scripted experiment and historical hosted trials.
+The former **Managed helper** is gone. An old `AGENT_CONNECTOR_GROK_ACP_WORKSPACE` has no effect.
+Keep your reviewed installation and `AGENT_CONNECTOR_GROK_ACP_EXE` for discovery. They grant no
+permission to start a session. Cursor-backed sessions, history and Trusted Local retain their
+existing identities. Only a saved, valid Team startup approval can start a Grok session at desktop startup.
+There is no migration of offline permissions or automatic removal of old temporary folders.
 
 ## Grok
 

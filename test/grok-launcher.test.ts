@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
 import { Billing } from "../src/billing.ts";
-import { GROK_BUILD, GROK_LAUNCH, HOSTED_BLOCK, startManagedGrok } from "../src/grok-managed.ts";
+import { GROK_BUILD, GROK_LAUNCH, HOSTED_BLOCK, startManagedGrok } from "../experiments/grok-acp/container-fixture.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { Requests } from "../src/requests.ts";

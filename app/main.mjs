@@ -26,6 +26,7 @@ import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, r
 import { notificationFlight } from "./notification-flight.mjs";
 import { notificationOptions, notificationWindow } from "./notification-window.mjs";
 import { Shortcut } from "./shortcut.mjs";
+import { setupWindow, spendingSummary } from "./api-setup.mjs";
 import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
@@ -246,6 +247,49 @@ function main() {
   }
 
   const fromWorkbench = (event) => !!win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
+  let setupOpen = false;
+  let summary;
+  ipcMain.handle("api-setup:summary", async (event) => {
+    const allowed = () => fromWorkbench(event) && sameOrigin(event.senderFrame.url) && process.platform === "win32";
+    if (!allowed() || !process.env.LOCALAPPDATA) return null;
+    summary ??= spendingSummary(findNode().file, process.env.LOCALAPPDATA).finally(() => {
+      summary = undefined;
+    });
+    const result = await summary;
+    return allowed() ? result : null;
+  });
+  ipcMain.handle("api-setup:open", async (event, provider, workspace = false, intent) => {
+    if (
+      typeof workspace !== "boolean" ||
+      (intent !== undefined && intent !== (workspace ? "reporting" : "limits")) ||
+      (workspace && !["openai-api", "claude-agent"].includes(provider)) ||
+      setupOpen ||
+      !fromWorkbench(event) ||
+      !win.isFocused() ||
+      !sameOrigin(event.senderFrame.url) ||
+      process.platform !== "win32"
+    )
+      return false;
+    setupOpen = true;
+    try {
+      const editor = await setupWindow({
+        parent: win,
+        provider,
+        workspace,
+        limitsOnly: intent === "limits",
+        reporting: intent === "reporting",
+        node: findNode().file,
+        theme: windowTheme,
+        root: process.env.LOCALAPPDATA,
+      });
+      if (!editor.isDestroyed()) await new Promise((done) => editor.once("closed", done));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setupOpen = false;
+    }
+  });
   // The page's theme (light or dark, System already resolved): the title bar's controls follow it at once.
   ipcMain.on("theme:set", (event, value) => {
     const theme = themeName(value);

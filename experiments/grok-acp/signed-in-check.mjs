@@ -25,7 +25,7 @@ import { openDb } from "../../src/db.ts";
 import { profileQuery } from "../../src/execution-profile.ts";
 import { installedAccount } from "../../src/grok-installed.ts";
 import { grokStdioArguments, prepareLoopbackJob } from "../../src/grok-loopback.ts";
-import { GROK_BUILD } from "../../src/grok-managed.ts";
+import { GROK_BUILD } from "../../src/grok-build.ts";
 import { operations, releaseProfile, releaseSchema, trialConfig, trialPrompt, trialReply } from "../../src/grok-native-policy.ts";
 import { privateEnvironment } from "../../src/grok-native-process.ts";
 import { grokPipeSession } from "../../src/grok-native-session.ts";

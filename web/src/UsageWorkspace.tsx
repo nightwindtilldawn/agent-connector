@@ -13,6 +13,7 @@ import { SettingsLinks, Jump } from "./SettingsLinks.tsx";
 import { UsageChart, type Metric } from "./UsageChart.tsx";
 import { Button, RefreshButton, CardHelp, Notice, Segmented, Spinner } from "./ui/index.ts";
 import "./usage-workspace.css";
+import { ApiOverview } from "./ApiSpending.tsx";
 
 export type Limits = ReturnType<typeof usePlanLimits>;
 type Props = {
@@ -20,7 +21,7 @@ type Props = {
   limits: Limits;
   source?: string;
   open: (id?: string) => void;
-  view: (typeof views)[number][0];
+  view: (typeof views)[number][0] | "api";
   select: (value: (typeof views)[number][0]) => void;
   onBilling: () => void;
 };
@@ -247,9 +248,11 @@ export function UsageWorkspace({ changes, limits, onBilling, view, select, sourc
   return (
     <div className="usage-workspace" ref={page}>
       <div className="usage-shell">
-        {!source && <Segmented peers label="Usage view" value={view} options={views} onChange={select} />}
+        {!source && view !== "api" && <Segmented peers label="Usage view" value={view} options={views} onChange={select} />}
         <div className="usage-page agent-report">
-          {view === "budget" ? (
+          {view === "api" ? (
+            <ApiOverview />
+          ) : view === "budget" ? (
             <Budgets changes={changes} />
           ) : view === "allowance" ? (
             <LimitsPanel {...limits} refresh={false} onRead={limits.reread} />

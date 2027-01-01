@@ -10,8 +10,8 @@ test("local and CI discovery agree and the reviewed offline evidence contract is
   assert.ok(result.manual.includes("experiments/claude-qualification/native-owner-task-check.mjs"));
 });
 
-const local = 'node --test "test/**/*.test.ts"';
-const workflow = `part: [1, 2]\nrun: node --test --test-shard=\${{ matrix.part }}/2 "test/**/*.test.ts"`;
+const local = 'node test/run.ts --test "test/**/*.test.ts"';
+const workflow = `part: [1, 2]\nrun: node test/run.ts --test --test-shard=\${{ matrix.part }}/2 "test/**/*.test.ts"`;
 const selected = ["test/a.test.ts", "test/nested/b.test.ts"];
 test("a missing test or a duplicated CI shard fails the comparison", () => {
   assert.deepEqual(selection(selected, local, workflow), selected);
