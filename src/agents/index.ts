@@ -4,6 +4,7 @@ import type { Agent } from "./types.ts";
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { grok } from "./grok.ts";
+import { grokBuild } from "./grok-build.ts";
 import { deepseek } from "./deepseek.ts";
 
-export const TRANSCRIPT_AGENTS: Agent[] = [claude, codex, grok, deepseek];
+export const TRANSCRIPT_AGENTS: Agent[] = [claude, codex, grok, grokBuild, deepseek];
