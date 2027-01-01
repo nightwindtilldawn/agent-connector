@@ -177,8 +177,16 @@ function Details({ profile }: { profile: Route }) {
         <Card
           title="Spending limits"
           status={
-            <Button size="sm" icon={<EditIcon />} disabled={busy} onClick={() => edit(limits?.saved ? "editApiLimits" : "openApiSetup")}>
-              {limits?.saved ? "Edit limits" : "Set up"}
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={limits?.saved ? <EditIcon /> : undefined}
+              aria-haspopup="dialog"
+              subject={profile.id + (limits?.saved ? "-limits" : "-key")}
+              disabled={busy}
+              onClick={() => edit(limits?.saved ? "editApiLimits" : "openApiSetup")}
+            >
+              {limits?.saved ? "Edit limits" : "Set up key"}
             </Button>
           }
         >

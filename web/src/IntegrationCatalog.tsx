@@ -164,7 +164,7 @@ export function IntegrationCatalog({
           })}
           {!!standalone.length && <strong>Separate API connections</strong>}
           {standalone.map((p) => (
-            <ApiSetupLink key={p.id} agent={p.agent} />
+            <ApiSetupLink key={p.id} agent={p.agent} onNavigate={() => show(false)} />
           ))}
         </div>
       </Dialog>

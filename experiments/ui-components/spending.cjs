@@ -30,6 +30,20 @@ module.exports=async({run,wait,click,shot,sleep,w,key,theme})=>{
  const home=async()=>{await run("document.querySelector('#settings-panel').scrollTop=0");await sleep(200)};
  await click(sel("[aria-label=Settings]"));
  await click(sel("#settings-tab-agents"));
+ // Manage must land on the same dashboard as the spending row, never invoke the key editor.
+ await wait(sel("#spend-agent-claude-agent"));
+ await press(sel(".agent-nav [data-agent=codex]"));
+ const manage=sel('[data-return="spend-agent-openai-api-manage"]');
+ await press(manage);
+ await wait(sel(".spend-banner"));
+ assert.ok(await run("document.querySelector('.spend-banner').innerText.includes('OpenAI API')"));
+ assert.equal(await run("window.action"),undefined);
+ assert.ok(await run(btn("Edit limits")+".classList.contains('ui-button--quiet')"));
+ await press(btn("Edit limits"));
+ await wait("window.action==='editopenai-api'");
+ await press(sel(".manage-back"));
+ await wait("document.activeElement==="+manage);
+ await press(sel(".agent-nav [data-agent=claude]"));
  const entry=sel("#spend-agent-claude-agent");
  await wait(entry);
  await run(entry+".scrollIntoView({block:'center'});void 0");
