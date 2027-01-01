@@ -291,6 +291,28 @@ test("a plan an agent proposed wakes the coordinator only where its authority le
   assert.equal(g.left().length, 1);
 });
 
+test("a plan in a workstream the owner hid wakes nobody until it can be read", async (t) => {
+  const g = await ground(t);
+  g.allow(g.a.run, 3);
+  await g.s.propose(g.a.run, [task("one")]);
+  g.s.teamPlans.describeWorkstream(g.a.scope, { hideFromAgents: true });
+  for (let i = 0; i < 3; i++) await g.pass();
+  assert.equal(g.left().length, 0, "it couldn't be read, so there is nothing to decide");
+  g.s.teamPlans.describeWorkstream(g.a.scope, { hideFromAgents: false });
+  await g.pass();
+  assert.deepEqual(
+    g.left().map((w) => w.causes.map((c) => c.reason)),
+    [["coordination-plan"]],
+  );
+  await g.comes(async () => {
+    const [plan] = (await g.reading()).plans;
+    assert.deepEqual(
+      plan.tasks.map((t: { key: string }) => t.key),
+      ["one"],
+    );
+  });
+});
+
 test("a run with its last two turns wakes the coordinator only while another run has turns to give", async (t) => {
   const g = await ground(t);
   g.allow(g.a.run, 5);

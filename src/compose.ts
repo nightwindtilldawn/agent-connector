@@ -49,7 +49,7 @@ import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
 import { type ReportFor, teamReport } from "./team-report.ts";
-import { TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
+import { type SessionKeys, TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
@@ -545,6 +545,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     identity: (project) => nativeRoot(projects, project),
     placement: (session) => workstreams.placementMark(session),
   });
+  // For taking a session's key out of a goal, a title or a plan a coordinator is shown: every agent's, as the ledger
+  // knows its sessions. An agent that was registered once and isn't now still has its records, so the ledger's own
+  // names count too.
+  const sessionKeys: SessionKeys = {
+    agents: () => [...new Set([...[...agents, ...integrations.all()].map((a) => a.id), ...agentsLeftBehind(db, () => false)])],
+    known: sessionInLedger(db),
+  };
   // The project coordinator's authority (docs/adr/0012-project-coordinator-and-team-conversation.md): what the owner
   // allowed one designated session to decide across a project's workstreams. With no authority written it reads and
   // does nothing, and its tool is in no list until an owner designates a coordinator that may direct.
@@ -559,6 +566,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     granted: (project, at) => coordinatorWakes.raiseProject(project, at),
     answered: (request) => coordinatorWakes.answered(request, request.settled_at ?? undefined),
     wakeups: (project, at) => coordinatorWakes.report(project, at),
+    sessions: sessionKeys,
     onChange: () => engine.emit("change"),
   });
   const coordinateTool = teamCoordinateTool(teamCoordination, (caller) => {
@@ -685,12 +693,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       coordinates: (caller) => workClaims.coordinates(caller),
       // An agent's read: no run of a workstream the owner hides from agents.
       report: (project, hours) => report(project, hours, { agents: true }),
-      // For taking a session's key out of a goal or a title: every agent's, as the ledger knows its sessions. An
-      // agent that was registered once and isn't now still has its records, so the ledger's own names count too.
-      sessions: {
-        agents: () => [...new Set([...[...agents, ...integrations.all()].map((a) => a.id), ...agentsLeftBehind(db, () => false)])],
-        known: sessionInLedger(db),
-      },
+      sessions: sessionKeys,
     }),
   );
   return {

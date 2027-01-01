@@ -282,7 +282,7 @@ and covers the run's workstream:
 | Reason | Arises when | Gone when |
 | --- | --- | --- |
 | `coordination-asked` | The run's leader records a request with `ask-coordinator` | It was answered, taken back or lapsed |
-| `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced |
+| `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced. It waits while the workstream is hidden from agents |
 | `coordination-turns` | The run has one or two turns left and unfinished work, the authority has `turns`, and another run in scope has a turn to give | The limit changed, the work is done, or nobody has a turn to give |
 
 A plan the owner wrote is the owner's to decide and wakes nobody. Nor does progress, a note, a finished or a stalled
@@ -298,9 +298,11 @@ isn't sent a second prompt: `list_tasks` and `team_coordinate` show what waits, 
 act's answer. What was shown there is settled in every run of the project and costs nothing. Only what it never saw
 is sent after the turn. Nothing is steered into a turn that is already running.
 
-**Little to read.** The wake-up is a fixed sentence that names `team_coordinate`, whose reading has the ids and the
-numbers the coordinator decides by. It doesn't send the session through the project's whole task list. A session whose
-client doesn't offer that tool isn't woken: the wake-up waits as `not-ready`.
+**Little to read.** The wake-up is a fixed sentence that names `team_coordinate`, whose reading has what the
+coordinator decides by: the ids, the numbers, what leaders ask, and the tasks of a plan it may approve, with nobody in
+them named. Plans share 12,000 characters of one reading. The tasks of one that doesn't fit are read by calling the
+tool with its id as `plan` and no act. The wake-up doesn't send the session through the project's whole task list. A
+session whose client doesn't offer that tool isn't woken: the wake-up waits as `not-ready`.
 
 **What stops it.** The reason, the authority at its revision, the coordinator's designation and the run's policy are
 read again when the wake-up is decided, when the turn is reserved and right before the handoff, and storage refuses the

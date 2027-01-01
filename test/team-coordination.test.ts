@@ -497,6 +497,78 @@ test("a leader is named only inside the terms: a listed session, the exact leade
   void b;
 });
 
+test("a plan it may decide is shown with its tasks, and with no session one of them names", async () => {
+  const { w, a, b, c } = await three();
+  const read = async (args: Record<string, unknown> = {}) => {
+    const answer = await w.call("alpha:coord", "team_coordinate", args);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return new Map((answer.plans as Array<Record<string, any>>).map((p) => [p.run as string, p]));
+  };
+  const tasks = [
+    planTask("parse", { agent: "beta:w1", reviewer: "alpha:r1", objective: "Parse it. beta:w1 knows how; localhost:4321 shows it." }),
+    planTask("store", { dependencies: ["parse"], ownerOnly: true }),
+  ];
+  assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, tasks), { ok: true, state: "received" });
+  // Not its own to decide: that one names it, and the next one's workstream is hidden from agents.
+  assert.deepEqual(await w.propose("alpha:l2", b.run, b.scope, [planTask("ship", { reviewer: "alpha:coord" })]), { ok: true, state: "received" });
+  assert.deepEqual(await w.propose("beta:l3", c.run, c.scope, [planTask("write")]), { ok: true, state: "received" });
+  w.plans.describeWorkstream(c.scope, { hideFromAgents: true });
+  const plans = await read();
+  assert.deepEqual(plans.get(a.run.id)!.tasks, [
+    {
+      key: "parse",
+      title: "Task parse",
+      objective: "Parse it. a session knows how; localhost:4321 shows it.",
+      acceptance: ["parse works"],
+      dependencies: [],
+      worker: true,
+      reviewer: true,
+    },
+    {
+      key: "store",
+      title: "Task store",
+      objective: "Do store.",
+      acceptance: ["store works"],
+      dependencies: ["parse"],
+      worker: false,
+      reviewer: false,
+      ownerOnly: true,
+    },
+  ]);
+  const named = plans.get(b.run.id)!;
+  assert.deepEqual([named.mayDecide, "tasks" in named], [false, false]);
+  const hidden = plans.get(c.run.id)!;
+  assert.deepEqual([hidden.mayDecide, "tasks" in hidden], [true, false]);
+  assert.match(hidden.unread, /hid that workstream/);
+  assert.equal("tasks" in (await read({ plan: hidden.plan })).get(c.run.id)!, false, "nor by its id");
+  // Shown again, it can be read.
+  w.plans.describeWorkstream(c.scope, { hideFromAgents: false });
+  assert.deepEqual(
+    (await read()).get(c.run.id)!.tasks.map((t: { key: string }) => t.key),
+    ["write"],
+  );
+});
+
+test("a reading stays short whatever the plans hold: one that doesn't fit is read by its id, whole", async () => {
+  const { w, a, b } = await three();
+  const long = Array.from({ length: 12 }, (_, i) => planTask(`t${i}`, { objective: "Much to do. ".repeat(160).trim() }));
+  assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, long), { ok: true, state: "received" });
+  assert.deepEqual(await w.propose("alpha:l2", b.run, b.scope, [planTask("ship")]), { ok: true, state: "received" });
+  const read = async (args: Record<string, unknown> = {}) => {
+    const answer = await w.call("alpha:coord", "team_coordinate", args);
+    return { size: JSON.stringify(answer).length, plans: new Map((answer.plans as Array<Record<string, any>>).map((p) => [p.run as string, p])) };
+  };
+  const short = await read();
+  assert.ok(short.size < 20_000, String(short.size));
+  const [first, second] = [short.plans.get(a.run.id)!, short.plans.get(b.run.id)!];
+  assert.deepEqual([first.mayDecide, "tasks" in first], [true, false]);
+  assert.match(first.unread, /Call team_coordinate with its id as plan/);
+  assert.equal(second.tasks.length, 1, "one that fits is shown whatever came before it");
+  const whole = await read({ plan: first.plan });
+  assert.equal(whole.plans.get(a.run.id)!.tasks.length, 12);
+  assert.equal(whole.plans.get(a.run.id)!.tasks[11].objective, long[11].objective);
+});
+
 test("approval and judgment stay apart in both orders", async () => {
   const { w, a, b, c } = await three();
   // Auth's leader proposes a plan. The coordinator has no part in Auth, so it may decide it.

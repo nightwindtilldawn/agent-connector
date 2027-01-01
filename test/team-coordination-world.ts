@@ -20,7 +20,7 @@ import { TeamAutonomy } from "../src/team-autonomy.ts";
 import { TEAM_RUN_TOOL, teamRunTool } from "../src/team-autonomy-tools.ts";
 import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
 import { TeamPlans } from "../src/team-plans.ts";
-import { TeamRuns } from "../src/team-runs.ts";
+import { sessionInLedger, TeamRuns } from "../src/team-runs.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -151,6 +151,7 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     state,
     workstreams: streams,
     identity: () => world.identity,
+    sessions: { agents: () => ["alpha", "beta"], known: sessionInLedger(db) },
     clock,
     onChange,
   });
