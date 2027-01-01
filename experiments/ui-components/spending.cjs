@@ -44,6 +44,30 @@ module.exports=async({run,wait,click,shot,sleep,w,key,theme})=>{
  await wait("window.action==='reportclaude-agent'");
  await press(btn("7D"));
  await press(btn("30D"));
+ // The desktop reports a closed editor in both cases. Hold its next read open.
+ for(const save of [false,true]){
+   await run("window.agentConnector.apiSpending=()=>new Promise(done=>window.resolveRead=()=>done(window.rows));window.agentConnector.editApiLimits=async()=>{await new Promise(done=>setTimeout(done,90));return true};window.resolveRead=null");
+   const target=btn("Edit limits");
+   await run(target+".focus();"+target+".scrollIntoView({block:'center'});void 0");
+   await sleep(220);
+   const prior=await run("document.querySelector('#settings-panel').scrollTop");
+   key("Enter");
+   await wait("!!window.resolveRead");
+   const verify=async()=>{
+     await wait("document.activeElement.innerText==='Edit limits'");
+     assert.equal(await run(btn("30D")+".getAttribute('aria-checked')"),"true");
+     assert.equal(await run("document.querySelector('#settings-panel').scrollTop"),prior);
+   };
+   await verify();
+   await run("window.rows[0].limits.monthlyCents="+(save?600:500)+";window.resolveRead();void 0");
+   await wait("document.querySelector('#limit-value1').closest('.ui-row').innerText.includes('"+(save?"$6.00":"$5.00")+"')");
+   await sleep(150);
+   await verify();
+ }
+ await run("window.agentConnector.apiSpending=async()=>window.rows;window.rows[0].limits.monthlyCents=500;void 0");
+ await press(sel("[aria-label='Refresh API spending']"));
+ await wait("document.querySelector('#limit-value1').closest('.ui-row').innerText.includes('$5.00')");
+ await run("document.querySelector('.spend-plot').scrollIntoView({block:'center'});void 0");await sleep(250);
  const graph=await run("(()=>{const r=document.querySelector('.spend-plot').getBoundingClientRect();return [r.x+r.width/3,r.y+r.height/2]})()");
  w.webContents.sendInputEvent({type:"mouseMove",x:Math.round(graph[0]),y:Math.round(graph[1])});
  await wait("!document.body.innerText.includes('Prompt estimates · UTC')");
@@ -67,6 +91,10 @@ module.exports=async({run,wait,click,shot,sleep,w,key,theme})=>{
  await press(sel("#spend-usage-openai-api"));
  await wait(sel(".spend-banner"));
  await snap("exhausted");
+ await run("window.rows[1].ledger.ownerPaused=true");
+ await press(sel("[aria-label='Refresh API spending']"));
+ await wait("document.body.innerText.includes('Paused by owner')");
+ await snap("owner-pause");
  await press(sel(".agent-nav [data-agent=grok]"));
  await snap("setup");
  await press(sel(".agent-nav [data-agent=deepseek]"));

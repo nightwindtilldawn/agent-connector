@@ -46,6 +46,11 @@ test("An API summary follows provisional costs, cross-month holds and reports, w
   let row = read();
   assert.equal(row.counted, 145);
   assert.equal(row.reserved, 25);
+  assert.equal(row.ownerPaused, false);
+  db.prepare("INSERT INTO billing_policy SELECT ?,1,settings FROM billing_policy WHERE provider=''").run(provider);
+  assert.equal(read().ownerPaused, true);
+  assert.equal(ledgerSummary(db, "openai-api").ownerPaused, false);
+  db.prepare("DELETE FROM billing_policy WHERE provider=?").run(provider);
   assert.equal(row.blocked, true);
   assert.equal(row.recent[0].held, null);
   assert.equal(row.recent[1].held, 25);

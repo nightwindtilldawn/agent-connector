@@ -1,4 +1,4 @@
-import { useState, useContext } from "react";
+import { useLayoutEffect, useRef, useState, useContext } from "react";
 import { threshold } from "../../src/billing-types.ts";
 import { setupProviders } from "../../src/api-routes/provider-catalog.ts";
 import { AgentBanner } from "./AgentBanner.tsx";
@@ -12,8 +12,8 @@ import { apiLabel, figures, measured, money, monthName, shortcuts, SpendingConte
 import "./spending.css";
 
 function Refresh() {
-  const { loading, refresh } = useContext(SpendingContext);
-  return <RefreshButton label="Refresh API spending" busy={loading} onClick={refresh} />;
+  const { loading, refreshing, refresh } = useContext(SpendingContext);
+  return <RefreshButton label="Refresh API spending" busy={loading || refreshing} onClick={refresh} />;
 }
 function Meter({ used, max, stop }: { used: number; max: number; stop?: number }) {
   return (
@@ -89,6 +89,7 @@ export function ApiSpending({ profile, select }: { profile: Route; select: (p: R
         <Refresh />
       </SettingsHeaderActions>
       <ProviderTabs
+        logoFor={(id) => id}
         panes={options.map((p) => ({ id: p.agent, title: apiLabel(p) }))}
         current={profile.agent}
         order={options.map((p) => p.agent)}
@@ -105,11 +106,19 @@ function Details({ profile }: { profile: Route }) {
   const { rows, loading, refresh } = useContext(SpendingContext);
   const [busy, working] = useState(false);
   const [error, fail] = useState(false);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!busy && opener.current) {
+      opener.current.focus({ preventScroll: true });
+      opener.current = null;
+    }
+  }, [busy]);
   const data = rows?.find((r) => r.id === profile.id);
   const { limits, ledger, account, total } = figures(data);
   const supervised = !!data && data.ledger !== undefined;
   async function edit(which: "openApiSetup" | "openApiChat" | "editApiLimits" | "openApiReporting") {
     if (busy) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     working(true);
     fail(false);
     try {
@@ -131,6 +140,7 @@ function Details({ profile }: { profile: Route }) {
       {(!data || data.ledger === "unavailable" || data.limits === "unavailable") && (
         <Notice tone="warning">Some desktop records are unavailable. Refresh to try again.</Notice>
       )}
+      {ledger?.ownerPaused && <Notice tone="warning">Paused by owner. Resume in the private chat window.</Notice>}
       {ledger?.blocked && <Notice tone="warning">Spending paused. Review unresolved usage or reporting in the private window.</Notice>}
       <div className="spend-grid">
         <section className="agent-hero spend-banner" aria-label="Monthly spending">

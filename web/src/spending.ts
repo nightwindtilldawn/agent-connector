@@ -3,10 +3,11 @@ import type { Spending } from "../../src/api-routes/provider-catalog.ts";
 import { setupProviders, type SetupProvider } from "../../src/api-routes/provider-catalog.ts";
 import { readIntegrations } from "./integration-list.ts";
 import { providers } from "./settings-routes.ts";
-import { dollars } from "./billing-draft.ts";
+
 export type Route = (typeof setupProviders)[number];
 export const apiLabel = (provider: Route) => (provider.id === "xai-api" ? "xAI" : provider.name) + " API";
-export const money = (cents: number) => "$" + dollars(cents);
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+export const money = (cents: number) => usd.format(cents / 100);
 export const measured = (micros: number) => "$" + (micros / 1000000).toFixed(6).replace(/(\.\d\d\d*?)0+$/, "$1");
 export const monthName = (month: string) => new Date(month + "-01T00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 export function shortcuts() {
@@ -30,18 +31,27 @@ export function figures(data: Spending | undefined) {
 }
 export function useSpending(enabled: boolean, open: (id: SetupProvider) => void) {
   const [rows, show] = useState<Spending[] | null>();
+  const [refreshing, waiting] = useState(false);
   const [generation, advance] = useState(0);
   const refresh = useCallback(() => advance((n) => n + 1), []);
   const read = typeof window !== "undefined" && window.agentConnector?.apiSpending;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a refresh invalidates any older pending read.
   useEffect(() => {
-    show(undefined);
-    if (!enabled || !read) return;
+    if (!enabled || !read) {
+      show(undefined);
+      waiting(false);
+      return;
+    }
+    // Keep controls and their state mounted while the private worker rereads the ledger.
+    waiting(true);
     let current = true;
     read()
       .catch(() => null)
       .then((value) => {
-        if (current) show(value);
+        if (current) {
+          show(value);
+          waiting(false);
+        }
       });
     const tomorrow = new Date();
     tomorrow.setUTCHours(24, 0, 1, 0);
@@ -51,6 +61,12 @@ export function useSpending(enabled: boolean, open: (id: SetupProvider) => void)
       clearTimeout(timer);
     };
   }, [enabled, read, generation, refresh]);
-  return { open, refresh, rows, loading: !!read && rows === undefined };
+  return { open, refresh, rows, refreshing, loading: !!read && rows === undefined };
 }
-export const SpendingContext = createContext<ReturnType<typeof useSpending>>({ open: () => {}, refresh: () => {}, rows: null, loading: false });
+export const SpendingContext = createContext<ReturnType<typeof useSpending>>({
+  open: () => {},
+  refresh: () => {},
+  rows: null,
+  refreshing: false,
+  loading: false,
+});

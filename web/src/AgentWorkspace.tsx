@@ -38,10 +38,12 @@ export function useAgentDraft(agent: string, dirty: boolean) {
 
 export function ProviderTabs({
   panes,
+  logoFor = sourceForIntegration,
   current,
   order,
   select,
 }: {
+  logoFor?: (id: string) => string;
   panes: { id: string; title: string; short?: string }[];
   current: string;
   order: string[];
@@ -49,10 +51,9 @@ export function ProviderTabs({
 }) {
   return (
     <>
-      {" "}
       {!!panes.length && (
         <div className="agent-select">
-          {order.includes(current) && <AgentLogo agent={sourceForIntegration(current)} size={23} />}
+          {order.includes(current) && <AgentLogo agent={logoFor(current)} size={23} />}
           <Picker
             label="Provider"
             name="integrations"
@@ -87,7 +88,7 @@ export function ProviderTabs({
                 e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
               }}
             >
-              <AgentLogo agent={sourceForIntegration(id)} size={21} />
+              <AgentLogo agent={logoFor(id)} size={21} />
               {short ?? title}
             </Button>
           ))}

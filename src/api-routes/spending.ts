@@ -70,6 +70,7 @@ export function ledgerSummary(db: DatabaseSync, provider: SetupProvider) {
       month,
       daily,
       recent,
+      ownerPaused: !!row.override && row.override.mode !== "monitored",
       blocked: row.blocked || needsReview,
       confirmed: amount(row.charged),
       estimated: amount(row.gateway?.estimatedMicros ?? 0),

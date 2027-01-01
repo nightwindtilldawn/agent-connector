@@ -106,6 +106,7 @@ export interface LedgerSummary {
     output: number | null;
   }[];
   blocked: boolean;
+  ownerPaused: boolean;
   confirmed: number;
   estimated: number;
   reserved: number;
