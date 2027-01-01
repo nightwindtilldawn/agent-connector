@@ -61,7 +61,7 @@ The owner's terms of 1 January 2027 ([ADR 0012](adr/0012-project-coordinator-and
 | One wake-up for a decision, and one for several | `TeamWakes.arise`, the grouping time | CW2, CW7, CW16 | Held by test |
 | Only an actionable decision wakes it | the three reasons and their `stands`; what it decides can be read (`TeamCoordination.tasksOf`) | CW3, CW4, CW17, CW20, CW26, CW28, CW29, CO28, CO29 | Held by test |
 | A coordinator at work is told in the turn it has | `TeamWakes.watching`, `CoordinatorWakes.waits` | CW5, CW6 | Held by test |
-| Frequency and tokens are reported, and what isn't known is said to be | `CoordinatorWakes.report` | CW18, CW24, CW25, `coordinator` | Held by test and rehearsal. No real client's numbers were read |
+| Frequency and tokens are reported, and what isn't known is said to be | `CoordinatorWakes.report` | CW18, CW24, CW25, `coordinator` | Held by test and rehearsal. Compared once with Claude Code's own numbers, below |
 
 ### Left: navigation
 
@@ -198,10 +198,12 @@ Not in this change ([ADR 0012](adr/0012-project-coordinator-and-team-conversatio
 - A leader writing to the coordinator.
 - Arbitration, review rounds and proactive reassignment.
 
+**Tried with real agents, once.** On 1 January 2027 three Claude Code sessions (2.1.358, Sonnet, on a subscription) worked as two leaders and a coordinator, on a private engine with a made-up project, at `5462845d`. With the setting off, a leader's request started no turn of the coordinator. With it on, the request went out 61 seconds later, on the asking run's turn, and the answer woke that leader. A plan and a run short of turns then went in one wake-up: the coordinator read the plan, approved it and moved four turns. Asked while it was at work, it answered in that turn with no second prompt. Two wake-ups of the coordinator and two of leaders came to 20,524 input, 360,749 cached input and 5,260 output tokens. For the coordinator's two, those were exactly the client's own numbers. Two earlier runs the same day found what CW25, CO28 and CO29 hold now. This is one scenario with one client. It shows that the path works, not how often or how well in real work. No Codex, Grok or other session was woken as a coordinator. What changed after that revision (CW27 to CW29) is held by test alone.
+
 What needs live qualification with real agents:
 
 - Sending from the Team page to a real session, with the engine's check at the real client's last reversible step.
-- A real coordinator session acting through `team_coordinate` under an authority the owner wrote.
+- A coordinator of another client than Claude Code, and one in an owner's own work.
 - Delivery status and the receipt from a real client: queued, delivered, refused and not known.
 
 ## Evidence cited
