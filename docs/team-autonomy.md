@@ -310,7 +310,8 @@ they hold any wake-up. It raises no limit, and nothing here spends anything a pr
 **What it came to.** The Team page's "Coordinator wake-ups", and `wakeups` in `GET /api/v1/working-state/coordination`,
 say how many each run paid for and why one waits, and for the last 24 hours how often the coordinator and the leaders
 were woken and the tokens of the turns that followed: input, input from the cache and output, as each client's own log
-counts them. A turn whose tokens aren't known is counted as not measured, never as none.
+counts them. A turn whose tokens aren't known is counted as not measured, never as none. One is measured once it is
+over: when its log says so, or, where a client's log has no end for a turn, as soon as that client is seen idle.
 
 ## What it never does
 

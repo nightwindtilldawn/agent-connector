@@ -269,7 +269,7 @@ test("what waking the coordinator came to is said with what couldn't be measured
     "In the last 24 hours the coordinator was woken 3 times, and leaders 1 time for its answers.",
     "3 turns measured: 1.2K input, 80K cached input, 950 output tokens.",
     "1 turn not measured: still going on, or its client's log doesn't say what it used.",
-    "2 decisions were read in a turn that was going on anyway, with no wake-up.",
+    "2 decisions needed no wake-up of their own: they went with another, or were read in a turn that was going on anyway.",
   ]);
   assert.deepEqual(
     said.recent.map((r) => [r.says, r.used]),

@@ -343,24 +343,23 @@ export class CoordinatorWakes {
   /**
    * What the turn a wake-up started used, or null where that isn't known. Its turn is the first the session began
    * after the wake-up left, and by the time it was answered or given up on: a later one is somebody else's. Nothing is
-   * said while it lasts, nor of a wake-up that may never have arrived.
+   * said while it lasts, nor of a wake-up that may never have arrived. A client whose log has no end for a turn leaves
+   * the record open until the next one, so a turn is over here once its client was seen idle (`idle_at`).
    */
   private tokensOf(w: { recipient: string; state: WakeState; handed_at: number; settled_at: number | null }): TurnTokens | null {
     if (w.state === "sending" || w.state === "uncertain") return null;
     const turn = this.db
       .prepare(
-        "SELECT started_at, ended_at, ended FROM turn_records WHERE session = ? AND late = 0 AND started_at >= ? AND started_at <= ? ORDER BY started_at, id LIMIT 1",
+        "SELECT started_at, coalesce(ended_at, idle_at) AS over FROM turn_records WHERE session = ? AND late = 0 AND started_at >= ? AND started_at <= ? ORDER BY started_at, id LIMIT 1",
       )
-      .get(w.recipient, w.handed_at, w.settled_at ?? Number.MAX_SAFE_INTEGER) as
-      | { started_at: number; ended_at: number | null; ended: string | null }
-      | undefined;
-    if (!turn || turn.ended === null || turn.ended_at === null) return null;
+      .get(w.recipient, w.handed_at, w.settled_at ?? Number.MAX_SAFE_INTEGER) as { started_at: number; over: number | null } | undefined;
+    if (!turn || turn.over === null) return null;
     const sum = this.db
       .prepare(
         `SELECT count(*) AS n, sum(input + cache_write) AS input, sum(cache_read) AS cached, sum(output) AS output
            FROM events WHERE session = ? AND at >= ? AND at <= ?`,
       )
-      .get(w.recipient, turn.started_at, turn.ended_at) as { n: number; input: number; cached: number; output: number };
+      .get(w.recipient, turn.started_at, turn.over) as { n: number; input: number; cached: number; output: number };
     return Number(sum.n) ? { input: Number(sum.input), cached: Number(sum.cached), output: Number(sum.output) } : null;
   }
 

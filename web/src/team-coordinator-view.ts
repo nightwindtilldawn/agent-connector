@@ -122,7 +122,13 @@ export function wakeupsSaid(w: CoordinatorWakeups | undefined, names: Names): Wa
       `In the last ${w.hours} hours the coordinator was woken ${times(w.coordinator, "time")}, and leaders ${times(w.leaders, "time")} for its answers.`,
       ...(known ? [`${times(known, "turn")} measured: ${tokensSaid(w.tokens)}.`] : []),
       ...(w.unmeasured ? [`${times(w.unmeasured, "turn")} not measured: still going on, or its client's log doesn't say what it used.`] : []),
-      ...(w.withoutWake ? [`${times(w.withoutWake, "decision was", "decisions were")} read in a turn that was going on anyway, with no wake-up.`] : []),
+      ...(w.withoutWake
+        ? [
+            w.withoutWake === 1
+              ? "1 decision needed no wake-up of its own: it went with another, or was read in a turn that was going on anyway."
+              : `${w.withoutWake} decisions needed no wake-up of their own: they went with another, or were read in a turn that was going on anyway.`,
+          ]
+        : []),
     ],
     recent: w.recent.map((r) => ({
       id: r.id,

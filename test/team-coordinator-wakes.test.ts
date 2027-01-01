@@ -655,15 +655,18 @@ test("progress, notes and finished tasks never wake the coordinator", async (t) 
   );
 });
 
+/** What the coordinator's own log says a request of it used. */
+const usageOf = (g: Ground) => (key: string, at: number, input: number, cached: number, written: number, output: number) =>
+  g.s.db
+    .prepare(
+      "INSERT INTO events(key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES (?, ?, 'test', 'm', ?, ?, ?, 0, ?, ?)",
+    )
+    .run(key, COORD, at, input, output, cached, written);
+
 test("the owner's view counts wake-ups and their tokens, and says what it couldn't measure", async (t) => {
   const g = await ground(t);
   g.allow(g.a.run, 5);
-  const usage = (key: string, at: number, input: number, cached: number, written: number, output: number) =>
-    g.s.db
-      .prepare(
-        "INSERT INTO events(key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES (?, ?, 'test', 'm', ?, ?, ?, 0, ?, ?)",
-      )
-      .run(key, COORD, at, input, output, cached, written);
+  const usage = usageOf(g);
   // A turn of its own before: none of it is the wake-up's.
   await g.s.turn(COORD, async () => usage("before", Date.now(), 9000, 9000, 9000, 9000));
   await g.ask("a");
@@ -693,6 +696,42 @@ test("the owner's view counts wake-ups and their tokens, and says what it couldn
   // A day later the count starts again, and what the run paid for over its life stays.
   g.s.pass(25 * 3600_000);
   assert.deepEqual([g.report().coordinator, g.report().runs.map((r) => r.used)], [0, [2]]);
+});
+
+// Claude Code's log has no end for a turn: its record stays open until the session's next one, which may never come.
+test("a turn whose log never says it ended is measured as soon as its client is seen idle", async (t) => {
+  const g = await ground(t);
+  g.allow(g.a.run, 3);
+  g.s.unended.add(COORD);
+  const usage = usageOf(g);
+  await g.ask("a");
+  await g.pass();
+  await g.comes(async () => {
+    usage("one", Date.now(), 100, 20_000, 300, 50);
+    await g.reading();
+  });
+  const record = () => g.s.db.prepare("SELECT ended, idle_at FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(COORD)!;
+  assert.deepEqual({ ...record() }, { ended: null, idle_at: null });
+  assert.deepEqual([g.report().unmeasured, g.report().recent[0].tokens], [1, null], "nobody has seen that it is over");
+  const looks = async () => {
+    for (let i = 0; i < 4; i++) {
+      g.s.pass(11_000);
+      await g.s.timers();
+    }
+  };
+  await looks();
+  assert.equal(record().ended, null);
+  assert.ok(Number(record().idle_at) > 0);
+  assert.deepEqual([g.report().unmeasured, g.report().recent[0].tokens], [0, { input: 400, cached: 20_000, output: 50 }]);
+  // It was at work in that turn after all: nothing is said until it is over.
+  g.s.busy(COORD);
+  await looks();
+  assert.equal(record().idle_at, null);
+  usage("two", Date.now(), 10, 21_000, 0, 70);
+  assert.deepEqual([g.report().unmeasured, g.report().recent[0].tokens], [1, null]);
+  g.s.leaves(COORD);
+  await looks();
+  assert.deepEqual([g.report().unmeasured, g.report().recent[0].tokens], [0, { input: 410, cached: 41_000, output: 120 }]);
 });
 
 test("the coordinator's wake-up is a fixed text with its own id, and names the one tool it decides with", () => {
