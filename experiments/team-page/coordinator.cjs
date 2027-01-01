@@ -409,7 +409,7 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
       "Mobile app: 1 used, none allowed now.",
       "3 turns measured: 5.2K input, 148K cached input, 2.9K output tokens.",
       "1 turn not measured",
-      "2 decisions were read in a turn that was going on anyway, with no wake-up.",
+      "2 decisions needed no wake-up of their own: they went with another, or were read in a turn that was going on anyway.",
       "Coordinator woken for Checkout, about what a leader asks the coordinator and about a plan the coordinator may approve.",
       "Tokens not measured",
     ])
