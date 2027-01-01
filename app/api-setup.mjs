@@ -62,14 +62,27 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
       return new Response(null, { status: 404 });
     }
   });
+  // A limits edit stays over Settings. Keep the existing private renderer and native
+  // modality so the workbench never receives a credential, revision or write channel.
+  const overlay = limitsOnly && parent;
   const win = new BrowserWindow({
     parent,
     modal: !!parent,
     title: limitsOnly ? "Agent Connector · Spending limits" : workspace ? "Agent Connector · API conversation" : "Agent Connector · API account",
-    width: workspace ? 980 : 640,
-    height: workspace ? 800 : 720,
-    minWidth: 360,
-    minHeight: 450,
+    ...(overlay
+      ? {
+          ...parent.getContentBounds(),
+          frame: false,
+          transparent: true,
+          backgroundColor: "#00000000",
+          hasShadow: false,
+          resizable: false,
+          movable: false,
+          skipTaskbar: true,
+          minimizable: false,
+          maximizable: false,
+        }
+      : { width: workspace ? 980 : 640, height: workspace ? 800 : 720, minWidth: 360, minHeight: 450 }),
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -86,6 +99,18 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
   });
   const wc = win.webContents;
   win.removeMenu();
+  if (overlay) {
+    const align = () => {
+      if (!parent.isDestroyed() && !win.isDestroyed()) win.setBounds(parent.getContentBounds());
+    };
+    parent.on("move", align);
+    parent.on("resize", align);
+    win.once("closed", () => {
+      parent.off("move", align);
+      parent.off("resize", align);
+    });
+    win.on("page-title-updated", (event) => event.preventDefault());
+  }
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
   for (const event of ["will-navigate", "will-redirect", "will-attach-webview"]) wc.on(event, (e) => e.preventDefault());
   const claude = provider === "claude-agent";
@@ -192,6 +217,10 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
   });
   try {
     await win.loadURL(page);
+    if (overlay) {
+      win.setBounds(parent.getContentBounds());
+      wc.setZoomFactor(parent.webContents.getZoomFactor());
+    }
     if (!check) win.show();
     return win;
   } catch (error) {
