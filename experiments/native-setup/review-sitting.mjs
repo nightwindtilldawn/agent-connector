@@ -119,8 +119,8 @@ export async function reviewSitting(sitting) {
   // One release per client, sign-in, folders, model and account. While a review of exactly this setup is current, the
   // product accepts further decisions only under that review's expiry, so it is found before any question is asked.
   const { catalogAt, catalogPath } = await source("native-releases.ts");
-  const { conversationMaxAge } = await source("native-policy.ts");
-  const fresh = Date.now() + conversationMaxAge - 3_600_000;
+  const { reviewEnd } = await source("native-policy.ts");
+  const fresh = reviewEnd(policy, kinds[0]);
   const subject = policy.subject(measure("probe.json", fresh, kinds[0]).release);
   let current;
   try {

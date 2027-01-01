@@ -29,6 +29,7 @@ import { Projects } from "../src/messaging/projects.ts";
 import { SessionView } from "../src/messaging/session-view.ts";
 import { qualified, type NativeRelease } from "../src/native-policy.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
+import { catalogAt, catalogPath } from "../src/native-releases.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
@@ -719,6 +720,38 @@ for (const agent of ["muse", "antigravity"] as const)
     await assert.rejects(list.setup(list.revision(), async () => assert.fail()));
     controller.abort();
     await assert.rejects(onboarding.list(signal));
+  });
+
+for (const agent of ["muse", "antigravity"] as const)
+  test(agent + " Settings review lasts just under 30 days, which no later review extends", windows, async (t) => {
+    const f = await setup(t, agent === "muse", true);
+    const policy = agent === "muse" ? museClient.policy : antigravityPolicy;
+    const day = 86_400_000;
+    const flow = acpOnboarding(agent, { executable: f.installation, sha256: f.input.build, fileVersion: null }, f.workspace);
+    const signal = new AbortController().signal;
+    await flow.list(signal);
+    const review = async (mode: "team" | "collaboration") => {
+      const target = { account: f.input.account, tenant: f.input.tenant, model: f.input.model, mode };
+      await flow.test(signal, target, "reply");
+      await flow.test(signal, target, "tools");
+      await flow.review(f.db, f.dataDir, target, signal);
+      const releases = catalogAt(catalogPath(f.dataDir, policy), policy);
+      assert.equal(releases.length, 1);
+      return releases[0];
+    };
+    const release = await review("team");
+    const left = release.expires - Date.now();
+    assert.ok(left > 30 * day - 2 * 3_600_000 && left < 30 * day, String(left));
+    assert.equal((await review("collaboration")).expires, release.expires);
+    assert.equal((await review("team")).expires, release.expires);
+    await assert.rejects(prepareRelease({ ...f.input, expires: Date.now() + 30 * day + 10_000 }, "team", policy), "longer than a review may last");
+    const registry = new Registry(f.db, { now: () => Date.now() });
+    t.mock.timers.enable({ apis: ["Date"], now: release.expires - 1 });
+    assert.equal(qualified(policy, registry, release, "team"), true);
+    assert.equal(qualified(policy, registry, release, "owner"), false, "a session type nobody reviewed");
+    t.mock.timers.setTime(release.expires);
+    assert.equal(qualified(policy, registry, release, "team"), false);
+    t.mock.timers.reset();
   });
 
 test("Muse Personal requires a separate clean probe and refuses coding and unexpected activity", windows, async (t) => {
