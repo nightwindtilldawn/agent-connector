@@ -1,6 +1,6 @@
 # Team's left column: workstream, agent, session
 
-**Status: on `main` since 28 December 2026 (PR #322). Not deployed.** Partly built: see Limits.
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.** Partly built: see Limits.
 
 The Team page lists a project's sessions in three levels:
 

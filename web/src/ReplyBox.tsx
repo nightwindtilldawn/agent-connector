@@ -6,7 +6,7 @@
 //   program can't be found).
 // Which state applies is decided exactly as before; only how it looks changed.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AGENTS, api, type ReplyStatus, type Session, type StopStatus } from "./api.ts";
+import { AGENTS, api, ApiReadError, type ReplyStatus, type Session, type StopStatus } from "./api.ts";
 import { CopyButton } from "./markdown.tsx";
 import { OpenInApp } from "./OpenInApp.tsx";
 import { replyDrafts } from "./reply-drafts.ts";
@@ -49,6 +49,7 @@ function ArrowUp() {
 }
 
 const drafts = replyDrafts();
+export const observeReplyHolds = drafts.observeHolds;
 export const keepDraftsForReload = drafts.keepForReload;
 
 /** The field's tallest, before it scrolls inside (also capped at 40% of the window). */
@@ -90,7 +91,8 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const current = () => drafts.get(session.key);
   const draft = useSyncExternalStore(drafts.subscribe, current, current);
   const { text, busy, error } = draft;
-  const [sent, setSent] = useState<ReplyStatus | null>(null);
+  const receipt = () => drafts.receipt(session.key);
+  const sent = useSyncExternalStore(drafts.subscribe, receipt, receipt);
   const field = useRef<HTMLTextAreaElement>(null);
   // The field grows with its text, then scrolls inside: measured again when the
   // text changes, and when what it depends on does: the field's width (window,
@@ -127,25 +129,30 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   // "Delivered" says so briefly, then the line goes back to the session's state.
   useEffect(() => {
     if (sent?.state !== "started") return;
-    const t = window.setTimeout(() => setSent(null), 3000);
-    return () => clearTimeout(t);
-  }, [sent]);
+    // Expire this exact receipt even if the owner switches conversations.
+    window.setTimeout(() => drafts.updateReceipt(session.key, sent, null), 3000);
+  }, [sent, session.key]);
 
-  // Follow the last reply until it settles. One missed check is a blip; several
-  // in a row (the engine stopped, or restarted and no longer knows the reply)
-  // say so instead of leaving "waiting" up. Checking goes on, and clears it.
-  const misses = useRef(0);
-  const [lost, setLost] = useState(false);
+  // Only poll while this conversation is open. A single 404 can be transient,
+  // but settled replies eventually expire and the engine forgets their IDs.
+  const [lost, setLost] = useState<ReplyStatus>();
   useEffect(() => {
-    if (!sent || sent.state === "started" || sent.state === "refused") return;
+    if (sent?.state !== "waiting" && sent?.state !== "taken") return;
+    let misses = 0;
+    let checking = false;
     const timer = window.setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
         const status = await api.replyStatus(session.key, sent.id);
-        misses.current = 0;
-        setLost(false);
-        setSent(status);
-      } catch {
-        if (++misses.current >= LOST_AFTER) setLost(true);
+        drafts.updateReceipt(session.key, sent, status);
+      } catch (error) {
+        if (++misses >= LOST_AFTER) {
+          if (error instanceof ApiReadError && error.status === 404) drafts.updateReceipt(session.key, sent, { state: "unknown" });
+          else setLost(sent);
+        }
+      } finally {
+        checking = false;
       }
     }, 1000);
     return () => clearInterval(timer);
@@ -153,32 +160,29 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
 
   // The Stop button: asks the agent to stop the turn it's running, then follows the request for a few seconds.
   const [stop, setStop] = useState<({ id: string | null; state: "asking" } | ({ id: string | null } & StopStatus)) | null>(null);
-  // After a stop, some agents refuse messages from Agent Connector until the user acts in the agent itself
-  // (Claude Code: until you type in its terminal). Its integration says so and how; the note stays until the
-  // session runs again, which means the user did.
-  const [held, setHeld] = useState<string | null>(null);
-  const idleSinceHeld = useRef(false);
+  const hold = () => drafts.held(session.key);
+  const held = useSyncExternalStore(drafts.subscribe, hold, hold);
   useEffect(() => {
-    if (stop?.state === "stopped" && stop.holdsInput) {
-      setHeld(stop.note ?? "This session takes no messages from Agent Connector until you act in it.");
-      idleSinceHeld.current = false;
-    }
-  }, [stop]);
-  useEffect(() => {
-    if (!held) return;
-    if (!working) idleSinceHeld.current = true;
-    else if (idleSinceHeld.current) setHeld(null);
-  }, [held, working]);
+    if (held) drafts.observeHolds([session]);
+  }, [held, session]);
   useEffect(() => {
     if (!stop?.id || stop.state !== "waiting") return;
     let tries = 0;
+    let checking = false;
     const timer = window.setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
         const status = await api.stopStatus(session.key, stop.id!);
+        if (status.state === "stopped" && status.holdsInput) {
+          drafts.hold(session.key, status.note ?? "This session takes no messages from Agent Connector until you act in it.");
+        }
         if (status.state !== "waiting" || ++tries > 20)
           setStop({ id: stop.id, ...status, ...(status.state === "waiting" ? { state: "refused", reason: "no answer from the session" } : {}) });
       } catch {
         if (++tries > 20) setStop({ id: stop.id, state: "refused", reason: "the engine isn't answering" });
+      } finally {
+        checking = false;
       }
     }, 500);
     return () => clearInterval(timer);
@@ -204,9 +208,6 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     if (!text.trim() || busy || held) return;
     const id = await drafts.send(session.key, draft);
     if (!id) return;
-    misses.current = 0;
-    setLost(false);
-    setSent({ id, state: "waiting" });
     if (!current().text) field.current?.focus();
   };
 
@@ -217,7 +218,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const queues = Boolean(working && composer?.queuesWhileWorking);
   const ready = Boolean(text.trim()) && !busy && !held;
   const stopNote = held ? (
-    <span className="composer-note" role="status">
+    <span className="composer-note held" role="status">
       {held}
     </span>
   ) : stop ? (
@@ -242,7 +243,11 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     stopNote ??
     (error ? (
       <FieldMessage urgent>{error}</FieldMessage>
-    ) : sent && lost ? (
+    ) : sent?.state === "unknown" ? (
+      <span className="composer-note" role="status">
+        No result is recorded for the last reply. Check the conversation.
+      </span>
+    ) : sent && lost === sent ? (
       <span className="composer-note error" role="status">
         Can't check on this reply: the engine isn't answering.
       </span>

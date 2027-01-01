@@ -15,7 +15,6 @@ import { clampPercent, findExecutable, startJsonProcess, type JsonProcess, type 
 
 const FRESH_MS = 60_000;
 const KEPT_MS = 30 * 86_400_000;
-const FAMILIES = ["opus", "sonnet", "haiku", "fable", "mythos"];
 
 /** Claude Code's global settings: in CLAUDE_CONFIG_DIR when set, else the home folder. */
 export const claudeJsonPath = () => join(process.env.CLAUDE_CONFIG_DIR ?? homedir(), ".claude.json");
@@ -37,45 +36,45 @@ function window(object: any, valueKey: string): { percent: number; reset: number
   return { percent: clampPercent(percent), reset: Number.isFinite(reset) ? reset : null };
 }
 
-/**
- * The windows of a `rate_limits` object, in the order Claude Code's /usage
- * shows them: the session, the week across models, then each model family's
- * week. Null when it has neither the session nor the week.
- */
+/** Separate provider periods and scoped readings. Never infer a model or a
+ * duration from a subscription name. A scoped reading alone is display-only. */
 export function claudeWindows(limits: any): QuotaWindow[] | null {
   const session = window(limits?.five_hour, "utilization");
   const week = window(limits?.seven_day, "utilization");
-  if (!session && !week) return null;
-  const families = new Map<string, { percent: number; reset: number | null }>();
-  for (const f of FAMILIES) {
-    const w = window(limits?.[`seven_day_${f}`], "utilization");
-    if (w) families.set(f, w);
-  }
-  const unnamed: [string, { percent: number; reset: number | null }][] = [];
-  for (const entry of Array.isArray(limits?.limits) ? limits.limits : []) {
-    if (entry?.kind !== "weekly_scoped") continue;
-    const model = entry.scope?.model ?? {};
-    const name = String(model.display_name ?? model.id ?? "").toLowerCase();
-    const known = FAMILIES.find((f) => name.split(/[^a-z0-9]+/).includes(f));
-    const w = window(entry, "percent");
-    if (!name || !w) continue;
-    if (known || model.display_name) families.set(known ?? name, w);
-    else unnamed.push([name, w]);
-  }
-  // A model given only by an id this code doesn't know keeps a window of its own: it may share another's words, and
-  // replacing that one could hide a limit that is used up.
-  for (const [id, w] of unnamed) {
-    let key = id;
-    for (let n = 2; families.has(key); n++) key = `${id} (${n})`;
-    families.set(key, w);
-  }
   const out: QuotaWindow[] = [];
-  if (session) out.push({ id: "session", name: "Current session", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
+  if (session) out.push({ id: "session", name: "5-hour limit", short: "5h", usedPercent: session.percent, resetAt: session.reset, windowSeconds: 5 * 3600 });
   if (week) out.push({ id: "weekly", name: "Weekly · All models", short: "Week", usedPercent: week.percent, resetAt: week.reset, windowSeconds: 7 * 86400 });
-  for (const [f, w] of [...families].sort(([a], [b]) => a.localeCompare(b))) {
-    out.push({ id: `weekly-${f}`, name: `Weekly · ${capital(f)}`, short: capital(f), usedPercent: w.percent, resetAt: w.reset, windowSeconds: 7 * 86400 });
+
+  const scopes: { id: string; title: string; percent: number; reset: number | null }[] = [];
+  // The suffix identifies the scope, which need not be a model.
+  for (const [key, raw] of Object.entries(limits ?? {})) {
+    const scope = /^seven_day_([a-z0-9][a-z0-9_-]*)$/i.exec(key)?.[1];
+    const value = scope && window(raw, "utilization");
+    if (scope && value) scopes.push({ id: scope, title: capital(scope.replaceAll("_", " ")), ...value });
   }
-  return out;
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  for (const row of Array.isArray(limits?.limits) ? limits.limits : []) {
+    if (row?.kind !== "weekly_scoped") continue;
+    const model = row.scope?.model;
+    const id = text(model?.id);
+    const title = text(model?.display_name) || id;
+    const value = window(row, "percent");
+    if (title && value) scopes.push({ id: id || title.toLowerCase(), title, ...value });
+  }
+  // Assign the same keys and distinguish same-name models even when the order changes.
+  const seen = new Set<string>();
+  for (const s of scopes.sort(
+    (a, b) => a.id.localeCompare(b.id) || a.title.localeCompare(b.title) || b.percent - a.percent || (a.reset ?? 0) - (b.reset ?? 0),
+  )) {
+    let key = s.id;
+    let ordinal = 1;
+    while (seen.has(key)) key = s.id + " (" + ++ordinal + ")";
+    seen.add(key);
+    const repeated = scopes.some((other) => other !== s && other.title === s.title);
+    const name = repeated || ordinal > 1 ? s.title + " · " + key : s.title;
+    out.push({ id: "weekly-" + key, name: "Weekly · " + name, short: name, usedPercent: s.percent, resetAt: s.reset, windowSeconds: 7 * 86400 });
+  }
+  return out.length ? out : null;
 }
 
 /** The plan in the account's words: "Pro", "Max 5x"… */
@@ -159,7 +158,11 @@ export async function claudeFromEngine(command: string[]): Promise<QuotaReading>
       windows,
       observedAt: Date.now(),
       accountSignal:
-        m.response.subtype === "success" && typeof before === "string" && before.length > 0 && typeof extra === "boolean"
+        m.response.subtype === "success" &&
+        typeof before === "string" &&
+        before.length > 0 &&
+        typeof extra === "boolean" &&
+        windows.some((w) => w.id === "session" || w.id === "weekly")
           ? extra
             ? "extraOn"
             : "extraOff"

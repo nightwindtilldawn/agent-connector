@@ -1,0 +1,125 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  sessionLabels,
+  activityEvent,
+  groupActivity,
+  notifications,
+  recordActivity,
+  slots,
+  type Activity,
+  type Snapshot,
+} from "../web/src/notification-model.ts";
+import { quietAt, changeStripPrefs, STRIP_DEFAULTS, readStripPrefs } from "../web/src/stripPrefs.ts";
+import { labels } from "../web/src/message-labels.ts";
+import { cursorQuota } from "../src/grok-usage.ts";
+import { currentQuotas } from "../web/src/currentQuotas.ts";
+import { dashboardReadings } from "../web/src/activity.ts";
+import { ringOf, ringPercent } from "../web/src/ring.ts";
+import { sample } from "../experiments/notification-native/fixture.mjs";
+
+test("both styles and the shortcut share one ordered, deduplicated model", () => {
+  for (const n of [0, 1, 5, 7, 52]) {
+    const data = sample(n) as unknown as Snapshot;
+    const t = notifications(data, {}, STRIP_DEFAULTS);
+    assert.deepEqual(notifications(data, {}, { ...STRIP_DEFAULTS, style: "hud" }), t);
+    assert.equal(t.waiting.length, n);
+    if (n) {
+      assert.equal(t.waiting[0].key, "codex:sample-0");
+      assert.equal(t.waiting[0].cards, 2);
+    }
+    assert.equal(t.readings[0].state?.kind, "limit");
+    assert.deepEqual(notifications({ ...data, quotas: null }, {}, STRIP_DEFAULTS).readings, []);
+  }
+  assert.deepEqual(slots(["c", "b"], ["a", "b"]), ["a", "b", "c"]);
+  assert.deepEqual(slots(["c", "b"], null), ["c", "b"]);
+});
+
+test("Cursor shows the verified weekly window on both docks and toolbar until expiry, never a CLI or Bot percentage", () => {
+  for (const usedPercent of [0, 17.5, 100]) {
+    const reading = cursorQuota({ observedAt: 100, validUntil: 150, resetAt: 200, usedPercent });
+    const bot = { agent: "grok-bot", windows: [{ ...reading.windows[0], usedPercent: 42 }], observedAt: 90, source: "other" };
+    const input = [bot, { ...bot, agent: "grok" }, reading];
+    for (const [now, failed, expected] of [
+      [99, false, "—"],
+      [100, false, ringPercent(ringOf(reading))],
+      [149, true, "—"],
+      [150, false, "—"],
+    ] as const) {
+      const quotas = currentQuotas(input, failed, now);
+      const { main, other } = dashboardReadings(quotas, []);
+      assert.equal(other.length, 2);
+      assert.equal(main.length, 1);
+      assert.equal(main[0].agent, "grok-acp");
+      assert.equal(ringPercent(ringOf(main[0])), expected);
+      for (const style of ["hud", "traditional"] as const) {
+        const { readings } = notifications({ quotas, sessions: [], requests: [] }, {}, { ...STRIP_DEFAULTS, style });
+        assert.equal(readings.length, 1);
+        assert.equal(ringPercent(readings[0].state!), expected);
+        assert.equal(readings[0].q.windows[0]?.resetAt, now === 100 ? 200 : undefined);
+      }
+    }
+  }
+});
+
+test("stream evidence is bounded, scoped to sessions and never promotes handoff or pickup to delivery", () => {
+  const base = {
+    schema: "message-event/1",
+    messageId: "m",
+    at: 1,
+    from: { agent: "a", sessionId: "one" },
+    to: { agent: "a", sessionId: "two" },
+    type: "accepted",
+    reason: "private",
+    text: "secret",
+  };
+  function event(extra: Record<string, unknown> = {}) {
+    return activityEvent(JSON.stringify({ ...base, ...extra }), 100);
+  }
+  for (const change of [
+    { type: "sending" },
+    { schema: "policy-event/1" },
+    { to: base.from },
+    { from: { kind: "user" } },
+    { type: "constructor" },
+    { at: null },
+  ])
+    assert.equal(event(change), null);
+  assert.equal(activityEvent("{", 0), null);
+  const accepted = event()!;
+  assert.deepEqual(accepted, { from: "a:one", to: "a:two", state: "accepted", id: "m", at: 1, received: 100 });
+  assert.equal(labels.observed, "Delivered");
+  assert.equal(labels.retrieved, "Picked up");
+  let latest = recordActivity([accepted], event({ type: "observed", at: 3 })!);
+  assert.equal(recordActivity(latest, event({ type: "queued", at: 2 })!), latest);
+  assert.equal(recordActivity(latest, event({ type: "failed", to: { agent: "b", sessionId: "three" }, at: 4 })!), latest);
+  for (let i = 0; i < 100; i++) latest = recordActivity(latest, event({ messageId: "queued-" + i, type: "queued" })!);
+  assert.equal(latest.length, 64);
+  assert.equal(groupActivity(latest)[0].count, 64);
+  const failed: Activity = { ...accepted, id: "f", received: 60100, state: "failed" };
+  assert.deepEqual(recordActivity(latest, failed), [failed]);
+});
+
+test("legacy choices survive style changes, bad geometry is ignored and quiet time wraps midnight", () => {
+  const previous = readStripPrefs(
+    JSON.stringify({ manual: "collapsed", showWhen: "always", showLimits: false, opacity: 2, quietStart: "99:35", orientation: "around" }),
+  );
+  assert.deepEqual(previous, { ...STRIP_DEFAULTS, manual: "collapsed", showWhen: "always", showLimits: false });
+  const next = changeStripPrefs(previous, { style: "hud", minimized: true, quiet: true });
+  assert.equal(changeStripPrefs(next, { style: "traditional" }).manual, "collapsed");
+  assert.deepEqual(readStripPrefs(JSON.stringify(next)), next);
+  for (const h of [21, 22, 0, 6, 7, 8]) assert.equal(quietAt(next, new Date(2025, 0, 1, h)), h >= 22 || h < 7);
+  assert.equal(quietAt({ ...next, quietStart: "06:00" }, new Date(2025, 0, 1, 6)), true);
+});
+
+test("filtered HUD and strip rows use the same anonymous names as message routes even with priority reversed", () => {
+  const data = sample(2) as unknown as Snapshot;
+  data.sessions[1].title = data.sessions[0].title;
+  for (const r of data.requests) r.kind = r.sessionId === "sample-0" ? "plan" : "permission";
+  const m = notifications(data, {}, STRIP_DEFAULTS);
+  assert.equal(m.waiting[0].key, "codex:sample-1");
+  const names = sessionLabels(m, [], true);
+  assert.equal(names.get("codex:sample-1"), "Codex · Session (2)");
+  assert.equal(names.get("codex:sample-0"), "Codex · Session (1)");
+  assert.match(sessionLabels(m, [], false).get(m.waiting[0].key)!, /\(2\)$/);
+});

@@ -3,6 +3,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
@@ -51,6 +52,25 @@ function emptyHome(home: string): NodeJS.ProcessEnv {
     TMP: home,
   };
 }
+
+// Distinct from the interactive and dedicated installations. Never borrow a
+// subscription enrollment or fall back to a PATH executable for the SDK.
+export const claudeSdkClient: ClientAdapter = {
+  provider: claudeSlot().provider,
+  channel: "claude-agent-sdk",
+  binary: "claude.exe",
+  publisher: "Anthropic, PBC",
+  product: "Claude Code",
+  locate: async () => {
+    if (process.platform !== "win32" || process.arch !== "x64") return;
+    try {
+      const path = fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe"));
+      if (existsSync(path)) return path;
+    } catch {
+      // The SDK's native platform package is optional.
+    }
+  },
+};
 
 export const clientAdapters: readonly ClientAdapter[] = [
   {
@@ -136,4 +156,5 @@ export const clientAdapters: readonly ClientAdapter[] = [
     // start the client. The MSP host needs its own reviewed qualification.
     locate: async () => museCode(),
   },
+  claudeSdkClient,
 ];

@@ -110,6 +110,9 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--gap-inline` | 6px | An icon and its text, a dot and its label |
 | `--gap-stack` | 12px | Blocks inside a card or group, and a page's notices |
 | `--gap-section` | 24px | Between groups on a page |
+| `--row-gutter` | 20px | Framed settings groups. Reduce to 12px in narrow panes. Links extend across the gutter. |
+| `--row-corner` | Outer radius less border width | First and last navigation rows inside a framed group |
+| `--caption-height` | 0px | Reserved height above a details drawer. The desktop shell overrides it for window controls. |
 | `--page-inline` | 28px | A settings page's side margin |
 
 ### Controls
@@ -155,6 +158,7 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--switch-knob` | #ffffff | A switch's knob while off (see [Exceptions](#exceptions)) |
 | `--layer-popover` | 50 | Tooltips and menus |
 | `--layer-dialog` | 100 | Dialogs |
+| `--dialog-height-max` | — | The most a dialog is tall: it ends under the app's title bar in any window |
 
 Animation stops under `prefers-reduced-motion`: a spinner stays a still arc and a busy icon dims, while its button
 keeps `aria-busy`. In Windows high-contrast mode (`forced-colors`), switches, selected options and badges keep a
@@ -238,7 +242,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. `onStep` adds a button on each side, for a number that is often changed by a little: it is told +1 or -1, and the page decides what that makes. |
 | `TextArea` | Longer text |
-| `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `tools` go at the left of its foot (a `Menu` of prompts, who it goes to); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
+| `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `to` is a row over the field that names who the message goes to, with the control that changes it at its end (leave it out where the recipient never changes), and `dense` makes the surface two rows for a short window: that row shares its line with the tools, the send button stands beside the field, and the hint isn't drawn; `tools` go at the left of its foot (a `Menu` of prompts); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
 | `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon. Errors and warnings are announced politely; `urgent` announces at once, for input that blocks the next step. |
 
@@ -250,7 +254,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | --- | --- |
 | `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. |
 | `SettingRow` | One setting: label and help on the left, its control on the right. `stack` puts the control below. |
-| `NavRow` | A row that opens a subpage, with a one-line summary |
+| `NavRow` | A row that opens a subpage or dialog, with a one-line summary. Set `opensDialog` for dialogs. |
 | `Card` | A provider or launched session with `mark`, `title` and `status`. [Agent settings](agent-settings.md) uses a shared profile and keeps existing control groups under Integration details. |
 | `Picker` | A compact choice with icons, optional descriptions and automatic search above four options. Supply a unique stable ID per option, an accessible label, a visible label and the selected ID. Arrow keys, Home and End navigate. Enter chooses and Escape returns focus. |
 | `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |
@@ -259,6 +263,7 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `EmptyState` | A list with nothing in it, with an optional action |
 | `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` or `side="right"` opens a right drawer, `side="left"` a left drawer. Use `footer` for actions. Use `initialFocus` and `returnFocus` when the natural first control and opener are unsuitable. `panel` provides the complete contents including an accessible close action. A responsive pane may stay mounted using `docked` while inline and `suspended` while Settings takes focus. An ordinary closed dialog unmounts. A second native dialog opened from inside one is drawn over it by the browser. |
 | `ListRow` | One row of a navigation or filter list: `mark`, `label`, a `help` line and something at its `end` (a count, an icon button). With `onSelect` the row is a button that says whether it is `selected`; what is in `end` stays a separate control. |
+| `ListRow level` | In hierarchical navigation, use `section` for the top level and `group` for its tinted subheadings. Both use 14 px semibold labels. Use `item` for compact children with a status mark and an accent on selection. Keep the disclosure button separate from selection. |
 
 Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
 for what has no component of its own:
@@ -278,7 +283,7 @@ for what has no component of its own:
 | --- | --- |
 | `Notice` | Information (`info`), progress (`neutral`), success, warning or error (`danger`), with its icon, an optional title and actions. `danger` is announced as an alert, the others as status. Use `live={false}` for one that is part of the page rather than a response. |
 | `Badge` | A short state in a card's head (Needs attention, Session open, Ended). `icon` adds the tone's icon. |
-| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. Keep the value to a few words: a long one is cut to one line, and `wrap` shows it in full for anything the owner confirms. `note` adds a sentence under the line that wraps, for why a state is what it is. |
+| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. Keep the value to a few words: a long one is cut to one line, and `wrap` shows it in full for anything the owner confirms, with at least 5rem for the value beside a long label. `note` adds a sentence under the line that wraps, for why a state is what it is. |
 | `Identity` | An agent or session: logo, title and metadata |
 | `Avatar` | An agent's mark in a list or beside what it said. `presence` adds a dot for a session's state (`running`, `open`, `closed`, `unknown`), always with the state in words nearby. `size`: `sm`, `md` (default), `lg`. |
 | `ProgressBar` | How much of a known total is done or used, with `label` as its accessible name. `tone="warning"` or `"danger"` when the amount itself is the concern (a limit nearly reached). `segments` divides it, for a total of a few dozen things that are counted one by one (a run's turns). |
@@ -345,11 +350,20 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
 
 ## Adoption
 
-All of Settings composes `./ui`: General, Conversations, Notifications, Agents, Usage & Billing, Messaging, and
+For every Settings migration, follow the [Settings design standard](design-system.md#settings-design-standard)
+for page layout, scope, ownership, guarded navigation and the evidence to include in review.
+
+Settings composes `./ui` for Appearance, Conversations, [floating notifications](notification-design.md), Browser access, Agents, Usage & Billing, Capabilities, Messaging and
 Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
 observations). A few older Messaging and Knowledge class names that markup still uses (`ms-field`, `ms-help`,
 `ms-id`, `ms-empty`, `ms-actions`, `ms-page`, `ms-input`) are written in the same selector as their `ui-*` rule
 in `ui.css`, so no style is written twice. Aliases that no file uses any more were removed.
+
+Keep one entry per section in `web/src/settings-routes.ts`. The rail, compact tab and Browse all use that same list.
+Use public labels and aliases only. Searching never fetches account data. The selection, Back and Close must all respect
+the existing editor guards. Limits and retention have separate drafts. Capture and test the pilot after building the web app
+with `node experiments/ui-components/capture.mjs --preferences-only --out dist/preferences`.
+For comparison only, add `--preferences-baseline --web <older-build> --label before`.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
 only shrink. The test counts references per file, including in files that already use a class. It also counts
@@ -382,6 +396,8 @@ the measures and `Segmented` for chart or table. The old `segmented` class is re
 4. Add a token only when a value has a purpose that the existing tokens don't cover. Document it here too.
 
 ## Review checklist
+
+For Settings and its replacement management views, include the [Settings review checklist](design-system.md#settings-review-checklist).
 
 Every change to the interface is reviewed with screenshots:
 

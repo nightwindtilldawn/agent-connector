@@ -41,6 +41,18 @@ const NOT_A_PROJECT: Record<string, string> = {
   "knowledge_enrollments.directory_identity": "the identity of the folder in root, not a path",
   "initiative_roots.root": "a row for each folder ever registered, kept after that is withdrawn; those decided about are in initiative_incarnations",
   "sessions.cwd": "the folder a recorded session worked in, which says nothing of a project",
+  // The project coordinator's records (ADR 0012). Storage writes an authority only for a live designation of the same
+  // project, an act and an escalation only under an authority, and the engine writes an approval and an order only
+  // with their act: work_designations names the project of each.
+  "team_coordination.project": "the project of the coordinator's designation, which work_designations names",
+  "team_coordination_acts.project": "the project of the authority an act was recorded under, which work_designations names",
+  "team_coordination_approvals.project": "the project of the authority a plan was approved under, which work_designations names",
+  // Kept after its designation is gone. Storage wrote it for a designation whose scope is a workstream of that
+  // project, and a workstream is never removed.
+  "team_coordination_parts.project": "the project of a workstream a session had a role for, which workstreams names",
+  "team_escalations.project": "the project of the authority an escalation was raised under, which work_designations names",
+  "team_priorities.project": "the project of the authority the order was set under, which work_designations names",
+  "team_turn_revisions.project": "a counter storage keeps for a project of team_runs, which names it",
   "team_folder_looks.folder": "a folder looked at because its project has Team on, which is one of that project's settings",
   "team_hold_folders.folder": "a folder a run's session worked in, which says nothing of a project",
   "team_plans.folder": "the identity of the project's folder, not a path",

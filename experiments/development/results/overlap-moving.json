@@ -1,0 +1,70 @@
+{
+  "experiment": "overlap-moving",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "every look answers while branches move",
+      "held": true,
+      "measured": {
+        "looks": 6,
+        "commits": 586,
+        "failed": 0
+      }
+    },
+    {
+      "what": "not one of the agents' own git commands failed, and every commit is there",
+      "held": true,
+      "measured": {
+        "refused": [],
+        "commits": 586,
+        "made": 586
+      }
+    },
+    {
+      "what": "once they stop, the next look is right",
+      "held": true,
+      "measured": {
+        "all": 45,
+        "truth": 17,
+        "said": 17,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    {
+      "what": "the history has both answers in it (between 15% and 85% conflict)",
+      "held": true,
+      "measured": "17 of 45"
+    }
+  ],
+  "results": {
+    "moving": {
+      "commits": 586,
+      "commitsInTheRepository": 586,
+      "looks": {
+        "n": 6,
+        "median": 2014.3,
+        "p95": 2225.1,
+        "max": 2225.1
+      },
+      "failed": 0,
+      "refused": [],
+      "after": {
+        "all": 45,
+        "truth": 17,
+        "said": 17,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    }
+  }
+}

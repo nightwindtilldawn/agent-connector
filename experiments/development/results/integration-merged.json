@@ -1,0 +1,153 @@
+{
+  "experiment": "integration-merged",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the combined tree is the one merging by hand gives, with the same branches left out",
+      "held": true,
+      "measured": [
+        {
+          "seed": 3,
+          "ms": 2994.6,
+          "merged": 7,
+          "waiting": 0,
+          "leftOut": 5,
+          "everyOne": true,
+          "early": [],
+          "sameBranches": true,
+          "sameTree": true
+        },
+        {
+          "seed": 5,
+          "ms": 3695.9,
+          "merged": 5,
+          "waiting": 1,
+          "leftOut": 7,
+          "everyOne": true,
+          "early": [],
+          "sameBranches": true,
+          "sameTree": true
+        },
+        {
+          "seed": 8,
+          "ms": 2503.9,
+          "merged": 9,
+          "waiting": 0,
+          "leftOut": 3,
+          "everyOne": true,
+          "early": [],
+          "sameBranches": true,
+          "sameTree": true
+        },
+        {
+          "seed": 13,
+          "ms": 3738.5,
+          "merged": 9,
+          "waiting": 0,
+          "leftOut": 3,
+          "everyOne": true,
+          "early": [],
+          "sameBranches": true,
+          "sameTree": true
+        }
+      ]
+    },
+    {
+      "what": "every branch that was reported complete is in it, once, and none before one it is made on",
+      "held": true,
+      "measured": [
+        [
+          true,
+          []
+        ],
+        [
+          true,
+          []
+        ],
+        [
+          true,
+          []
+        ],
+        [
+          true,
+          []
+        ]
+      ]
+    },
+    {
+      "what": "the histories have conflicts in them, and branches that wait for one",
+      "held": true,
+      "measured": [
+        [
+          5,
+          0
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          3,
+          0
+        ]
+      ]
+    }
+  ],
+  "results": {
+    "merged": [
+      {
+        "seed": 3,
+        "ms": 2994.6,
+        "merged": 7,
+        "waiting": 0,
+        "leftOut": 5,
+        "everyOne": true,
+        "early": [],
+        "sameBranches": true,
+        "sameTree": true
+      },
+      {
+        "seed": 5,
+        "ms": 3695.9,
+        "merged": 5,
+        "waiting": 1,
+        "leftOut": 7,
+        "everyOne": true,
+        "early": [],
+        "sameBranches": true,
+        "sameTree": true
+      },
+      {
+        "seed": 8,
+        "ms": 2503.9,
+        "merged": 9,
+        "waiting": 0,
+        "leftOut": 3,
+        "everyOne": true,
+        "early": [],
+        "sameBranches": true,
+        "sameTree": true
+      },
+      {
+        "seed": 13,
+        "ms": 3738.5,
+        "merged": 9,
+        "waiting": 0,
+        "leftOut": 3,
+        "everyOne": true,
+        "early": [],
+        "sameBranches": true,
+        "sameTree": true
+      }
+    ]
+  }
+}

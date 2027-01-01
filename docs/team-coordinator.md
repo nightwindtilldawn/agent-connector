@@ -1,7 +1,9 @@
 # The project coordinator
 
-**Status: on `main` since 28 December 2026 (PR #322). Not deployed.** Tested with test agents only. No page
-designates a coordinator yet: the owner's designation route does.
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.** Tested with test agents only. This
+page describes the coordinator that reads and reports. A coordinator the owner gives authority to act, and the Team
+page's view that shows and appoints one, came with PR #336, deployed on 29 December as well:
+[ADR 0012](adr/0012-project-coordinator-and-team-conversation.md) and [the unified conversation](team-conversation.md).
 
 A project whose workstreams run by themselves ([ADR 0009](adr/0009-team-workstream-independence.md)) has a leader
 for each. Nobody looks across them. A coordinator is one session the owner may designate to do that. It is optional,
@@ -88,4 +90,4 @@ reason of an act is the engine's own fixed sentence, and none of it is an instru
   inside its own run. Nothing lets a coordinator or a leader propose one across runs yet.
 - Shared resources are read from the records only: sessions and task dependencies. Agent Connector doesn't know which
   files, branches or services two workstreams both need.
-- No page shows who coordinates or designates one.
+- Only the Team page's view of all workstreams shows who coordinates and appoints one (ADR 0012).

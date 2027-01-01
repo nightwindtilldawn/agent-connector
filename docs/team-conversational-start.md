@@ -1,6 +1,6 @@
 # Starting a run from the Team conversation
 
-**Status: on `main` since 28 December 2026 (PR #322). Not deployed.** Most of this was there before this
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.** Most of this was there before this
 branch. What the branch adds is marked.
 
 The owner describes a goal in their own words in the Team conversation. The leader proposes a plan. Nothing is

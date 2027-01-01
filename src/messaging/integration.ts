@@ -3,6 +3,7 @@
 // actually has; everything else asks the registry instead of naming agents.
 // Stage 8 adds capabilities (context injection, capture) here, without
 // changing the ones below.
+import { randomUUID } from "node:crypto";
 import type { Billing, BillingCapability } from "../billing.ts";
 import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView, StopStatus } from "../api-types.ts";
@@ -246,6 +247,8 @@ export interface AgentIntegration {
   teamOverview?: true | ((sessionId: string) => boolean);
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
+  /** Optional owner decision on the actual relay request. The synchronous final check still applies. */
+  requestCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }, signal: AbortSignal): Promise<boolean>;
   /**
    * A last check of one admitted call, just before its tool runs: why it is refused, or undefined to go on. For a
    * client whose calls the owner approves one by one. It can only refuse. A retry carries the same idempotency key.
@@ -312,6 +315,9 @@ export class Integrations {
   /** Each integration as handed out: the integration itself, except that its session source is always guarded. */
   private readonly views = new WeakMap<AgentIntegration, AgentIntegration>();
   private readonly guarded = new WeakMap<SessionSource, SessionSource>();
+  /** How often each id was enrolled as one that can leave again, and a name for this registry's own life. */
+  private readonly enrolments = new Map<string, number>();
+  private readonly started = randomUUID();
 
   /**
    * What everything handed over to a session waits for first: an agent's message, a wake-up, the owner's reply. It is
@@ -365,10 +371,23 @@ export class Integrations {
    */
   enroll(integration: AgentIntegration): () => void {
     this.register(integration);
+    this.enrolments.set(integration.id, (this.enrolments.get(integration.id) ?? 0) + 1);
     const stored = this.byId.get(integration.id);
     return () => {
       if (this.byId.get(integration.id) === stored) this.byId.delete(integration.id);
     };
+  }
+
+  /**
+   * Which registration serves an integration's sessions now, or null where none does. An integration registered for
+   * the engine's whole life answers "". One that can leave again answers a name that is new at each enrolment and in
+   * each engine: the same id enrolled again is another channel, and what was held for the earlier one isn't for it
+   * (src/team-recipient.ts).
+   */
+  registration(id: string): string | null {
+    if (!this.byId.has(id)) return null;
+    const enrolled = this.enrolments.get(id);
+    return enrolled === undefined ? "" : `${this.started}:${enrolled}`;
   }
 
   /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/compose.ts). */

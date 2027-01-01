@@ -8,11 +8,13 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAutonomySchema } from "./team-autonomy-schema.ts";
+import { teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
 import { teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
+import { developmentSchema } from "./development/schema.ts";
 import { seedUnverifiedNames } from "./workstream-reservations.ts";
 
 export interface Migration {
@@ -3438,6 +3440,65 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       sessionAccessSchema(db);
     },
   },
+  {
+    version: 52,
+    description: "Development coordination: branches, overlaps, checks, integrations and notices",
+    up: developmentSchema,
+  },
+  {
+    // The number is this branch's until it lands: the one that lands later takes the next free number. `makes` refuses
+    // a ledger in which another branch gave 53 to its own tables.
+    version: 53,
+    description:
+      "Team: a project coordinator's authority, what it did under it, the order of workstreams, what it asks the owner, and a version for a project's turn limits",
+    makes: ["team_coordination", "team_turn_revisions"],
+    up(db) {
+      teamCoordinationSchema(db);
+    },
+  },
+  {
+    version: 54,
+    makes: ["billing_gateway_prompts", "billing_gateway_usage", "billing_gateway_statements"],
+    description: "Separate gateway estimates from task charges and cumulative provider statements",
+    up(db) {
+      db.exec(`
+        CREATE TABLE billing_gateway_prompts (
+          task TEXT PRIMARY KEY REFERENCES billing_tasks(id),
+          scope TEXT NOT NULL,
+          tariff TEXT NOT NULL,
+          completed INTEGER,
+          micros INTEGER CHECK(micros>=0),
+          disputed INTEGER NOT NULL DEFAULT 0 CHECK(disputed IN (0,1)),
+          CHECK((completed IS NULL)=(micros IS NULL))
+        ) STRICT;
+        CREATE INDEX billing_gateway_scope ON billing_gateway_prompts(scope,completed);
+        CREATE TABLE billing_gateway_usage (
+          task TEXT NOT NULL REFERENCES billing_gateway_prompts(task),
+          attempt TEXT NOT NULL,
+          input INTEGER NOT NULL CHECK(input>=0),
+          output INTEGER NOT NULL CHECK(output>=0),
+          micros INTEGER NOT NULL CHECK(micros>=0),
+          PRIMARY KEY(task,attempt),
+          FOREIGN KEY(task,attempt) REFERENCES billing_request_holds(task,attempt)
+        ) STRICT;
+        CREATE TABLE billing_gateway_statements (
+          provider TEXT NOT NULL, scope TEXT NOT NULL, month TEXT NOT NULL,
+          through INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0), reported INTEGER NOT NULL CHECK(reported>=0),
+          estimated_micros INTEGER NOT NULL CHECK(estimated_micros>=0),
+          confirmed INTEGER NOT NULL CHECK(confirmed>=0),
+          tolerance INTEGER NOT NULL CHECK(tolerance>=0),
+          difference INTEGER NOT NULL,
+          paused INTEGER NOT NULL CHECK(paused IN (0,1)),
+          PRIMARY KEY(provider,scope,month,through,revision)
+        ) STRICT;
+        CREATE VIEW billing_current_statements AS
+          SELECT s.* FROM billing_gateway_statements s WHERE (through,revision)=(
+            SELECT through,revision FROM billing_gateway_statements
+            WHERE provider=s.provider AND scope=s.scope AND month=s.month
+            ORDER BY through DESC,revision DESC LIMIT 1);
+      `);
+    },
+  },
 ];
 
 /**
@@ -3483,6 +3544,16 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["agent_project_directions", "from_project"],
   ["agent_project_directions", "to_project"],
   ["agent_project_folders", "root"],
+  ["development_branches", "project"],
+  ["development_failures", "project"],
+  ["development_integrations", "project"],
+  ["development_notices", "project"],
+  ["development_overlaps", "project"],
+  ["development_projects", "project"],
+  ["development_reruns", "project"],
+  ["development_resolutions", "project"],
+  ["development_runs", "project"],
+  ["development_targets", "project"],
   ["initiative_incarnations", "root"],
   ["knowledge_enrollments", "root"],
   ["organized_workstreams", "project"],

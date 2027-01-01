@@ -1,6 +1,6 @@
 # Team, next generation: plan and checklist
 
-**Status: merged to `main` on 28 December 2026 as `40485f15` (PR #322), after an independent reviewer approved `2d92ddc0`. Switched off. Nothing here is deployed or qualified with a live provider.** This page is the working plan and the persistent checklist for fourteen features the owner asked for on 27 December 2026. It extends [Team](team.md), [ADR 0007](adr/0007-team-coordination-loop.md) and [ADR 0009](adr/0009-team-workstream-independence.md), and changes none of their rules for a run without an autonomy policy.
+**Status: merged to `main` on 28 December 2026 as `40485f15` (PR #322), after an independent reviewer approved `2d92ddc0`. Deployed on 29 December, switched off. Nothing here is qualified with a live provider.** This page is the working plan and the persistent checklist for fourteen features the owner asked for on 27 December 2026. It extends [Team](team.md), [ADR 0007](adr/0007-team-coordination-loop.md) and [ADR 0009](adr/0009-team-workstream-independence.md), and changes none of their rules for a run without an autonomy policy.
 
 ## The one idea
 
@@ -267,7 +267,7 @@ On 27 December 2026 the three were merged on a local scratch branch that was nev
 - **One ledger somebody keeps already says 51 with other contents.** The author of #318 looked, read-only, at the supervised trial ledger of the billing work on 27 December 2026: version 51, that work's five objects, none of Team's tables. Renumbering alone doesn't handle it. The combined tree would run no Team migration on it and then fail to make the billing objects again at 53. This branch alone would have opened it with no migration and taken Team's tables to be there.
 - **What this branch does about it:** it refuses such a ledger as it stands. Migration 51 names a table only it makes (`makes`), and `supportedVersion` refuses a ledger that claims the version without it, before anything is read or written. `test/ledger-upgrade-51.test.ts` builds a ledger shaped like that one and checks it is refused and unchanged. Switching the guard off fails that test. Diagnostics and the operator's record of a reviewed release open a ledger by themselves, and ask the same question first.
 - **A ledger made by a draft of this branch's own 51** has every table by name, with acts that named an actor. Only disposable ledgers ever were one. One restored from somewhere is refused the same way, by a column only the draft had (`draft`). A later draft lacks the version's newest tables (`team_run_ends`, `desktop_only_agents`): it is refused too, by the table it lacks (`makes`).
-- **What is still owed, outside this branch:** a tested upgrade for that one ledger, which belongs with #318's renumbering since #318 lands last and made the variant. Until then the trial ledger stays apart, as its author asks.
+- **Billing pilot upgrade.** The [desktop billing change](api-workbench.md) adds an atomic conversion to 54 for the verified pilot schema and tests rollback, preservation and refusal of unknown variants. Keep the original ledger separate until an approved build includes that conversion.
 
 Round 2's finding 12 was closed in round 3 on the premise that no kept ledger has version 51. That holds for this branch's own 51, which only disposable ledgers ever ran. It does not hold for the number.
 

@@ -5,7 +5,7 @@
 //   node experiments/antigravity-acp/agy-setup.mjs login               your Google sign-in, in this window
 //   node experiments/antigravity-acp/agy-setup.mjs models              list the models the signed-in account offers. Sends no prompt
 //   node experiments/antigravity-acp/agy-setup.mjs exchange [tools]    one supervised prompt. It can be charged. "tools" asks for an edit and a command and declines both
-//   node experiments/antigravity-acp/agy-setup.mjs review [owner] [coding] [collaboration] [--reconciled]
+//   node experiments/antigravity-acp/agy-setup.mjs review [owner] [coding] [collaboration] [team] [--reconciled]
 //                                                                      record your review of the session types. Agent Connector must be closed
 //
 // It selects no release, trusts nothing, changes no billing setting and opens no session in the app: those stay
@@ -303,6 +303,17 @@ async function review() {
         cleanup: T + ": withdrawn billing settles the card and closes",
       },
     },
+    team: {
+      title: "TEAM",
+      what: "Approved agents can start billable turns and read ordinary workspace files. Each Team call, edit or command needs your approval. Commands run as you. Roles and automatic startup require separate decisions.",
+      offline: {
+        create: T + ": a Team session starts with peer consent",
+        message: T + ": serialized Team prompts",
+        cancel: T + ": Stop drops waiting messages",
+        cleanup: T + ": closing removes Team access",
+        collaboration: T + ": Team tool scope, peer replies and revocation",
+      },
+    },
     collaboration: {
       title: "COLLABORATION",
       what: "Agents you approve can message this session through Agent Connector and get its replies. A message from them starts a turn, which can be charged, without you sending anything, and can make it read ordinary files in the workspace without a card. Each message it sends out is a card. No file changes, no commands.",
@@ -320,7 +331,7 @@ async function review() {
     place: "Settings > Agents > Antigravity CLI",
     policy: antigravityPolicy,
     kinds: KINDS,
-    asked: named,
+    asked: named.length ? named : ["owner", "coding", "collaboration"],
     reconciled: args.includes("--reconciled"),
     root: ROOT,
     rehearsal,

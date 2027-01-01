@@ -337,7 +337,7 @@ test("with organization off the room is what the run, the roles and the tasks ma
     assert.ok(drawn.includes("Session organization: Off") && !drawn.includes("Independent"));
     assert.deepEqual(data.outside, []);
     assert.ok(drawn.includes("No run yet, so there are no tasks to follow."));
-    // The column shows everybody it has, and a filter that finds nothing says only that.
+    // The same preview is available with organization on or off. A filter that finds nothing says only that.
     const { TeamRail } = await vite.ssrLoadModule("/src/TeamRail.tsx");
     const one = rosterInput(data).sessions[0];
     const many = rosterOf({
@@ -349,7 +349,7 @@ test("with organization off the room is what the run, the roles and the tasks ma
       renderToStaticMarkup(
         createElement(TeamRail, { roster: many, place, onPlace() {}, project: { id: "p", name: "p" }, projects: [], onProject() {}, headed }),
       );
-    assert.deepEqual([/Show 1 more/.test(rail(false)), rail(false).includes("Nine 8"), /Show 1 more/.test(rail(true))], [false, true, true]);
+    assert.deepEqual([/Show 4 more/.test(rail(false)), rail(false).includes("Nine 8"), /Show 4 more/.test(rail(true))], [true, false, true]);
     assert.ok(rail(false).includes(`title="Nine 0\n${one.role} · ${one.activity}"`));
     const { Conversation, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
     const on = { policy: "auto", standing: 0 } as Organization;

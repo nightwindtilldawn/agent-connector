@@ -1,4 +1,5 @@
 import { promptGateway, type PromptBudget, type PromptGateway, type ReceiptResult } from "./gateway.ts";
+import { price, sampleTariff, type Tokens, validTokens as tokens } from "./pricing.ts";
 
 // A UI descriptor only. No live integration, provider override, endpoint, SDK
 // or credential store is registered for this route.
@@ -7,7 +8,7 @@ export const claudeAgent = Object.freeze({
   name: "Claude Agent",
   funding: "API",
   available: false,
-  reason: "Live requests are off until the metering gateway and final charges are verified.",
+  reason: "Live requests are off. Gateway pricing and provider reporting still need qualification.",
 });
 
 export interface SampleRequest {
@@ -21,17 +22,12 @@ interface SampleUsage {
 }
 export type ReportUsage = (usage: SampleUsage) => ReceiptResult;
 export type SampleTransport = (request: Readonly<SampleRequest>, report: ReportUsage) => void;
-const tokens = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000;
-
-// A deliberately synthetic tariff. Round the combined price upward once per
-// request. Neither these prices nor this model describe a provider offering.
-const sampleCents = (input: number, output: number) => Math.ceil((input + 2 * output) / 100);
 
 export function quoteSample(attempt: string, input: SampleRequest) {
   const request = Object.freeze({ ...input });
   if (Object.keys(request).length !== 3 || request.model !== "sample" || !tokens(request.input) || !tokens(request.maxOutput) || !request.maxOutput) return;
-  const identity = JSON.stringify([attempt, request.model, request.input, request.maxOutput]);
-  return { request, identity, ceiling: sampleCents(request.input, request.maxOutput) };
+  const identity = JSON.stringify([attempt, request.model, sampleTariff, request.input, request.maxOutput]);
+  return { request, identity, ceiling: price({ tariff: sampleTariff, input: request.input, output: request.maxOutput })!.cents };
 }
 
 export function sendSample(
@@ -39,7 +35,7 @@ export function sendSample(
   attempt: string,
   input: SampleRequest,
   transport: SampleTransport,
-  record?: (cents: number, evidence: string) => void,
+  record?: (cents: number, evidence: string, tokens: Tokens) => void,
 ) {
   const quote = quoteSample(attempt, input);
   if (!quote) {
@@ -54,11 +50,12 @@ export function sendSample(
       transport(request, (usage) => {
         const observed = { ...usage };
         if (Object.keys(observed).length !== 2 || !tokens(observed.input) || !tokens(observed.output)) return report(Number.NaN);
-        const cents = sampleCents(observed.input, observed.output);
+        const metered = { tariff: sampleTariff, input: observed.input, output: observed.output };
+        const cents = price(metered)!.cents;
         const evidence = JSON.stringify([observed.input, observed.output]);
         const result = report(cents, evidence);
-        record?.(cents, evidence);
-        if (observed.input > request.input || observed.output > request.maxOutput) gateway.stop("Usage exceeded the request limits.");
+        record?.(cents, evidence, metered);
+        if (observed.input > request.input || observed.output > request.maxOutput) gateway.unconfirmed("Usage exceeded the request limits.");
         return result;
       });
     },

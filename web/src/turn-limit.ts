@@ -56,6 +56,14 @@ export interface LimitDraft {
   says: string;
 }
 
+/**
+ * What a limit typed in the dialog was reviewed over: the run, the limit it had and, where turns move between a
+ * project's runs, the version of the project's turns. What is typed is kept only while this stays the same, so the
+ * edit that is sent names the limit and the version the owner typed it over, never a newer one.
+ */
+export const limitReviewed = (run: { id: string; turnLimit: number } | null, turnsRevision: number | undefined) =>
+  `${run?.id}:${run?.turnLimit}:${turnsRevision ?? ""}`;
+
 /** The lowest limit the engine takes: a turn that was used stays counted. */
 export const leastLimit = (used: number) => Math.max(1, used);
 

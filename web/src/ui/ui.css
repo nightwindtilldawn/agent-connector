@@ -262,6 +262,35 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-nav-row:hover { background: var(--color-bg-hover); }
 .ui-nav-row:active { background: var(--color-bg-pressed); }
 .ui-nav-row:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-inset); border-radius: var(--radius-md); }
+
+/* The surface owns the gutter. Navigation spans it and keeps the same text inset as a setting. */
+.ui-group--framed > .ui-group-body, .ui-framed-groups .ui-group-body {
+  padding-inline: var(--row-gutter);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-2xl);
+  background: var(--color-bg-surface);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row) {
+  position: relative;
+  width: calc(100% + 2 * var(--row-gutter));
+  margin-inline: calc(-1 * var(--row-gutter));
+  padding-inline: var(--row-gutter);
+  border: 0;
+  border-radius: 0;
+  outline-offset: var(--focus-ring-inset);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row):first-child {
+  border-start-start-radius: var(--row-corner);
+  border-start-end-radius: var(--row-corner);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row):last-child {
+  border-end-start-radius: var(--row-corner);
+  border-end-end-radius: var(--row-corner);
+}
+.ui-group-body:is(.ui-group--framed > *, .ui-framed-groups *) > :is(.ui-row-link,.ui-nav-row):not(:first-child)::before {
+  content:""; position:absolute; inset:0 var(--row-gutter) auto;
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
 .ui-nav-text { flex: 1; min-width: 0; }
 .ui-nav-row :is(.ui-row-help, .ms-help) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; }
 .ui-chevron { flex: none; width: var(--icon-size-md); height: var(--icon-size-md); color: var(--color-fg-muted); }
@@ -323,6 +352,7 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-status-note { grid-column: 2 / -1; font-size: var(--font-size-sm); line-height: var(--line-height-normal); color: var(--color-fg-secondary); overflow-wrap: anywhere; }
 .ui-status-list--wrap .ui-status { align-items: baseline; }
 .ui-status-list--wrap .ui-status-label { flex: none; }
+.ui-status-list--wrap .ui-status--noted { grid-template-columns: auto minmax(0, auto) minmax(5rem, 1fr); }
 .ui-status-list--wrap .ui-status-value { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
 .ui-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--color-fg-muted); }
 .ui-dot--success { background: var(--color-success-fg); }
@@ -386,8 +416,12 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-kbd--recording { border-color: var(--color-focus-ring); color: var(--color-fg-secondary); font-weight: var(--font-weight-regular); }
 
 /* ---- Dialog ---- */
+/* In the app's window Windows draws its own controls over the page's upper corner, and the top bar moves the window
+   (app/titlebar.mjs). A dialog stays below that bar however short the window is, so all of it takes a press. It says
+   nothing itself about what moves the window: that would reach its backdrop, and with a dialog open the bar would no
+   longer move the window. In a browser the bar's height is nothing, and nothing changes. */
 .ui-dialog {
-  width: min(520px, calc(100vw - var(--space-8))); max-width: none; max-height: min(86vh, 900px); padding: 0; overflow: hidden;
+  width: min(520px, calc(100vw - var(--space-8))); max-width: none; max-height: var(--dialog-height-max); padding: 0; overflow: hidden;
   border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-2xl);
   background: var(--color-bg-raised); color: var(--color-fg-primary); box-shadow: var(--shadow-dialog);
   font-family: var(--font-ui); font-size: var(--font-size-md); line-height: var(--line-height-normal);
@@ -398,10 +432,20 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   width: min(560px, 100vw); height: 100vh; max-height: none; margin: 0 0 0 auto;
   border-width: 0 0 0 var(--border-width); border-radius: 0;
 }
+.ui-dialog--details {
+  width: min(460px, 100vw);
+  top: var(--caption-height);
+  height: calc(100dvh - var(--caption-height));
+  overflow-wrap: anywhere;
+}
+.ui-dialog--details > .ui-dialog-box > .ui-dialog-body { container-type: inline-size; }
+@media (max-width: 600px) {
+  .ui-dialog--details { width: 100vw; border-inline: 0; }
+}
 .ui-dialog--left { margin: 0 auto 0 0; border-width: 0 var(--border-width) 0 0; }
 .ui-dialog-host { display: contents; }
 .ui-dialog-box { display: flex; flex-direction: column; max-height: inherit; height: 100%; min-height: 0; }
-.ui-dialog:not(.ui-dialog--side) .ui-dialog-box { max-height: min(86vh, 900px); }
+.ui-dialog:not(.ui-dialog--side) .ui-dialog-box { max-height: var(--dialog-height-max); }
 .ui-dialog-head {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
   padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-bottom: var(--border-width) solid var(--color-border-subtle);
@@ -456,6 +500,12 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   field-sizing: content; min-height: 22px; max-height: min(240px, 34vh); width: 100%; padding: var(--space-0-5) 0; resize: none; overflow-y: auto;
   border: 0; outline: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: var(--font-size-lg); line-height: var(--line-height-normal);
 }
+/* Who it goes to: one row over the field, cut where it doesn't fit, with its control kept in view at the end. */
+.ui-composer-to {
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-height-sm); padding-bottom: var(--space-1-5);
+  border-bottom: var(--border-width) solid var(--color-border-subtle); font-size: var(--font-size-sm); color: var(--color-fg-secondary);
+}
+.ui-composer-to > :last-child:not(:only-child) { flex: none; margin-left: auto; }
 .ui-composer textarea::placeholder { color: var(--color-fg-muted); }
 .ui-composer textarea:disabled { color: var(--color-fg-disabled); }
 .ui-composer-foot { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -482,6 +532,13 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
   .ui-composer-foot:has(.ui-composer-acts > .ui-button) .ui-composer-tools { flex-basis: 100%; }
   .ui-composer-acts { margin-left: auto; }
 }
+/* In a short window (`dense`) the surface is two rows: who it goes to with the tools, over the field with the button
+   that sends. Who it goes to takes what the tools leave of its row, and the button is never under or over anything. */
+.ui-composer-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ui-composer-head > .ui-composer-to { flex: 1 1 0; min-height: 0; padding-bottom: 0; border-bottom: 0; }
+.ui-composer-head > .ui-composer-tools { flex: none; }
+.ui-composer-line { display: flex; align-items: flex-end; gap: var(--space-2); min-width: 0; }
+.ui-composer-line > textarea { flex: 1 1 0; min-width: 0; width: auto; }
 
 /* ---- List rows, avatars, progress ---- */
 .ui-list-row { display: flex; align-items: center; min-width: 0; border-radius: var(--radius-lg); }
@@ -501,6 +558,22 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-list-row--selected .ui-list-row-label { font-weight: var(--font-weight-semibold); }
 .ui-list-row-help { font-size: var(--font-size-sm); color: var(--color-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-list-row-end { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); padding-right: var(--space-1-5); font-size: var(--font-size-sm); color: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
+
+/* Navigation hierarchy. Keep the same mark slot for a group and its items, even for a single status dot. */
+:is(.ui-list-row--section, .ui-list-row--group) .ui-list-row-label { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+:is(.ui-list-row--section, .ui-list-row--group) .ui-list-row-label > :first-child {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere;
+}
+.ui-list-row--group:not(:hover, .ui-list-row--selected) { background: var(--color-bg-inset); }
+:is(.ui-list-row--group, .ui-list-row--item) .ui-list-row-main { gap: var(--gap-inline); padding-inline: var(--space-1-5); }
+:is(.ui-list-row--group, .ui-list-row--item) .ui-list-row-mark { width: var(--control-height-sm); }
+.ui-list-row--item .ui-list-row-mark .ui-dot { width: 9px; height: 9px; }
+.ui-list-row--item.ui-list-row--selected { box-shadow: inset 3px 0 var(--color-accent-fill); }
+.ui-list-row--item.ui-list-row--selected .ui-list-row-label { color: var(--color-accent-fg); }
+@media (pointer: coarse) {
+  :is(.ui-list-row--section, .ui-list-row--group, .ui-list-row--item) :is(.ui-list-row-main, .ui-icon-button) { min-height: 44px; }
+  :is(.ui-list-row--section, .ui-list-row--group, .ui-list-row--item) .ui-icon-button { min-width: 44px; }
+}
 
 .ui-avatar {
   position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px;
@@ -592,6 +665,10 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-actions.ui-peers > .ui-button, .ui-segmented.ui-peers > button {
   line-height: var(--line-height-tight);
 }
+/* A question asked from one of the peers has the row under them, at the group's width: no peer is stretched to the
+   question's height, and the question isn't squeezed into a peer's width. */
+.ui-peers:has(> .ui-confirm) { grid-auto-rows: auto; }
+.ui-peers > .ui-confirm { grid-row: 2; grid-column: 1 / span 2; }
 .ui-segmented--sm.ui-peers > button { min-height: var(--control-height-md); }
 
 /* Inspector composition, isolated from legacy pages and their breakpoints. */

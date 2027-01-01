@@ -1,0 +1,2337 @@
+{
+  "experiment": "rollback-meanwhile",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "what somebody else wrote, and the checkpoint doesn't have, is there at the end",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "and it is in no file that the gate is opened on for the approved version",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "where the checkpoint has it, the command is done, or it is still there",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it ends as approved, or with the version and the schema from before, or stops and says why",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "wherever the gate was opened, it was on the rows that the version tried, the approved version and setting, and with a way back, or on what was there before",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "in the checkpoint": 20,
+        "later than that": 79,
+        "opened for the approved version": 16,
+        "opened for the former one": 71,
+        "stopped, and not opened": 12
+      },
+      "covers": true
+    }
+  ],
+  "results": {
+    "cases": 99,
+    "inTheCheckpoint": {
+      "of": 20,
+      "done": 16,
+      "undone": 4,
+      "failed": 0,
+      "stopped": 0
+    },
+    "later": {
+      "of": 79,
+      "done": 0,
+      "undone": 67,
+      "failed": 0,
+      "stopped": 12
+    },
+    "lost": 0,
+    "startedOnUntried": 0,
+    "each": [
+      {
+        "kind": "deployment",
+        "point": "stop: the engine has ended",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "b2f0386ef22790fb4dd33eed48dcf5c7a92a246a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: the engine has ended",
+        "file": "kept-records.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "b2f0386ef22790fb4dd33eed48dcf5c7a92a246a",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "ce776bf93998f602eb8636ab3dc3505fc38e9267",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: before it is recorded",
+        "file": "kept-records.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "ce776bf93998f602eb8636ab3dc3505fc38e9267",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: done",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "ada1bff5a19bf02d47679db7a9ed4ee79a93c054",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "stop: done",
+        "file": "kept-records.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "a9ecef071602f5029a8086b9625e60ef78c8286e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "758477205a7b",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "8e58379d7ddb86f26eaa2e08b0accbdcacf7f467",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: begun",
+        "file": "kept-records.db",
+        "state": "done",
+        "aside": true,
+        "started": true,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "approved",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "31e68a54a75ed0333b79cfaf78eb5e36e16fb1e4",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: before it is recorded",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "860c1a0a501889cc59848726f47541be877e8123",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "622e9e72fc8014af261929fd8e637d2f27867af5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "6ff9ce82455543896bd060b31b81bd3ebed0e068",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "checkpoint: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "f7f7a9940abca5518ad33cb33a2add0e363f2bd8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "8212437c3c046cb0a766eee02cc9cd19e2fe6aa8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8212437c3c046cb0a766eee02cc9cd19e2fe6aa8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "ddee1b442187a47a879ccfc3f53259932e593eac",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version tries it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "ddee1b442187a47a879ccfc3f53259932e593eac",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "bfcbe07bee7727324b80649b6375663130e6de29",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: the version has tried it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "54a26ce68eafb94ea147ecb0dadc18a24564d0c3",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "601dc0a44061d373449b79cf46c3695929cab585",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "2fd3539d07eb6e945f9a80443c28465fbd16d8b5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "0a9f1b1f252477f1fbf6a2bc926758fae67ec833",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "upgrade: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "e3f1d71efaddf7d36d791dbe10e42bbe8a15a4d3",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "b6f0229d4fe3090580cc61f0a0a906f515e28010",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "e08617fb8868de87f24c5812be2adf3cedd06b45",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "dfca01f149eec969eb7e53ca20e3eed5963f5b66",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "8eebcd5982c9c93803414cd9a252765ae268bd50",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "f070f525a3f52fb047fcd29ec153e50b6aa90f05",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "code: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "af63dc96e65a32ee7ff0a8aeb8dd2106f5f57c3b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "758477205a7b",
+            "schema": 1,
+            "version": "5e9c6013769dae041de3ffccf7fc14da4bd46926",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "deployment",
+        "point": "start: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "01fea0efe2f6",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "01fea0efe2f6",
+            "schema": 1,
+            "version": "7c6bee4bb93efab16fcc474231eef1dbd88cf73c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: the engine has ended",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "3139cf25d9ce6b17acc6ec804522d3235eb86869",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: the engine has ended",
+        "file": "session-limits.json",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "7ec7389e2da69335dbaf97c3eabd9b0f09ccd9b7",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: the engine has ended",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": true,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "383a4d044ed7600a5b6bed87f90efef6763228ea",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: before it is recorded",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c2db7a5d4c2df68b5b7b8987e6268261a0e7017d",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: before it is recorded",
+        "file": "session-limits.json",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "9cf0d01afc2178d02abdf56f5f07062270c029c5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": true,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b46eff2662aa2c74dfd3fe2c57ed03910398818e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: done",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "dda91d4b8305a8e8d6dee433b0e42b69c08e6858",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: done",
+        "file": "session-limits.json",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "e4e5114ecc6d099ff651181cef657561cdd0e714",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stop: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": true,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "168ac8ec8d639de1efdb26bc90a773604a3e5dd4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: begun",
+        "file": "ledger.db",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "c2aa604d16e322578e38f9c2773f971ce1e999d8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: begun",
+        "file": "session-limits.json",
+        "state": "done",
+        "aside": true,
+        "started": false,
+        "kept": false,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "26d1825821ceccf146062477ba7c1c2a54d3c630",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": true,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": null,
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e76f36afc1c337680b0d30a073104e16d8277f77",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: before it is recorded",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "ecee71466abe24442917977c30368d65006da4ae",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: before it is recorded",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "1c0f7c7e81d8c3de03ba6143d0e8df1943f00d01",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d34e50232fb98b767c616cb957ae993d837593ec",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "b4c0c2a9a288eedb4c64e559ee18cabdf1fd942c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4ad54b45a8ddc9ecf450e65e683123dc5c71c344",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "checkpoint: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "531cdcf6bc02cc623553416bc621daac85f5fdd7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "60c570d34609c37f63789edff7f4d878bb42bf50",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "dc83baa2e8d57ebd7caa2de5eab2c4dd1a3cf490",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "15228ed66fa8fec429324d4579b037d931404112",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "0a59936201bbf72e91f1711ed2ef26797e65ad62",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "57b7bbd409f0cba2a21686a30666585591eed05a",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version tries it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "4ac60d95a1fa6c421d6f9b565396898ce521088d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "d1898f9770c844a2fe74ecc4dbb1f2aa3669ce2e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "ea2753cd81c6bd20f68a493c4d3fa4027851c9c3",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: the version has tried it",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2182fb5366573f84cce7424c5b1b5329f000e261",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "86aa7ee3f3c27c5f42af08d963f9796bce431472",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e62cbf36531420eaa74f838516aa208820af5bf5",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "2e7811c1d950569714a017e70bb6e7c36f2c4570",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "08311ead40e29c12fd96821773b9a0305e34ca29",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "a0b1e15c64274398a90346b4cc536fd509d22bec",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "stage: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "7e721b771652e29b815610e0a69b704a047a6276",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "b1752d11425589ec2b2ed5965570dd95ef00a1d7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "35dfc09723c3dd85c9fe479b9b1d048d4adf6fc6",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "cd46deaafea29888f369116946e912bc7c3464a8",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "c46921a6a3ed4487703234e8a3b6a8ef6ca6859c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "bedab759aa17b51108a16deb1eddee7835bbec36",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "42c6f819dddd83c8df88193f7ad1c8136237f52c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "7199da336bfeabea3ab6dd08ed5657ceac477ac6",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "400494c83b4283fd96ba7ce1d2f505a9aee68dcb",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "code: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e1fb2ede9dc4f111618f43c2e2700cdf4eb4eeba",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "eb8756ee0a23bfc2bb0df4caa2f2111bbd1f8bf5",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "59d1b737e3e391ed056b50cb75116f89501dfbcb",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "58d505d9e0cc087ca746adaf4658c7b30c8a88f6",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "file": "ledger.db",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-Knp9dy\\ledger.db was made by somebody else at that moment. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "neither",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "0f9ccc78e379965bbce2104efa36022d21cd480e",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is moved",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "07f85e10e23387ee9558de0039c673746863be0b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "eb83bf2e992c16774bc6c858539e7cf5b5bfa7f8",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: the ledger is replaced",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "c5ada1620c6eeaefc57bb8681eefec159b83fd2e",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "file": "session-limits.json",
+        "state": "stopped: ~\\AppData\\Local\\Temp\\ac-app-data-UsdDt3\\session-limits.json was made by somebody else at that moment. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is moved",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d12b3ea29b1c5ae299b0387961e6c42d54fb06e7",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: a setting is replaced",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "90d2f38c0213c9d842b4e73d5715e08f4aaec81f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: before it is recorded",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "d7c885e641eed0f512dafcd0e259e300f89b9c59",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "data: done",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "e49efc9453df38cb186febe95d73f472c8ab43b2",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "file": "ledger.db",
+        "state": "stopped: Not in place as prepared: ledger.db. ledger.db was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "file": "session-limits.json",
+        "state": "stopped: Not in place as prepared: session-limits.json. session-limits.json was written by somebody else meanwhile, and nothing replaces that. To go on, move it out of the data folder. It isn't finished, and nothing starts before it is. Try again with:\nnode run.ts recover",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "approved",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": null
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "start: begun",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "666c7b3864b917f0837153c64cfc18558bb07f21",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "file": "ledger.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "4d23bffa6993",
+            "schema": 2,
+            "version": "f5a09d2f88933a7d9b65216b9b1a4f70fbda6cfe",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "file": "session-limits.json",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "84d9d7a7c4c3f189528b8f6a31c9d38058130d1a",
+            "edited": false,
+            "setting": "{ \"minutes\": 10 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "kind": "restoration",
+        "point": "the owner is asked again",
+        "file": "kept-records.db",
+        "state": "undone",
+        "aside": false,
+        "started": null,
+        "kept": true,
+        "is": "before",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "5a990b8c5ae8",
+            "schema": 2,
+            "version": "b9f8cdbb706b562b73a33cf301969dd6c908e5e8",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      }
+    ]
+  }
+}

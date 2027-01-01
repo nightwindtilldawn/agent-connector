@@ -1,9 +1,13 @@
 // The engine's parts, put together one way: src/main.ts runs them, and the team rehearsal (test/team/) runs the same
 // ones with test agents. What differs between the two is given in the options; everything else is here. It starts no
 // server, timer or process of its own.
+import { randomUUID } from "node:crypto";
 import type { Agent } from "./agents/types.ts";
 import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
+import { bringBack } from "./deployment/kept.ts";
+import { Development, type DevelopmentDeps } from "./development/development.ts";
+import { developmentTool } from "./development/tool.ts";
 import { recoverBillingRequests } from "./billing-requests.ts";
 import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
@@ -17,6 +21,7 @@ import { listedTools, offeredTool } from "./messaging/agent-api.ts";
 import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
+import { AuditLog } from "./messaging/audit.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { nativeRoot } from "./native-start.ts";
@@ -30,6 +35,8 @@ import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts
 import { TeamPlans } from "./team-plans.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
+import { TeamRecipients } from "./team-recipient.ts";
+import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
@@ -72,13 +79,22 @@ export interface ComposeOptions {
   freeMemoryMb?: () => number;
   /** The owner's limits for team wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
   teamLimits?: TeamLimits;
+  /** Where development coordination reads checks from, and how it runs the owner's. Default: GitHub Actions, and a shell. */
+  development?: Pick<DevelopmentDeps, "sources" | "run" | "clock">;
 }
 
 export type EngineParts = ReturnType<typeof composeEngine>;
 
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
-export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits }: ComposeOptions) {
+export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits, development: outside }: ComposeOptions) {
   const db = openDb(ledger);
+  // After a restoration to a version that had no place for them: what stays comes back before anything is allowed by it.
+  try {
+    for (const [table, rows] of Object.entries(bringBack(db, dataDir))) console.log(`[deployment] ${rows} kept rows of ${table} are back.`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   // Under the directory lock, before any integration can dispatch or poll a recovered task.
   recoverBillingRequests(db);
   const engine = new Engine(db, agents);
@@ -201,7 +217,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     state: workingState,
     runs: teamRuns,
     workstreams: {
-      ownerWithin: (at) => workstreams.ownerWithin(at),
+      ownerWithin: (at, by) => workstreams.ownerWithin(at, by),
       createRefusal: (project, name) => workstreams.createRefusal(project, name),
     },
     settings: (project) => workClaims.settings(project),
@@ -215,7 +231,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),
     offered,
-    delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
+    delegate: (task, scope, folder, at, component) => workClaims.delegateWithin(task, scope, folder, at, component),
     decided: (decision) => workClaims.planDecided(decision),
     shown: (shown) => workClaims.workstreamShown(shown),
     organized: (workstream) => organizer.wordsOf(workstream),
@@ -254,6 +270,19 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamWakes.stands.register(reason, stands[reason]);
     teamWakes.shows.register(reason, shows[reason]);
   }
+  const openNow = (session: string) => {
+    const split = session.indexOf(":");
+    return integrations.get(session.slice(0, split))?.sessions?.openNow?.(session.slice(split + 1));
+  };
+  const sessionsListed = async () => {
+    const listed = [];
+    for (const integration of integrations.all()) {
+      try {
+        for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
+      } catch {}
+    }
+    return listed;
+  };
   const workClaims = new WorkClaims(db, workingState, {
     organization: {
       answer: (caller, project, args, at) => organizer.answer(caller, project, args, at),
@@ -269,22 +298,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     sessionNow,
     // The one look a designation can make inside its write: whether the session's own source finds it open now. A
     // source with no reading that doesn't wait answers nothing, and that is not taken as open.
-    openNow: (session) => {
-      const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.sessions?.openNow?.(session.slice(split + 1));
-    },
+    openNow,
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
     // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
     // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
-    sessionsListed: async () => {
-      const listed = [];
-      for (const integration of integrations.all()) {
-        try {
-          for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
-        } catch {}
-      }
-      return listed;
-    },
+    sessionsListed,
     // For a leader's offer: messaging's own contact rules, read from messaging's records. Nothing is sent or approved.
     contact: new Contact({
       integrations,
@@ -339,6 +357,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     },
     (agent) => !!offered(agent, TEAM_SKILLS_TOOL),
     (agent) => !!offered(agent, TEAM_REPORT_TOOL),
+    { asks: (caller) => development.asks(caller) },
   ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
@@ -422,6 +441,44 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   tools.register(teamRunTool(teamAutonomy));
+  // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
+  // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
+  const development = new Development(db, {
+    dataDir,
+    access,
+    projectOf,
+    taskNeeds: (task) => workingState.task(task)?.dependencies ?? [],
+    reaches: (designation, task) => workClaims.reaches(designation, task),
+    send: messenger.engineSender("development"),
+    engine: randomUUID(),
+    onChange: () => engine.emit("change"),
+    ...outside,
+  });
+  tools.register(developmentTool(development, ({ principal }, why) => new AuditLog(db).record(principal, "development", null, "refused", why)));
+  // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
+  // session it could write to, and the same reading asked again when a message arrives and before it is handed over.
+  const teamRecipients = new TeamRecipients(db, {
+    projectOf,
+    access: (principal, integration) => access.check(principal, integration).ok,
+    listed: sessionsListed,
+    openNow,
+    registration: (agent) => integrations.registration(agent),
+    identity: (project) => nativeRoot(projects, project),
+    placement: (session) => workstreams.placementMark(session),
+  });
+  // The project coordinator's authority (docs/adr/0012-project-coordinator-and-team-conversation.md): what the owner
+  // allowed one designated session to decide across a project's workstreams. With no authority written it reads and
+  // does nothing, and its tool is in no list until an owner designates a coordinator that may direct.
+  const teamCoordination = new TeamCoordination(db, {
+    claims: workClaims,
+    runs: teamRuns,
+    plans: teamPlans,
+    state: workingState,
+    workstreams,
+    identity: (project) => nativeRoot(projects, project),
+    onChange: () => engine.emit("change"),
+  });
+  tools.register(teamCoordinateTool(teamCoordination));
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -560,6 +617,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamPlans,
     teamWakes,
     teamAutonomy,
+    teamRecipients,
+    teamCoordination,
     turnLogs,
     snapshots,
     teamBaselines,
@@ -569,6 +628,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     organizer,
     headless,
     report,
+    development,
     messaging,
     registry,
     /** The housekeeping pass: call it every GRANT_SWEEP_MS. */

@@ -221,6 +221,9 @@ app
     if (themed.some(Boolean)) throw Error("Evidence search theme mismatch: " + JSON.stringify(themed));
     const note = "Synthetic control observation 轮询仅限本地。" + "测试说明。".repeat(14) + "Cache_ID 保留 30 秒。";
     await input(".owner-records textarea", note);
+    await click(`document.querySelector('[aria-label="Close settings"]')`);
+    await click(button("Keep editing"));
+    await wait("document.querySelector('.owner-records textarea').value === " + JSON.stringify(note));
     await click(button("Save submission"));
     await wait("document.querySelector('.owner-records select')?.options.length===2");
     await input(".evidence-search input", "CONTROL", "HTMLInputElement");
@@ -272,6 +275,10 @@ app
     await wait("!(" + button("Apply correction") + ").disabled");
     await run("window.failedRead = '/api/v1/knowledge/enrollment'");
     await wait("document.querySelector('.owner-records')?.closest('[hidden]')");
+    await click(`document.querySelector('[aria-label="Close settings"]')`);
+    await wait("document.querySelector('.settings dialog[open]')");
+    if (!(await run("(" + button("Keep editing") + ").getClientRects().length"))) throw Error("The draft confirmation is hidden during an enrollment outage.");
+    await click(button("Keep editing"));
     await run("window.failedRead = ''");
     await wait("document.querySelector('.owner-records') && !document.querySelector('.owner-records').closest('[hidden]')");
     await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
@@ -304,6 +311,10 @@ app
       await input(".claude-task textarea", "Synthetic check only");
       const runTask = button("Authorize and run this task");
       await wait("document.querySelector('.claude-task textarea').value==='Synthetic check only' && (" + runTask + ")?.disabled");
+      await click("document.querySelector('#settings-tab-agents')");
+      await click(button("Discard changes"));
+      await click("document.querySelector('#settings-tab-knowledge')");
+      await wait("document.querySelector('.claude-task textarea')?.value===''");
       await click(button("Withdraw Claude trust"));
       await wait(button("Trust this Claude configuration"));
     } else if (process.env.KNOWLEDGE_PILOT_PREVIEW === "true") {
@@ -322,9 +333,34 @@ app
         await new Promise((r) => setTimeout(r, 250));
       }
       await input(".claude-task textarea", "Synthetic memory task");
+      await input(".owner-records textarea", "Unsent excerpt");
+      await click("document.querySelector('#settings-tab-agents')");
+      await wait("document.querySelector('dialog[open]')?.textContent.includes('clear the Claude task text from this form')");
+      await click(button("Keep editing"));
+      await wait("document.querySelector('.claude-task textarea')?.value==='Synthetic memory task' && document.querySelector('.owner-records textarea')?.value==='Unsent excerpt'");
+      await input(".owner-records textarea", "");
       const observations = process.env.KNOWLEDGE_OBSERVATIONS_PREVIEW === "true";
       const allow = "Array.from(document.querySelectorAll('.claude-task label')).find(l=>l.textContent.includes('Allow unverified observations'))?.querySelector('input')";
       if (observations) {
+        await click(allow);
+        await wait(allow + ".checked");
+        // Same enrollment, temporarily unavailable folder. Preserve text but not consent.
+        await run(`window.fetch = async (url, options) => {
+          const reply = await realFetch(url, options);
+          if (String(url) !== '/api/v1/knowledge/enrollment' || !reply.ok) return reply;
+          const page = await reply.json();
+          page.active.available = false;
+          return Response.json(page);
+        }; void 0;`);
+        await wait("!document.querySelector('.claude-task textarea') && document.querySelector('.settings').textContent.includes('original project is unavailable')");
+        // The hidden text is still unsent, so leaving has to ask. Keeping it changes nothing.
+        await click("document.querySelector('#settings-tab-agents')");
+        await wait("document.querySelector('dialog[open]')?.textContent.includes('clear the Claude task text from this form')");
+        if (await run("document.querySelector('dialog[open]').textContent.includes('excerpt or correction')")) throw Error("The outage dialog names an excerpt that isn't there.");
+        await click(button("Keep editing"));
+        await wait("!document.querySelector('dialog[open]') && document.querySelector('.settings').textContent.includes('original project is unavailable')");
+        await run("window.fetch = realFetch; void 0;");
+        await wait("document.querySelector('.claude-task textarea')?.value === 'Synthetic memory task' && !("+allow+").checked");
         await click(allow);
         await wait(allow + ".checked");
       } else if (await run("!!(" + allow + ")")) throw Error("A read-only engine offered observations.");

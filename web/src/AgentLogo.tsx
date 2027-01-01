@@ -10,19 +10,23 @@ import claude from "./assets/logos/claude.png";
 import chatgpt from "./assets/logos/chatgpt.png";
 import deepseek from "./assets/logos/deepseek.png";
 import grok from "./assets/logos/grok.png";
+import cursor from "./assets/logos/cursor.png";
 import grokBot from "./assets/logos/grok-bot.png";
 import { AGENTS, type Session } from "./api.ts";
 
 /** Each agent's mark: an image as drawn, or a one-colour mask filled with `tint`. */
 const MARKS: Record<string, { src: string; tint?: string }> = {
   muse: { src: muse },
+  "muse-acp": { src: muse },
   gemini: { src: gemini },
   composer: { src: composer },
   claude: { src: claude },
+  "claude-agent": { src: claude },
   codex: { src: chatgpt, tint: "#10a37f" },
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },
-  "grok-acp": { src: grok, tint: "var(--text)" },
+  "grok-acp": { src: cursor },
+  "grok-build": { src: cursor },
   "grok-bot": { src: grokBot },
   antigravity: { src: antigravity },
   "antigravity-cli": { src: antigravity },

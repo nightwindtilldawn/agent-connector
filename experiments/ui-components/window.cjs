@@ -8,7 +8,7 @@ const { join } = require("node:path");
 
 const OUT = process.env.UI_PREVIEW_OUT;
 const LABEL = process.env.UI_PREVIEW_LABEL;
-const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "conversations", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
+const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "usage", "agents", "billing", "capabilities", "messaging", "knowledge"];
 const SIZES = { wide: [1100, 860], narrow: [600, 860] };
 
 app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
@@ -38,6 +38,14 @@ app
       pendingHooks=undefined;
       for(const callback of pending)callback({cancel:false});
     };
+    const visit = async (page) => {
+      await run(`document.querySelector('#settings-tab-${page === "billing" ? "usage" : page}').click();void 0`);
+      if (page === "billing") {
+        const jump = "document.querySelector('[data-return=usage-billing]')";
+        await wait(jump);
+        await run(jump+".click();void 0");
+      }
+    };
     session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
       if (pendingHooks && ours(details.url) && new URL(details.url).pathname==="/api/hooks") {
         pendingHooks.push(callback);
@@ -52,8 +60,14 @@ app
       }
       callback({ cancel: !!failing && ours(details.url) && new URL(details.url).pathname === failing });
     });
-    const w = new BrowserWindow({ show: false, width: 1100, height: 860, webPreferences: { offscreen: true, backgroundThrottling: false } });
-    w.webContents.setFrameRate(30);
+    // Use a real hidden HWND for the Windows caption hit test. Offscreen windows omit native chrome.
+    const chrome = process.platform === "win32" && process.env.UI_PREVIEW_PREFERENCES;
+    const w = new BrowserWindow({
+      show: false, width: 1100, height: 860, autoHideMenuBar: true,
+      ...(chrome ? (await import("../../app/titlebar.mjs")).titleBarOptions("light") : {}),
+      webPreferences: { offscreen: !chrome, backgroundThrottling: false },
+    });
+    if (!chrome) w.webContents.setFrameRate(30);
     const run = (code) =>
       w.webContents.executeJavaScript(code).catch((e) => {
         throw Error(`${e.message}\n  in: ${code.slice(0, 160)}`);
@@ -79,13 +93,51 @@ app
       })()`);
     const shot = async (name) => {
       await mask();
+      if (chrome) {
+        // A hidden native window can return the last frame before Settings opened.
+        await w.webContents.capturePage(undefined, { stayHidden: true });
+        w.webContents.invalidate();
+      }
       await sleep(250);
       const image = await w.webContents.capturePage();
       writeFileSync(join(OUT, `${name}.png`), image.toPNG());
+      if (chrome) writeFileSync(join(OUT, `${name}.small.png`), image.resize({width:Math.min(780,image.getSize().width)}).toPNG());
     };
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_NOTIFICATIONS) {
+      await require("../notifications/settings.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_ACCESS) {
+      await require("./access.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_POLISH) {
+      await require("./polish.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_SEARCH) {
+      await require("./search.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_CATALOG) {
+      await require("./catalog.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_ALLOWANCES) {
+      await require("./allowances.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_CURSOR) {
+      await require("./cursor.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_USAGE) {
+      await require("./usage.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_PLAN) {
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -104,7 +156,24 @@ app
           await wait('document.activeElement.matches(".messages") && document.activeElement.innerText.includes("Later text 739") && Math.abs(document.activeElement.scrollHeight - document.activeElement.scrollTop - document.activeElement.clientHeight) < 2', "focus and scroll at the latest message");
         }
       }
-      console.log("Run Plan peer attribution, parallel sources, focus and return to latest passed.");
+      // Reuse the disposable session to verify Workbench's contextual Settings entry.
+      w.setSize(1280, 900);
+      await run("const destination=new URL(location.href);destination.searchParams.set('view','workspace');location.href=destination.href;void 0");
+      const settings = "document.querySelector('.sessionTitle [aria-haspopup=menu]')";
+      await wait(settings, "session settings in Workbench");
+      await shot("workspace");
+      await run(settings + ".click();void 0");
+      const usage = "[...document.querySelectorAll('[role^=menuitem]')].find(item=>item.textContent.includes('View usage'))";
+      await wait(usage, "session actions");
+      await shot("session");
+      await run(usage+".click();void 0");
+      await wait("document.querySelector('.modal.settings[data-section=usage] .usage-page h2')?.innerText.includes('Claude')", "contextual provider in Usage");
+      console.log("Run Plan peer attribution, parallel sources, focus, return to latest and Workbench settings passed.");
+      return app.exit(0);
+    }
+    if (process.env.UI_PREVIEW_PREFERENCES) {
+      if (chrome) await require("./settings-caption.cjs")({run, wait, w, sleep});
+      await require("./preferences.cjs")({run, wait, shot, sleep, w, label: LABEL});
       return app.exit(0);
     }
     if(process.env.UI_PREVIEW_AGENTS){
@@ -112,6 +181,27 @@ app
       return app.exit(0);
     }
     const failures = [];
+    // Only release the lower edge. A static backdrop becomes a child of the Workbench grid
+    // and squeezes the entire dialog into the sidebar, giving false overflow reports.
+    const expandSettings = async (width, height) => {
+      const original = await run(`(() => {
+        const dialog = document.querySelector('.modal.settings');
+        const panel = document.querySelector('#settings-panel');
+        const size = [dialog.clientWidth, panel.scrollWidth - panel.clientWidth];
+        const style = document.createElement('style');
+        style.id = 'preview-full';
+        style.textContent = '.settings-frame{bottom:auto!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+        document.head.append(style);
+        return size;
+      })()`);
+      if (original[1] > 1) failures.push("Settings panel overflow before full capture at " + width);
+      await sleep(300);
+      const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+      w.setSize(width, Math.max(height, full));
+      await sleep(500);
+      if (await run("document.querySelector('.modal.settings').clientWidth") !== original[0])
+        failures.push("Full capture changed the dialog width at " + width);
+    };
     if (process.env.UI_PREVIEW_COMPAT) {
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -126,7 +216,7 @@ app
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings");
         for (const page of PAGES) {
-          await run(`document.querySelector('#settings-tab-${page}').click()`);
+          await visit(page);
           await sleep(page === "agents" ? 1500 : 700);
           if (process.env.UI_PREVIEW_COMPAT) {
             const card = "document.querySelector('[aria-label=\"Local compatibility\"]')";
@@ -146,7 +236,7 @@ app
             if (clipped) failures.push(theme + " " + size + " clipped compatibility advice");
           }
           await shot(`${LABEL}-${theme}-${size}-${page}`);
-          if (page === "agents" || page === "billing") await require("./api-route.cjs")({
+          if (page === "agents" || page === "capabilities") await require("./api-route.cjs")({
             run, wait, shot, page, prefix: `${LABEL}-${theme}-${size}`,
             key: keyCode => {
               w.webContents.sendInputEvent({ type: "keyDown", keyCode });
@@ -159,12 +249,9 @@ app
             await wait(`${rows}.some(el => el.textContent.includes('Antigravity CLI'))`, "separate CLI billing row");
             await run(`${rows}.find(el => el.textContent.includes('Antigravity CLI')).scrollIntoView({block:'center'}); void 0`);
             await shot(`${LABEL}-${theme}-${size}-antigravity-billing`);
-            const form = "document.querySelector('[aria-labelledby=grok-inherit]').closest('form')";
-            await wait("document.querySelector('[aria-labelledby=grok-inherit]')", "owner launcher billing discovery");
-            await run(`${form}.closest('details').open = true; ${form}.querySelector('[aria-labelledby=grok-inherit]').click(); void 0`);
-            await wait("document.querySelector('[aria-labelledby=grok-mode]')");
-            await run("document.querySelector('[aria-labelledby=grok-mode]').click(); void 0");
-            await wait("document.querySelector('select[aria-labelledby=grok-enforcement] option[value=provider]')");
+            const form = "document.querySelector('select[aria-labelledby=grok-mode]').closest('form')";
+            await wait("document.querySelector('select[aria-labelledby=grok-mode] option[value=provider]')", "owner launcher billing discovery");
+            await run(`${form}.closest('details').open = true; void 0`);
             await run(`(() => {
               const s = ${form}.querySelector('select');
               s.value = 'provider'; s.dispatchEvent(new Event('change', {bubbles:true}));
@@ -184,38 +271,56 @@ app
           if (page === "agents") {
             await run("document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
             await wait("document.querySelector('.agent-pane:not([hidden]) [data-profile=grok]')");
-            const countGrok = "[...document.querySelectorAll('#settings-panel .agent-profile')].filter(c=>c.getAttribute('aria-label')?.startsWith('Grok')).length";
+            const countGrok = "document.querySelectorAll('#settings-panel .agent-profile[data-profile=grok]').length";
             const grokDetails = "(document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')?.closest('details'))";
-            const picker = "document.querySelector('#settings-panel .agent-profile[aria-label=\"Grok Build\"]')";
+            const picker = "document.querySelector('#settings-panel .agent-profile[aria-label=\"Cursor (Grok Build)\"]')";
             const auto = picker + ".querySelector('[role=switch][aria-labelledby=grok-acp-startup]')";
-            const integration = picker + ".querySelector('details')";
+            const integration = picker + ".querySelector('.agent-details')";
+            const drawer = await run(integration+".tagName==='DIALOG'");
+            const toggleDetails = async (open) => {
+              if (await run(integration+".open")===open) return;
+              if (!drawer) return run(integration+".open="+open+";void 0");
+              await run(picker+".querySelector('"+(open?".details-open":".agent-details .ui-dialog-head button")+"').click();void 0");
+              await wait(integration+".open==="+open);
+            };
             if (await run(countGrok) !== 1) failures.push(theme+" "+size+" expected one Grok card");
             await wait(auto, "Grok startup switch");
             // Chromium can report layout boxes for children of closed details. Check the
             // disclosure and the controls actually outside its hidden body separately.
             const compact = await run(`(() => {
               const card = ${picker};
-              const outside = selector => [...card.querySelectorAll(selector)].filter(el=>!el.closest('details')).length;
-              const details = card.querySelector('details');
-              return {status:outside('.agent-hero'), rows:outside('.ui-row'), switches:outside('[role=switch]'),
-                meta:outside('.agent-usage'), fields:outside('select,input'), open:details.open,
-                disclosure:details.querySelector('summary span').textContent.trim(),
+              const outside = selector => [...card.querySelectorAll(selector)].filter(el=>!el.closest('details,.agent-details')).length;
+              const details = card.querySelector('.agent-details');
+              return {status:outside('.agent-hero'), rows:outside('.ui-row'), api:outside('[aria-labelledby=grok-api] .ui-row'), switches:outside('[role=switch]'),
+                meta:outside('.summary-stats,.agent-usage'), fields:outside('select,input'), open:details.open,
+                disclosure:card.querySelector('.details-open,.agent-details>summary span').textContent.trim(),
                 overflow:card.scrollWidth>card.clientWidth+1, help:!!document.getElementById(${auto}.getAttribute('aria-describedby'))?.textContent};
             })()`);
-            if (compact.status!==1 || compact.rows!==1 || compact.switches!==1 || compact.meta!==1 || compact.fields || compact.open ||
+            if (compact.status!==1 || compact.rows!==1+Number(drawer) || compact.api!==Number(drawer) || compact.switches!==1 || compact.meta!==1 || compact.fields || compact.open ||
                 compact.disclosure!=="Integration details" || compact.overflow || !compact.help) failures.push(theme+" "+size+" Grok card: "+JSON.stringify(compact));
             await run(picker+".scrollIntoView({block:'center'});void 0");
             await shot(`${LABEL}-${theme}-${size}-grok-card`);
-            await run(integration+".querySelector('summary').focus();void 0");
+            await run(picker+".querySelector('.details-open,.agent-details>summary').focus();void 0");
             w.webContents.sendInputEvent({type:"keyDown",keyCode:"Space"});
             w.webContents.sendInputEvent({type:"keyUp",keyCode:"Space"});
             await wait(integration+".open", "Integration details by keyboard");
+            if (await run(picker+".innerText.includes('Managed helper')") || !await run("!!"+grokDetails)) failures.push("Expected only Trusted Local in Offline sessions");
             if (await run(grokDetails+"?.open")) failures.push("Offline controls opened automatically");
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=true;void 0");
-            const duration = "[...document.querySelectorAll('#settings-panel summary')].find(el => el.textContent.includes('Session duration'))";
+            const duration = "[...document.querySelectorAll('[data-profile=duration-preview] summary')].find(el => el.textContent.includes('Session duration'))";
+            if (drawer) await toggleDetails(false);
             if (await run("!!" + duration)) {
-              await run("document.querySelector('.agent-nav [data-agent=duration-preview]').click();void 0");
-              await run(duration+".closest('.agent-details').open=true;void 0");
+              if (!await run("!!document.querySelector('.agent-nav [data-agent=duration-preview]')")) {
+                await run("document.querySelector('.catalog-open').click();void 0");
+                await wait("document.querySelector('dialog[open] .ui-segmented')");
+                await run("document.querySelector('dialog[open] .ui-segmented button:last-child').click();void 0");
+                const addPreview = "document.querySelector('[data-integration=duration-preview] button')";
+                await wait(addPreview,"preview shortcut");
+                await run(addPreview+".click();void 0");
+              } else await run("document.querySelector('.agent-nav [data-agent=duration-preview]').click();void 0");
+              await wait("document.querySelector('.agent-pane:not([hidden]) [data-profile=duration-preview]')");
+              if(drawer) await run(duration+".closest('.agent-profile').querySelector('.details-open').click();void 0");
+              else await run(duration+".closest('.agent-details').open=true;void 0");
               await run(duration + ".focus()");
               w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Space" });
               w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Space" });
@@ -227,6 +332,7 @@ app
               await wait(editor + ".querySelector('input') === document.activeElement", "session duration field focus");
               if (await run(editor + ".scrollWidth > " + editor + ".clientWidth + 1")) failures.push(theme + " " + size + " duration overflow");
               await shot(`${LABEL}-${theme}-${size}-duration`);
+              if(drawer) await run(duration+".closest('.agent-details').querySelector('.ui-dialog-head button').click();void 0");
               await run(editor + ".open = false; document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
             }
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=false;void 0");
@@ -242,11 +348,11 @@ app
                 await wait(auto+".getAttribute('aria-checked')==='false'", "startup target cleared");
               }
               await run(picker+".scrollIntoView({block:'center'});void 0");
-              if (await run(picker+".innerText.includes('Offline helper only')")) {
-                await run(integration+".open=false;void 0");
+              if (await run(picker+".innerText.includes('Trusted Local only')")) {
+                await toggleDetails(false);
                 await run(picker+".scrollIntoView({block:'center'});void 0");
-                await shot(`${LABEL}-${theme}-${size}-grok-helper`);
-                await run(integration+".open=true;void 0");
+                await shot(`${LABEL}-${theme}-${size}-grok-local`);
+                if(!drawer) await toggleDetails(true);
               }
               const select = picker+".querySelector('[name=grok-mode]')";
               const choose=async (trigger,value)=>{
@@ -276,9 +382,11 @@ app
               await wait(picker+".innerText.includes('Remove selection')");
               const trust = "document.querySelector('#profile-grok-native-risk')";
               await wait(trust);
+              if(drawer) await toggleDetails(true);
               await wait("document.querySelector('#settings-panel').innerText.includes('AC_GROK_OK_01')","single allowed prompt");
               await run(trust+".closest('[aria-label]').scrollIntoView({block:'center'});void 0");
               await shot(`${LABEL}-${theme}-${size}-consent`);
+              if(drawer) await toggleDetails(false);
               await run(button("Remove selection")+".click();void 0");
               await wait(picker+".querySelector('.ui-confirm button')","remove confirmation");
               await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
@@ -289,6 +397,7 @@ app
                 await save();
                 const card = "document.querySelector('#profile-grok-native-collaboration-risk')?.closest('[aria-label]')";
                 await wait(card);
+                if(drawer) await toggleDetails(true);
                 const trustButton = `[...${card}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation'))`;
                 const choices = card + ".querySelectorAll('input[type=checkbox]:not(:disabled)')";
                 await wait(choices+".length === 2", "separate collaboration approval");
@@ -299,6 +408,7 @@ app
                 if (await run("!" + trustButton + ".disabled")) failures.push("filesystem approval alone permits collaboration");
                 await run(choices+"[1].click();void 0");
                 await wait("!" + trustButton + ".disabled","both approvals required");
+                if(drawer) await toggleDetails(false);
                 await run(button("Remove selection")+".click();void 0");
                 await wait(picker+".querySelector('.ui-confirm button')");
                 await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
@@ -352,13 +462,14 @@ app
                 await run(auto+".scrollIntoView({block:'center'});void 0");
                 await shot(`${LABEL}-${theme}-${size}-team-startup`);
                 const team = "document.querySelector('#profile-grok-native-team-risk').closest('[aria-label]')";
+                if(drawer) await toggleDetails(true);
                 const approvals = team+".querySelectorAll('input[type=checkbox]:not(:disabled)')";
                 await wait(approvals+".length===2","Team approvals");
                 await run(approvals+"[0].click();void 0");
                 await run(approvals+"[1].click();void 0");
                 await run(`[...${team}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation')).click();void 0`);
                 await wait("!"+auto+".disabled","trusted Team startup switch");
-                await run(integration+".open=false;void 0");
+                await toggleDetails(false);
                 await run(auto+".click();void 0");
                 await wait("document.activeElement.textContent==='Cancel'","safe initial focus");
                 if(await run(picker+".scrollWidth > "+picker+".clientWidth+1 || !"+picker+".innerText.includes('billable turns')")) failures.push("Team startup warning missing or clipped");
@@ -384,7 +495,8 @@ app
                 await wait(auto+"?.getAttribute('aria-checked')==='false' && !"+auto+".disabled","startup off");
                 await run(auto+".dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));void 0");
                 if (!(await run("!!"+auto))) failures.push("A press begun on On changed the new Off decision");
-                await run(integration+".open=true;void 0");
+                if(!drawer) await toggleDetails(true);
+                if(drawer) await toggleDetails(false);
                 await run(button("Remove selection")+".click();void 0");
                 await wait(picker+".querySelector('.ui-confirm button')");
                 await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
@@ -393,22 +505,18 @@ app
             }
             const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
             if (await run(profileCard + " !== null")) {
+              if(drawer) await toggleDetails(true);
               if (await run("!!"+grokDetails)) await run(grokDetails+".open=true;void 0");
               await run(`${profileCard}.scrollIntoView({block:'center'}); void 0`);
               await shot(`${LABEL}-${theme}-${size}-offline`);
+              if(drawer) await toggleDetails(false);
               await run("document.querySelector('#settings-panel').scrollTop = 0; void 0");
             }
             // The whole page, every disclosure open, as one picture.
             await run(`(() => {
               for (const d of document.querySelectorAll('#settings-panel details')) d.open = true;
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
             })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-agents-full`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); for (const d of document.querySelectorAll('#settings-panel details')) d.open = false; void 0");
@@ -422,14 +530,8 @@ app
             await wait("document.querySelector('[aria-labelledby=ms-tools] .ms-list')", "the Agent tools page");
             await run(`(() => {
               [...document.querySelectorAll('[aria-labelledby=ms-tools] details')].forEach((d, i) => { d.open = [0, 3, 4, 5].includes(i); });
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
             })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-messaging-tools`);
             const wide = await run(`(() => {
               const panel = document.querySelector('#settings-panel');
@@ -440,7 +542,7 @@ app
             if (wide.length) failures.push(`${theme} ${size} messaging-tools: wider than the panel: ${wide.join(", ")}`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); void 0");
-            await run("document.querySelector('.settings-head [aria-label^=\"Back to\"]').click()");
+            await run("document.querySelector('.manage-back').click()");
             await wait("document.querySelector('#ms-open-tools')", "the Messaging overview again");
             await sleep(300);
           }
@@ -449,15 +551,7 @@ app
             await wait("document.querySelector('.memory-policy input[value=project]')", "the policy editor");
             await run("document.querySelector('.memory-policy input[value=project]').click()");
             await sleep(400);
-            await run(`(() => {
-              const s = document.createElement('style'); s.id = 'preview-full';
-              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
-              document.head.append(s);
-            })()`);
-            await sleep(300);
-            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
-            w.setSize(width, Math.max(height, full));
-            await sleep(500);
+            await expandSettings(width, height);
             await shot(`${LABEL}-${theme}-${size}-knowledge-memory`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); void 0");
@@ -481,6 +575,8 @@ app
     }
 
     if (process.env.UI_PREVIEW_CHECKS) {
+      // A running synthetic Trusted Local session owns its workspace. Start refresh checks with an editable folder.
+      process.send?.("edit-workspace");
       // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
       // tooltip, turning while it reads, and no other refresh button on the page.
       const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing", capabilities: "Read account details again" };
@@ -500,9 +596,9 @@ app
         await wait("document.querySelector('[aria-label=Settings]')", "the workbench after reload");
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings");
-        const button = (label) => `document.querySelector('.settings-head [aria-label="${label}"]')`;
+        const button = (label) => `document.querySelector('.settings-head-actions [aria-label="${label}"]')`;
         const open = async (page) => {
-          await run(`document.querySelector('#settings-tab-${page}').click(); void 0`);
+          await visit(page);
           await wait(button(REFRESH[page]), `the ${page} refresh button`);
           await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} page to load`);
         };
@@ -515,9 +611,13 @@ app
         const notice = (title) => run(`[...document.querySelectorAll('#settings-panel .ui-notice-title')].some((t) => t.textContent === ${JSON.stringify(title)})`);
         for (const page of Object.keys(REFRESH)) {
           await open(page);
-          const order = await run("[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))");
-          if (order.at(-1) !== "Close settings" || order.at(-2) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
-          const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
+          const order = await run("[...document.querySelectorAll('.settings-head-actions button,.manage-header [aria-label=\"Close settings\"]')].map((b) => b.getAttribute('aria-label'))");
+          if (order[0] !== "Close settings" || order.at(-1) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
+          // React Activity keeps the Usage report mounted to restore its filters on Back.
+          // Only that report may retain its own Refresh, and it must have no hit box.
+          const extra = await run(`[...document.querySelectorAll('#settings-panel button')]
+            .filter(b => !b.closest('.usage-workspace') || b.getClientRects().length)
+            .map(b => b.textContent.trim()).filter(t => /^(check again|refresh)$/i.test(t))`);
           if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
         }
 
@@ -535,7 +635,7 @@ app
 
         // Agents, when only the launched sessions can't be read: the first read, a retry and the recovery each tell
         // the truth. No "updated" while anything failed; the Grok Build card comes back once the read works.
-        const announced = () => run("document.querySelector('.settings-head .ui-visually-hidden[role=status]')?.textContent ?? ''");
+        const announced = () => run("document.querySelector('.settings-head-actions .ui-visually-hidden[role=status]')?.textContent ?? ''");
         const grok = "!!document.querySelector('#settings-panel input[name=workspace]')";
         await run(`document.querySelector('#settings-tab-general').click(); void 0`);
         failing = "/api/v1/workbench/launchers";
@@ -569,7 +669,7 @@ app
         // Agents: a draft in the workspace field survives a refresh, and a failed one.
         await open("agents");
         await run("document.querySelector('.agent-nav [data-agent=grok]').click();void 0");
-        await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
+        await wait("document.querySelector('#settings-panel input[name=workspace]:enabled:not([readonly])')", "the editable workspace field");
         await run(`(() => {
           const field = document.querySelector('#settings-panel input[name=workspace]');
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'D:\\\\work\\\\draft');
@@ -604,6 +704,11 @@ app
         // The inert preview check must never carry its own consent over to the session.
         const card = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
         if (await run(card + " !== null")) {
+          const drawer = card + ".closest('dialog.agent-details')";
+          if(await run("!!"+drawer)) {
+            await run(card + ".closest('.agent-profile').querySelector('.details-open').click();void 0");
+            await wait(drawer + ".open", "offline profile drawer");
+          }
           await run(`for(let d=${card}.closest("details");d;d=d.parentElement.closest("details")) d.open=true;void 0`);
           const ack = card + ".querySelector('input[type=checkbox]')";
           const check = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Run offline check')`;
@@ -626,16 +731,20 @@ app
           await sleep(150);
           if (!(await run(`document.activeElement === ${allow} && ${locked}`))) failures.push(`${theme} offline profile: acknowledgement or Tab`);
           await run(`${ack}.click(); void 0`);
+          if(await run("!!"+drawer)){
+            await run(drawer + ".querySelector('.ui-dialog-head button').click();void 0");
+            await wait("!" + drawer + ".open", "close offline profile");
+          }
         } else failures.push(`${theme} offline profile: card missing`);
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
         await open("billing");
-        const only = "document.querySelector('.billing-page .billing-editor input[name=subscription]')";
-        await wait(only, "the staged Subscription Only checkbox");
+        const only = "document.querySelector('.billing-page .billing-editor select[name=billing-mode]')";
+        await wait(only, "the billing mode selector");
         if (await run(`${only}.disabled`)) failures.push(`${theme} billing: the editor is read-only; the window isn't signed in as the app`);
-        await run(`${only}.click(); void 0`);
+        await run(`${only}.value="strict"; ${only}.dispatchEvent(new Event("change",{bubbles:true})); void 0`);
         await sleep(200);
-        const draft = () => run(`({ on: ${only}?.checked, save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
+        const draft = () => run(`({ on: ${only}?.value==="subscription", save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
         const before = await draft();
         if (before.on !== false || !before.save) failures.push(`${theme} billing: the draft didn't start: ${JSON.stringify(before)}`);
         await refresh("billing");
@@ -682,15 +791,33 @@ app
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings again");
 
-        // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
+        // The directory opens a specific editor, including when leaving another nested view.
+        const search = async (phrase) => {
+          await run("document.querySelector('.settings-browse').click();void 0");
+          await wait("document.activeElement.matches('.settings-directory input')");
+          await w.webContents.insertText(phrase);
+          await wait(`document.activeElement.value===${JSON.stringify(phrase)}`);
+          key("Enter");
+          await wait("!document.querySelector('dialog[open]')");
+        };
+        await search("session pairs");
+        await wait("document.activeElement.id==='settings-title' && document.activeElement.innerText==='Session pairs'", "open session pair editor");
+        await search("Grok budget");
+        await wait("document.getElementById('budget-grok')?.closest('details')?.open && document.activeElement.contains(document.getElementById('budget-grok'))", "from a subpage to a specific provider budget");
+        await visit("usage");
+        // Traverse the sidebar and contextual controls in document order to the page refresh.
         for (const page of Object.keys(REFRESH)) {
           await open(page);
-          await run(`document.querySelector('#settings-tab-${page}').focus(); void 0`);
-          key("Tab");
+          await run("document.querySelector('.management-rail [aria-current]').focus()");
+          for(let step=0;step<16;step++){
+            key("Tab");
+            await sleep(75);
+            if(await run("document.activeElement==="+button(REFRESH[page])))break;
+          }
           await sleep(1200);
           const focused = await run("document.activeElement?.getAttribute('aria-label')");
           if (focused !== REFRESH[page]) failures.push(`${theme} ${page}: Tab from the section list reached: ${focused}`);
-          const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
+          const tip = await run("(() => { const t = document.querySelector('.settings-head-actions .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
           if (tip !== REFRESH[page]) {
             const why = await run(`(() => {
               const b = document.activeElement;

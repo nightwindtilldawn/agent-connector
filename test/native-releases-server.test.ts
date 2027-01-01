@@ -1,11 +1,13 @@
 import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { cachePath, component, grokBotDir } from "../src/agents/grok-bot.ts";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { LauncherView, NativeReleaseView } from "../src/api-types.ts";
+import { cursorQuota } from "../src/grok-usage.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { Integrations } from "../src/messaging/integration.ts";
@@ -160,4 +162,50 @@ test("desktop confirmation cannot override stale qualification, unavailable bill
   f.status.workspace = join(f.open.workspace, "different");
   assert.equal((await f.call(launch, confirmed)).status, 409);
   assert.deepEqual(f.starts, []);
+});
+
+test("an account allowance is desktop-only and never sticks to the release catalog after a change of account", async (t) => {
+  const f = await fixture(t);
+  const account = "auth0|fixture";
+  Object.assign(f.state.choices[0], { account, tenant: "personal", mode: "owner" });
+  const before = structuredClone(f.state);
+  const now = Date.now();
+  const put = (key: string, schemaVersion: number, value: unknown) =>
+    writeFileSync(cachePath(grokBotDir(), key), JSON.stringify(key) + "\n" + JSON.stringify({ schemaVersion, value }));
+  const slot = "sand.client.slice.client-meta.account-slot";
+  put(slot, 1, account);
+  put("sand.client.slice.account." + component(account) + ".weekly-usage.cache", 3, {
+    kind: "present",
+    selectedTeamId: null,
+    expiresAtMs: now + 60000,
+    reading: {
+      readAtMs: now,
+      usage: { unifiedPlanName: "Plus", isTeamSeat: false, isSandTrial: false, hasNonZeroIncludedLimit: true, percentUsed: 17, nextResetMs: now + 86400000 },
+    },
+  });
+  const read = async (browser?: Record<string, string>) => (await f.call(launch, undefined, browser)).json();
+  const owner = await read();
+  assert.equal(owner.releases.weeklyAllowance.usedPercent, 17);
+  assert.deepEqual(owner.releaseLists, [owner.releases]);
+  const quota = async (browser?: Record<string, string>, refresh = false) =>
+    (await f.call("/api/quotas" + (refresh ? "/refresh" : ""), refresh ? {} : undefined, browser)).json();
+  const expected = [cursorQuota(owner.releases.weeklyAllowance)];
+  for (const refresh of [false, true]) {
+    const desktop = await quota(undefined, refresh);
+    assert.deepEqual(desktop, expected);
+    assert.doesNotMatch(JSON.stringify(desktop), /fixture|private|build-a/);
+    assert.deepEqual(await quota(f.browser, refresh), []);
+  }
+  assert.deepEqual(f.starts, []);
+  assert.deepEqual(f.state, before);
+  const paired = await read(f.browser);
+  assert.equal(paired.releases, undefined);
+  assert.equal(paired.releaseLists, undefined);
+  f.state.choices[0].qualified = false;
+  assert.deepEqual(await quota(), []);
+  f.state.choices[0].qualified = true;
+  assert.deepEqual(await quota(), expected);
+  put(slot, 1, "other|fixture");
+  assert.deepEqual(await quota(), []);
+  assert.deepEqual((await read()).releases, before);
 });

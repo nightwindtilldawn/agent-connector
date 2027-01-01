@@ -1,0 +1,846 @@
+{
+  "experiment": "rollback-names",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "wherever the gate was opened, each file had one name, and all of it was what it has to be",
+      "held": false,
+      "measured": [
+        "forward, data: the ledger is replaced, ledger.db, 400: done, one name, 1,1",
+        "forward, data: the ledger is replaced, ledger.db, null: done, one name, 2,1",
+        "forward, data: done, ledger.db, 400: done, one name, 1,1",
+        "forward, data: done, ledger.db, null: done, one name, 2,1",
+        "forward, start: begun, ledger.db, 400: done, one name, 1,1",
+        "forward, start: begun, ledger.db, null: done, one name, 2,1",
+        "back, back: the ledger is moved, ledger.db, null: undone, one name, 2,1",
+        "forward, data: a setting is replaced, session-limits.json, 400: done, one name, 1,1",
+        "forward, data: a setting is replaced, session-limits.json, null: done, one name, 1,2",
+        "forward, data: done, session-limits.json, 400: done, one name, 1,1",
+        "forward, data: done, session-limits.json, null: done, one name, 1,2",
+        "forward, start: begun, session-limits.json, 400: done, one name, 1,1",
+        "forward, start: begun, session-limits.json, null: done, one name, 1,2",
+        "back, back: a setting is moved, session-limits.json, null: undone, one name, 1,2"
+      ]
+    },
+    {
+      "what": "and at the end each has one name too",
+      "held": false,
+      "measured": [
+        "forward, data: the ledger is replaced, ledger.db, null: done, one name, 2,1",
+        "forward, data: done, ledger.db, null: done, one name, 2,1",
+        "forward, start: begun, ledger.db, null: done, one name, 2,1",
+        "back, back: the ledger is moved, ledger.db, null: undone, one name, 2,1",
+        "forward, data: a setting is replaced, session-limits.json, null: done, one name, 1,2",
+        "forward, data: done, session-limits.json, null: done, one name, 1,2",
+        "forward, start: begun, session-limits.json, null: done, one name, 1,2",
+        "back, back: a setting is moved, session-limits.json, null: undone, one name, 1,2"
+      ]
+    },
+    {
+      "what": "it is done, or put back, or stops, and then the next command puts it back",
+      "held": true,
+      "measured": []
+    }
+  ],
+  "results": {
+    "cases": 28,
+    "held": 20,
+    "done": 14,
+    "undone": 14,
+    "failed": 0,
+    "stopped": 0,
+    "openedOnSomethingElse": 14,
+    "secondNameLeft": 8,
+    "each": [
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: the ledger is moved",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "00f21c3ca1a4d49d831762407b9f1c5cf3cefb4b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: the ledger is moved",
+        "hold": null,
+        "held": true,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": null,
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f135bc6878b42d1d7422967963ac03e669edb7cc",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: the ledger is replaced",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "00f21c3ca1a4d49d831762407b9f1c5cf3cefb4b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: the ledger is replaced",
+        "hold": null,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "00f21c3ca1a4d49d831762407b9f1c5cf3cefb4b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          2,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: done",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "00f21c3ca1a4d49d831762407b9f1c5cf3cefb4b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "data: done",
+        "hold": null,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "00f21c3ca1a4d49d831762407b9f1c5cf3cefb4b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          2,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "1bacb7f3517d1fd0595ef673207b2d23eaeb7e33",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "ledger.db",
+        "point": "start: begun",
+        "hold": null,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "1bacb7f3517d1fd0595ef673207b2d23eaeb7e33",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          2,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is moved",
+        "hold": 400,
+        "held": true,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "d945c46a605141250c9e270d14ebe0c42e14230f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is moved",
+        "hold": null,
+        "held": true,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "2beee4c4fc06189fc656c4fd3dabea888c118a8f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          2,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is put back",
+        "hold": 400,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "2beee4c4fc06189fc656c4fd3dabea888c118a8f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: the ledger is put back",
+        "hold": null,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "d24b61cea481f0fafb88411eb5ed2effa10b7c59",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "hold": 400,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "61a4c2d0437c0590ad4d4142187d8570af6919ef",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "ledger.db",
+        "point": "back: done",
+        "hold": null,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "fd6e933b79eeabcfd51b7135da633117df3ca92a",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: a setting is moved",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "b7f4b3b3a580bb6e347b2d2435963b0c0719f0eb",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: a setting is moved",
+        "hold": null,
+        "held": true,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "6b15ff89a63a4ee1c77f45c9892cbb6e346d18a9",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: a setting is replaced",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "5b1fb8d81cd3b419495df682b4940afc4f30a7b4",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: a setting is replaced",
+        "hold": null,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "5b1fb8d81cd3b419495df682b4940afc4f30a7b4",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          2
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: done",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "25eb4a8feef5b9353d6476d55f9f210e33dada6e",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "data: done",
+        "hold": null,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "af7c9b10c458d5fe3462acf7593cb66783572830",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          2
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "hold": 400,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "4e8d7764cd3daefe83805067eef3f3fceb531619",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "forward",
+        "file": "session-limits.json",
+        "point": "start: begun",
+        "hold": null,
+        "held": true,
+        "state": "done",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "approved",
+            "rows": "c790e6144021",
+            "schema": 1,
+            "version": "93672b67d08eb5f287a2f178d590889398d23095",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          2
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is moved",
+        "hold": 400,
+        "held": true,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "c3766969d370eccb554ee9418144231cc73c0f1b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is moved",
+        "hold": null,
+        "held": true,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "dffd22c59ad0ee6b6be56fbe023a3eb38017b806",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": [
+              "one name"
+            ]
+          }
+        },
+        "links": [
+          1,
+          2
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is put back",
+        "hold": 400,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "dffd22c59ad0ee6b6be56fbe023a3eb38017b806",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: a setting is put back",
+        "hold": null,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "e5184ce19444ca9955c76baa2d1de33d689fa351",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "hold": 400,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "14c3bcc8d16026ff9c54c7b220f0b5eae107e2e4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      },
+      {
+        "goes": "back",
+        "file": "session-limits.json",
+        "point": "back: done",
+        "hold": null,
+        "held": false,
+        "state": "undone",
+        "then": null,
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "14c3bcc8d16026ff9c54c7b220f0b5eae107e2e4",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        },
+        "links": [
+          1,
+          1
+        ]
+      }
+    ]
+  }
+}

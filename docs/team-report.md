@@ -1,6 +1,6 @@
 # The consolidated Team report
 
-**Status: on `main` since 28 December 2026 (PR #322). Not deployed.** The Team page shows its text
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.** The Team page shows its text
 ("Read the report", in a run's "Without asking" section).
 
 One answer for the owner in the morning: what a project's runs did over the last hours, across its workstreams, with
@@ -19,7 +19,8 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
 - **`forOwner`**: tasks that aren't done and are marked or listed for the owner, each with the reasons the Team page
   shows.
 - **`runs`**: every run that was open at any time in the stretch, newest first, at most 20 (`moreRuns` counts the rest).
-  For each: its workstream (none for a project's run), the goal in the owner's words, its state and why it ended, who
+  For each: its workstream (none for a project's run), the goal as it was written and whose words it is (`goalBy`:
+  `owner`, or `delegated` where the project's coordinator started the run under its authority), its state and why it ended, who
   led it and when, turns used and the limit, its autonomy policy and whether it still stands, each task as the Team
   page shows it, what was done without asking under the policy, and how many stalls were recorded.
 - **`shared`**: where runs that haven't ended touch each other. A task that waits for a task of another run, from
@@ -40,7 +41,9 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
 
 The wording is Agent Connector's, with two kinds of quoted text:
 
-- A goal is the owner's own words.
+- A goal is the owner's own words, or the project coordinator's where it started the run under its authority. The
+  text says which ("Goal (the owner's words)", "Goal (the project coordinator's words, under its authority)"), from
+  the run's own start record.
 - A task's title comes from the plan its leader proposed and the owner approved, or is the title of a task brought
   into the run as it stood. A workstream's name is whoever named it, the owner or an agent.
 

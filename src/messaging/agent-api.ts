@@ -23,6 +23,7 @@
 //   POST /api/v1/dev/messages             { to: "<agent>:<session>", text } from the user, for verification
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
+import { checkpointResult } from "../knowledge/contribution-checkpoints.ts";
 import { type AgentTool, type AgentTools, PROJECT_MEMORY_TOOLS } from "./agent-tools.ts";
 import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
@@ -508,7 +509,37 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
           return true;
         }
       }
-      const refusal = lookup(grant.principal.agent)?.refuseCall?.(grant.principal.sessionId, { tool: tool.name, args, idempotencyKey });
+      const principalIntegration = lookup(grant.principal.agent);
+      const operation = { tool: tool.name, args, idempotencyKey };
+      if (integration.requestCall || principalIntegration?.requestCall) {
+        const abort = new AbortController();
+        const disconnected = () => abort.abort();
+        res.once("close", disconnected);
+        try {
+          if (
+            principalIntegration !== integration ||
+            !integration.requestCall ||
+            !integration.refuseCall ||
+            !grants.active(grant) ||
+            res.destroyed ||
+            !(await integration.requestCall(grant.principal.sessionId, operation, abort.signal)) ||
+            (await identity.stillMatches(grant.principal, grant.anchor, context)) !== true ||
+            !(await admitted(integration, grant.principal, deps.access)).ok ||
+            res.destroyed ||
+            !grants.active(grant) ||
+            lookup(grant.principal.agent) !== integration ||
+            !deps.access.check(grant.principal, grant.integration).ok ||
+            !offeredTool(tools, integration, integration, tool.name)
+          ) {
+            tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args });
+            json(res, 403, { error: "No current owner approval for this call." });
+            return true;
+          }
+        } finally {
+          res.off("close", disconnected);
+        }
+      }
+      const refusal = principalIntegration?.refuseCall?.(grant.principal.sessionId, operation);
       if (refusal !== undefined) {
         tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args });
         json(res, 403, { error: refusal });
@@ -560,7 +591,18 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       // The tool ran to its end and is answered: the session's tools worked. An observation on the grant, nothing more.
       grants.observeWorked(grant, tool.name);
-      json(res, 200, { result });
+      // A fixed reminder, only where the session has both tools in its ordinary catalog.
+      // The separate memory call still has to establish its own identity, placement and rights.
+      const answer = checkpointResult(
+        grant,
+        tool.name,
+        args,
+        result,
+        () =>
+          !!grant.principal.project &&
+          ["project_memory_status", "project_memory_contribute"].every((name) => !!offeredTool(tools, integration, lookup(grant.principal.agent), name)),
+      );
+      json(res, 200, { result: answer });
       return true;
     }
 

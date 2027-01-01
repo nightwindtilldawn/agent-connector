@@ -1,4 +1,4 @@
-// Separate the offline diagnostic, AppContainer and qualified desktop launch.
+// Separate the offline diagnostic and qualified desktop launch.
 // They share a process slot, never evidence or trust decisions.
 import { grokFileIdentity } from "./grok-process.ts";
 import { installedGrokLauncher } from "./grok-installed.ts";
@@ -11,8 +11,8 @@ import { Requests } from "./requests.ts";
 import { join } from "node:path";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { ExecutionProfile, type ExecutionProfileDescriptor } from "./execution-profile.ts";
-import { startLocalGrok } from "./grok-local.ts";
-import { GROK_BUILD, GROK_LAUNCH, startManagedGrok } from "./grok-managed.ts";
+import { type LocalOptions, startLocalGrok } from "./grok-local.ts";
+import { GROK_BUILD, GROK_INTEGRATION } from "./grok-build.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { Registry } from "./registry/registry.ts";
 import { LaunchSlot, SessionLauncher, type OwnedSession } from "./session-launcher.ts";
@@ -20,7 +20,7 @@ import { LimitStore } from "./session-limits.ts";
 
 export const LOCAL_LAUNCH = {
   id: "grok-local",
-  integration: GROK_LAUNCH.id,
+  integration: GROK_INTEGRATION,
   name: "Grok Build · Trusted Local",
   help: "Offline rehearsal with scripted replies. The folder is a label. Only generated markers reach the native client.",
 };
@@ -42,7 +42,7 @@ export function localDescriptor(installation: string, installationIdentity: stri
   };
 }
 
-type Options = Omit<Parameters<typeof startManagedGrok>[0], "workspace" | "limits" | "recover">;
+type Options = Omit<LocalOptions, "workspace" | "limits" | "recover" | "authorized">;
 
 /** One explicitly requested, disposable diagnostic. It cannot see the
  * owner's settings, integrations, credentials or ledger through Connector. */
@@ -110,7 +110,6 @@ function checkInstallation(executable: string, authorized: () => boolean): Owned
 export async function grokLaunchers(options: Options, registry: Registry) {
   const slot = new LaunchSlot();
   const limits = new LimitStore(join(options.dataDir, "session-limits.json"));
-  const isolated = new SessionLauncher(GROK_LAUNCH, (workspace, limits) => startManagedGrok({ ...options, workspace, limits }), limits, undefined, { slot });
   const installation = options.executable?.trim() || "No installation selected";
   const installed = grokFileIdentity(installation, 293966992n);
   const descriptor = localDescriptor(installation, installed ?? "missing");
@@ -146,5 +145,5 @@ export async function grokLaunchers(options: Options, registry: Registry) {
       mode && { mode, requests: options.requests, dataDir: options.dataDir },
     ),
   );
-  return { isolated, local, releases } as const;
+  return { local, releases } as const;
 }

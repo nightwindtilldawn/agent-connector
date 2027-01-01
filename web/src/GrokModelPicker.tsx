@@ -67,7 +67,7 @@ export function ReleaseFields({
     : [...new Set([...scope.map((c) => c.model), ...(anchor?.mode && catalog?.setup === setup && !startup?.enabled ? catalog.models : [])])];
   const labels = names.map(modelName);
   const source = model ? modelGroup(model) : modelGroup(names[0] ?? "grok-0");
-  const rows = usage?.models.filter((m) => m.agent === agent) ?? [];
+  const rows = usage?.models.filter((m) => m.agent === (grok ? "grok-acp" : agent)) ?? [];
   const needsReview = !locked && anchor && model && !chosen;
   async function discover() {
     if (!anchor?.mode || blocked || loading || startup?.enabled) return;
@@ -99,6 +99,7 @@ export function ReleaseFields({
             const ids = names.filter((id) => modelGroup(id) === key);
             if (key === "unknown" && !ids.length) return null;
             const stats = aggregate(rows.filter((r) => modelGroup(r.model) === key));
+            const latest = usage?.cursorReading;
             return (
               <Button
                 key={key}
@@ -120,7 +121,15 @@ export function ReleaseFields({
                 )}
                 <span>
                   <strong>{sources[key]}</strong>
-                  <small>{stats ? amount(stats.tokens) + " tokens" : ids.length ? "Usage unavailable" : "No models loaded"}</small>
+                  <small>
+                    {stats
+                      ? amount(stats.tokens) + " tokens"
+                      : !ids.length
+                        ? "No models loaded"
+                        : latest && modelGroup(latest.model) === key
+                          ? "Latest · " + amount(latest.input + latest.output) + " tokens"
+                          : "Usage unavailable"}
+                  </small>
                 </span>
                 <span className="agent-check">{key === source && <CheckIcon />}</span>
               </Button>
@@ -186,8 +195,7 @@ export function ReleaseFields({
             }}
           />
           <small>
-            {descriptions[mode] ?? "No reviewed session available."}{" "}
-            {!modes.includes("team") && mode !== "team" && (grok ? "Team requires a separate review." : "This client has no approved Team tools.")}
+            {descriptions[mode] ?? "No reviewed session available."} {!modes.includes("team") && mode !== "team" && "Team requires a separate review."}
           </small>
         </div>
       </div>

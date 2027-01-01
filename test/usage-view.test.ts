@@ -5,14 +5,85 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { breakdown, dayStart, periodsFor, type Stats, type StatsSnapshot } from "../web/src/statsModel.ts";
+import { usageEdges } from "../web/src/agent-usage.ts";
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
 after(() => vite.close());
+const { ApiSetupLink } = await vite.ssrLoadModule("/src/ApiSetupLink.tsx");
+const { SpendingOverview } = await vite.ssrLoadModule("/src/SpendingOverview.tsx");
+const { UsageSummary } = await vite.ssrLoadModule("/src/UsageSummary.tsx");
+const { SourceReport, UsageContext } = await vite.ssrLoadModule("/src/AgentUsage.tsx");
+const { AccountSummary, costText } = await vite.ssrLoadModule("/src/UsageAccount.tsx");
 const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
 const { StatsPage, StatsReport, UsageTable } = await vite.ssrLoadModule("/src/Stats.tsx");
 const { ApiReadError } = await vite.ssrLoadModule("/src/api.ts");
 const { ComparisonError, periodName } = await vite.ssrLoadModule("/src/statsModel.ts");
 const checked = new Date(2026, 11, 26, 9, 30).getTime();
+
+test("Integration and Usage show every returned window, with per-window dates and stale handling", () => {
+  const at = Date.now() + 8_000_000;
+  const windows = [
+    { id: "other", name: "A new window", usedPercent: 12, resetAt: at },
+    { id: "family", name: "Model with no reset", usedPercent: 100, resetAt: null },
+    { id: "expired", name: "Expired", usedPercent: 9, resetAt: Date.now() - 10 },
+    { id: "product:cli", name: "CLI", usedPercent: 41 },
+  ];
+  for (const agent of ["codex", "claude", "antigravity", "future-provider"]) {
+    const quotas = [
+      { agent, windows, observedAt: Date.now(), source: "offline" },
+      { agent: "other", windows: [{ id: "weekly", name: "Foreign", usedPercent: 28 }] },
+    ];
+    const summary = (quotaFailed = false) =>
+      renderToStaticMarkup(createElement(UsageContext.Provider, { value: { quotas, quotaFailed, days: 7 } }, createElement(UsageSummary, { agent })));
+    for (const html of [summary(), renderToStaticMarkup(createElement(AccountSummary, { charges: [], build: false, quotas: quotas.slice(0, 1) }))]) {
+      for (const text of [
+        "A new window",
+        "88% remaining",
+        new Date(at).toLocaleString(),
+        "Model with no reset",
+        "0% remaining",
+        "Reset time unknown",
+        "9% used at last reading",
+        "41% of shared credits",
+      ])
+        assert.ok(html.includes(text), text);
+      assert.doesNotMatch(html, /Foreign|91% remaining|59% remaining/);
+    }
+    assert.doesNotMatch(summary(true), /% remaining/);
+  }
+});
+
+test("An absent desktop bridge shows applicable API setup without a key field or invented connection", () => {
+  const render = (agent: string) => renderToStaticMarkup(createElement(ApiSetupLink, { agent }));
+  assert.match(render("codex"), /OpenAI API/);
+  assert.match(render("codex"), /Unavailable/);
+  assert.doesNotMatch(render("codex"), /<button|<input|Connected/);
+  assert.equal(render("unsupported"), "");
+});
+
+test("Budget totals never advertise shared availability or count external spending", () => {
+  const view = {
+    month: "2026-12",
+    providers: [
+      { charged: 10, reserved: 5, pending: 1 },
+      { charged: 3, reserved: 0, pending: 1 },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(SpendingOverview, { view, stale: true }));
+  assert.match(html, /Last known spending/);
+  assert.match(html, /Provider Managed charges are external/);
+  assert.match(html, /\$0\.13/);
+  assert.match(html, /\$0\.05/);
+  assert.doesNotMatch(html, /remaining|available/i);
+});
+
+test("Both overview and detail distinguish withheld receipts, confirmed zero and pending charges", () => {
+  for (const detail of [true, false]) {
+    assert.equal(costText([], detail), "Unreported");
+    assert.match(costText([{ cents: 0, pending: 0 }], detail), /^\$0\.00/);
+    assert.equal(costText([{ cents: null, pending: 1 }], detail), "1 pending");
+  }
+});
 
 for (const inspector of [false, true]) {
   const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector, quotas: [], ...props }));
@@ -29,7 +100,17 @@ for (const inspector of [false, true]) {
     assert.match(stale, /stale/i);
     assert.ok(stale.includes(new Date(checked).toLocaleString()));
     assert.match(stale, /0% used/);
-    assert.match(stale, /100% remaining/);
+    assert.doesNotMatch(stale, /100% remaining/);
+  });
+
+  test(`${surface} expired cached limits do not advertise remaining capacity`, () => {
+    const html = render({
+      updatedAt: Date.now(),
+      quotas: [{ agent: "a", windows: [{ id: "day", name: "Day", usedPercent: 25, resetAt: Date.now() - 86400000 }] }],
+    });
+    assert.match(html, /25% used at last reading/);
+    assert.match(html, /Stale · Reset/);
+    assert.doesNotMatch(html, /remaining|Resets any moment/);
   });
 
   test(`${surface} limits label remaining, used, reset and shared credits and never infer a limit`, () => {
@@ -185,4 +266,157 @@ test("no report, pre-ledger date, and a measured zero stay distinct in every bre
   const empty = renderStats({ ...snapshot, stats: { ...partial, rows: [], firstAt: {} } });
   assert.match(empty, /No token usage has been recorded/);
   assert.doesNotMatch(empty, /stats-figure-value|stats-delta/);
+});
+
+test("Statistics keep historical Cursor totals visible without treating missing current coverage as zero", () => {
+  const historical: Stats = {
+    ...stats,
+    rows: [row(0, "grok-acp", 15)],
+    sessions: {
+      ...sessions,
+      "grok-acp:1": { key: "grok-acp:1", agent: "grok-acp", title: "Cursor", project: "/cursor", cwd: null, label: null },
+    },
+    firstAt: { "grok-acp": edges[0] },
+    availability: { "grok-acp": "unavailable" },
+  };
+  const markup = renderStats({ ...snapshot, stats: historical });
+  assert.match(markup, /Token counts are unavailable for Cursor desktop sessions/);
+  assert.match(markup, /Totals include only recorded usage/);
+  assert.match(markup, /stats-figure-value"[^>]*>15</);
+  assert.doesNotMatch(markup, /No token usage has been recorded yet/);
+  const empty = renderStats({
+    ...snapshot,
+    stats: { ...historical, rows: [], firstAt: {}, availability: { "grok-acp": "unavailable" } },
+  });
+  assert.match(empty, /Token counts are unavailable for Cursor desktop sessions/);
+  assert.doesNotMatch(empty, /No token usage has been recorded yet/);
+  assert.doesNotMatch(empty, /stats-figure-value"[^>]*>0</);
+});
+
+test("Statistics and Usage represent partial Cursor measurements without treating them as complete", () => {
+  const historical: Stats = {
+    ...stats,
+    rows: [row(0, "grok-acp", 15)],
+    sessions: {
+      ...sessions,
+      "grok-acp:1": { key: "grok-acp:1", agent: "grok-acp", title: "Cursor", project: "/cursor", cwd: null, label: null },
+    },
+    firstAt: { "grok-acp": edges[0] },
+    availability: { "grok-acp": "partial" },
+  };
+  const markup = renderStats({ ...snapshot, stats: historical });
+  assert.match(markup, /Some Cursor desktop token counts are missing/);
+  assert.match(markup, /Recorded totals are incomplete/);
+  assert.match(markup, /stats-figure-value"[^>]*>15</);
+  assert.doesNotMatch(markup, /No token usage has been recorded yet/);
+  const html = renderToStaticMarkup(
+    createElement(
+      UsageContext.Provider,
+      {
+        value: {
+          days: 7,
+          edges: usageEdges(7),
+          usage: {
+            models: [{ agent: "grok-acp", model: "grok-4.7-build", origin: "grok", input: 10, output: 5, requests: null, period: 0 }],
+            charges: [],
+            availability: { "grok-acp": "partial" },
+          },
+        },
+      },
+      createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
+    ),
+  );
+  assert.match(html, /15/);
+  assert.match(html, /Recorded tokens/);
+  assert.match(html, /Some Cursor desktop token counts are missing. Recorded totals are incomplete/);
+  assert.doesNotMatch(html, /No recorded usage/);
+});
+
+test("Usage keeps historical Cursor tokens visible while current measurement is unavailable", () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      UsageContext.Provider,
+      {
+        value: {
+          days: 7,
+          edges: usageEdges(7),
+          usage: {
+            models: [{ agent: "grok-acp", model: "grok-4.7-build", origin: "grok", input: 10, output: 5, requests: null, period: 0 }],
+            charges: [],
+            availability: { "grok-acp": "unavailable" },
+          },
+        },
+      },
+      createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
+    ),
+  );
+  assert.match(html, /15/);
+  assert.match(html, /Token counts are unavailable for Cursor desktop sessions. Totals include only recorded usage/);
+  assert.doesNotMatch(html, /No recorded usage/);
+  const missing = renderToStaticMarkup(
+    createElement(
+      UsageContext.Provider,
+      { value: { days: 7, usage: { models: [], charges: [], availability: { "grok-acp": "unavailable" } } } },
+      createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
+    ),
+  );
+  assert.match(missing, /Unavailable/);
+  assert.doesNotMatch(missing, /No recorded usage|>0</);
+});
+
+test("An earlier Cursor record does not establish zero use in a later unreadable period", () => {
+  const html = renderStats({ ...snapshot, stats: { ...stats, rows: [], firstAt: { "grok-acp": edges[0] - 1 }, availability: { "grok-acp": "unavailable" } } });
+  assert.match(html, /Unavailable/);
+  assert.doesNotMatch(html, /stats-figure-value"[^>]*>0<|No usage in this period|stats-delta/);
+});
+
+test("Cursor report and summary agree, and the warning does not leak to other integrations", () => {
+  for (const state of ["unavailable", "partial"]) {
+    const usage = {
+      models: [{ agent: "grok-acp", model: "grok-4.7-build", origin: "grok", input: 10, output: 5, requests: null, period: 0 }],
+      charges: [],
+      availability: { "grok-acp": state },
+    };
+    const render = (child: ReturnType<typeof createElement>) =>
+      renderToStaticMarkup(createElement(UsageContext.Provider, { value: { days: 7, edges: usageEdges(7), usage } }, child));
+    const report = render(createElement(SourceReport, { agent: "grok-acp", filter: "", setFilter() {} }));
+    const note =
+      state === "partial"
+        ? /Some Cursor desktop token counts are missing. Recorded totals are incomplete/
+        : /Token counts are unavailable for Cursor desktop sessions. Totals include only recorded usage/;
+    assert.match(report, note);
+    assert.match(report, /CLI transcript/);
+    assert.doesNotMatch(render(createElement(UsageSummary, { agent: "codex", onOpen() {} })), /Cursor desktop|Tokens unavailable/);
+  }
+});
+
+test("Cursor desktop snapshot stays labeled, does not inflate totals, and respects the model and provider", () => {
+  const render = (agent: string, filter = "", historic = false) => {
+    const usage = {
+      models: historic ? [{ agent: "grok-acp", period: 0, model: "grok-4.7", input: 10, output: 5, requests: null }] : [],
+      charges: [],
+      availability: { "grok-acp": "unavailable" },
+      cursorReading: { at: checked, model: "grok-4.7", input: 120, output: 18, cacheRead: 90, cacheWrite: 10 },
+    };
+    const value = { usage, edges: usageEdges(7), days: 7 };
+    return renderToStaticMarkup(
+      createElement(
+        UsageContext.Provider,
+        { value },
+        filter ? null : createElement(UsageSummary, { agent }),
+        createElement(SourceReport, { agent, filter, setFilter() {} }),
+      ),
+    );
+  };
+  const only = render("grok-acp");
+  assert.match(only, /Latest desktop reading/);
+  assert.match(only, /138/);
+  assert.doesNotMatch(only, /238|No recorded tokens|Recorded tokens ·/);
+  const both = render("grok-acp", "", true);
+  assert.match(both, /15/);
+  assert.match(both, /Recorded tokens/);
+  assert.match(both, /Single reading, excluded from totals/);
+  assert.doesNotMatch(both, /153 tokens/);
+  assert.doesNotMatch(render("grok-acp", "other"), /Latest desktop reading/);
+  assert.doesNotMatch(render("codex"), /Latest desktop reading/);
 });

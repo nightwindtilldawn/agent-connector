@@ -1,14 +1,15 @@
 // One owned client process for one launch: a private launch folder, a copy of the measured image
 // and a kill-on-close job. Provider modules supply the arguments, the environment and the checks.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, mkdirSync, readdirSync } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { prepareLoopbackJob } from "./grok-loopback.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
+import { overlapping } from "./native-installation.ts";
 import type { NativeAdapter } from "./native-session.ts";
-import { installationFileIdentity, temporaryDirectory } from "./windows-installation.ts";
+import { directoryPin, installationFileIdentity, temporaryDirectory } from "./windows-installation.ts";
 
 export interface StagedClient {
   executable: string;
@@ -17,6 +18,7 @@ export interface StagedClient {
   image: string;
   /** A read-only client query runs in its own scratch folder, outside any project. */
   workspace: string | null;
+  privateWorkspace?: boolean;
   /** Throws when this launch may not continue. Called before every step. */
   check(): void;
   environment(scratch: string): NodeJS.ProcessEnv;
@@ -29,9 +31,10 @@ export function stagedPipes(client: StagedClient) {
   let copy: { path: string; file: string } | undefined;
   let opening: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
+  let clean = () => true;
   return {
     /** Whether the running copy is still the file that was checked. */
-    unchanged: () => !!copy && installationFileIdentity(copy.path) === copy.file,
+    unchanged: () => !!copy && clean() && installationFileIdentity(copy.path) === copy.file,
     async open({ signal, current, disconnected }: Pick<Parameters<NativeAdapter["connect"]>[0], "signal" | "current" | "disconnected">) {
       // Claim the pipes before creating anything. Keep partial launches owned
       // until Stop confirms cleanup, even when the original open rejected.
@@ -57,15 +60,29 @@ export function stagedPipes(client: StagedClient) {
         const file = installationFileIdentity(staged);
         if (!file || (await fileSha256(staged)) !== client.build) throw Error("Native build changed.");
         copy = { path: staged, file };
+        const cwd = client.privateWorkspace ? join(path, "workspace") : (client.workspace ?? path);
+        if (client.privateWorkspace) {
+          if (!client.workspace || overlapping(client.workspace, cwd)) throw Error("A private workspace must be outside the project.");
+          mkdirSync(cwd);
+          const pin = directoryPin(cwd);
+          clean = () => {
+            try {
+              return !!scratch?.current() && pin.current() && readdirSync(cwd).length === 0;
+            } catch {
+              return false;
+            }
+          };
+        }
         const args = client.arguments(path);
         check();
         // An authority check can itself withdraw the session.
         signal.throwIfAborted();
         if (stopping) throw Error("Native startup cancelled.");
-        child = spawnGrokClient(helper, staged, args, { cwd: client.workspace ?? path, env });
+        if (!clean()) throw Error("Private workspace changed.");
+        child = spawnGrokClient(helper, staged, args, { cwd, env });
         child.once("error", disconnected);
         child.once("exit", disconnected);
-        return { input: child.stdin, output: child.stdout, child };
+        return { input: child.stdin, output: child.stdout, child, cwd };
       } finally {
         opening = undefined;
         ready.resolve();

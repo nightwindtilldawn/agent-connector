@@ -1,21 +1,29 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
+import type { LeaveGuard } from "./Settings.tsx";
 import { Confirm } from "./settingsParts.tsx";
-import { Button, Notice, SettingsGroup } from "./ui/index.ts";
+import { RefreshButton, Button, Notice, SettingsGroup } from "./ui/index.ts";
 import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
+import { TaskLeaveGuard } from "./KnowledgeLeave.tsx";
 import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
 import { AgentObservations } from "./AgentObservations.tsx";
 import { SessionMemory } from "./SessionMemory.tsx";
+import { MemoryEntry } from "./MemoryViewer.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
-export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
+export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; guard: Ref<LeaveGuard> }) {
+  // The editor stays mounted but hidden during a read outage. Its confirmation must stay visible.
+  const [dialogHost, setDialogHost] = useState<HTMLDivElement | null>(null);
+  // Only the dirty bit crosses editors. The prompt and one-task permissions stay local.
+  const taskDraft = useRef(false);
   const [view, setView] = useState<EnrollmentView | null>(null);
   const [root, setRoot] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [retrying, retry] = useState(false);
   const [version, setVersion] = useState(0);
   const [intake, setIntake] = useState<{ id: string; name: string; enrollment: string }>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
@@ -24,10 +32,12 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
       changes,
       () => api.knowledgeEnrollment(),
       (v) => {
+        retry(false);
         setView(v);
         setLoadError("");
       },
       (failure) => {
+        retry(false);
         if (!isTransientReadError(failure)) setView(null);
         setLoadError("Project enrollment could not be loaded.");
       },
@@ -65,7 +75,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
   }
 
   return (
-    <div className="ui-page knowledge-page">
+    <div className="ui-page knowledge-page" ref={setDialogHost}>
       <SettingsGroup
         id="knowledge-enrollment"
         title="Project enrollment"
@@ -82,6 +92,9 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
                   </span>
                 </div>
               </div>
+              {view.active.available && !loadError && (
+                <MemoryEntry key={"viewer-" + view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />
+              )}
               {!view.active.available && (
                 <Notice tone="warning">The original project is unavailable. Withdraw the enrollment to choose a project again.</Notice>
               )}
@@ -102,8 +115,12 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
                   available={view.active.available}
                 />
               )}
+              {!view.active.available && <TaskLeaveGuard guard={guard} taskDraft={taskDraft} dialogHost={dialogHost} />}
               {view.active.available && (
                 <OwnerRecords
+                  dialogHost={dialogHost}
+                  guard={guard}
+                  taskDraft={taskDraft}
                   changes={changes}
                   key={view.active.id}
                   enrollment={view.active.id}
@@ -152,6 +169,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
           {view && (
             <ClaudeTaskSettings
               key={view.active?.id ?? "no-project"}
+              draft={taskDraft}
               changes={changes}
               enrollment={view.active?.available ? view.active.id : null}
               setIntake={setIntake}
@@ -162,9 +180,15 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
           <Notice
             tone="danger"
             actions={
-              <Button disabled={busy} onClick={() => setVersion((v) => v + 1)}>
-                Refresh
-              </Button>
+              <RefreshButton
+                label="Refresh project enrollment"
+                disabled={busy}
+                busy={retrying}
+                onClick={() => {
+                  retry(true);
+                  setVersion((v) => v + 1);
+                }}
+              />
             }
           >
             {loadError || error}

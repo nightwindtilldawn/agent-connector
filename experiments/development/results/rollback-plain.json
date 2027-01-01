@@ -1,0 +1,99 @@
+{
+  "experiment": "rollback-plain",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "by hand, an interrupted restoration does start on parts that don't belong together",
+      "held": true,
+      "measured": 2
+    },
+    {
+      "what": "and a copy of ledger.db alone misses what was written last",
+      "held": true,
+      "measured": [
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100
+      ]
+    }
+  ],
+  "results": {
+    "each": [
+      {
+        "after": "nothing",
+        "missing": 100,
+        "opened": "whole",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":60,\"packages\":\"one\"}"
+      },
+      {
+        "after": "nothing",
+        "missing": 100,
+        "opened": "whole",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":60,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the engine",
+        "missing": 100,
+        "opened": "whole",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":60,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the engine",
+        "missing": 100,
+        "opened": "whole",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":60,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the ledger",
+        "missing": 100,
+        "opened": "whole",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":60,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the ledger",
+        "missing": 100,
+        "opened": "whole",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":60,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the setting",
+        "missing": 100,
+        "opened": "MIXED",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":30,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the setting",
+        "missing": 100,
+        "opened": "MIXED",
+        "said": "{\"at\":\"later\",\"files\":\"\",\"schema\":2,\"messages\":2,\"name\":\"Second name\",\"minutes\":30,\"packages\":\"one\"}"
+      },
+      {
+        "after": "the version",
+        "missing": 100,
+        "opened": "closed",
+        "said": "This ledger is from a newer version."
+      },
+      {
+        "after": "the version",
+        "missing": 100,
+        "opened": "closed",
+        "said": "This ledger is from a newer version."
+      }
+    ],
+    "startedOnParts": 2,
+    "of": 10,
+    "copiesThatMissRecords": 10
+  }
+}

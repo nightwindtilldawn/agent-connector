@@ -2,8 +2,8 @@
 // and how the strip's presentation takes working sessions into account (waiting.ts stripView, fitRows).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { QuotaReading, Session } from "../web/src/api.ts";
-import { activityHeight, limitItems, quotaName, workingRows } from "../web/src/activity.ts";
+import { sessionTokenSummary, type QuotaReading, type Session } from "../web/src/api.ts";
+import { activityHeight, dashboardReadings, limitItems, quotaName, workingRows } from "../web/src/activity.ts";
 import { ringReadings } from "../web/src/ring.ts";
 import { fitRows, stripView } from "../web/src/waiting.ts";
 
@@ -52,7 +52,46 @@ test("limits: each agent's fullest window, in the top bar's order; balances and 
 
 test("a quota has its agent's name, except where it covers more or less than one program", () => {
   const names = ["claude", "codex", "deepseek", "grok", "grok-bot", "antigravity", "grok-acp", "zeta"].map(quotaName);
-  assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "SuperGrok", "SuperGrok · Bot", "Antigravity", "Grok Build", "zeta"]);
+  assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "Grok CLI", "SuperGrok · Bot", "Antigravity", "Cursor (Grok Build)", "zeta"]);
+});
+
+test("closed Grok sources leave a single Cursor shortcut with no borrowed allowance or account", () => {
+  const readings = ["grok", "grok-bot"].map((agent) => ({
+    agent,
+    account: { plan: "Personal" },
+    source: agent,
+    observedAt: 1,
+    error: "offline",
+    windows: [{ id: "week", name: "Weekly", short: "Week", usedPercent: 91, resetAt: null, windowSeconds: null }],
+  }));
+  const closed = readings.map(({ agent }) => session(agent + ":old", "closed", 1));
+  const { main, other } = dashboardReadings(readings, closed);
+  assert.deepEqual(other, readings);
+  assert.deepEqual(
+    main.map((q) => q.agent),
+    ["grok-acp"],
+  );
+  assert.deepEqual(main[0].windows, []);
+  assert.equal(main[0].observedAt, null);
+  assert.equal(main[0].account, undefined);
+  assert.equal(main[0].error, undefined);
+  assert.deepEqual(dashboardReadings([], []).main, []);
+  const build = session("grok-acp:owner", "running", 2);
+  assert.deepEqual(dashboardReadings([], [build]).main, main);
+  const verified = { ...readings[0], agent: "grok-acp", error: undefined };
+  assert.deepEqual(dashboardReadings([...readings, verified], [build]).main, [verified]);
+  for (const state of ["idle", "running", "waiting"] as const) {
+    for (const q of readings) {
+      const active = dashboardReadings(readings, [...closed, build, session(q.agent + ":new", state, 2)]);
+      assert.deepEqual(active.main, [q, ...main]);
+      assert.deepEqual(
+        active.other,
+        readings.filter((r) => r !== q),
+      );
+    }
+  }
+  const funded = { ...readings[0], balances: [{ id: "usd", label: "Credits", currency: "USD", amount: 0 }] };
+  assert.deepEqual(dashboardReadings([funded], closed).main, [funded]);
 });
 
 test("the strip lists limits in the order of the top bar's rings, whatever order they arrive in", () => {
@@ -63,7 +102,7 @@ test("the strip lists limits in the order of the top bar's rings, whatever order
     observedAt: 1,
     source: "",
   }));
-  const order = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity", "antigravity-acp", "grok-acp", "zeta"];
+  const order = ["claude", "codex", "grok-acp", "grok", "grok-bot", "deepseek", "antigravity", "antigravity-acp", "zeta"];
   for (const given of [quotas, [...quotas].reverse()]) {
     assert.deepEqual(
       limitItems(given).map((l) => l.agent),
@@ -92,4 +131,15 @@ test("working rows and limits take room from the waiting list, never below one r
   assert.equal(fitRows(432), 5);
   assert.equal(fitRows(432, undefined, activityHeight(3, true)), 3);
   assert.equal(fitRows(200, undefined, activityHeight(3, true)), 1);
+});
+
+test("Build session totals with missing or partial model calls never imply a complete call count", () => {
+  const summary = (agent: string, total: number, calls: number) =>
+    sessionTokenSummary(
+      session(agent + ":fixture", "idle", 1, { tokens: { total, calls, input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 } }),
+    );
+  assert.equal(summary("grok-acp", 0, 0), undefined);
+  assert.equal(summary("grok-acp", 35, 0), "Reported tokens · 35");
+  assert.equal(summary("grok-acp", 65, 2), "Reported tokens · 65");
+  assert.equal(summary("grok", 65, 2), "Tokens · 65 in 2 calls");
 });

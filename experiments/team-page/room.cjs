@@ -3,9 +3,10 @@
 // the owner would press, and checks what the room promises: no room while Team is off, a composer that is
 // always there, a leader chosen from the header, filters over the one conversation, a feed that keeps its place while
 // lines arrive, and columns that never push the page wider than its window.
-const { app, BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, ipcMain, screen, session } = require("electron");
 const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const OUT = process.env.TEAM_PREVIEW_OUT;
 const SIZES = [
@@ -20,7 +21,8 @@ const ALL = ["run", "no-leader", "no-run", "paused", "ended", "leader-closed", "
 const STATES = process.env.TEAM_PREVIEW_STATES ? process.env.TEAM_PREVIEW_STATES.split(",") : ALL;
 
 app.setPath("userData", process.env.TEAM_PREVIEW_PROFILE);
-app.disableHardwareAcceleration();
+// The desktop rehearsal's window is drawn as the app draws its own.
+if (process.env.TEAM_PREVIEW_ROOM !== "desktop") app.disableHardwareAcceleration();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const waiting = new Map();
@@ -46,8 +48,36 @@ app
       if (bearer) details.requestHeaders.Authorization = `Bearer ${bearer}`;
       callback({ requestHeaders: details.requestHeaders });
     });
-    const w = new BrowserWindow({ show: false, width: 1440, height: 900, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false } });
-    w.webContents.setFrameRate(30);
+    // The desktop rehearsal (desktop.cjs) is the one that is shown: its window is made as the app makes its own
+    // (app/main.mjs createWindow), so that the title bar, Windows' controls over the page and the region that moves
+    // the window are the real ones. Every other room is drawn off screen.
+    const DESKTOP = process.env.TEAM_PREVIEW_ROOM === "desktop";
+    const titlebar = DESKTOP ? await import(pathToFileURL(join(__dirname, "../../app/titlebar.mjs")).href) : null;
+    const w = DESKTOP
+      ? new BrowserWindow({
+          title: "Agent Connector",
+          width: 1400,
+          height: 900,
+          minWidth: 720,
+          minHeight: 480,
+          show: false,
+          ...titlebar.titleBarOptions("light"),
+          autoHideMenuBar: false,
+          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true, backgroundThrottling: false, preload: join(__dirname, "../../app/workbench-preload.cjs") },
+        })
+      : new BrowserWindow({ show: false, width: 1440, height: 900, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false } });
+    if (DESKTOP) {
+      w.setMenuBarVisibility(false);
+      // The page says which theme it shows, and the controls take the top bar's colours, as in the app.
+      ipcMain.on("theme:set", (_event, value) => {
+        const theme = titlebar.themeName(value);
+        if (!theme || w.isDestroyed()) return;
+        const options = titlebar.titleBarOptions(theme);
+        w.setTitleBarOverlay(options.titleBarOverlay);
+        w.setBackgroundColor(options.backgroundColor);
+      });
+      ipcMain.handle("shortcut:get", () => ({ accelerator: null }));
+    } else w.webContents.setFrameRate(30);
     const run = (code) =>
       w.webContents.executeJavaScript(code).catch((e) => {
         throw Error(`${e.message}\n  in: ${code.slice(0, 200)}`);
@@ -123,7 +153,9 @@ app
     const radio = (group, text) => `[...document.querySelectorAll('[aria-label=${JSON.stringify(group)}] [role=radio]')].find((b) => b.textContent === ${JSON.stringify(text)})`;
     const field = (label, inside = ".team") =>
       `(() => { const l = [...document.querySelectorAll(${JSON.stringify(`${inside} label`)})].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); return l && document.getElementById(l.htmlFor); })()`;
-    const row = (text) => `[...document.querySelectorAll(".team-rail .ui-list-row-main")].find((b) => b.textContent.includes(${JSON.stringify(text)}))`;
+    // The row that is called so, before any that only says so: a session's row can name a workstream in what it does.
+    const row = (text) =>
+      `(() => { const rows = [...document.querySelectorAll(".team-rail .ui-list-row-main")]; return rows.find((b) => b.querySelector(".ui-list-row-label")?.textContent.trim() === ${JSON.stringify(text)}) ?? rows.find((b) => b.textContent.includes(${JSON.stringify(text)})); })()`;
     const item = (text) => `[...document.querySelectorAll("[role=menu] [role^=menuitem]")].find((b) => b.textContent.includes(${JSON.stringify(text)}))`;
     const says = (text, inside = ".team") => `document.querySelector(${JSON.stringify(inside)})?.textContent.includes(${JSON.stringify(text)})`;
     const click = async (code, what = code) => {
@@ -166,8 +198,13 @@ app
           range.selectNodeContents(n);
           for (const r of range.getClientRects()) {
             const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
-            if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) || x < 0 || x > innerWidth) continue;
-            if (!alone(x, y) && (short || !document.elementFromPoint(x, y)?.closest(".team-latest"))) mixed.push(n.nodeValue.trim().slice(0, 40));
+            // A line cut in half by the conversation's lower edge has its middle on that edge, and at a zoom that
+            // point is counted to the next box's first row: within a pixel of the edge nothing is said of it.
+            if (r.width < 2 || y < Math.max(0, b.top) || y > Math.min(H, b.bottom) - 1 || x < 0 || x > innerWidth) continue;
+            // What it runs into is named with it: the first thing at that point that isn't the conversation's own.
+            const over = () => { const there = document.elementsFromPoint(x, y); return there.map((el) => el.closest(others + ", .team-latest")).find(Boolean) ?? there[0]; };
+            if (!alone(x, y) && (short || !document.elementFromPoint(x, y)?.closest(".team-latest")))
+              mixed.push(n.nodeValue.trim().slice(0, 40) + " (under " + (String(over()?.className ?? "").split(" ")[0] || over()?.tagName) + ")");
           }
         }
         return { clear, mixed, box: Math.round(b.height) };
@@ -260,6 +297,27 @@ app
       await require("./workstreams.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, item, radio, composer, sleep, THEMES });
       return done();
     }
+    // The project coordinator: appointed, given authority, acting, asked of the owner, and removed (coordinator.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "coordinator") {
+      await require("./coordinator.cjs")({ ask, open, room, run, wait, check, shot, size, fits, click, type, button, labelled, field, says, row, radio, composer, sleep, THEMES });
+      return done();
+    }
+    // The app's own kind of window on the desktop, asked of Windows and pressed with the real pointer (desktop.cjs).
+    if (DESKTOP) {
+      const desk = await require("./desktop-native.cjs")({ w, screen, run, sleep });
+      try {
+        await open({ web: "this", replies: true });
+        await require("./desktop.cjs")({ ask, room, run, wait, check, sleep, w, screen, desk, type, enter, button, labelled, says, row, radio, composer, OUT, THEMES });
+      } finally {
+        desk.end();
+      }
+      return done();
+    }
+    // Forty workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "large") {
+      await require("./large.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, tap, type, button, labelled, says, composer, sleep, THEMES });
+      return done();
+    }
     // A run's turns, background tasks and long messages in the conversation (conversation.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "conversation") {
       const parts = (process.env.TEAM_PREVIEW_STATES || "turns,background,messages").split(",");
@@ -331,7 +389,7 @@ app
         check(!(await run(says("Get login stable by Friday", ".team-talk"))), "A workstream's conversation shows the run's goal, which is the project's");
         await shot(`room-workstream-${theme}-1440x900`);
         await click(row("Codex · Auth"), "the Codex · Auth session");
-        await wait(says("Team activity for Codex · Auth.", ".team-filter"), "the session's filter");
+        await wait(says("Codex · Auth's own conversation, with what it sent the team.", ".team-filter"), "the session's filter");
         check(await run(`document.querySelectorAll(".team-talk .team-msg").length === 1`), "A session's filter shows other sessions' updates");
         await shot(`room-agent-${theme}-1440x900`);
         await click(button("Show everything", ".team-filter"), "Show everything");
@@ -639,8 +697,22 @@ app
     await real("ended");
 
     // ---- what becomes of a message the owner writes ----
-    const send = `[...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Message leader")`;
+    const send = `[...document.querySelectorAll(".team-compose button")].find((b) => b.textContent.trim() === "Send")`;
     const mine = (text) => `[...document.querySelectorAll(".team-line--owner")].find((l) => l.querySelector(".team-bubble")?.textContent === ${JSON.stringify(text)})`;
+    /**
+     * A draft begun for one leader, once another leads: it is held with its words, it goes to nobody, and the owner
+     * confirms who it goes to now. Then the composer writes to that session, with the draft as it was.
+     */
+    const confirmTo = async (name, what) => {
+      const draft = await run(`${composer}.value`);
+      await wait(says("Confirm the recipient again.", ".team-compose"), `the draft held, for ${what}`);
+      check((await run(`${send}.getAttribute("aria-disabled")`)) === "true", `${what}: a held draft can be sent before its recipient is confirmed`);
+      await click(button("Change", ".team-compose"), `Change, for ${what}`);
+      await wait(says("Your draft is saved.", "dialog[open]"), "the picker saying why, and that the draft is kept");
+      await click(`[...document.querySelectorAll("dialog[open] .team-pick .ui-list-row-main")].find((b) => b.textContent.includes(${JSON.stringify(name)}))`, `${name}, in the picker`);
+      await wait(`${composer}.getAttribute("aria-label")?.includes(${JSON.stringify(name)}) && ${send}.getAttribute("aria-disabled") !== "true"`, what);
+      check((await run(`${composer}.value`)) === draft, `${what}: confirming the recipient changed the draft`);
+    };
     const toEnd = () => run(`${scroller}.scrollTop = ${scroller}.scrollHeight; void 0`);
     // The owner leaves Team while the engine hasn't answered a send, and comes back: the message has its answer, and
     // the composer sends again.
@@ -689,7 +761,8 @@ app
     await room("");
     await ask({ step: "take-replies" });
 
-    // A press on Send that began for one leader sends nothing once another leads. A whole press for the one that leads does.
+    // A press on Send that began for one leader sends nothing once another leads, and the draft goes to nobody the
+    // owner didn't confirm: it is held with its words, and a whole press sends it once they chose who it goes to now.
     await type(composer, "For whoever led when I pressed.", "the composer");
     const press = async (type) => {
       const at = await run(`(() => { const r = ${send}.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
@@ -698,11 +771,12 @@ app
     };
     await press("mouseDown");
     await ask({ step: "lead-again" });
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work")`, "the composer writing to the leader that was appointed under the press");
+    await wait(says("Confirm the recipient again.", ".team-compose"), "the draft held once another was appointed under the press");
     await press("mouseUp");
     await sleep(700);
     check((await run(`${composer}.value`)) === "For whoever led when I pressed.", "A press on Send that began for another leader sent the message");
     check(!(await run(`Boolean(${mine("For whoever led when I pressed.")})`)), "A press on Send that began for another leader put a message in the feed");
+    await confirmTo("Lead the login work", "the composer writing to the leader the owner confirmed");
     await press("mouseDown");
     await press("mouseUp");
     await wait(`${mine("For whoever led when I pressed.")}?.dataset.state === "started"`, "the message, sent by a whole press");
@@ -741,7 +815,7 @@ app
       w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
       await sleep(40);
     }
-    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Message leader", "Pause all"])
+    for (const name of ["All workstreams", "Conversation", "Leader ·", "Search the conversation", "Message ", "Quick prompts", "Send", "Pause all"])
       check(
         seen.some((s) => s.includes(name)),
         `Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`,
@@ -878,7 +952,7 @@ app
     await wait(retry, "Try again, at the composer");
     await run(`window.r2.deaf = false; ${retry}.click(); void 0`);
     await wait(`${leaderButton}.textContent.includes("Lead the login work") && !${says("Team not updated")}`, "the team read again");
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Lead the login work") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to who leads now");
+    await confirmTo("Lead the login work", "the composer writing to who leads now");
     await enter();
     await wait(`${mine("For the leader this page shows.")}?.dataset.state === "started"`, "the message, delivered to who leads now");
     const sent = await posts("/reply");
@@ -936,7 +1010,7 @@ app
     await shot("real-leader-changing-light-1440x900");
     await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
     await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room read again");
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader");
+    await confirmTo("Docs and reviews", "the composer writing to the new leader");
     await enter();
     await wait(`${mine("Written while the leader changes.")}?.dataset.state === "started"`, "the message, delivered to the new leader");
     let urls = await posts("/reply");
@@ -991,7 +1065,7 @@ app
     // The change is answered to the page that is gone. The room on the page reads again all the same.
     await run(`window.r2.slow = false; window.r2.designate(); window.r2.designate = null; void 0`);
     await wait(`${leaderButton}.textContent.includes("Docs and reviews")`, "the new leader, once the change was answered and the room that is drawn now read again");
-    await wait(`${composer}.getAttribute("aria-label")?.includes("Docs and reviews") && ${send}.getAttribute("aria-disabled") !== "true"`, "the composer writing to the new leader, in the room drawn again");
+    await confirmTo("Docs and reviews", "the composer writing to the new leader, in the room drawn again");
     await enter();
     await wait(`${mine("Written before I looked elsewhere.")}?.dataset.state === "started"`, "the message, delivered to the new leader from the room drawn again");
     urls = await posts("/reply");
@@ -1073,7 +1147,10 @@ app
     await wait(`document.querySelector(".team").dataset.state === "ended" && !${says("Reading the team again…", ".team-compose")}`, "the run ended under the open question");
     await sleep(700);
     check(!(await run(`Boolean(${asks("Send it again")})`)), "The question about sending a message again stayed open when its run ended, to be confirmed outside it");
-    check(await run(`${asked}.textContent.includes("What you were asked about changed meanwhile")`), "A question that closed because the run ended doesn't say so");
+    // The message was written in that run. With the run over it isn't offered again at all, and says why: the owner
+    // takes its words back and picks who they are for.
+    check(await run(`${asked}.textContent.includes("The run changed since you wrote this")`), "A question that closed because the run ended doesn't say so");
+    check(!(await run(`Boolean(${asks("Send again to")})`)), "A message written in a run is offered again after that run ended");
     check((await posts("/reply")).length === replied, "A message was sent again while its question closed");
     await toEnd();
     await both("real-send-again-run-ended");
@@ -1130,7 +1207,8 @@ app
     await wait(settings, "Settings");
     await sleep(400);
     check(!(await run(`Boolean(document.querySelector("dialog[open]"))`)), "Open Messaging settings left the Start a run dialog open, over Settings");
-    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-selected") === "true"`), "Settings didn't open on Messaging");
+    // Settings' sections are a navigation since Architecture C: the one that is open is the current page.
+    check(await run(`document.querySelector("#settings-tab-messaging")?.getAttribute("aria-current") === "page"`), "Settings didn't open on Messaging");
     check(await run(`Boolean(document.activeElement?.closest(".settings"))`), "Settings opened from Start a run didn't take the keyboard");
     check(
       await run(`(() => { const tab = document.querySelector("#settings-tab-messaging"); document.body.focus(); tab?.focus(); return document.activeElement === tab; })()`),

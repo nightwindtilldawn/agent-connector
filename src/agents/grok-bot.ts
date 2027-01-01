@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { SessionView, TokenTotals } from "../api-types.ts";
+import type { NativeReleaseView, SessionView, TokenTotals } from "../api-types.ts";
 import { logOnce } from "../log-once.ts";
 import { clampPercent, type QuotaReader, type QuotaReading } from "../quotas.ts";
 import type { ConversationItem } from "./types.ts";
@@ -191,6 +191,54 @@ export function grokBotConversation(bot: string, dir = grokBotDir()): Conversati
   return items;
 }
 
+// 1.1.0 and later write schema 3 (prepaid-balance fields added); earlier ones 2.
+const weeklyCache = (dir: string, account: string) => cacheValue(dir, keyOf(account, "weekly-usage.cache"), [3, 2], "weekly usage");
+
+/** Included models share a weekly pool on unified plans. Never infer that
+ * from a CLI login, a plan label, a legacy monthly pool or a team seat. */
+export function grokBuildAllowance(view: NativeReleaseView, dir = grokBotDir()): NativeReleaseView["weeklyAllowance"] {
+  if (view.error) return;
+  const now = Date.now();
+  const choices = view.selected === null ? view.choices : view.choices.filter((c) => c.id === view.selected);
+  const account = choices[0]?.account;
+  if (
+    !account ||
+    !/^[a-zA-Z0-9_-]+\|[a-zA-Z0-9_-]+$/.test(account) ||
+    choices.some((c) => c.account !== account || c.tenant !== "personal") ||
+    !choices.some((c) => c.mode && c.qualified && c.expires > now) ||
+    grokBotAccount(dir) !== account
+  )
+    return;
+  const v = weeklyCache(dir, account);
+  const u = v?.reading?.usage;
+  if (
+    v?.kind !== "present" ||
+    v.selectedTeamId !== null ||
+    u?.readForTeamId != null ||
+    u?.isTeamSeat !== false ||
+    u.isSandTrial !== false ||
+    u.hasNonZeroIncludedLimit !== true ||
+    typeof u.unifiedPlanName !== "string" ||
+    !/^(?:Plus|Premium|Super|Ultra)$/i.test(u.unifiedPlanName)
+  )
+    return;
+  const { percentUsed: usedPercent, nextResetMs: resetAt } = u;
+  const observedAt = v.reading.readAtMs;
+  if (
+    !Number.isFinite(usedPercent) ||
+    usedPercent < 0 ||
+    usedPercent > 100 ||
+    !Number.isSafeInteger(observedAt) ||
+    observedAt > now ||
+    !Number.isSafeInteger(resetAt) ||
+    resetAt > observedAt + 7 * 86_400_000 ||
+    !Number.isSafeInteger(v.expiresAtMs)
+  )
+    return;
+  const validUntil = Math.min(v.expiresAtMs, resetAt, observedAt + 86_400_000, Math.max(...choices.filter((c) => c.mode && c.qualified).map((c) => c.expires)));
+  if (validUntil > now && grokBotAccount(dir) === account) return { observedAt, validUntil, resetAt, usedPercent };
+}
+
 /** Grok Bot's personal weekly quota, as the app last read it. */
 export const grokBotQuota = (dir?: string): QuotaReader => ({
   agent: "grok-bot",
@@ -200,8 +248,7 @@ export const grokBotQuota = (dir?: string): QuotaReader => ({
     const account = grokBotAccount(d);
     if (!account) return null; // not installed or signed out: show nothing
     const base = { agent: "grok-bot", source: "Grok Bot's cache" } as const;
-    // 1.1.0 and later write schema 3 (prepaid-balance fields added); earlier ones 2.
-    const v = cacheValue(d, keyOf(account, "weekly-usage.cache"), [3, 2], "weekly usage");
+    const v = weeklyCache(d, account);
     if (!v) return { ...base, windows: [], observedAt: null, error: "Grok Bot hasn't cached its quota yet; open Grok Bot to refresh it." };
     if (v.kind !== "present" || v.selectedTeamId != null)
       return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };

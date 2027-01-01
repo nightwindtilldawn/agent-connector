@@ -1,11 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref, type RefObject } from "react";
+import type { LeaveGuard } from "./Settings.tsx";
 import type { KnowledgeRevision } from "../../src/api-types.ts";
 import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { LeaveDialog } from "./KnowledgeLeave.tsx";
 import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
 
-export function OwnerRecords({ enrollment, changes, intake }: { enrollment: string; changes: EventTarget; intake?: { id: string; name: string } }) {
+export function OwnerRecords({
+  enrollment,
+  changes,
+  intake,
+  guard,
+  taskDraft,
+  dialogHost,
+}: {
+  dialogHost: HTMLDivElement | null;
+  guard: Ref<LeaveGuard>;
+  taskDraft: RefObject<boolean | null>;
+  enrollment: string;
+  changes: EventTarget;
+  intake?: { id: string; name: string };
+}) {
   const [destination, setDestination] = useState("");
   const [before, setBefore] = useState<string>();
   const [older, setOlder] = useState<string>();
@@ -21,6 +37,15 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retryId, setRetryId] = useState(() => crypto.randomUUID());
+  const [leave, ask] = useState<{ proceed: () => void; task: boolean }>();
+  const dirty = body !== (selected?.body ?? "") || !!grounds;
+  function beforeLeaving(proceed: () => void, task = false) {
+    if (dirty || task) ask({ proceed, task });
+    else proceed();
+  }
+  // Changing records leaves the task editor mounted. Leaving Knowledge affects both drafts.
+  useImperativeHandle(guard, () => (proceed) => beforeLeaving(proceed, !!taskDraft.current));
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: version isn't read here; a new one is the cue to read again
   useEffect(() => {
     return watchQuery(
@@ -37,6 +62,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         setNextHistory(revisions.next);
         setLoadError("");
         if (selected && !older && !revisions.rows.length) {
+          ask(undefined);
           setSelected(null);
           setBody("");
           setGrounds("");
@@ -49,6 +75,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         setRows([]);
         setHistory([]);
         if (!isTransientReadError(failure)) {
+          ask(undefined);
           setBody("");
           setGrounds("");
           setSelected(null);
@@ -72,6 +99,12 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
     setError("");
     setRetryId(crypto.randomUUID());
   }
+  function page(cursor?: string) {
+    beforeLeaving(() => {
+      edit(null);
+      setBefore(cursor);
+    });
+  }
   async function save(deleting = false) {
     if (busy || (deleting && !selected)) return;
     setBusy(true);
@@ -88,6 +121,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         body,
         grounds,
       });
+      ask(undefined);
       edit(null);
       setVersion((v) => v + 1);
     } catch (e) {
@@ -117,24 +151,12 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       {(before || nextRecords) && (
         <Actions>
           {before && (
-            <Button
-              type="button"
-              onClick={() => {
-                edit(null);
-                setBefore(undefined);
-              }}
-            >
+            <Button type="button" onClick={() => page()}>
               Latest records
             </Button>
           )}
           {nextRecords && (
-            <Button
-              type="button"
-              onClick={() => {
-                edit(null);
-                setBefore(nextRecords);
-              }}
-            >
+            <Button type="button" onClick={() => page(nextRecords)}>
               Older records
             </Button>
           )}
@@ -153,7 +175,15 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       {rows.length > 0 && (
         <label className="ui-field">
           Recent records
-          <select className="ui-input" value={selected?.item ?? ""} disabled={busy} onChange={(e) => edit(rows.find((r) => r.item === e.target.value) ?? null)}>
+          <select
+            className="ui-input"
+            value={selected?.item ?? ""}
+            disabled={busy}
+            onChange={(e) => {
+              const row = rows.find((r) => r.item === e.target.value) ?? null;
+              beforeLeaving(() => edit(row));
+            }}
+          >
             <option value="">New submission</option>
             {rows.map((row) => (
               <option key={row.item} value={row.item}>
@@ -287,6 +317,19 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         </Notice>
       )}
       {error && <Notice tone="danger">{error}</Notice>}
+      {dialogHost && leave && (
+        <LeaveDialog
+          host={dialogHost}
+          busy={busy}
+          record={dirty}
+          task={leave.task}
+          onStay={() => ask(undefined)}
+          onLeave={() => {
+            ask(undefined);
+            leave.proceed();
+          }}
+        />
+      )}
     </section>
   );
 }

@@ -112,6 +112,7 @@ export function grokIntegration(
       "propose_plan",
       "team_overview",
       "organize_sessions",
+      "development",
       "get_guidelines",
     ],
     workbench: {

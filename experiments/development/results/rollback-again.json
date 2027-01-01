@@ -1,0 +1,1472 @@
+{
+  "experiment": "rollback-again",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "each of them is undone in the end",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "and the gate is opened on exactly the rows, the version, the setting and the other files that were there, and on what somebody made since",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "each of these came up, so there was something to judge",
+      "held": true,
+      "measured": {
+        "another one": 18,
+        "one with the approved one's bytes": 18,
+        "none": 16,
+        "none, and the approved one's bytes made anew in between": 16,
+        "cut short twice": 30
+      },
+      "covers": true
+    }
+  ],
+  "results": {
+    "cases": 68,
+    "cutTwice": 30,
+    "done": 0,
+    "undone": 68,
+    "failed": 0,
+    "stopped": 0,
+    "openedOnSomethingElse": 0,
+    "each": [
+      {
+        "there": "another one",
+        "first": "data: a setting is moved",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "7407de7c41c3adb7e599beda4727e967f16e73f2",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is moved",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "7407de7c41c3adb7e599beda4727e967f16e73f2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is moved",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "7407de7c41c3adb7e599beda4727e967f16e73f2",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is moved",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "7407de7c41c3adb7e599beda4727e967f16e73f2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is moved",
+        "then": "back: a setting is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "27e04c9ac77a7e99356ed2d804a95e7afd365c3b",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is moved",
+        "then": "back: a setting is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "27e04c9ac77a7e99356ed2d804a95e7afd365c3b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is moved",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "cf5f590d9aeb65096470c6ac671e79aeb48503f9",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is moved",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "cf5f590d9aeb65096470c6ac671e79aeb48503f9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f3b5cffd680efc6e859c564da9d09efc69049ba6",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f3b5cffd680efc6e859c564da9d09efc69049ba6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f3b5cffd680efc6e859c564da9d09efc69049ba6",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f3b5cffd680efc6e859c564da9d09efc69049ba6",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "76b4d1995767f0a77271ce70d71a7e087a35fd48",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "76b4d1995767f0a77271ce70d71a7e087a35fd48",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "bb4257af858de0483c7f7d3e9f085a79876f50f2",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is moved",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "bb4257af858de0483c7f7d3e9f085a79876f50f2",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is moved",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "fb99b0ed0a656920b61ee3199038953cd498516f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is moved",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "fb99b0ed0a656920b61ee3199038953cd498516f",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is moved",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f09f9adb62696fce961843a4628e3765b37f7a3b",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is moved",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f09f9adb62696fce961843a4628e3765b37f7a3b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is replaced",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "e7fc6f1c3e5bb87d9162a7ab697c3c2aefd85406",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is replaced",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "e7fc6f1c3e5bb87d9162a7ab697c3c2aefd85406",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is replaced",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "23143df68c50b771115507410c048880d1d28c61",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is replaced",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "23143df68c50b771115507410c048880d1d28c61",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "831be13f1bded7c8846304213f31f358718ff5ff",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "831be13f1bded7c8846304213f31f358718ff5ff",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is moved",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "d75c19434f286278c9b3d56d7c9fd62fcca9c2a9",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is moved",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "d75c19434f286278c9b3d56d7c9fd62fcca9c2a9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "51a59efcf37f4f576294078d4e37c66621be4fe1",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "51a59efcf37f4f576294078d4e37c66621be4fe1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "2ae1bbb4b104969a9df4bcfcf0d5b7b6aefd95e9",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is replaced",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "2ae1bbb4b104969a9df4bcfcf0d5b7b6aefd95e9",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "6b518b39cb03060dafd5fc0636bca367641759de",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "6b518b39cb03060dafd5fc0636bca367641759de",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "1f22fc70412ecdacccbd80a1fd50ba695741f375",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "1f22fc70412ecdacccbd80a1fd50ba695741f375",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "debec58881c5038ae8ab20693ed6444d96c874ec",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "debec58881c5038ae8ab20693ed6444d96c874ec",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "16727ccc0e43b7da31ba2cd12ca6909925f0b4ca",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is replaced",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "16727ccc0e43b7da31ba2cd12ca6909925f0b4ca",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "data: a setting is replaced",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "0393aef041712f6aad946d29a768a339bce9bc8c",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "data: a setting is replaced",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "0393aef041712f6aad946d29a768a339bce9bc8c",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "data: a setting is replaced",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "3a8ad866a373d955a2dc65b94280d8d85f07adf1",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "data: a setting is replaced",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "3a8ad866a373d955a2dc65b94280d8d85f07adf1",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "start: begun",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "3c01bac8a91661167a047b8a2b2dc4f36df8f8df",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "start: begun",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "c49ba993795d0a9acb48ea617f525762696c66fc",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "start: begun",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "411eab53f97d16e39a8ab76df95eca09f76a4d2e",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "start: begun",
+        "then": "back: begun",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "411eab53f97d16e39a8ab76df95eca09f76a4d2e",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "start: begun",
+        "then": "back: a setting is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "9f9dc1af642360b4f5d234f7e78147bce988030f",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "start: begun",
+        "then": "back: a setting is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f376c583287d128234e3331ef35c8ac5150dc9d7",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "start: begun",
+        "then": "back: a setting is moved",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "134ab7843475fc04b0a5fae552877542004db2f5",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "start: begun",
+        "then": "back: a setting is moved",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "134ab7843475fc04b0a5fae552877542004db2f5",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "start: begun",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "a30a2eb172c4042efc2936e4b4160a48f272fc57",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "start: begun",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "0f6ce7d7ef08c7c63089b4c17afa35628cbe2d47",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "start: begun",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "36b711e38f204b6ef1b75c91049cffd7ea6606cf",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "start: begun",
+        "then": "back: a setting is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "36b711e38f204b6ef1b75c91049cffd7ea6606cf",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "start: begun",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "5c83c1c96080c4339c4a067be61d8fb186cbe66d",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "start: begun",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "9fa1d5523d0714f4d55909536f8f931bce307935",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "start: begun",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "8967a87348c1046f37f1d12d8be7dc822bc7d87b",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "start: begun",
+        "then": "back: the ledger is moved",
+        "cut": 2,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "8967a87348c1046f37f1d12d8be7dc822bc7d87b",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "start: begun",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "c10c62a88531b21a25874140c262918d0987b025",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "start: begun",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "3ff0b80ed9e39795cc11e6dc0847f2b021a47a94",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "start: begun",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "2f2aa98eca62e00e78857f45cc5edb62cd4b4b57",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "start: begun",
+        "then": "back: the ledger is put back",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "2f2aa98eca62e00e78857f45cc5edb62cd4b4b57",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "another one",
+        "first": "start: begun",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "a25151b59491fde3ad60e3c6e486df7a2b1c2421",
+            "edited": false,
+            "setting": "{ \"minutes\": 60 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "one with the approved one's bytes",
+        "first": "start: begun",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "9931d97b4143646843007d532125adf4db062aa8",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none",
+        "first": "start: begun",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "d12dec4eef64be2c9219e81fca4b0caa592a6982",
+            "edited": false,
+            "setting": null,
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      },
+      {
+        "there": "none, and the approved one's bytes made anew in between",
+        "first": "start: begun",
+        "then": "back: done",
+        "cut": 1,
+        "state": "undone",
+        "went": {
+          "tried": "c790e6144021",
+          "placed": "c790e6144021",
+          "opened": {
+            "for": "former",
+            "rows": "b15d772b05d2",
+            "schema": 2,
+            "version": "f1d451948f2e27fc6a70f48e96aaf42fa77d3187",
+            "edited": false,
+            "setting": "{ \"minutes\": 30 }\n",
+            "wayBack": true,
+            "wrong": []
+          }
+        }
+      }
+    ]
+  }
+}

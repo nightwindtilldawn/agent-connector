@@ -24,6 +24,8 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     electron: { type: "string" },
     checks: { type: "boolean", default: false },
+    "preferences-baseline": { type: "boolean", default: false },
+    "preferences-only": { type: "boolean", default: false },
     "agents-only": {type:"boolean",default:false},
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
@@ -55,7 +57,6 @@ const { LaunchSlot, SessionLauncher } = await import("../../src/session-launcher
 const { Billing } = await import("../../src/billing.ts");
 const { scriptedGrokSessionLauncher } = await import("../../src/grok-native-session.ts");
 const { LimitStore } = await import("../../src/session-limits.ts");
-const { GROK_LAUNCH } = await import("../../src/grok-managed.ts");
 const { FxRates } = await import("../../src/fx.ts");
 const { startServer } = await import("../../src/server.ts");
 const { appBearer } = await import("../../app/engine.mjs");
@@ -67,10 +68,19 @@ if(args["agents-only"]){
  const cost=db.prepare("INSERT INTO billing_tasks(id,provider,integration,source,month,mode,reserved,stop_at,opened,observed,charged) VALUES(?, 'preview',?,?,'month','strict',200,200,?,?,?)");
  for(const [id,agent,source,cents] of [["free","claude","api",0],["waiting","claude","credits",null],["confirmed","grok-native","api",123]])cost.run(id,agent,source,Date.now(),Date.now(),cents);
  const insert=db.prepare("INSERT INTO events VALUES (?, 'example', ?, ?, ?, ?, ?, 0, 0, 0)");
+ db.prepare("INSERT INTO events VALUES ('grok-acp:preview', 'grok-acp:preview', 'grok-acp', 'grok-4.7', ?, 200, 100, 0, 0, 0)").run(Date.now());
+ db.prepare("INSERT INTO events VALUES ('grok:preview-build', 'example', 'grok', 'grok-4.7-build', ?, 40, 10, 0, 0, 0)").run(Date.now());
+ if (process.env.UI_PREVIEW_USAGE) {
+  const native = join(process.env.GROK_HOME, "agent-host-daemon", "sessions", "2caaae46-e3cf-4146-9c3b-8ed56c38e83d");
+  mkdirSync(native, { recursive: true });
+  writeFileSync(join(native, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: "2caaae46-e3cf-4146-9c3b-8ed56c38e83d", origin: "host-native" }));
+ }
  for(const agent of ["claude","codex","grok","deepseek","antigravity"]){
  for(let i=0;i<30;i++){
  const day=new Date();day.setDate(day.getDate()-i);
  if(agent==="deepseek"&&i===2)continue;
+ // Keep CLI history in the weekly report, outside today's Statistics comparison.
+ if(process.env.UI_PREVIEW_USAGE && agent==="grok" && i<2)continue;
  const model=agent==="grok"?(i%3===1?"gpt-5.4":"grok-4.7"):agent==="codex"?(i%3===1?"codex-review":"codex-preview"):agent==="deepseek"&&i===4?"deepseek-"+"extended-".repeat(14):agent+"-preview";
  insert.run(agent+":m:"+i,agent,model,+day,agent==="codex"?123456789+((i*129846321)%544000000):1000+((i*1349)%3700),agent==="codex"?i*192177:170*i);
  }
@@ -93,14 +103,6 @@ integrations.register({
 const access = new AgentAccess(db);
 const tools = new AgentTools();
 const agentKey = randomBytes(32).toString("hex");
-// The launcher is listed and its limits can be edited; opening it is refused, so no agent ever starts.
-const launcher = new SessionLauncher(
-  GROK_LAUNCH,
-  () => {
-    throw Error("This preview never starts a session.");
-  },
-  new LimitStore(join(dir, "session-limits.json")),
-);
 // The real disclosure and controls, with a synthetic path, in-memory evidence and an inert launcher.
 const { LOCAL_LAUNCH, localDescriptor } = await import("../../src/grok-profiles.ts");
 const { ExecutionProfile } = await import("../../src/execution-profile.ts");
@@ -129,9 +131,22 @@ const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
 // Desktop setup preview. No installation, stored trust, billing edit or subprocess.
 const { profileQuery } = await import("../../src/execution-profile.ts");
 const { releaseProfile, operations, trialPrompt } = await import("../../src/grok-native-policy.ts");
+// The disposable Bot account matches this desktop catalog. Its cache is
+// deliberately different from the CLI percentage in the same rehearsal.
+const sharedCursor = !!args["agents-only"] && !!process.env.UI_PREVIEW_USAGE;
+if (sharedCursor) {
+  const {cachePath,component,grokBotDir}=await import("../../src/agents/grok-bot.ts");
+  const put=(key,schemaVersion,value)=>writeFileSync(cachePath(grokBotDir(),key),JSON.stringify(key)+"\n"+JSON.stringify({schemaVersion,value}));
+  put("sand.client.slice.client-meta.account-slot",1,"preview|example");
+  put("sand.client.slice.account."+component("preview|example")+".weekly-usage.cache",3,{
+    kind:"present",selectedTeamId:null,expiresAtMs:Date.now()+600_000,
+    reading:{readAtMs:Date.now()-60_000,usage:{unifiedPlanName:"Plus",isTeamSeat:false,isSandTrial:false,
+      hasNonZeroIncludedLimit:true,percentUsed:25,nextResetMs:Date.now()+86400_000}},
+  });
+}
 const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-4.7", build:"a".repeat(64),
   file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
-  workspace:"D:\\Example\\Workspace", account:"example", tenant:"personal", expires:Date.now()+3600000 };
+  workspace:"D:\\Example\\Workspace", account:sharedCursor?"preview|example":"example", tenant:"personal", expires:Date.now()+3600000 };
 const {descriptor} = releaseProfile(candidate);
 for(const op of operations) registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"preview"}});
 const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."},
@@ -150,17 +165,14 @@ const followups = new Map(["owner","collaboration","coding","team"].map(mode => 
 let selected=null;
 // Start the first synthetic preview attached to an engine with a saved Team target.
 let attached=true;
-// Model the owner's open offline helper in the first preview without launching a process.
-let helperOpen=true;
-const helperView=launcher.view.bind(launcher);
-launcher.view=owner=>({...helperView(owner),...(helperOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 const nativeReleases={
+  legacy:sharedCursor,
   revision:()=>"preview",
   async listModels(input){
     if(input.id!=="team" || selected) throw Error("Unexpected preview discovery");
     return ["grok-4.7","grok-4.6","composer-2.5","claude-opus-4-8","gpt-5.4","gemini-3-flash","example-new","claude-sonnet-4-5","gpt-5.4-mini","gpt-5.4-"+ "extended-context-".repeat(4)+"preview"];
   },
-  view:()=>({provider:"Grok Build",canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
+  view:()=>({provider:"Grok Build",...(args["agents-only"] && !sharedCursor && {weeklyAllowance:{observedAt:Date.now()-60_000,validUntil:Date.now()+600_000,resetAt:Date.now()+86400_000,usedPercent:25}}),canListModels:true,revision:"preview",selected,startup:{enabled:attached,target:attached?"team":undefined,integration:"grok-acp",binding:"preview-only"},choices:[{...candidate,setup:"preview-account",id:"sample",qualified:true},
     ...Array.from(followups.keys(),mode=>({...candidate,setup:"preview-account",id:mode,mode,qualified:true})),
     ...(args["agents-only"]?[{...candidate,setup:"second-install",id:"earlier",mode:"owner",version:"2.0.9",expires:candidate.expires-1000,qualified:true}]:[])]}),
   startupDecision(input){
@@ -171,7 +183,7 @@ const nativeReleases={
   active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
   status:()=>({...candidate,current:true,billingReady:selected==='team',...(selected==="sample"?{trialPrompt}:{mode:selected})}),
   async change(input){
-    helperOpen=false;
+    offlineOpen=false;
     if(selected==="team"){
       const team=followups.get("team");
       await team.decide({revision:team.view(true).profile.revision,accept:false});
@@ -197,6 +209,19 @@ const offline = new SessionLauncher(
   undefined,
   { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
 );
+// Model the owner's open Trusted Local session in the first preview without launching a process.
+// The refresh rehearsal edits the offline session's workspace. A running session makes this field read-only.
+let offlineOpen = !args["checks-only"];
+if (offlineOpen) {
+  // A running Trusted Local session needs its own evidence and consent.
+  const { coreCapabilities } = await import("../../src/execution-profile-types.ts");
+  for (const op of coreCapabilities)
+    registry.observe({...profileQuery(sample,op),value:true,source:{kind:"qualification",id:"preview-offline"}});
+  await offline.decide({revision:offline.view(true).profile.revision,accept:true,
+    options:{collaboration:false,gracefulRecovery:false,crashRecovery:false}});
+}
+const offlineView=offline.view.bind(offline);
+offline.view=owner=>({...offlineView(owner),...(offlineOpen && {session:{state:"open",key:"grok-acp:preview",workspace:candidate.workspace}})});
 /** Tool readiness as the engine would report it (src/messaging/readiness.ts), made up for the pictures. */
 function readinessPreview(at) {
   const unknown = (reason) => ({ state: "unknown", reason });
@@ -289,12 +314,23 @@ seedAgents(registry, [
   { id: "codex", name: "Codex" },
   { id: "grok", name: "Grok" },
 ]);
-const exampleWindow=(name,usedPercent)=>({id:name,name,short:name,usedPercent,resetAt:null,windowSeconds:null});
+const { claudeWindows } = await import("../../src/agents/claude-quota.ts");
+const { codexWindows } = await import("../../src/agents/codex-quota.ts");
+const later = hours => new Date(Date.now() + hours * 3600000);
+const exampleClaude = claudeWindows({
+  five_hour: { utilization: 32, resets_at: later(2).toISOString() },
+  seven_day: { utilization: 48, resets_at: later(82).toISOString() },
+  limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Claude Fable 5" } }, percent: 87, resets_at: later(38).toISOString() }],
+});
+const exampleCodex = codexWindows({rateLimitsByLimitId:{
+  codex: {primary:{usedPercent:12,windowDurationMins:300,resetsAt:+later(1)/1000},secondary:{usedPercent:76,windowDurationMins:10080,resetsAt:+later(58)/1000}},
+  other: {limitName:"Future model",primary:{usedPercent:9,windowDurationMins:90}},
+}}).windows;
 const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   agent,
   everyMs: 60_000,
-  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:[exampleWindow("Weekly",76)]}),
-    ...(args["agents-only"] && agent==="claude" && {windows:[exampleWindow("Session",32),exampleWindow("Weekly",48)]}),
+  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:exampleCodex}),
+    ...(args["agents-only"] && agent==="claude" && {windows:exampleClaude}),
     ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
 });
 const wallet = {
@@ -307,6 +343,7 @@ const quotas = new Quotas(
     synthetic("claude", { label: "owner@example.com", plan: "Max" }, Date.now() - 4 * 60_000, "Claude Code engine", "extraOff"),
     synthetic("codex", { label: "owner@example.com", plan: "Plus" }, Date.now() - 2 * 86_400_000, "Codex's last session"),
     synthetic("grok", { label: "owner@example.com" }, Date.now() - 60_000, "Grok CLI billing"),
+    ...(process.env.UI_PREVIEW_USAGE ? [synthetic("grok-bot", {}, null, "Grok Bot cache")] : []),
   ],
   dir,
 );
@@ -326,8 +363,10 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher, offline, ownerPreview, durationPreview],
-  nativeReleases: [nativeReleases, secondReleases],
+  launchers: [offline, ownerPreview, durationPreview],
+  nativeReleases: [nativeReleases, secondReleases,...(args["agents-only"]?[{
+  revision:()=>"preview-muse",view:()=>({provider:"Muse Code",catalog:"muse-acp-releases.json",revision:"preview-muse",selected:null,choices:[],startup:{integration:"muse-acp",enabled:false}}),active:()=>undefined,status:()=>undefined,async change(){}
+  }]:[])],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
@@ -365,6 +404,8 @@ try {
     windowsHide: true,
     env: {
       ...process.env,
+      UI_PREVIEW_BASELINE: args["preferences-baseline"] ? "1" : "",
+      UI_PREVIEW_PREFERENCES: args["preferences-only"] ? "1" : "",
       UI_PREVIEW_AGENTS:args["agents-only"]?"1":"",
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
       UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
@@ -381,6 +422,7 @@ try {
     },
   });
   child.on("message", (message) => {
+    if (message === "edit-workspace") offlineOpen = false;
     if (message === "change") engine.emit("change");
     if (message === "temporary-entitlement") {
       registry.observe({
@@ -391,7 +433,8 @@ try {
       engine.emit("change");
     }
   });
-  const killed = setTimeout(() => child.kill(), 240_000);
+  // The provider matrix renders two pages at each of 72 sizes and theme combinations.
+  const killed = setTimeout(() => child.kill(), args["agents-only"] ? 480_000 : 240_000);
   code = await new Promise((r) => child.on("close", r));
   clearTimeout(killed);
   if (code !== 0) throw Error(`The preview window failed (${code}).`);

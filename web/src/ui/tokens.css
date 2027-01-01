@@ -38,6 +38,9 @@
   --gap-section: var(--space-6); /* between groups on a page */
   --page-inline: var(--space-7); /* a settings page's side margin */
 
+  --row-gutter: var(--space-5);
+  --row-corner: calc(var(--radius-2xl) - var(--border-width));
+  --caption-height: 0px; /* The desktop shell reserves the window controls. */
   --inspector-gutter: var(--space-5);
   --subsection-indent: var(--space-4);
   --context-trigger: 34px;
@@ -85,4 +88,8 @@
   /* Layers. */
   --layer-popover: 50;
   --layer-dialog: 100;
+
+  /* The most a dialog is tall: centred, it then ends under the app's title bar (Windows' controls over the page,
+     app/titlebar.mjs), with a small space between. In a browser the bar's height is nothing. */
+  --dialog-height-max: min(86vh, 900px, 100dvh - 2 * (env(titlebar-area-height, 0px) + var(--space-2)));
 }

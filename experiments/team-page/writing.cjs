@@ -9,7 +9,7 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, size
     [720, 480, 1.5],
   ];
   /** The two of the audit, the app's smallest, one that is just short, and two that are only low. */
-  const WINDOWS = [ZOOMED, SMALL, [720, 480, 1], [1280, 600, 1], [1280, 612, 1], [760, 612, 1]];
+  const WINDOWS = [ZOOMED, SMALL, [720, 480, 1], [1280, 640, 1], [1280, 652, 1], [760, 652, 1]];
   const now = ".team-now";
   const opens = labelled("Show all of it", now);
   const inField = `document.activeElement === ${composer}`;
@@ -101,7 +101,7 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, size
     await mouse(send);
     await wait(`${composer}.value === ""`, "the composer, empty once it was sent");
     await sleep(300);
-    check((await run("window.sent")) === 1, `${where}: a click on Message leader with the strip open sent ${await run("window.sent")} messages`);
+    check((await run("window.sent")) === 1, `${where}: a click on Send with the strip open sent ${await run("window.sent")} messages`);
     await clearly("sent with the strip open", where);
     // A prompt from the menu: it opens where its button is, also once the strip folded for it.
     await run(`document.activeElement.blur()`);
@@ -135,6 +135,6 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, size
   await wait(`/\\d offered|\\d ready/.test(document.querySelector("${now}").textContent)`, "assignments once the plan is approved");
   await ask({ step: "short-blocked" });
   await wait(says("1 blocked", now), "the blocked task");
-  await writes("blocked", says("1 blocked", ".team"), { windows: [ZOOMED, SMALL, [1280, 612, 1]] });
-  await writes("not-updated", says("Team not updated", ".team-top"), { prepare: deaf, windows: [ZOOMED, SMALL, [1280, 600, 1], [760, 612, 1]] });
+  await writes("blocked", says("1 blocked", ".team"), { windows: [ZOOMED, SMALL, [1280, 652, 1]] });
+  await writes("not-updated", says("Team not updated", ".team-top"), { prepare: deaf, windows: [ZOOMED, SMALL, [1280, 640, 1], [760, 652, 1]] });
 };

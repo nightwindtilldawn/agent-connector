@@ -1,0 +1,12 @@
+{
+  "experiment": "rollback random, before answered() in src/deployment/host.ts",
+  "note": "Kept from the output of the first run. The command was killed 42 times at random moments with a 45 MB ledger, 40 of them after it had begun. One settled run was recorded as failed, with no engine answering: the engine the killed command had started was still opening the ledger, and the second one ended on its lock.",
+  "said": [
+    "random: 177.1 s",
+    "held   whatever was left, no version was ever started on parts that don't belong together: []",
+    "held   after settling it, everything is as before or as approved, never something between: []",
+    "FAILED and the record says which of the two it is, and the application runs: [\"deployment, 3963: failed, after, false\"]",
+    "held   enough of them were cut short: 40",
+    "exit 1"
+  ]
+}

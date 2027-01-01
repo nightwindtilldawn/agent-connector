@@ -7,6 +7,17 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("agentConnector", {
   /** The theme the page shows ("light" or "dark"), so the title bar's controls match it. */
   theme: { set: (theme) => ipcRenderer.send("theme:set", String(theme)) },
+  ...(process.platform === "win32" && process.isMainFrame
+    ? {
+        openApiChat: (provider) => ipcRenderer.invoke("api-setup:open", provider, true),
+        apiSpending: () => ipcRenderer.invoke("api-setup:summary"),
+        editApiLimits: (provider) => ipcRenderer.invoke("api-setup:open", provider, false, "limits"),
+        openApiReporting: (provider) => ipcRenderer.invoke("api-setup:open", provider, true, "reporting"),
+        openApiSetup: (provider) => ipcRenderer.invoke("api-setup:open", provider),
+      }
+    : {}),
+  setupAgent: (request) => ipcRenderer.invoke("agents:setup", request),
+  displays: () => ipcRenderer.invoke("notifications:displays"),
   shortcut: {
     /** The shortcut that works now, and the last problem, if any. */
     get: () => ipcRenderer.invoke("shortcut:get"),

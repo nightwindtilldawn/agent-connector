@@ -1,0 +1,481 @@
+{
+  "experiment": "rollback-foreign",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "what somebody else wrote is never replaced or taken back, wherever the restoration was cut short",
+      "held": false,
+      "measured": [
+        "data: the ledger is replaced, session-limits.json: done",
+        "data: what stays is kept beside it, session-limits.json: done",
+        "data: a setting is replaced, session-limits.json: done",
+        "data: before it is recorded, session-limits.json: done"
+      ]
+    },
+    {
+      "what": "and nothing is finished with it in place of what was approved, unless a version may have written it",
+      "held": false,
+      "measured": [
+        "data: the ledger is replaced, session-limits.json: done",
+        "data: what stays is kept beside it, session-limits.json: done",
+        "data: a setting is replaced, session-limits.json: done",
+        "data: before it is recorded, session-limits.json: done",
+        "data: done, session-limits.json: done"
+      ]
+    },
+    {
+      "what": "where it is refused, no engine is started on it",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "it is put back, refused or finished, and nothing else",
+      "held": true,
+      "measured": []
+    },
+    {
+      "what": "once they have moved their file away, the next command ends with exactly what was approved",
+      "held": false,
+      "measured": [
+        "data: the ledger is replaced, ledger.db: refused",
+        "data: what stays is kept beside it, ledger.db: refused",
+        "data: a setting is replaced, ledger.db: refused",
+        "data: before it is recorded, ledger.db: refused",
+        "data: done, ledger.db: refused",
+        "start: begun, session-limits.json: refused",
+        "start: begun, ledger.db: refused"
+      ]
+    }
+  ],
+  "results": {
+    "points": 26,
+    "cut": 52,
+    "undone": 28,
+    "refused": 7,
+    "done": 17,
+    "lost": 4,
+    "each": [
+      {
+        "cut": "stop: begun",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: begun",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: the engine has ended",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: the engine has ended",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: before it is recorded",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: before it is recorded",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: done",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stop: done",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "checkpoint: begun",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "checkpoint: begun",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "checkpoint: before it is recorded",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "checkpoint: before it is recorded",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "checkpoint: done",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "checkpoint: done",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: begun",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: begun",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: before it is recorded",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: before it is recorded",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: done",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "stage: done",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "code: begun",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "code: begun",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "code: before it is recorded",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "code: before it is recorded",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "code: done",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "code: done",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: begun",
+        "file": "session-limits.json",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: begun",
+        "file": "ledger.db",
+        "came": "undone",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: the ledger is replaced",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": false,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: the ledger is replaced",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "data: what stays is kept beside it",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": false,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: what stays is kept beside it",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "data: a setting is replaced",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": false,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: a setting is replaced",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "data: before it is recorded",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": false,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: before it is recorded",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "data: done",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "data: done",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "start: begun",
+        "file": "session-limits.json",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "start: begun",
+        "file": "ledger.db",
+        "came": "refused",
+        "kept": true,
+        "runs": false,
+        "then": "MIXED"
+      },
+      {
+        "cut": "start: the gate is open",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "start: the gate is open",
+        "file": "ledger.db",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "start: before it is recorded",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "start: before it is recorded",
+        "file": "ledger.db",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "start: done",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "start: done",
+        "file": "ledger.db",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "verify: begun",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "verify: begun",
+        "file": "ledger.db",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "verify: before it is recorded",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "verify: before it is recorded",
+        "file": "ledger.db",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "verify: done",
+        "file": "session-limits.json",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      },
+      {
+        "cut": "verify: done",
+        "file": "ledger.db",
+        "came": "done",
+        "kept": true,
+        "runs": true,
+        "then": null
+      }
+    ]
+  }
+}

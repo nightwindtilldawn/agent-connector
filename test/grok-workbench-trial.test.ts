@@ -130,11 +130,10 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
   let extra: SessionLauncher | undefined;
   let settingsPreview: SessionLauncher | undefined;
   const store = new LimitStore(join(dataDir, "session-limits.json"));
-  const {
-    isolated,
-    local,
-    releases: shipping,
-  } = await grokLaunchers({ db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") }, registry);
+  const { local, releases: shipping } = await grokLaunchers(
+    { db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") },
+    registry,
+  );
   // Owner conversations go through the selector the product ships.
   const releases = shipping;
   if (previewOwner) {
@@ -169,7 +168,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
     dataDir,
     webDir: join(root, "empty-web"),
     nativeReleases: [{ ...releases, active: () => settingsPreview ?? releases.active() }],
-    launchers: [isolated, local],
+    launchers: [local],
     instance: WORKBENCH_INSTANCE,
     workbenchKey: WORKBENCH_KEY,
     messaging: {

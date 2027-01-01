@@ -1,4 +1,5 @@
 .agent-profile>[hidden] { display:none }
+.usage-page .usage-source { padding:var(--space-2) var(--agent-pad) }
 .usage-page { font-variant-numeric:tabular-nums }
 .usage-page .agent-hero { padding-block:var(--space-4); min-height:92px }
 .usage-page .agent-hero h3 { margin-bottom:var(--space-1) }
@@ -12,6 +13,11 @@
 .usage-account>div+div { border-left:var(--border-width) solid var(--color-border-subtle);padding-left:var(--space-5) }
 .usage-account strong { color:var(--color-fg-primary);font-size:var(--font-size-xl);display:inline-block;padding-block:var(--space-0-5) }
 .usage-reading { display:flex;align-items:flex-start;gap:var(--space-3) }
+.usage-reading>div { flex:1;min-width:0;overflow-wrap:anywhere }
+.usage-reading .limit { margin-block:var(--space-3) }
+:is(.summary-stats,.usage-reading) .limit-head { flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-2);overflow-wrap:anywhere }
+:is(.summary-stats,.usage-reading) .limit-head strong { font-size:var(--font-size-md);color:var(--color-fg-primary);font-variant-numeric:tabular-nums }
+.summary-stats .limit { min-width:0;gap:var(--space-1) }
 .usage-reading>svg { margin-top:var(--space-2);color:var(--color-success-fg);flex:none }
 .usage-reading+.usage-reading { margin-top:var(--space-3) }
 .usage-account .ui-disclosure>summary { font-size:var(--font-size-sm) }

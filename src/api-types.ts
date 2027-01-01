@@ -25,6 +25,27 @@ export type ClaudeTaskView =
       observations: boolean;
     };
 
+/** A bounded desktop-only read. Shared rows deliberately omit owner actions and private history. */
+export type MemoryScope = "records" | "shared" | "observations";
+/** Desktop owner only. Never pass this combined view to a session. */
+export interface ProjectMemoryGraph {
+  scope: "graph";
+  records: KnowledgePage;
+  observations: CandidatePage;
+  shared: { rows: (SessionRecord & { item?: string })[]; next: string | null };
+}
+export interface MemoryQuery {
+  enrollment: string;
+  scope: MemoryScope;
+  before?: string;
+  selected?: string;
+  older?: string;
+}
+export type MemorySnapshot =
+  | { scope: "shared"; rows: SessionRecord[]; next: string | null }
+  | ({ scope: "records"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean; citations: CandidatePage } & KnowledgePage)
+  | ({ scope: "observations"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean } & CandidatePage);
+
 export interface KnowledgePage {
   rows: KnowledgeRevision[];
   next: string | null;
@@ -129,14 +150,31 @@ export interface ModelUsage {
   requests: number | null;
   input: number;
   output: number;
+  /** Original recorder when the display agent differs, or when a host file supplied the turn. */
+  origin?: string;
+}
+
+/** Latest desktop token ring. Input already includes both cache counts. */
+export interface CursorReading {
+  at: number;
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
 }
 
 export interface AgentUsage {
+  cursorReading?: CursorReading;
   models: ModelUsage[];
   charges: { integration: string; source: import("./billing-types.ts").PaidSource; cents: number | null; pending: number }[];
+  /** Missing measurements stay distinct from a recorded zero. */
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 export interface NativeReleaseView {
+  /** Desktop display only. A shared allowance for the reviewed account. */
+  weeklyAllowance?: { observedAt: number; validUntil: number; resetAt: number; usedPercent: number };
   provider: string;
   /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
   startup?: { enabled: boolean | null; target?: string; binding?: string; warning?: string; integration: string };
@@ -1283,6 +1321,27 @@ export interface DesignationCandidate {
   title: string | null;
 }
 
+/** One role a session holds in a project now, as the Team page names it. */
+export interface RecipientRole {
+  designation: string;
+  role: string;
+  label: string;
+  /** The workstream it is for, or null for the whole project. */
+  workstream: string | null;
+  actions: string[];
+}
+
+/** One session the owner could write to from the Team page, with what the engine knows of it now (src/team-recipient.ts). */
+export interface TeamRecipient {
+  /** "<agent>:<session id>". */
+  session: string;
+  agent: string;
+  title: string | null;
+  roles: RecipientRole[];
+  /** What a message to it names, so that it is delivered only while all of the above is still so. */
+  stamp: string;
+}
+
 export interface DesignationActionView {
   action: string;
   /** The identity trust a call using it needs; null when the engine no longer defines the action. */
@@ -1630,7 +1689,11 @@ export interface TeamRun {
   leader: string | null;
   /** The leader's session, as "<agent>:<session id>", or null. */
   leaderSession: string | null;
-  /** The owner's words. Shown to the leader as the owner's goal, and to no other agent. */
+  /**
+   * The words the run was started with: the owner's, or the project coordinator's where it started the run under its
+   * authority (`TeamRunRecord.goalBy` says which). Shown to the leader as the run's goal, and to the project's
+   * coordinator in the consolidated report. To no other agent.
+   */
   goal: string;
   state: TeamRunState;
   /** Why it ended. */
@@ -1642,6 +1705,9 @@ export interface TeamRun {
   pausedAt: number | null;
   endedAt: number | null;
 }
+
+/** Who wrote a run's goal: the owner, or the project's coordinator under the authority the owner gave it. */
+export type GoalBy = "owner" | "delegated";
 
 /** One time a designation led a run, from the run's own history. */
 export interface TeamRunLeader {
@@ -1657,6 +1723,11 @@ export interface TeamRunLeader {
 export interface TeamRunRecord {
   /** The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. */
   leaderScope: string | null;
+  /**
+   * Whose words the goal is, from the run's own start record: the owner's, or `delegated` where the project's
+   * coordinator started the run under its authority. A delegated goal is an agent's words and is never shown as the owner's.
+   */
+  goalBy: GoalBy;
   /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
   leaders: TeamRunLeader[];
   /**
@@ -2301,6 +2372,109 @@ export interface AutonomyView {
   acts: AutonomyAct[];
 }
 
+// The project coordinator's authority (src/team-coordination.ts, docs/adr/0012-project-coordinator-and-team-conversation.md):
+// GET and POST /api/v1/working-state/coordination.
+export const COORDINATION_POWERS = ["workstreams", "leaders", "turns", "plans", "priority", "dependencies"] as const;
+export type CoordinationPower = (typeof COORDINATION_POWERS)[number];
+export const COORDINATION_ACTS = ["create-workstream", "name-leader", "start-run", "move-turns", "approve-plan", "set-order", "dependency"] as const;
+export type CoordinationActKind = (typeof COORDINATION_ACTS)[number];
+
+/** What the owner allowed, power by power. A power that isn't here isn't granted. */
+export interface CoordinationPowers {
+  workstreams?: Record<string, never>;
+  leaders?: {
+    /** The role a leader is named with, and the actions it had when the owner decided. */
+    role: string;
+    actions: string[];
+    /** The only sessions it may name. */
+    sessions: string[];
+    /** Whether a replacement may end the open offers and undecided reviews of the leader it replaces. */
+    endOpen: boolean;
+  };
+  turns?: Record<string, never>;
+  /**
+   * Granted only with its stated consequence: the sessions a plan names can take its tasks without asking the owner,
+   * as with a plan the owner approves, in a project set to Ask as well.
+   */
+  plans?: { claimsWithoutAsking: true };
+  priority?: Record<string, never>;
+  dependencies?: Record<string, never>;
+}
+
+export type CoordinationStop = "none" | "withdrawn" | "expired" | "designation-ended" | "team-off" | "single-run" | "paused" | "acts-used" | "folder-changed";
+
+/** A project's authority at one revision, as the owner wrote it. */
+export interface CoordinationAuthority {
+  project: string;
+  revision: number;
+  /** The one designation it is for, and its session. */
+  designation: string;
+  session: string | null;
+  /** The owner's words. */
+  objective: string;
+  /** The workstreams it covers. `created`: one the coordinator made under this revision. */
+  scope: Array<{ workstream: string; name: string | null; created?: true }>;
+  powers: CoordinationPowers;
+  writtenAt: number;
+  /** When it ends by itself. */
+  until: number;
+  actsMax: number;
+  withdrawnAt: number | null;
+}
+
+export interface CoordinationAct {
+  seq: number;
+  revision: number;
+  kind: CoordinationActKind;
+  session: string;
+  /** Ids and numbers: what it touched and what changed. */
+  detail: Record<string, unknown>;
+  /** The coordinator's stated reason: an agent's words, never an instruction. */
+  reason: string;
+  at: number;
+}
+
+export interface CoordinationEscalation {
+  id: string;
+  kind: "turns" | "decision";
+  session: string;
+  /** For turns: the run, the limit the coordinator read and the limit it asks for. */
+  run: string | null;
+  seenLimit: number | null;
+  askedLimit: number | null;
+  /** The coordinator's words: an agent's. */
+  words: string;
+  state: "open" | "accepted" | "declined" | "closed";
+  createdAt: number;
+  decidedAt: number | null;
+}
+
+/** What the owner's page reads of a project's coordination. */
+export interface CoordinationView {
+  project: string;
+  /** The session designated to coordinate, with or without authority, or null. `directs`: its role can be given authority. */
+  coordinator: { designation: string; session: string; label: string; directs: boolean } | null;
+  /** The newest revision, standing or not, or null when none was ever written. */
+  authority: CoordinationAuthority | null;
+  /**
+   * What the owner's own write or withdrawal names as `expected`: 0 before the first authority, then one step for
+   * each write and for each end of the newest revision. A form opened before a withdrawal is stale after it.
+   */
+  version: number;
+  /** Whether it allows anything at this moment, and if not, the first reason why. */
+  stands: boolean;
+  why: CoordinationStop | null;
+  actsUsed: number;
+  /** The newest acts, newest first, and how many older ones there are. */
+  acts: CoordinationAct[];
+  moreActs: number;
+  escalations: CoordinationEscalation[];
+  /** The order of workstreams it set, and the order's revision: 0 and empty when none was. */
+  order: { revision: number; workstreams: string[] };
+  /** The project's turn limits: their version, what its open runs are allowed together and what they used. */
+  turns: { revision: number; authorized: number; used: number };
+}
+
 // The consolidated report (src/team-report.ts, docs/team-report.md): GET /api/v1/working-state/report?project=&hours=.
 export const TEAM_REPORT_SCHEMA = "team-report/1";
 export interface TeamReportTask {
@@ -2323,8 +2497,9 @@ export interface TeamReportRun {
   run: string;
   /** The workstream the run was started for. Null: the whole project's run. */
   workstream: { id: string; name: string | null } | null;
-  /** The owner's words. */
+  /** The words the run was started with, and whose they are. */
   goal: string;
+  goalBy: GoalBy;
   state: TeamRunState;
   reason: TeamRunEndReason | null;
   startedAt: number;
@@ -2357,11 +2532,17 @@ export interface TeamReport {
   /**
    * Where runs that haven't ended touch each other. `sessions`: a session with a part in more than one of them, as the
    * leader or as the session named to do or to review a task that isn't done. `dependencies`: a task that waits for a
-   * task of another run in the report.
+   * task of another run in the report. `on.stopped`: the task it waits for isn't done and that task's run goes no
+   * further by itself, so the wait is a conflict somebody has to resolve.
    */
   shared: {
     sessions: Array<{ session: string; runs: string[] }>;
-    dependencies: Array<{ run: string; task: string; key: string; on: { run: string; task: string; key: string; status: string } }>;
+    dependencies: Array<{
+      run: string;
+      task: string;
+      key: string;
+      on: { run: string; task: string; key: string; status: string; stopped?: "paused" | "ended" | "turn-limit" };
+    }>;
   };
   /** Headless runs in the project that were written to in the stretch, by state. */
   headless: { reviews: Record<HeadlessState, number>; runs: Record<HeadlessState, number> };

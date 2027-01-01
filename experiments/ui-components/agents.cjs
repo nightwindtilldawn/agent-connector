@@ -13,10 +13,13 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await sleep(85);
   };
   const page = async (agent) => {
-    await click("document.querySelector('.agent-nav [data-agent=" + agent + "]')");
+    if(await run("!!document.querySelector('.agent-select .ui-picker')?.offsetWidth")){
+      await click("document.querySelector('.agent-select .ui-picker')");
+      await click("document.querySelector('.agent-select [role=option][value="+agent+"]')");
+    } else await click("document.querySelector('.agent-nav [data-agent=" + agent + "]')");
     await wait(active + ".querySelector('[data-profile=" + agent + "]')");
   };
-  const button = (text) => "[..." + active + ".querySelectorAll('button')].find(b=>b.getClientRects().length&&b.textContent.includes('" + text + "'))";
+  const button = (text) => "[...(document.querySelector('.usage-page')??" + active + ").querySelectorAll('button')].find(b=>b.getClientRects().length&&b.textContent.includes('" + text + "'))";
   w.webContents.debugger.attach("1.3");
   await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
   for (const theme of ["dark", "light"]) {
@@ -25,6 +28,20 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     holdHooks();
     await run('localStorage.setItem("theme","' + theme + '");location.reload();void 0');
     await sleep(480);
+    await run(`window.setupChecks=[]; window.agentConnector={setupAgent:async r=>{
+      if(r.agent!=="muse"||r.revision!=="preview-muse"||r.workspace!=="C:\\\\Example") throw Error("Wrong setup target");
+      if(r.action==="models"&&window.signedOut)return {value:{ticket:"signed-out",models:[]}};
+      if(r.action==="review")return {value:{cancelled:true}};
+      window.setupChecks.push(r);
+      return {value:{ticket:"synthetic",installation:"Private client",...(r.action==="models"?{models:["Muse example"],account:"example"}:{})}};
+    }};void 0`);
+    if(process.env.UI_SPENDING){
+      releaseHooks();
+      await require("./spending.cjs")({run,wait,click,shot,sleep,w,key,theme});
+      continue;
+    }
+    const api = process.env.UI_PREVIEW_API === "1";
+    if(api)await run("window.agentConnector.openApiSetup=async id=>{window.lastProvider=id;return true};void 0");
     await click("document.querySelector('[aria-label=Settings]')");
     await click("document.querySelector('#settings-tab-agents')");
     for (const name of ["claude", "codex"]) {
@@ -34,6 +51,51 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     }
     releaseHooks();
     await wait(active + ".querySelector('[aria-labelledby=agent-codex-approvals]')");
+    if(api){
+      for(const [width,height,zoom] of [[1300,900,1],[500,840,1],[680,1000,2]]){
+        w.setSize(width,height);
+        w.webContents.setZoomFactor(zoom);
+        await sleep(250);
+        for(const agent of ["claude","codex"]){
+          await page(agent);
+          const key=button("Key & budget");
+          await wait(key);
+          await run(key+".scrollIntoView({block:'center'});window.lastProvider=null");
+          await sleep(250);
+          await shot([theme,width,zoom,agent].join("-"));
+          await click(key);
+          await wait("window.lastProvider==="+JSON.stringify(agent==="claude"?"claude-agent":"openai-api"));
+        }
+      }
+      await run("document.querySelector('[aria-label=Settings]')?.blur()");
+      continue;
+    }
+    await page("muse");
+    const fill=async (name,value)=>run(`(() => {
+      const el=document.querySelector('input[name="'+${JSON.stringify(name)}+'"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,${JSON.stringify(value)});
+      el.dispatchEvent(new Event("input",{bubbles:true}));
+    })()`);
+    await fill("muse-folder","C:\\Example");
+    await click(button("Check installation"));
+    await run("window.signedOut=true;void 0");
+    await click(button("Load models"));
+    await wait(active+".innerText.includes('No prompt sent')");
+    if(!await run(active+".innerText.includes('Team')&&"+active+".innerText.includes('Where to find Muse API keys')"))throw Error("Missing subscription-free setup");
+    await shot(theme+"-signed-out");
+    await run("window.signedOut=false;void 0");
+    await click(button("Load models"));
+    await wait("!"+button("Test reply")+".disabled");
+    await shot(theme+"-guided");
+    await click(button("Test reply"));
+    await wait(active+".innerText.includes('File edits and shell commands are disabled')");
+    await click(button("Test read-only access"));
+    await wait(button("Review and save"));
+    if(!await run("window.setupChecks.map(r=>r.action).join(',')==='check,models,reply,tools'&&window.setupChecks.slice(2).every(r=>r.target.mode==='team')")) throw Error("Review or access applied before confirmation");
+    await click(button("Review and save"));
+    await wait(active+".innerText.includes('Cancelled.')");
+    await wait(button("Review and save"));
+    await click(button("Start over"));
     await page("antigravity");
     await wait(button("Close session"));
     const visible = await run(
@@ -77,7 +139,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       await wait(button(after));
       if (after === "Last 30 days") {
         const tree = await w.webContents.debugger.sendCommand("Accessibility.getFullAXTree");
-        const name = tree.nodes.find((n) => n.role?.value === "button" && n.name?.value?.startsWith("API usage"))?.name?.value;
+        const name = tree.nodes.find((n) => n.role?.value === "button" && n.name?.value?.startsWith("View usage"))?.name?.value;
         if (!name?.includes("Tokens") || !name.includes("Requests") || !name.includes("Extra cost") || /Recorded tokens|unknown/.test(name))
           throw Error("No compact usage summary: " + name);
       }
@@ -121,28 +183,38 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await shot(theme + "-types");
     key("Escape");
     await wait("!document.querySelector('dialog[open]')");
-    const report=active+".querySelector('.usage-page')";
-    const card=active+".querySelector('.agent-usage')";
-    const back=active+".querySelector('[data-usage-back]')";
+    const report="document.querySelector('.usage-page')";
+    const card=active+"?.querySelector('[data-return^=usage-]')";
+    const back="document.querySelector('.manage-back')";
     const chart=report+".querySelector('[role=slider]')";
+    await run(card+".focus();void 0");
     await click(card);
-    await wait(report+".innerText.includes('42% used at last reading') && "+report+".innerText.includes('Account refresh failed')", "Cached quota is marked stale");
-    await wait("document.activeElement==="+back+"&&!document.querySelector('dialog[open]')");
+    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('350') && "+report+".innerText.includes('CLI transcript')", "Build totals and shared allowance are separate from CLI");
+    await shot(theme + "-build-usage");
+    // CLI is now a separate source, exercised independently in usage.cjs.
+    await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
+    await click(report+".querySelector('[aria-label=\"Refresh usage\"]')");
+    await wait(report+".innerText.includes('No current shared reading') && !"+report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used')");
+    await shot(theme+"-build-expired");
+    await run("Date.now=window.savedNow;delete window.savedNow;void 0");
+    await click(report+".querySelector('[aria-label=\"Refresh usage\"]')");
+    await wait(report+".innerText.includes('25% used')");
+    await wait("!!"+back+"&&!document.querySelector('dialog[open]')");
     await shot(theme + "-usage");
     await click(button("By session type"));
     await wait(report+".innerText.includes('Unclassified')");
     await shot(theme + "-sessions");
     key("Escape");
-    await wait("!"+report+"&&document.activeElement==="+card);
+    await wait("!"+report+"&&!!"+card+"&&document.activeElement==="+card);
     await page("codex");
-    const picker=active+".querySelector('[name=usage-model]')";
-    await click(picker);
-    await click(active+".querySelector('[role=option][value=codex-preview]')");
+    const picker=report+".querySelector('[name=usage-model]')";
     await run(card+".focus()");
     key("Enter");
+    await click(picker);
+    await click(report+".querySelector('[role=option][value=codex-preview]')");
     await wait(report+"?.querySelector('[name=usage-model]')?.value==='codex-preview'");
     await shot(theme+"-filtered");
-    const refresh="document.querySelector('[aria-label=\"Refresh agent status\"]')";
+    const refresh=report+".querySelector('[aria-label=\"Refresh usage\"]')";
     failRead("/api/stats");
     await click(refresh);
     await wait(report+".innerText.includes('Refresh failed.')");
@@ -178,10 +250,10 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       await wait(report+".querySelector('[name=usage-model]').value==='codex-preview'");
       await shot(theme+"-filter-"+period.replaceAll(" ","-"));
     }
-    await click(back);
-    await wait("document.activeElement==="+card+"&&"+picker+".value==='codex-preview'");
     await click(picker);
-    await click(active+".querySelector('[role=option][value=\"\"]')");
+    await click(report+".querySelector('[role=option][value=\"\"]')");
+    await click(back);
+    await wait("!!"+card+"&&document.activeElement==="+card);
     await page("grok");
     await click(button("Save changes"));
     await shot(theme + "-review");
@@ -208,9 +280,9 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
           failures.push(label + " bottom outside viewport");
         const layout = await run(`(() => {
           const pane=${active}, field=pane.querySelector(".agent-fields");
-          const details=pane.querySelector(".agent-details"), row=[...pane.querySelectorAll(".agent-body > .ui-row")].at(-1);
+          const details=pane.querySelector(".details-open"), row=details.previousElementSibling.previousElementSibling;
           const border=e=>e ? parseFloat(getComputedStyle(e).borderBottomWidth) : 0;
-          const dividers=Number(parseFloat(getComputedStyle(details).borderTopWidth)>0)+Number(border(row)>0);
+          const dividers=Number(parseFloat(getComputedStyle(details,"::before").borderTopWidth)>0)+Number(row?.matches(".ui-row")&&border(row)>0);
           if(!field) return {dividers};
           const controls=[...field.querySelectorAll(".ui-picker,.agent-read")].map(e=>e.getBoundingClientRect());
           const labels=[...field.querySelectorAll("strong")].map(e=>e.getBoundingClientRect().top);
@@ -225,7 +297,18 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
         console.log("layout",label,JSON.stringify(layout));
         if (bad.length) failures.push([label, bad]);
         await shot(label);
-        const savedScroll=await run(active+".querySelector('.agent-profile').scrollTop+"+active+".querySelector('.agent-scroll').scrollTop");
+        const trigger = active + ".querySelector('.details-open')";
+        await run(trigger + ".focus();void 0");
+        key("Space");
+        const drawer=active+".querySelector('.agent-details[open]')";
+        await wait(drawer, "details by keyboard");
+        const overflow = await run("["+drawer+","+drawer+".querySelector('.ui-dialog-body')].some(el=>el.scrollWidth>el.clientWidth+1)");
+        if(overflow) failures.push([label,"drawer overflow"]);
+        if(width===1300||width===680)await shot(label+"-details");
+        key("Escape");
+        await wait("document.activeElement==="+trigger,"drawer returns to "+agent);
+        await run(card+".focus();void 0");
+        const savedScroll=await run("document.querySelector('.settings-panel').scrollTop");
         await click(card);
         await wait(report+"?.innerText.includes('Token usage')");
         const spill=await run("[..."+report+".querySelectorAll('.usage-content,.usage-chart,.usage-account,.usage-row,.usage-options,.usage-heading'),"+report+"].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>[e.className,e.clientWidth,e.scrollWidth])");
@@ -246,8 +329,8 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
           await shot(label+"-breakdown");
         }
         await click(back);
-        await wait("document.activeElement==="+card);
-        await wait("Math.abs("+active+".querySelector('.agent-profile').scrollTop+"+active+".querySelector('.agent-scroll').scrollTop-"+savedScroll+")<=1");
+        await wait("!!"+card+"&&document.activeElement==="+card);
+        await wait("Math.abs(document.querySelector('.settings-panel').scrollTop-"+savedScroll+")<=1");
       }
     }
     w.setSize(1300, 900);
@@ -257,19 +340,36 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     const before = await run(hook + ".getAttribute('aria-checked')");
     await click(hook);
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
+    await run(active + ".querySelector('.details-open').focus();void 0");
+    await click(active + ".querySelector('.details-open')");
+    await wait("document.querySelector('dialog.agent-details[open]')");
+    key("Escape");
+    await wait("document.activeElement === "+active+".querySelector('.details-open')");
+    await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'", "drawer preserved the draft");
     await page("grok");
     const go = button("Go to session");
-    await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");
+    const showOfflineSession = async () => {
+      await click(active + ".querySelector('.details-open')");
+      await wait(active + ".querySelector('.agent-details[open]')");
+      await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");
+      await wait(go);
+      await run(go + ".focus();void 0");
+    };
+    await showOfflineSession();
     await click(go);
     const dialogButton = (text) => "[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('" + text + "'))";
     await click(dialogButton("Keep editing"));
+    await wait(active + ".querySelector('.agent-details[open]')?.contains(document.activeElement)", "Keep editing restores drawer focus");
+    key("Escape");
+    await wait("!document.querySelector('dialog[open]')");
     await page("claude");
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
     await page("grok");
+    await showOfflineSession();
     await click(go);
     await click(dialogButton("Discard changes"));
     await wait("!document.querySelector('.modal.settings')", "Guarded session navigation");
   }
   if (failures.length) throw Error(JSON.stringify(failures));
-  console.log("Passed six integrations, two themes, six sizes, 100–200% zoom, keyboard search and dialogs.");
+  console.log(process.env.UI_PREVIEW_API==="1"?"Passed Claude and OpenAI desktop setup routing, both themes, narrow and 200% zoom.":"Passed six integrations, two themes, six sizes, 100–200% zoom, keyboard search and dialogs.");
 };

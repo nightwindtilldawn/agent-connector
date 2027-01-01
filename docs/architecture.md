@@ -13,6 +13,7 @@ functional boundaries, the infrastructure shared between them, and its security 
     [workstreams](workbench-workstreams-and-board-transition.md), [their roles](workstream-roles.md) and
     [suggestions](workstream-suggestions.md).
   - Team execution and worker grants are described in [independent workstreams](team-workstreams.md) and [ADR 0009](adr/0009-team-workstream-independence.md).
+  - Branches, checks, integrations, deployments and restorations: [development coordination](development-coordination.md) and [ADR 0010](adr/0010-development-coordination.md).
   - Memory: [Shared Memory with an existing agent](ordinary-mcp-memory.md).
   - Messaging: [pull replies](pull-replies-design.md), [Grok CLI](grok-cli-integration.md),
     [MCP readiness](mcp-readiness.md).

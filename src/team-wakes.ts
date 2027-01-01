@@ -830,7 +830,7 @@ export class TeamWakes {
    */
   private queues(recipients: string[]) {
     const single: string[] = [];
-    const runs = new Map<string, { last: number; waiting: string[] }>();
+    const runs = new Map<string, { run: string; last: number; waiting: string[] }>();
     if (!this.db.prepare("SELECT 1 FROM team_membership WHERE run IS NOT NULL LIMIT 1").get()) return { single: recipients, scoped: [] };
     const last = this.db.prepare(`SELECT max(m.rowid) AS admission FROM team_wakes w
       JOIN agent_messages m ON m.id = w.message WHERE w.run = ? AND m.state <> 'failed'`);
@@ -840,11 +840,58 @@ export class TeamWakes {
         single.push(recipient);
         continue;
       }
-      const queue = runs.get(run) ?? { last: Number(last.get(run)?.admission ?? 0), waiting: [] };
+      const queue = runs.get(run) ?? { run, last: Number(last.get(run)?.admission ?? 0), waiting: [] };
       queue.waiting.push(recipient);
       runs.set(run, queue);
     }
-    return { single, scoped: [...runs.values()].sort((a, b) => a.last - b.last) };
+    return { single, scoped: this.preferred([...runs.values()].sort((a, b) => a.last - b.last)) };
+  }
+
+  /**
+   * The project coordinator's order of workstreams (docs/adr/0012-project-coordinator-and-team-conversation.md,
+   * "Priority"): a preference of order, never of share. The list is made as it always was, the run admitted longest
+   * ago first. Then, for each project with an order, the runs it names that wait and weren't admitted yet in the
+   * current rotation exchange places among themselves into that order. Nothing else moves: not a run already served
+   * in this rotation, not a run the order doesn't name, not another project's run. So however often the order is
+   * edited, no run gets a turn it hasn't earned: an edit never begins a rotation. The next one begins here, at the
+   * journal's position now, only when no run of the project both waits and is unserved, whether the order names it
+   * or not: which runs an order names decides places, never who is in the rotation. A run that waits and is held stays
+   * unserved and keeps its place, and being served never refuses a run that could be admitted: the others go on in
+   * turn. With no order recorded the list is returned as it came.
+   */
+  private preferred<Q extends { run: string; last: number }>(queues: Q[]): Q[] {
+    // A ledger from before this table has no order, as a new one has none.
+    if (!queues.length || !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'team_priorities'").get()) return queues;
+    const orders = this.db.prepare("SELECT project, workstreams, rotation_from FROM team_priorities").all() as Array<{
+      project: string;
+      workstreams: string;
+      rotation_from: number;
+    }>;
+    if (!orders.length || !queues.length) return queues;
+    const place = this.db.prepare("SELECT project, leader_scope FROM team_runs WHERE id = ?");
+    const out = [...queues];
+    for (const order of orders) {
+      const rank = new Map((JSON.parse(order.workstreams) as string[]).map((workstream, i) => [workstream, i]));
+      // Who is in a rotation doesn't depend on the order: every waiting run of the project is, named or not. So an
+      // order narrowed to one workstream and widened again can't end a rotation early and serve that one twice.
+      const waiting = out.flatMap((queue, at) => {
+        const run = place.get(queue.run) as { project: string; leader_scope: string } | undefined;
+        return run?.project === order.project ? [{ at, queue, rank: rank.get(run.leader_scope) }] : [];
+      });
+      const named = waiting.filter((n): n is { at: number; queue: Q; rank: number } => n.rank !== undefined);
+      if (!named.length) continue;
+      let from = Number(order.rotation_from);
+      if (waiting.every((n) => n.queue.last > from)) {
+        from = Number(this.db.prepare("SELECT coalesce(max(rowid), 0) AS position FROM agent_messages").get()?.position ?? 0);
+        this.db.prepare("UPDATE team_priorities SET rotation_from = ? WHERE project = ? AND rotation_from < ?").run(from, order.project, from);
+      }
+      const unserved = named.filter((n) => n.queue.last <= from);
+      const inOrder = [...unserved].sort((a, b) => a.rank - b.rank);
+      unserved.forEach((n, i) => {
+        out[n.at] = inOrder[i].queue;
+      });
+    }
+    return out;
   }
 
   /**

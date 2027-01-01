@@ -15,8 +15,7 @@ import { clampPercent, startJsonProcess, type QuotaReader, type QuotaReading, ty
 function period(minutes: unknown): { short: string; name: string } | null {
   const m = Number(minutes);
   if (!Number.isFinite(m) || m <= 0) return null;
-  if (Math.abs(m - 300) < 30) return { short: "5h", name: "5-hour limit" };
-  if (Math.abs(m - 10080) < 600) return { short: "Week", name: "Weekly limit" };
+  if (m === 7 * 1440) return { short: "Week", name: "Weekly limit" };
   if (m % 1440 === 0) return { short: `${m / 1440}d`, name: `${m / 1440}-day limit` };
   if (m % 60 === 0) return { short: `${m / 60}h`, name: `${m / 60}-hour limit` };
   return { short: `${m}m`, name: `${m}-minute limit` };
@@ -28,13 +27,13 @@ function period(minutes: unknown): { short: string; name: string } | null {
  */
 export function codexWindows(limits: any): { windows: QuotaWindow[]; plan?: string } {
   const byId = limits?.rateLimitsByLimitId;
-  let buckets: Array<[string, any]> =
-    byId && typeof byId === "object"
-      ? Object.entries(byId)
-      : limits?.rateLimits && typeof limits.rateLimits === "object"
-        ? [[String(limits.rateLimits.limitId ?? "codex"), limits.rateLimits]]
-        : [];
-  buckets = buckets.sort(([a], [b]) => (a === "codex" ? -1 : b === "codex" ? 1 : a.localeCompare(b)));
+  const buckets: Array<[string, any]> = byId && typeof byId === "object" ? Object.entries(byId) : [];
+  const single = limits?.rateLimits;
+  if (single && typeof single === "object") {
+    const id = String(single.limitId ?? "codex");
+    if (!buckets.some(([key]) => key === id)) buckets.push([id, single]);
+  }
+  buckets.sort(([a], [b]) => (a === "codex" ? -1 : b === "codex" ? 1 : a.localeCompare(b)));
   const windows: QuotaWindow[] = [];
   let plan: string | undefined;
   for (const [id, bucket] of buckets) {
@@ -42,7 +41,7 @@ export function codexWindows(limits: any): { windows: QuotaWindow[]; plan?: stri
     const label = id === "codex" ? "" : String(bucket?.limitName ?? id);
     for (const slot of ["primary", "secondary"] as const) {
       const w = bucket?.[slot];
-      const used = Number(w?.usedPercent);
+      const used = w?.usedPercent;
       if (!w || !Number.isFinite(used)) continue;
       const p = period(w.windowDurationMins) ?? {
         short: slot === "primary" ? "Usage" : "Secondary",

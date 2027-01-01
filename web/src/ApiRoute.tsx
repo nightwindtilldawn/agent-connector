@@ -1,14 +1,14 @@
+import { api } from "./api.ts";
 import { useRef, useState } from "react";
 import { claudeAgent, startExample, type Choice, type Scenario } from "../../src/api-routes/claude-agent.ts";
 import { budgetForPrompt, type PromptBudget } from "../../src/api-routes/gateway.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import {
   Actions,
-  Badge,
+  Dialog,
+  NavRow,
   Button,
-  Card,
   CardHelp,
-  CardSection,
   Disclosure,
   FieldMessage,
   Notice,
@@ -20,30 +20,37 @@ import {
   TextField,
 } from "./ui/index.ts";
 
-export function ApiAgentCard() {
+export function ApiAgentRow() {
+  const [open, show] = useState(false);
   return (
-    <Card mark={<AgentLogo agent="claude" size={24} />} title={claudeAgent.name} status={<Badge>{claudeAgent.funding} · Off</Badge>}>
-      <CardHelp>{claudeAgent.reason} Try a sample prompt in Usage &amp; Billing.</CardHelp>
-      <CardSection>
-        <Disclosure summary="Requirements for live requests">
-          <StatusList>
-            <StatusItem tone="off" label="Session" value="Desktop owner only" note="One owner-opened session, separate from Claude Code and Team." />
-            <StatusItem
-              tone="off"
-              label="Billing"
-              value="Monitored Budget only"
-              note="Every request must go through the metering gateway. Charges may exceed the budget."
-            />
-            <StatusItem
-              tone="off"
-              label="Qualification"
-              value="Pending"
-              note="Account eligibility, client compatibility and final charge reporting need verification. No API key is collected."
-            />
-          </StatusList>
-        </Disclosure>
-      </CardSection>
-    </Card>
+    <>
+      <NavRow
+        id="claude-api-preview"
+        opensDialog
+        icon={<AgentLogo agent="claude" size={16} />}
+        label="Anthropic API"
+        summary="Preview · Live requests off"
+        onOpen={() => show(true)}
+      />
+      <Dialog title="Requirements for live requests" open={open} stepEscape onClose={() => show(false)}>
+        <CardHelp>{claudeAgent.reason} The offline example is in Diagnostics.</CardHelp>
+        <StatusList>
+          <StatusItem tone="off" label="Session" value="Desktop owner only" note="One owner-opened session, separate from Claude Code and Team." />
+          <StatusItem
+            tone="off"
+            label="Billing"
+            value="Monitored Budget only"
+            note="Every request must go through the metering gateway. Charges may exceed the budget."
+          />
+          <StatusItem
+            tone="off"
+            label="Qualification"
+            value="Pending"
+            note="Account eligibility, client compatibility and final charge reporting need verification. No API key is collected."
+          />
+        </StatusList>
+      </Dialog>
+    </>
   );
 }
 
@@ -182,9 +189,18 @@ function BudgetExample() {
   );
 }
 
-export function ApiBilling({ editable }: { editable: boolean }) {
+export function BillingPreview() {
+  const [state, setState] = useState<"closed" | "reading" | "off" | "ready" | "failed">("closed");
+  async function check() {
+    setState("reading");
+    try {
+      setState((await api.billing()).editable ? "ready" : "off");
+    } catch {
+      setState("failed");
+    }
+  }
   return (
-    <SettingsGroup id="api-routes" title="API billing" help={claudeAgent.reason}>
+    <SettingsGroup id="api-routes" title="Offline billing simulator" help="Fictional amounts only. This preview cannot send requests or change real budgets.">
       <Disclosure
         section
         className="billing-provider"
@@ -194,9 +210,20 @@ export function ApiBilling({ editable }: { editable: boolean }) {
             {claudeAgent.name}
           </span>
         }
-        meta={editable ? "Offline example" : "Off"}
+        meta="Simulation"
       >
-        {editable ? <BudgetExample /> : <p className="ui-row-help">Open the desktop app to try a sample budget.</p>}
+        {state === "ready" ? (
+          <BudgetExample />
+        ) : state === "off" ? (
+          <p className="ui-row-help">Open the desktop app to try a sample budget.</p>
+        ) : (
+          <>
+            <Button busy={state === "reading"} onClick={check}>
+              Open offline example
+            </Button>
+            {state === "failed" && <FieldMessage tone="danger">Couldn’t check desktop access. Try again.</FieldMessage>}
+          </>
+        )}
       </Disclosure>
     </SettingsGroup>
   );

@@ -1,5 +1,17 @@
 // Called by the disposable Settings capture. No account, billing edit or session launch.
 module.exports = async function checkApiRoute({ run, wait, shot, key, prefix, page }) {
+  const trigger = "(document.querySelector('button#claude-api-preview') ?? document.querySelector('#claude-api-preview')?.closest('.ui-row').querySelector('button'))";
+  if(page==="agents" && await run("!!"+trigger)){
+    await run(trigger+".focus()");
+    key("Space");
+    const dialog="document.querySelector('dialog[open]')";
+    await wait(dialog+"?.innerText.includes('Monitored Budget')", "API preview requirements");
+    if(await run(dialog+".scrollWidth>"+dialog+".clientWidth+1"))throw Error("Requirements overflow");
+    await shot(prefix+"-api-agent");
+    key("Escape");
+    await wait("document.activeElement==="+trigger, "Requirements focus return");
+    return;
+  }
   const card = page === "agents" ? "document.querySelector('[aria-label=\"Claude Agent\"]')" : "document.querySelector('[aria-labelledby=api-routes]')";
   if (!(await run("!!" + card))) return; // Also runs against older builds for comparison.
   if(page==="agents")await run("document.querySelector('[data-profile=claude] .agent-details').open=true;void 0");
@@ -25,6 +37,8 @@ module.exports = async function checkApiRoute({ run, wait, shot, key, prefix, pa
       await run(select + ".value='" + scenario + "';" + select + ".dispatchEvent(new Event('change',{bubbles:true}));void 0");
       await wait("!" + card + ".querySelector('[aria-label=\"Example result\"]')");
     };
+    await click("Open offline example");
+    await wait(button("Run example"));
     await picture("budget");
     await run(button("Run example") + ".focus()");
     key("Enter");

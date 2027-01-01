@@ -8,7 +8,8 @@ import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { GROK_BUILD, stopManagedGrokChild } from "../../src/grok-managed.ts";
+import { GROK_BUILD } from "../../src/grok-build.ts";
+import { stopManagedGrokChild } from "../../src/grok-process.ts";
 import { scriptedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 

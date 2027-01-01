@@ -74,7 +74,15 @@ import {
   type TeamUpdates,
   type WaitingLoop,
 } from "./api-types.ts";
-import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
+import {
+  COORDINATION,
+  type LeaderRunView,
+  NO_PLAN_REQUEST,
+  type PlanCaller,
+  type PlanRequestArgs,
+  type PlanReviewReadings,
+  type PlanText,
+} from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { type ReviewHistory, reviewHistory } from "./team-review-history.ts";
 import { beginWait, endWait, openWait, WAIT_KINDS, WAIT_LIMITS, type WaitKind, waitsOf } from "./team-waits.ts";
@@ -1694,6 +1702,89 @@ export class WorkClaims {
     return may ? project : null;
   }
 
+  /**
+   * The project this caller may act in for the owner, with the designation that says so, or null: the project its
+   * folder is in now, when one of its live designations for the whole project grants "direct" to this call, by the
+   * designated write's own checks. That alone allows nothing: the authority the owner wrote decides each act
+   * (src/team-coordination.ts). A plain read.
+   */
+  directs(caller: AgentCaller): { project: string; designation: string; session: string } | null {
+    if (caller.current && !caller.current()) return null;
+    const project = this.deps.projectOf(caller.principal.workspace);
+    if (!project) return null;
+    const session = sessionKey(caller.principal);
+    for (const { id } of this.rows<{ id: string }>(
+      "SELECT id FROM work_designations WHERE project = ? AND session = ? AND state = 'live' AND scope = '' ORDER BY created_at, id",
+      project,
+      session,
+    )) {
+      try {
+        this.readDesignation(caller, project, id, "direct");
+        return { project, designation: id, session };
+      } catch (error) {
+        if (!(error instanceof ClaimError)) throw error;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Whether a session is open in a folder of this project now, as a designation reads it: asked of its integration's
+   * listing, which can't be asked inside a transaction. "unknown" is not a verdict on the session. A plain read.
+   */
+  async openIn(session: string, project: string): Promise<"open" | "closed" | "unknown"> {
+    const named = SESSION_KEY.exec(session);
+    if (!named) return "closed";
+    const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace: null, evidence: [], trust: "routing" };
+    const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, principal.agent) : { unavailable: true };
+    if (listed === null) return "closed";
+    if ("unavailable" in listed) return "unknown";
+    return this.deps.projectOf(listed.workspace) === project ? "open" : "closed";
+  }
+
+  /**
+   * The same without waiting, for a write to read last, where the session's own source can say (SessionSource.openNow).
+   * undefined: that source can't say without waiting, and the caller goes by what `openIn` answered before the write.
+   */
+  openNowIn(session: string, project: string): boolean | undefined {
+    const now = this.deps.openNow?.(session);
+    if (now === undefined) return undefined;
+    return now !== false && this.deps.projectOf(now.workspace) === project;
+  }
+
+  /**
+   * A workstream's leader named under the project coordinator's authority (src/team-coordination.ts): the owner's own
+   * scoped grant, by the same preview (`scopePreview`), decided in the write. A session list alone authorizes
+   * nothing, so the write refuses unless the project's folder is the one the authority recorded, the designations the
+   * grant would end are exactly the ones the coordinator read, and none of them has an open offer or an undecided
+   * review unless the owner's terms let a replacement end those. `allowed.still` runs first in that transaction and
+   * `allowed.made` last: a throw from either leaves everything as it was. Every history names the engine.
+   */
+  async grantUnder(
+    request: { project: string; scope: string; session: string; role: string; epoch: number },
+    terms: { identity: string; ends: readonly string[]; endOpen: boolean },
+    allowed: Allowed & { still: () => void; made: (designation: string) => void },
+  ): Promise<{ designation: string; replaced: string[] }> {
+    const scoped: ScopeRequest = { kind: "grant", ...request };
+    const verify = () => {
+      const next = this.scopePreview(scoped);
+      if (!next.identity || next.identity !== terms.identity)
+        throw new ClaimError("scope-unavailable", "The project's folder isn't the one this authority was written for. Nothing changed. Escalate to the owner.");
+      const ends = next.summary.affected.map((a) => a.id).sort();
+      if (ends.length !== terms.ends.length || [...terms.ends].sort().some((id, i) => id !== ends[i]))
+        throw new ClaimError("stale", "Who leads this workstream changed since you read it. Nothing changed. Read it again.");
+      if (!terms.endOpen && next.summary.affected.some((a) => a.offers.length > 0 || a.reviews.length > 0))
+        throw new ClaimError(
+          "outside-authority",
+          "The leader this would replace has open offers or undecided reviews, and your authority doesn't let a replacement end them. Nothing changed. Escalate to the owner.",
+        );
+      return next.identity;
+    };
+    const leads = this.row<{ id: string }>("SELECT id FROM team_runs WHERE project=? AND leader_scope=? AND state<>'ended'", request.project, request.scope);
+    const { designation, replaced } = await this.designate(request.project, request.session, request.role, { scope: request.scope, verify }, leads, allowed);
+    return { designation, replaced };
+  }
+
   /** The same of one project, as its owner has it set now. */
   teamIn(project: string): boolean {
     return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE project = ? AND team <> 'off' AND mode <> 'off'", project);
@@ -2012,11 +2103,11 @@ export class WorkClaims {
    * transaction: the owner's own delegation (changeScope), under the project identity read now, which must be the
    * folder the plan was written for. For src/team-plans.ts.
    */
-  delegateWithin(task: string, scope: string, folder: string | null, at: number): void {
+  delegateWithin(task: string, scope: string, folder: string | null, at: number, component?: string): void {
     if (!this.db.isTransaction) throw new Error("delegateWithin is called inside the approval's transaction.");
     const now = this.delegable(this.state.task(task)?.project ?? "", folder);
     if ("refused" in now) throw now.refused;
-    this.changeScope(task, scope, now.identity, "delegate", at);
+    this.changeScope(task, scope, now.identity, "delegate", at, component);
   }
 
   /**
@@ -2625,7 +2716,8 @@ export class WorkClaims {
     const at = this.clock();
     const { still, made, last: _last, ...under } = allowed ?? {};
     const by = allowed ? (under as Allowed) : undefined;
-    const actor: Actor = by ? { kind: "engine", component: "team-autonomy" } : { kind: "owner" };
+    // The engine, under the run's own policy or under the project coordinator's authority: never the owner then.
+    const actor: Actor = by ? { kind: "engine", component: by.coordination ? COORDINATION : "team-autonomy" } : { kind: "owner" };
     return this.tx(() => {
       this.settleDue(at);
       still?.();
@@ -2710,7 +2802,7 @@ export class WorkClaims {
           scope,
           evidence,
         );
-      this.event(actor, { action: "designate", outcome: "live", designation: id, ...(by && { reason: "failover" }) }, at);
+      this.event(actor, { action: "designate", outcome: "live", designation: id, ...(by && { reason: by.coordination ? "coordination" : "failover" }) }, at);
       handOver?.(id, at, by);
       if (leads) {
         if (!this.deps.team) throw new ClaimError("unknown", "There's no such run.");
@@ -3062,13 +3154,16 @@ export class WorkClaims {
       this.db.prepare("DELETE FROM team_sightings WHERE seen_at <= ?").run(cutoff);
       // A live designation is never removed. An ended one goes once it is past retention and no kept task's event
       // refers to it, and its own events go with it: until then they are kept, whatever their age. One that led a run
-      // stays as long as the run's history names it: who led and until when is read from it (TeamRuns.record).
+      // stays as long as the run's history names it: who led and until when is read from it (TeamRuns.record). One
+      // that a coordinator's authority names stays with that authority, which is kept for good, also once withdrawn:
+      // what the coordinator was allowed and did is told by it (src/team-coordination-schema.ts).
       // CASE defers the leader lookup until an old designation needs it. CROSS JOIN checks both paths in one
       // pass over run history. A missing or null field must never make NOT IN unknown for every other id.
       this.db
         .prepare(
           `DELETE FROM work_designations WHERE state = 'ended' AND CASE
              WHEN ended_at <= ? AND id NOT IN (SELECT designation FROM work_events WHERE task IS NOT NULL AND designation IS NOT NULL)
+               AND id NOT IN (SELECT designation FROM team_coordination)
              THEN id NOT IN (
                WITH paths(path) AS (VALUES ('$.leader'), ('$.to'))
                SELECT json_extract(e.detail, paths.path) FROM team_run_events e CROSS JOIN paths
@@ -3766,6 +3861,9 @@ export class WorkClaims {
       throw new ClaimError("invalid", "Select a valid role and session.");
     const teamOff = role ? this.teamRoleRefusal(project, role) : null;
     if (teamOff) throw teamOff;
+    // Acting for the owner across workstreams is for the whole project only: one workstream's designation never directs.
+    if (role && scope && role.actions.includes("direct"))
+      throw new ClaimError("invalid", `The role "${role.label}" is for the whole project, not for one workstream.`);
     const ends = grants.filter(
       (d) =>
         kind === "suspend" ||
@@ -3869,6 +3967,15 @@ export class WorkClaims {
     );
   }
 
+  /**
+   * Whether a designation reaches a task now: one for the whole project what belongs to the whole project, one for a
+   * workstream that workstream's tasks, and one the engine made for a run that run's. For a part of the engine that asks
+   * who leads, without a call of that session's (src/development/branches.ts). It lets nobody do anything by itself.
+   */
+  reaches(designation: string, task: string): boolean {
+    return this.covers(task, designation);
+  }
+
   private covers(task: string, grant?: string, integration?: string) {
     const t = this.delegation(task);
     if (!t || t.suspended || !this.coversPart(t.scope ? (this.state.task(task)?.project ?? null) : null, t, grant, integration)) return false;
@@ -3924,7 +4031,7 @@ export class WorkClaims {
     );
   }
 
-  private changeScope(task: string, scope: string, identity: string | null, reason: string, at: number) {
+  private changeScope(task: string, scope: string, identity: string | null, reason: string, at: number, component?: string) {
     const t = this.state.task(task);
     const d = this.delegation(task);
     if (!t?.project || !d) throw new ClaimError("invalid", "Task unavailable.");
@@ -3939,13 +4046,16 @@ export class WorkClaims {
       )
     )
       throw new ClaimError("task-moved", "Stop the workstream run before changing its task's delegation.");
-    const actor: Actor = reason === "identity-changed" ? { kind: "engine", component: "scope-identity" } : { kind: "owner" };
+    // Who the histories name: the engine for a folder that changed identity, and for a delegation made inside an act
+    // another part of the engine was allowed (a plan approved under a coordinator's authority). Otherwise the owner.
+    const by = reason === "identity-changed" ? "scope-identity" : component;
+    const actor: Actor = by ? { kind: "engine", component: by } : { kind: "owner" };
     if (!suspend && this.scopeWork(task).length) throw new ClaimError("busy", "Resolve active work before changing delegation.");
     for (const r of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE task=? AND state='pending'", task))
       this.closeCard(r, "stale", "task-changed", actor, at);
     const revision = t.revision;
     this.db.prepare("UPDATE work_task_scopes SET version=version+1,scope=?,identity=?,suspended=? WHERE task=?").run(scope, identity, +suspend, task);
-    this.state.reviseScopeWithin(task, revision, at, actor.kind === "engine");
+    this.state.reviseScopeWithin(task, revision, at, by ?? false);
     this.db
       .prepare("INSERT INTO work_delegations(generation,version,task,revision,project,scope,reason,at) VALUES (?,?,?,?,?,?,?,?)")
       .run(d.generation, d.version + 1, task, revision + 1, t.project, scope, reason, at);

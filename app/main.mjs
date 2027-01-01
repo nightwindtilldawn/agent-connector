@@ -18,11 +18,15 @@
 //
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
+import { randomUUID as setupId } from "node:crypto";
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "./engine.mjs";
+import { notificationFlight } from "./notification-flight.mjs";
+import { notificationOptions, notificationWindow } from "./notification-window.mjs";
 import { Shortcut } from "./shortcut.mjs";
+import { setupWindow, spendingSummary } from "./api-setup.mjs";
 import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
@@ -182,90 +186,23 @@ function main() {
     win.loadURL(`${origin}/`);
   }
 
-  // ---- The screen-edge strip: what's waiting, while you work in other apps ----
-  // The strip's page decides what to draw and says how big it is and how it
-  // should be shown and placed (its preferences live with the page, in
-  // stripPrefs.ts); this side checks those values, sizes and places the
-  // window, and shows or hides it. The window never takes focus.
-
-  const STRIP_MARGIN = 12;
-  /** The most of the screen's height the strip may use. */
-  const STRIP_ROOM = 0.4;
-  const POSITIONS = new Set(["top-right", "top-left", "bottom-right", "bottom-left"]);
-  /** What the strip's page last reported (see strip:layout). */
-  let stripLayout = { width: 340, height: 0, count: 0, working: 0, finished: 0, enabled: true, showWhen: "background", position: "top-right" };
+  // ---- The shared Traditional and HUD notification window ----
+  let notifications = null;
+  let flight = null;
+  function updateStrip() {
+    notifications?.update();
+  }
 
   function createStrip() {
-    strip = new BrowserWindow({
-      width: stripLayout.width,
-      height: 48,
-      show: false,
-      frame: false,
-      resizable: false,
-      movable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      // Never takes focus: appearing, changing or being clicked leaves you where you were.
-      focusable: false,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#202020" : "#fafafa",
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: join(import.meta.dirname, "strip-preload.cjs") },
-    });
-    strip.setAlwaysOnTop(true, "floating");
+    strip = new BrowserWindow(notificationOptions());
+    notifications = notificationWindow({ strip, screen, workbench: () => win, file: join(app.getPath("userData"), "notification-positions.json") });
+    flight = notificationFlight({ BrowserWindow, strip, screen });
     lockDown(strip.webContents);
-    strip.webContents.on("did-finish-load", sendRoom);
+    strip.webContents.on("did-finish-load", () => notifications.room());
     strip.on("close", (event) => {
       if (!quitting) event.preventDefault();
     });
     strip.loadURL(`${origin}/strip.html`);
-  }
-
-  const stripArea = () => screen.getPrimaryDisplay().workArea;
-
-  /** Tells the page how much height it may use: about 40% of the work area, so it shows fewer rows on a short screen. */
-  function sendRoom() {
-    if (!strip || strip.isDestroyed()) return;
-    strip.webContents.send("strip:room", Math.floor(stripArea().height * STRIP_ROOM));
-  }
-
-  /**
-   * The chosen corner of the main screen's work area (inside the taskbar),
-   * anchored there whatever the size, never past the screen's edges. Only
-   * moved or resized when that changes something.
-   */
-  function placeStrip() {
-    if (!strip || strip.isDestroyed()) return;
-    const area = stripArea();
-    const width = Math.min(stripLayout.width, area.width - 2 * STRIP_MARGIN);
-    const height = Math.max(1, Math.min(Math.round(stripLayout.height), area.height - 2 * STRIP_MARGIN));
-    const [vertical, horizontal] = stripLayout.position.split("-");
-    const x = horizontal === "left" ? area.x + STRIP_MARGIN : area.x + area.width - width - STRIP_MARGIN;
-    const y = vertical === "bottom" ? area.y + area.height - height - STRIP_MARGIN : area.y + STRIP_MARGIN;
-    const now = strip.getBounds();
-    if (now.x === x && now.y === y && now.width === width && now.height === height) return;
-    strip.setBounds({ x, y, width, height });
-    if (process.env.AGENT_CONNECTOR_DEBUG_STRIP) console.log(`[app] strip placed: ${width}x${height} at ${x},${y}`);
-  }
-
-  /** Shown while it's on, something waits, works or finished, and (unless set to "always") the workbench isn't the window in front. */
-  function updateStrip() {
-    if (!strip || strip.isDestroyed()) return;
-    const workbenchInFront = !!win && win.isVisible() && !win.isMinimized() && win.isFocused();
-    const shown = stripLayout.count + stripLayout.working + stripLayout.finished;
-    const wanted = stripLayout.enabled && shown > 0 && stripLayout.height > 0 && (stripLayout.showWhen === "always" || !workbenchInFront);
-    if (wanted) {
-      placeStrip();
-      if (!strip.isVisible()) {
-        strip.showInactive();
-        console.log(`[app] strip shown: ${stripLayout.count} waiting, ${stripLayout.working} working, ${stripLayout.finished} finished`);
-      }
-    } else if (strip.isVisible()) {
-      strip.hide();
-      const why = !stripLayout.enabled ? "turned off" : !shown ? "nothing waiting, working or finished" : "the workbench is in front";
-      console.log(`[app] strip hidden: ${why}`);
-    }
   }
 
   // ---- The global shortcut (app/shortcut.mjs), chosen in Settings → Notifications ----
@@ -310,6 +247,49 @@ function main() {
   }
 
   const fromWorkbench = (event) => !!win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
+  let setupOpen = false;
+  let summary;
+  ipcMain.handle("api-setup:summary", async (event) => {
+    const allowed = () => fromWorkbench(event) && sameOrigin(event.senderFrame.url) && process.platform === "win32";
+    if (!allowed() || !process.env.LOCALAPPDATA) return null;
+    summary ??= spendingSummary(findNode().file, process.env.LOCALAPPDATA).finally(() => {
+      summary = undefined;
+    });
+    const result = await summary;
+    return allowed() ? result : null;
+  });
+  ipcMain.handle("api-setup:open", async (event, provider, workspace = false, intent) => {
+    if (
+      typeof workspace !== "boolean" ||
+      (intent !== undefined && intent !== (workspace ? "reporting" : "limits")) ||
+      (workspace && !["openai-api", "claude-agent"].includes(provider)) ||
+      setupOpen ||
+      !fromWorkbench(event) ||
+      !win.isFocused() ||
+      !sameOrigin(event.senderFrame.url) ||
+      process.platform !== "win32"
+    )
+      return false;
+    setupOpen = true;
+    try {
+      const editor = await setupWindow({
+        parent: win,
+        provider,
+        workspace,
+        limitsOnly: intent === "limits",
+        reporting: intent === "reporting",
+        node: findNode().file,
+        theme: windowTheme,
+        root: process.env.LOCALAPPDATA,
+      });
+      if (!editor.isDestroyed()) await new Promise((done) => editor.once("closed", done));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setupOpen = false;
+    }
+  });
   // The page's theme (light or dark, System already resolved): the title bar's controls follow it at once.
   ipcMain.on("theme:set", (event, value) => {
     const theme = themeName(value);
@@ -323,6 +303,56 @@ function main() {
     } catch (error) {
       console.error(`[app] couldn't save the window's theme: ${error.message}`);
     }
+  });
+  let settingUp = false;
+  ipcMain.handle("agents:setup", async (event, payload) => {
+    const child = owned?.child;
+    if (settingUp || !fromWorkbench(event) || !child?.connected || !win)
+      return { error: "Setup requires the desktop that started the engine. Wait for other checks to finish." };
+    const id = setupId();
+    settingUp = true;
+    return new Promise((resolve) => {
+      let closed = false;
+      function end(value) {
+        if (closed) return;
+        closed = true;
+        settingUp = false;
+        clearTimeout(timer);
+        child.off("message", onMessage);
+        child.off("exit", lost);
+        resolve(value);
+      }
+      function lost() {
+        end({ error: "Setup interrupted. Check the current status before trying again." });
+      }
+      const timer = setTimeout(lost, 320000);
+      async function onMessage(m) {
+        if (closed || m?.id !== id) return;
+        if (m.type === "setup-result") return end({ error: m.error, value: m.value });
+        if (m.type !== "setup-confirm" || !win || owned?.child !== child || !fromWorkbench(event)) return;
+        try {
+          const choice = await dialog.showMessageBox(win, {
+            type: "warning",
+            message: m.title,
+            detail: m.detail,
+            buttons: ["Cancel", "Continue"],
+            cancelId: 0,
+            defaultId: 0,
+          });
+          if (!closed && child.connected)
+            child.send({ type: "setup-confirmed", id, ok: choice.response === 1 && fromWorkbench(event) && owned?.child === child }, (err) => {
+              if (err) lost();
+            });
+        } catch {
+          lost();
+        }
+      }
+      child.on("message", onMessage);
+      child.once("exit", lost);
+      child.send({ type: "settings-setup", id, payload }, (err) => {
+        if (err) lost();
+      });
+    });
   });
   ipcMain.handle("shortcut:get", (event) => (fromWorkbench(event) && shortcut ? shortcut.status() : null));
   ipcMain.handle("shortcut:set", (event, accelerator) => {
@@ -338,25 +368,31 @@ function main() {
   /** A session key as the engine makes them: agent:id. */
   const SESSION_KEY = /^[a-z][a-z-]{0,30}:[^\s"'\\<>]{1,300}$/;
 
+  ipcMain.handle("notifications:displays", (event) => {
+    if (!fromWorkbench(event)) return [];
+    return screen.getAllDisplays().map((display, index) => ({
+      id: String(display.id),
+      label: `Display ${index + 1}${display.label ? ` · ${display.label}` : ""}`,
+    }));
+  });
+
   ipcMain.on("strip:layout", (event, value) => {
     if (!fromStrip(event)) return;
-    const width = Number(value?.width);
-    const height = Number(value?.height);
-    const count = Number(value?.count);
-    const working = Number(value?.working ?? 0);
-    const finished = Number(value?.finished ?? 0);
-    if (![width, height, count, working, finished].every(Number.isFinite)) return;
-    stripLayout = {
-      width: Math.round(Math.min(400, Math.max(200, width))),
-      height: Math.max(0, height),
-      count: Math.max(0, Math.floor(count)),
-      working: Math.max(0, Math.floor(working)),
-      finished: Math.max(0, Math.floor(finished)),
-      enabled: value?.enabled !== false,
-      showWhen: value?.showWhen === "always" ? "always" : "background",
-      position: POSITIONS.has(value?.position) ? value.position : "top-right",
-    };
-    updateStrip();
+    notifications?.layout(value);
+    flight?.layout(value);
+  });
+
+  let lastChime = -Infinity;
+  ipcMain.on("strip:chime", (event) => {
+    if (!fromStrip(event) || !strip?.isVisible() || performance.now() - lastChime < 5000) return;
+    lastChime = performance.now();
+    shell.beep();
+  });
+  ipcMain.on("strip:dock", (event, side) => {
+    if (fromStrip(event)) notifications?.dock(side);
+  });
+  ipcMain.on("strip:drag", (event, phase) => {
+    if (fromStrip(event)) notifications?.drag(phase);
   });
 
   ipcMain.on("strip:open", (event, key) => {
@@ -493,11 +529,7 @@ function main() {
     createWindow();
     createStrip();
     startShortcut();
-    for (const event of ["display-added", "display-removed", "display-metrics-changed"])
-      screen.on(event, () => {
-        sendRoom();
-        placeStrip();
-      });
+    for (const event of ["display-added", "display-removed", "display-metrics-changed"]) screen.on(event, () => notifications?.displaysChanged());
   });
 
   // Quit: stop the engine only if this app started it, then leave.

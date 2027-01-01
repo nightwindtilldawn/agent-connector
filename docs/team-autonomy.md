@@ -1,6 +1,6 @@
 # Team autonomy
 
-**Status: on `main` since 28 December 2026 (PR #322). Not deployed, and off until an owner writes a policy.**
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December, and off until an owner writes a policy.**
 
 A Team run stops and waits for the owner in a handful of well-known places: a worker's session is gone, nobody is
 asked to review a proposal, the named reviewer can't review, the leader is gone. Each has a button on the Team page.

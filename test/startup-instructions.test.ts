@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { SessionMemory } from "../src/knowledge/session-memory.ts";
 import { listedTools } from "../src/messaging/agent-api.ts";
+import type { Development } from "../src/development/development.ts";
+import { developmentTool } from "../src/development/tool.ts";
 import { AgentTools, whoamiTool, MAX_INSTRUCTIONS } from "../src/messaging/agent-tools.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
@@ -26,11 +28,12 @@ test("the complete public instructions survive relay initialization for each sco
   try {
     const integrations = new Integrations().register(claudeIntegration()).register(codexIntegration(db));
     const memory = new SessionMemory(db);
-    for (const [team, org, workers] of [
-      [false, false, false],
-      [true, false, false],
-      [true, true, false],
-      [true, true, true],
+    for (const [team, org, workers, branches] of [
+      [false, false, false, false],
+      [true, false, false, false],
+      [true, true, false, false],
+      [false, false, false, true],
+      [true, true, true, true],
     ]) {
       // Only the listing predicates run. No delivery, tool call, memory grant or provider.
       const claims = { teamAnywhere: () => team, organizesAnywhere: () => org } as Parameters<typeof workingStateTools>[0];
@@ -47,16 +50,18 @@ test("the complete public instructions survive relay initialization for each sco
         guidelinesTool({} as Parameters<typeof guidelinesTool>[0]),
         ...memory.tools(),
         ...organizeTools(claims, {} as Parameters<typeof organizeTools>[1]),
+        developmentTool({ projects: { agentsAnywhere: () => branches } } as unknown as Development, () => {}),
       ])
         tools.register(tool);
       for (const integration of integrations.all()) {
         const names = listedTools(tools, integrations, integration).map((t) => t.name);
-        assert.equal(names.length, 17 + Number(team) + 2 * Number(org) + Number(workers));
+        assert.equal(names.length, 17 + Number(team) + 2 * Number(org) + Number(workers) + Number(branches));
         const text = tools.instructions(names)!;
         assert.ok(text && text.length <= MAX_INSTRUCTIONS, `${integration.id}: ${text?.length} characters`);
-        for (const name of ["publish_plan", "project_memory_status", "list_tasks", "claim_task", "report_progress", "review_task"])
+        for (const name of ["publish_plan", "project_memory_status", "project_memory_contribute", "list_tasks", "claim_task", "report_progress", "review_task"])
           assert.ok(text.includes(name), name);
         for (const name of ["team_overview", "organize_sessions", "sessionOrganization"]) assert.equal(text.includes(name), org);
+        assert.doesNotMatch(text, /development/, "what it says of branches is in list_tasks, where a project coordinates them");
         assert.equal(await received(integration.id, text), text);
       }
       assert.equal(tools.instructions([]), undefined);

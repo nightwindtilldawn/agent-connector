@@ -1,0 +1,76 @@
+{
+  "experiment": "overlap-crash",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the ledger is sound after every kill",
+      "held": true,
+      "measured": [
+        "200 ms: sound, 0 findings, 0 notices",
+        "700 ms: sound, 0 findings, 0 notices",
+        "1100 ms: sound, 0 findings, 0 notices",
+        "1300 ms: sound, 0 findings, 0 notices",
+        "1400 ms: sound, 136 findings, 261 notices",
+        "1450 ms: sound, 136 findings, 261 notices",
+        "1500 ms: sound, 136 findings, 261 notices",
+        "1550 ms: sound, 136 findings, 261 notices",
+        "1600 ms: sound, 136 findings, 261 notices",
+        "1700 ms: sound, 136 findings, 261 notices",
+        "1900 ms: sound, 136 findings, 261 notices"
+      ]
+    },
+    {
+      "what": "the next look is right",
+      "held": true,
+      "measured": {
+        "all": 78,
+        "truth": 8,
+        "said": 8,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      }
+    },
+    {
+      "what": "nobody is told of a finding twice",
+      "held": true,
+      "measured": {
+        "twice": 0,
+        "notices": 261
+      }
+    }
+  ],
+  "results": {
+    "crash": {
+      "outcomes": [
+        "200 ms: sound, 0 findings, 0 notices",
+        "700 ms: sound, 0 findings, 0 notices",
+        "1100 ms: sound, 0 findings, 0 notices",
+        "1300 ms: sound, 0 findings, 0 notices",
+        "1400 ms: sound, 136 findings, 261 notices",
+        "1450 ms: sound, 136 findings, 261 notices",
+        "1500 ms: sound, 136 findings, 261 notices",
+        "1550 ms: sound, 136 findings, 261 notices",
+        "1600 ms: sound, 136 findings, 261 notices",
+        "1700 ms: sound, 136 findings, 261 notices",
+        "1900 ms: sound, 136 findings, 261 notices"
+      ],
+      "after": {
+        "all": 78,
+        "truth": 8,
+        "said": 8,
+        "falsePositives": 0,
+        "missed": 0,
+        "precision": 1,
+        "recall": 1
+      },
+      "notices": 261
+    }
+  }
+}

@@ -29,13 +29,15 @@ import { confirmationNeed, notApplied, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import type { AutomaticPlaces } from "../../src/api-types.ts";
+import { Development } from "./Development.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import { SessionOrganization } from "./SessionOrganization.tsx";
 import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
 import { teamProjects } from "./team-setup.ts";
-import { Actions, Button, Dialog, Disclosure, Select, TextField, InfoHelp, TeamIcon } from "./ui/index.ts";
+import { integrationForSource } from "./usage-sources.ts";
+import { Actions, Button, Dialog, Disclosure, Select, TextField, InfoHelp, TeamIcon, Menu, GearIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -92,7 +94,7 @@ type Props = {
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
   onSessions: () => void;
-  onSettings: (section?: "messaging" | "capabilities") => void;
+  onSettings: (section?: "general" | "messaging" | "capabilities" | "agents" | "usage", suspended?: boolean, provider?: string) => void;
   settingsOpen?: boolean;
   disconnected: boolean;
   /** The Team room is shown in place of the workstreams: the app's Team destination (docs/team.md, "The Team room"). */
@@ -464,13 +466,14 @@ export function Workspace({
   }
   async function act(run: () => Promise<unknown>, local?: (reason: string | null) => void) {
     // A project editor reports beside its own control. A delayed save there must never dismiss another form.
+    const origin = binding.current;
     if (!local) notify("");
     try {
       const done = (await run()) as { result?: { state?: string; reason?: string } };
       const refusal = notApplied(done?.result ?? {});
       if (local) local(refusal);
       else if (refusal) notify(refusal);
-      else {
+      else if (origin === binding.current) {
         notify("Changes saved.");
         popup("");
       }
@@ -516,6 +519,7 @@ export function Workspace({
     titleOf,
     label,
     running,
+    waiting,
     liveLabel,
     workingReviewers,
     choiceOf,
@@ -593,7 +597,8 @@ export function Workspace({
   const [overlay, show] = useState<"left" | "right">(),
     [modal, showModal] = useState(""),
     [reference, focusEvidence] = useState<number>();
-  const binding = useRef("");
+  // A reopened dialog is a new interaction even when the task and revision are identical.
+  const binding = useRef({ task: "" });
   function identity() {
     return t
       ? JSON.stringify([
@@ -611,7 +616,7 @@ export function Workspace({
   function popup(name: string) {
     if (modal === IMPORT && !name) org.close();
     if (modal === TASK_FORM && !name) forms.close();
-    binding.current = identity();
+    binding.current = { task: identity() };
     showModal(name);
   }
   const [expanded, expand] = useState<string[]>([]),
@@ -1610,7 +1615,7 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
           </button>
-          <Tool name="moon" hint="Settings and theme" action={() => onSettings()} />
+          <Tool name="moon" hint="Settings and theme" action={() => onSettings("general")} />
         </div>{" "}
       </>
     );
@@ -2051,6 +2056,25 @@ export function Workspace({
             <small>
               {provider(s.key)} · {liveLabel(s.key)}
             </small>
+            {AGENTS[agent(s.key)] && (
+              <Menu
+                key={s.key}
+                variant="quiet"
+                align="end"
+                label={provider(s.key) + " settings"}
+                items={(
+                  [
+                    { id: "usage", label: "View usage" },
+                    { id: "agents", label: "Configure agent" },
+                    { id: "messaging", label: "Review access" },
+                    { id: "capabilities", label: "Check connection" },
+                  ] as const
+                ).filter((item) => item.id === "usage" || integrationForSource(agent(s.key)))}
+                onChoose={(section) => onSettings(section, false, section === "usage" ? agent(s.key) : integrationForSource(agent(s.key)))}
+              >
+                <GearIcon />
+              </Menu>
+            )}
           </div>
           <div className="workspaceConversation">{conversation(running(s.key))}</div>{" "}
         </>
@@ -2492,26 +2516,31 @@ export function Workspace({
       );
     if (loc.project !== undefined)
       return (
-        <ProjectSettings
-          key={loc.project}
-          id={loc.project}
-          name={project.name}
-          board={board}
-          input={input}
-          changes={changes}
-          guidelines={guidelines}
-          act={act}
-          openSession={chat}
-        >
-          {loc.project && shared && arranged.saves === "engine" && (
-            <>
-              {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
-              <Button wrap className="review-suggestions" onClick={() => present(SUGGEST, { project: loc.project })}>
-                Review suggestions
-              </Button>
-            </>
+        <>
+          <ProjectSettings
+            key={loc.project}
+            id={loc.project}
+            name={project.name}
+            board={board}
+            input={input}
+            changes={changes}
+            guidelines={guidelines}
+            act={act}
+            openSession={chat}
+          >
+            {loc.project && shared && arranged.saves === "engine" && (
+              <>
+                {organized && <SessionOrganization project={loc.project} changes={changes} nameOf={titleOf} open={chat} />}
+                <Button wrap className="review-suggestions" onClick={() => present(SUGGEST, { project: loc.project })}>
+                  Review suggestions
+                </Button>
+              </>
+            )}
+          </ProjectSettings>
+          {loc.project && (
+            <Development inInspector heading="h3" project={loc.project} name={project.name} changes={changes} nameOf={(s) => titleOf(s)} openSession={chat} />
           )}
-        </ProjectSettings>
+        </>
       );
     if (r && t)
       return <ReviewInspector task={t} review={r} reviewer={person(r.reviewer)} back={() => pick(t)} report={() => popup("Completion report")} date={date} />;
@@ -2696,7 +2725,7 @@ export function Workspace({
           projects={projects}
           initial={(session ? personFor(session)?.project : project.id) ?? ""}
           settingsOpen={settingsOpen}
-          onCapabilities={() => onSettings("capabilities")}
+          onCapabilities={() => onSettings("capabilities", true)}
           open={(key, title) => {
             if (title && !aliases[key]?.name) nameStartedSession(key, title);
             changes.dispatchEvent(new Event("change"));
@@ -2738,7 +2767,7 @@ export function Workspace({
     if (modal === OPERATIONS) return <OperationsPanel changes={changes} operations={operations} />;
     const own = groupingDialog();
     if (own) return own;
-    if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
+    if (binding.current.task !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
     if (!t) return <p>Task no longer available.</p>;
     if (modal === DECISIONS || modal === RECORD)
       return (
@@ -2840,6 +2869,7 @@ export function Workspace({
           projects={teamProjects(projects, board)}
           current={project.id}
           board={board}
+          waitingSessions={waiting}
           startSession={startIn}
           context={{
             sessions: sessions.map((x) => ({
@@ -2882,7 +2912,7 @@ export function Workspace({
               projects={projects}
               initial={startingIn}
               settingsOpen={settingsOpen}
-              onCapabilities={() => onSettings("capabilities")}
+              onCapabilities={() => onSettings("capabilities", true)}
               open={(key, title) => {
                 if (title && !aliases[key]?.name) nameStartedSession(key, title);
                 changes.dispatchEvent(new Event("change"));

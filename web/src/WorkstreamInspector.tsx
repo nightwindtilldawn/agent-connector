@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Activity, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { sessionTails } from "./session-labels.ts";
 import { directoryGroups, folderLabels } from "./folder-labels.ts";
 import { Responsibilities, responsibilities } from "./Responsibilities.tsx";
@@ -176,7 +176,6 @@ export function WorkstreamInspector(props: Props) {
             {page === "responsibilities" && <Responsibilities work={work} inspect={inspect} identity={identity} />}
             {page === "directories" && <Directories {...props} />}
             {page === "checkouts" && (checkouts ?? <small>Checkout information unavailable</small>)}
-            {page === "manage" && (management ?? <small>Management unavailable</small>)}
           </>
         ) : (
           <>
@@ -218,6 +217,7 @@ export function WorkstreamInspector(props: Props) {
             {management && <div className="stream-manage-link">{row("manage", <GearIcon />)}</div>}
           </>
         )}
+        <Activity mode={page === "manage" ? "visible" : "hidden"}>{management ?? <small>Management unavailable</small>}</Activity>
       </div>
     </div>
   );

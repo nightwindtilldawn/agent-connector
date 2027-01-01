@@ -1,0 +1,172 @@
+{
+  "experiment": "rollback-real",
+  "machine": {
+    "node": "v24.19.0",
+    "windows": "10.0.26300",
+    "processor": "AMD Ryzen 9 9900X 12-Core Processor",
+    "threads": 24
+  },
+  "verdicts": [
+    {
+      "what": "the real engine of this branch takes main's ledger over, and main's engine runs again on the restored one",
+      "held": true,
+      "measured": [
+        null,
+        null
+      ]
+    },
+    {
+      "what": "the schema went up and came back",
+      "held": true,
+      "measured": [
+        51,
+        52,
+        51
+      ]
+    },
+    {
+      "what": "what was used under the later schema is still used when that version is deployed again",
+      "held": true,
+      "measured": [
+        null,
+        [
+          "7 1 asked"
+        ]
+      ]
+    },
+    {
+      "what": "what was there before is there, and what came after is only in the checkpoint",
+      "held": true,
+      "measured": [
+        "before"
+      ]
+    }
+  ],
+  "results": {
+    "from": "afab447b",
+    "to": "eec7920f",
+    "schemas": [
+      51,
+      52,
+      51,
+      52
+    ],
+    "deployment": {
+      "state": "done",
+      "detail": null,
+      "planMs": 2800,
+      "downMs": 6084,
+      "checks": [
+        {
+          "name": "The engine answers",
+          "ok": true,
+          "detail": "Process 9944."
+        },
+        {
+          "name": "It runs from the approved installation",
+          "ok": true,
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-57924\\app."
+        },
+        {
+          "name": "The approved version is installed",
+          "ok": true,
+          "detail": "eec7920f."
+        },
+        {
+          "name": "The ledger has the schema that was planned",
+          "ok": true,
+          "detail": "Schema 52."
+        },
+        {
+          "name": "The ledger is whole",
+          "ok": true,
+          "detail": "161 tables."
+        },
+        {
+          "name": "No table was emptied unexpectedly",
+          "ok": true,
+          "detail": "None."
+        },
+        {
+          "name": "The checkpoint from before can be used",
+          "ok": true,
+          "detail": "All of it was read again."
+        }
+      ],
+      "blockers": []
+    },
+    "restoration": {
+      "state": "done",
+      "detail": null,
+      "planMs": 2434,
+      "downMs": 5587,
+      "checks": [
+        {
+          "name": "The engine answers",
+          "ok": true,
+          "detail": "Process 43640."
+        },
+        {
+          "name": "It runs from the approved installation",
+          "ok": true,
+          "detail": "From C:\\Users\\Jerry\\Documents\\Projects\\agent-connector-devops\\dist\\rollback-57924\\app."
+        },
+        {
+          "name": "The approved version is installed",
+          "ok": true,
+          "detail": "afab447b."
+        },
+        {
+          "name": "The ledger has the schema that was planned",
+          "ok": true,
+          "detail": "Schema 51."
+        },
+        {
+          "name": "The ledger is whole",
+          "ok": true,
+          "detail": "149 tables."
+        },
+        {
+          "name": "No table was emptied unexpectedly",
+          "ok": true,
+          "detail": "None."
+        },
+        {
+          "name": "The checkpoint from before can be used",
+          "ok": true,
+          "detail": "All of it was read again."
+        }
+      ],
+      "lost": [
+        {
+          "what": "Settings and other records",
+          "added": 0,
+          "changed": 4,
+          "removed": 0,
+          "again": false,
+          "ongoing": false
+        },
+        {
+          "what": "Workstreams",
+          "added": 1,
+          "changed": 0,
+          "removed": 0,
+          "again": false,
+          "ongoing": false
+        },
+        {
+          "what": "Turns and what they changed",
+          "added": 0,
+          "changed": 0,
+          "removed": 0,
+          "again": false,
+          "ongoing": true
+        }
+      ],
+      "aside": {
+        "Development coordination": 1
+      },
+      "blockers": []
+    }
+  }
+}

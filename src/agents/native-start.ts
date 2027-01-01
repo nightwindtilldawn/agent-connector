@@ -311,7 +311,7 @@ async function interactiveTerminal(root: string, id: string, name: string, reche
   }
   const { exe: bin, current } = pinned;
   const env = claudeEnvironment();
-  if (!(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
+  if (!(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Integrations.");
   const check = () => {
     recheck();
     if (!current()) throw new LaunchRefusal("Claude installation changed.");

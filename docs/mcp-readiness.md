@@ -156,7 +156,7 @@ A heartbeat renews a report. It never renews or uses a grant.
   which sessions are listed or whether one can receive a message.
 - **Capability Registry.** One summary per agent, described below. The Agent tools page shows it under "Recent
   startups by agent".
-- **Workbench.** Settings → Messaging → Agent tools lists every open session with one state and the six answers,
+- **Workbench.** Settings → Access & Security → Agent tools lists every open session with one state and the six answers,
   and names agents whose clients serve several sessions. It reads `GET /api/v1/messaging/readiness`, a Workbench
   route: no agent, hook or relay credential reaches it. The page shows one reading and says when it was taken.
   Ages such as "just now" are measured at that reading. Once the reading is older than a report's life (90
