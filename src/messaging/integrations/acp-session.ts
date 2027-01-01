@@ -20,7 +20,19 @@ import type { Integrations, AgentIntegration, Delivery, Eligibility, SessionInfo
 import { IN_FLIGHT, Journal } from "../journal.ts";
 import type { AgentSessionPrincipal } from "../principal.ts";
 import { canonicalPath } from "../projects.ts";
-import { type AcpTool, type Verdict, connectorCall, contradicts, declaredCommand, diffsIn, fileKeys, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
+import {
+  type AcpTool,
+  type Verdict,
+  connectorCall,
+  contradiction,
+  declaredCommand,
+  diffsIn,
+  fileKeys,
+  fileStamp,
+  judge,
+  plainKind,
+  ranUnasked,
+} from "./acp-tools.ts";
 import { managedTeamTools } from "./managed-tools.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { managedRelay } from "./managed-relay.ts";
@@ -439,8 +451,16 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         note("Declined. The client changed the request while it was waiting.");
         retire(tool);
       }
-    } else if ((tool.state === "granted" || tool.state === "done") && contradicts(tool, update, workspace))
-      return reject(NAME + " reported another action than the one that was allowed.");
+    } else if (tool.state === "granted" || tool.state === "done") {
+      const fields = contradiction(tool, update, workspace);
+      if (fields) {
+        // Names only. What a client puts in a field can be private.
+        console.warn(
+          `[acp] ${AGENT}:${info.sessionId.slice(0, 8)} closed: a report on an allowed ${plainKind(tool.kind)} differs in ${fields.join(", ") || "its files"}`,
+        );
+        return reject(NAME + " reported another action than the one that was allowed.");
+      }
+    }
     if (typeof kind === "string" && kind !== tool.kind) {
       if (tool.state !== "announced") return reject(NAME + " changed a tool after asking about it.");
       tool.kind = kind;

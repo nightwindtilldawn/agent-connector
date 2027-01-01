@@ -766,6 +766,137 @@ test("reads of ordinary workspace files need no card, others are declined", asyn
   assert.equal(texts().filter(([, text]) => text === "Read").length, 1);
 });
 
+/** One allowed read of notes.txt, and what the session makes of a later report on it. */
+async function afterRead(
+  t: TestContext,
+  asked: (file: string) => Record<string, unknown>,
+  report: (file: string, workspace: string) => Record<string, unknown>,
+) {
+  const logged = t.mock.method(console, "warn", () => {});
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "notes.txt");
+  writeFileSync(join(f.workspace, "other.txt"), "other\n");
+  await f.send("read the notes");
+  await f.agent.prompt(1);
+  assert.equal(await f.agent.ask({ toolCallId: "r1", kind: "read", title: "Read", ...asked(file) }), "once");
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed", ...report(file, f.workspace) });
+  f.agent.say("It says one.");
+  await settle();
+  const lines = logged.mock.calls.map((c) => c.arguments.join(" "));
+  logged.mock.restore();
+  return { ...f, lines };
+}
+const located = (file: string) => ({ locations: [{ path: file }] });
+const withPath = (file: string) => ({ ...located(file), rawInput: { Path: file } });
+const result = { content: [{ type: "content", content: { type: "text", text: "one\n" } }] };
+
+for (const [name, asked, report] of [
+  ["arguments the request left out", located, (file) => ({ rawInput: { Path: file }, ...result })],
+  ["the path under another name", withPath, (file) => ({ rawInput: { file_path: file } })],
+  ["a relative path", withPath, () => ({ rawInput: { Path: "notes.txt" } })],
+  ["the path with other separators", withPath, (file) => ({ rawInput: { Path: file.replaceAll("\\", "/") } })],
+  ["a line range", withPath, (file) => ({ rawInput: { Path: file, StartLine: 1, end_line: 20 } })],
+  [
+    "what the request already said",
+    (file) => ({ rawInput: { Path: file, note: "look" } }),
+    (file) => ({ rawInput: { AbsolutePath: file, note: "look" }, ...located(file) }),
+  ],
+] as [string, (file: string) => Record<string, unknown>, (file: string) => Record<string, unknown>][])
+  test("an allowed read may be reported with " + name, async (t) => {
+    const { agent, state, texts, lines, row } = await afterRead(t, asked, report);
+    assert.equal(state.disconnected, 0);
+    assert.deepEqual(texts().at(-1), ["assistant", "It says one."], "the answer is kept");
+    assert.deepEqual(lines, []);
+    agent.end("end_turn");
+    await settle();
+    assert.equal(row().state, "idle");
+  });
+
+for (const [name, report, fields] of [
+  ["another file", (_, w) => ({ rawInput: { Path: join(w, "other.txt") } }), "rawInput.Path"],
+  ["a second file", (file, w) => ({ rawInput: { Path: file, other_file: join(w, "other.txt") } }), "rawInput.other_file"],
+  ["another location", (file, w) => ({ rawInput: { file_path: file }, locations: [{ path: join(w, "other.txt") }] }), "rawInput, locations"],
+  ["a hidden file", () => ({ rawInput: { Path: ".env" } }), "rawInput.Path"],
+  ["a file outside", () => ({ rawInput: { Path: "C:\\Windows\\win.ini" } }), "rawInput.Path"],
+  ["the folder alone", (_, w) => ({ rawInput: { Path: w } }), "rawInput.Path"],
+  ["a stream of the file", (file) => ({ rawInput: { Path: file + ":hidden" } }), "rawInput.Path"],
+  ["no path", () => ({ rawInput: { limit: 5 } }), "rawInput.Path, rawInput.limit"],
+  ["nothing", () => ({ rawInput: {} }), "rawInput.Path"],
+  ["a command", (file) => ({ rawInput: { Path: file, command: "del notes.txt" } }), "rawInput.command"],
+  ["text that says something new", (file) => ({ rawInput: { Path: file, target: "other.txt" } }), "rawInput.target"],
+  ["a switch", (file) => ({ rawInput: { Path: file, overwrite: true } }), "rawInput.overwrite"],
+  ["a list of files", (file) => ({ rawInput: { Path: [file] } }), "rawInput.Path"],
+  ["a range that is no number", (file) => ({ rawInput: { Path: file, limit: "5; del x" } }), "rawInput.limit"],
+  ["arguments that are text", () => ({ rawInput: "notes.txt" }), "rawInput"],
+  ["a change", (file) => ({ content: edit(file, "one\n", "two\n").content }), "content"],
+  [
+    "a change beside other arguments",
+    (file) => ({ rawInput: { file_path: file }, content: edit(file, "one\n", "two\n").content }),
+    "rawInput.Path, rawInput.file_path",
+  ],
+] as [string, (file: string, workspace: string) => Record<string, unknown>, string][])
+  test("an allowed read reported with " + name + " closes the session", async (t) => {
+    const { state, texts, footer, lines } = await afterRead(t, withPath, report);
+    assert.equal(state.disconnected, 1);
+    assert.match(footer() ?? "", /another action/);
+    assert(!texts().some(([role]) => role === "assistant"), "a claimed result is not kept");
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^\[acp\] example-acp:[0-9a-f]{8} closed: a report on an allowed read differs in /);
+    assert.equal(lines[0].split(" differs in ")[1], fields);
+  });
+
+test("what a read's request said besides its file may not go missing from a report", async (t) => {
+  for (const [extra, field] of [
+    [{ command: "type notes.txt" }, "rawInput.command"],
+    [{ note: "look" }, "rawInput.note"],
+  ] as const) {
+    const asked = (file: string) => ({ rawInput: { Path: file, ...extra } });
+    const { state, lines } = await afterRead(t, asked, (file) => ({ rawInput: { Path: file } }));
+    assert.equal(state.disconnected, 1);
+    assert.equal(lines[0].split(" differs in ")[1], field);
+  }
+});
+
+test("a read that turns into another kind of action closes the session", async (t) => {
+  for (const kind of ["edit", "execute", "delete"]) {
+    const { state } = await afterRead(t, withPath, (file) => ({ kind, rawInput: { file_path: file } }));
+    assert.equal(state.disconnected, 1, kind);
+  }
+});
+
+test("other arguments for the same file are accepted for a read alone", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of ["edit", "delete", "execute"]) {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "notes.txt");
+    await f.send("go");
+    await f.agent.prompt(1);
+    const call =
+      kind === "edit"
+        ? { ...edit(file, "one\n", "two\n"), rawInput: { Path: file } }
+        : kind === "delete"
+          ? { toolCallId: "d1", kind, title: "Delete file", locations: [{ path: file }], rawInput: { Path: file } }
+          : { toolCallId: "x1", kind, title: "type notes.txt", rawInput: { command: "type notes.txt", Path: file } };
+    const answer = f.agent.ask(call);
+    f.requests.decide((await f.card()).id, { kind: "allow" });
+    assert.equal(await answer, "once");
+    const rawInput = kind === "execute" ? { command: "type notes.txt", file_path: file } : { file_path: file };
+    f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed", rawInput });
+    await settle();
+    assert.equal(f.state.disconnected, 1, kind);
+    assert.match(f.footer() ?? "", /another action/);
+  }
+});
+
+test("the log names the fields that differ and nothing a client put in them", async (t) => {
+  const secret = "sk-SECRET1234567890";
+  const { lines, workspace } = await afterRead(t, withPath, (file) => ({
+    rawInput: { Path: file, token: secret, [secret]: 1, "a long name that reads like a sentence of the file": 1, command: "echo " + secret },
+  }));
+  assert.equal(lines[0].split(" differs in ")[1], "rawInput.token, rawInput.(other), rawInput.command");
+  assert(!lines[0].includes(secret) && !lines[0].includes(workspace) && !lines[0].includes("notes.txt"));
+});
+
 for (const [name, update] of [
   ["command", { kind: "execute", title: "npm test", status: "completed" }],
   ["failed command", { kind: "execute", title: "npm test", status: "failed" }],

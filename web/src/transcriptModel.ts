@@ -77,13 +77,14 @@ export function nodesOf(items: ConversationItem[], live: boolean, mode: DisplayM
   };
   for (let at = 0; at < items.length; at++) {
     const it = items[at];
-    const prevWasResult = items[at - 1]?.role === "tool";
+    const prevWasResult = items[at - 1]?.role === "tool" && !items[at - 1].tool;
     if (it.planEvent) {
       flushRun();
       out.push({ kind: "planEvent", item: it });
       continue;
     }
-    if (it.role === "assistant" && it.tool) {
+    // A managed session records each action it allowed as a tool row with no text: a call, and no call's output.
+    if (it.tool && (it.role === "assistant" || (it.role === "tool" && it.text === undefined))) {
       const view = viewTool(it.tool.name, it.tool.input);
       const step: Step = { item: it, view, failed: false, pending: false };
       run.push(step);
@@ -91,7 +92,8 @@ export function nodesOf(items: ConversationItem[], live: boolean, mode: DisplayM
       continue;
     }
     if (it.role === "tool") {
-      const open = run.find((s) => !s.result);
+      // Those sessions keep no output. Their other rows are Connector's own notes, never a call's result.
+      const open = run.find((s) => !s.result && s.item.role === "assistant");
       if (open) {
         open.result = it;
         open.failed = failed(it.text);

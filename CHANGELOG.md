@@ -126,6 +126,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **An allowed read no longer closes an Antigravity session when the client words it differently afterwards.** A later report may name the same file with other arguments or a line range. Another file, an added command or anything that can't be matched still closes the session. Edits, commands, moves and deletions are compared as before. The engine log names the fields that differed, never their contents.
+- An action that a managed session allowed shows by name in the conversation, such as "Read package.json", instead of an empty "Tool output" row.
 - The last session’s menu opens clear of its trigger. A second click closes the menu safely.
 - Guidelines checks the current revision after losing a save response. Refused task offers keep the recipient, and delayed responses leave newer dialogs alone.
 - Leaving Knowledge asks before discarding unsent Claude task text, alongside any unfinished owner excerpt or correction. It still asks while the project folder is unavailable.

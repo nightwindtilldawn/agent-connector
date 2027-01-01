@@ -30,6 +30,8 @@ Use [Settings → Integrations](agent-settings.md) for the guided workflow. The 
 - **Ordinary reads** inside the workspace need no card. Other reads the client asks for are declined, for example
   outside the workspace, hidden files and files with names that suggest secrets.
   In a collaboration session a peer's message can lead to such a read.
+  A later report may word an allowed read differently, if it names the same file and adds at most a line range.
+  Anything else closes the session, and `engine.log` names the fields that differed without their contents.
 - **A tool that ran without asking** closes the session.
 
 ## What a review covers

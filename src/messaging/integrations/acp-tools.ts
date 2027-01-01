@@ -165,23 +165,75 @@ function affected(tool: AcpTool, changes: readonly Diff[], key: Key): string[] |
   return named.every((path) => covered(changed, path, key)) ? changed : undefined;
 }
 
-/** Whether a report changes what the tool was approved or shown to do. Results may be added. */
-export function contradicts(tool: AcpTool, update: Record<string, unknown>, workspace: string) {
+/** The arguments that say which part of a file is read. They are compared without case and separators. */
+const RANGE_FIELDS = ["offset", "limit", "line", "startline", "endline", "linestart", "lineend"];
+
+/**
+ * Whether other arguments still describe the allowed read: a client may leave them out of its request or write them
+ * another way once it has read. Every path has to be an allowed file itself, and at least one has to be there. Besides
+ * those only a line range may differ. Anything else has to be in both, unchanged, or the two can't be matched.
+ */
+function sameRead(tool: AcpTool, rawInput: unknown, workspace: string, key: Key) {
+  const reported = object(rawInput),
+    asked = tool.rawInput === undefined ? {} : object(tool.rawInput),
+    files = ordinaryRead(tool, workspace);
+  if (!reported || !asked || !files) return false;
+  const isPath = (name: string, value: unknown): value is string => typeof value === "string" && PATH_FIELD.test(name);
+  const isRange = (name: string, value: unknown) => RANGE_FIELDS.includes(name.toLowerCase().replace(/[_-]/g, "")) && Number.isSafeInteger(value);
+  const paths = Object.entries(reported).flatMap(([name, value]) => (isPath(name, value) ? [value] : []));
+  if (!paths.length || !paths.every((path) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path)))) return false;
+  return [...Object.entries(asked), ...Object.entries(reported)].every(
+    ([name, value]) =>
+      isPath(name, value) ||
+      isRange(name, value) ||
+      (Object.hasOwn(asked, name) && Object.hasOwn(reported, name) && canonical(asked[name]) === canonical(reported[name])),
+  );
+}
+
+/** A name that is safe to log. A client chooses its field names too, so one that could carry a value is left out. */
+const plainName = (name: string) => (/^[A-Za-z][A-Za-z_-]{0,31}$/.test(name) ? name : "(other)");
+const KINDS = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
+export const plainKind = (kind: string) => (KINDS.includes(kind) ? kind : "other");
+
+/** The arguments that differ, by name. */
+function differing(before: unknown, after: unknown): string[] {
+  const was = before === undefined ? {} : object(before),
+    now = object(after);
+  if (!was || !now) return ["rawInput"];
+  const names = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((name) => canonical(was[name]) !== canonical(now[name]));
+  return names.length ? [...new Set(names.map((name) => "rawInput." + plainName(name)))].slice(0, 8) : ["rawInput"];
+}
+
+/**
+ * What in a report changes what the tool was approved or shown to do, or undefined when nothing does. Results may be
+ * added. Only the names of fields are given, never what is in them.
+ */
+export function contradiction(tool: AcpTool, update: Record<string, unknown>, workspace: string): string[] | undefined {
   const { rawInput, content } = update;
   const approved = diffsIn(tool.content),
     reported = diffsIn(content);
-  if (!approved || !reported) return true;
-  // Without arguments on the card, a change stands for them.
-  if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length))
-    return true;
+  if (!approved || !reported) return ["content"];
   const key = fileKeys(workspace);
-  if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return true;
+  // Without arguments on the card, a change stands for them.
+  if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length)) {
+    const read = tool.kind === "read" && !approved.length && !reported.length;
+    if (!read || !sameRead(tool, rawInput, workspace, key)) return differing(tool.rawInput, rawInput);
+  }
+  if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return ["content"];
   // A command or a search may name files it came across.
-  if (!approved.length && !ON_FILES.includes(tool.kind)) return false;
+  if (!approved.length && !ON_FILES.includes(tool.kind)) return;
   const files = affected(tool, approved, key);
   const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined }, [], key);
-  return !files || !now || (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) || now.some((path) => !covered(files, path, key));
+  if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
+  if (!files || !now || now.some((path) => !covered(files, path, key)))
+    return [
+      ...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]),
+      ...(update.locations === undefined || update.locations === null ? [] : ["locations"]),
+    ];
 }
+
+/** An argument that is named like a path. */
+const PATH_FIELD = /path|file|dir|folder|uri|root/i;
 
 /** Paths the client gives for this call, from the protocol's own field and from arguments named like a path. */
 function targets(tool: AcpTool): string[] | undefined {
@@ -197,8 +249,7 @@ function targets(tool: AcpTool): string[] | undefined {
   const visit = (value: unknown, key: string, depth: number): boolean => {
     if (depth > 4) return false;
     if (typeof value === "string") {
-      if (/path|file|dir|folder|uri|root/i.test(key) || (tool.kind === "move" && /^(from|to|src|dst|dest|source|destination|target|old|new)$/i.test(key)))
-        paths.push(value);
+      if (PATH_FIELD.test(key) || (tool.kind === "move" && /^(from|to|src|dst|dest|source|destination|target|old|new)$/i.test(key))) paths.push(value);
       return true;
     }
     if (Array.isArray(value)) return value.every((v) => visit(v, key, depth + 1));
