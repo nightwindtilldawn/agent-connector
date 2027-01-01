@@ -16,6 +16,8 @@ export interface AcpTool {
   rawInput?: unknown;
   content?: unknown;
   locations?: unknown;
+  /** Whether anything said about it so far carried a command, also when a later version left the command out. */
+  commanded?: boolean;
   state: "announced" | "requested" | "granted" | "denied" | "done";
 }
 
@@ -258,8 +260,23 @@ function targets(tool: AcpTool): string[] | undefined {
   return visit(tool.rawInput, "", 0) && paths.length <= 64 ? paths : undefined;
 }
 
-/** A read that stays on ordinary files inside the workspace. */
+/**
+ * Whether arguments carry a command, at any depth. Text or a list in place of named arguments could be one, and so
+ * could anything nested too deeply to check.
+ */
+export function carriesCommand(rawInput: unknown) {
+  const visit = (value: unknown, depth: number): boolean => {
+    if (depth > 4) return true;
+    if (Array.isArray(value)) return value.some((v) => visit(v, depth + 1));
+    const input = object(value);
+    return !!input && (valuesOf(input, COMMAND_FIELDS).length > 0 || Object.values(input).some((v) => visit(v, depth + 1)));
+  };
+  return rawInput !== undefined && rawInput !== null && (!object(rawInput) || visit(rawInput, 0));
+}
+
+/** A read that stays on ordinary files inside the workspace and never named a command. */
 export function ordinaryRead(tool: AcpTool, workspace: string) {
+  if (tool.commanded || carriesCommand(tool.rawInput)) return;
   const paths = targets(tool);
   return paths?.length && paths.every((path) => workspaceRead(workspace, path)) ? [...new Set(paths.map((path) => resolve(workspace, path)))] : undefined;
 }
@@ -329,6 +346,7 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   if (changes.length && !["edit", "delete", "move"].includes(kind)) return declined("The request mixed a text change with another action.");
   const key = fileKeys(workspace);
   if (kind === "read") {
+    if (tool.commanded || carriesCommand(tool.rawInput)) return declined("The request was for a read, but it also carried a command.");
     const files = ordinaryRead(tool, workspace);
     return files
       ? { action: "allow", name: "Read", input: JSON.stringify({ path: files.join(", ") }) }

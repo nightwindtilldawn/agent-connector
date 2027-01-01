@@ -28,7 +28,8 @@ Use [Settings → Integrations](agent-settings.md) for the guided workflow. The 
 - **An Agent Connector call goes out only as approved.** Connector compares the tool and its arguments with the card
   just before it runs them. Any other call is refused, and so is a repeat.
 - **Ordinary reads** inside the workspace need no card. Other reads the client asks for are declined, for example
-  outside the workspace, hidden files and files with names that suggest secrets.
+  outside the workspace, hidden files and files with names that suggest secrets. A read that also carries a command
+  is declined as well.
   In a collaboration session a peer's message can lead to such a read.
   A later report may word an allowed read differently, if it names the same file and adds at most a line range.
   Anything else closes the session, and `engine.log` names the fields that differed without their contents.

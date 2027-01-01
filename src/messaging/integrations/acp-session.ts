@@ -23,6 +23,7 @@ import { canonicalPath } from "../projects.ts";
 import {
   type AcpTool,
   type Verdict,
+  carriesCommand,
   connectorCall,
   contradiction,
   declaredCommand,
@@ -138,6 +139,11 @@ async function openSession(pipe: AcpPipe, name: string, workspace: string, serve
 
 /** The parts of a tool that say what it does. */
 const FIELDS = ["rawInput", "content", "locations"] as const;
+/** Adds what a report or request says to its tool. A command that a later version leaves out is remembered. */
+function take(tool: AcpTool, said: Record<string, unknown>) {
+  for (const key of FIELDS) if (said[key] !== undefined && said[key] !== null) tool[key] = said[key];
+  if (carriesCommand(said.rawInput)) tool.commanded = true;
+}
 
 /** The one choice that allows this request only, and the one that declines it only. */
 function singleUse(raw: unknown) {
@@ -265,7 +271,7 @@ export async function singleAcpExchange(
       // What it reports afterwards does not change what was asked.
       if (!tool.declined) {
         if (typeof fields.title === "string") tool.title = fields.title;
-        for (const key of FIELDS) if (fields[key] !== undefined && fields[key] !== null) tool[key] = fields[key];
+        take(tool, fields);
       }
       if (fields.status === "completed") tool.completed = true;
       return tool;
@@ -467,7 +473,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     }
     if (tool.state === "announced") {
       if (typeof title === "string") tool.title = title;
-      for (const key of FIELDS) if (update[key] !== undefined && update[key] !== null) tool[key] = update[key];
+      take(tool, update);
     }
     if (status === "completed" || status === "failed") active.calls = active.calls.filter((call) => call.id !== id);
     if (status === "completed") {
@@ -476,7 +482,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       tool.state = "done";
     } else if (status === "failed") {
       // A command can have effects before it fails. Other tools report a failure when nothing was done.
-      if (tool.kind === "execute" && (tool.state === "announced" || tool.state === "requested") && !active.cancelling)
+      const command = tool.kind === "execute" || (tool.kind === "read" && tool.commanded);
+      if (command && (tool.state === "announced" || tool.state === "requested") && !active.cancelling)
         return reject(NAME + " may have run a command without asking.");
       if (tool.state === "requested") retire(tool);
       // Nothing may follow a tool that ended without an approval.
@@ -574,7 +581,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     if (typeof call.kind === "string" && tool.kind !== "other" && call.kind !== tool.kind) return refuse("The request did not match the announced tool.");
     if (typeof call.kind === "string") tool.kind = call.kind;
     if (typeof call.title === "string") tool.title = call.title;
-    for (const key of FIELDS) if (call[key] !== undefined && call[key] !== null) tool[key] = call[key];
+    take(tool, call);
     if (allowed === cancelled) return refuse("The client offered no single-use approval.");
     const verdict = judge(tool, conversation, workspace, SERVER);
     if (verdict.action === "decline") return refuse(verdict.reason);

@@ -127,6 +127,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - **An allowed read no longer closes an Antigravity session when the client words it differently afterwards.** A later report may name the same file with other arguments or a line range. Another file, an added command or anything that can't be matched still closes the session. Edits, commands, moves and deletions are compared as before. The engine log names the fields that differed, never their contents.
+- **A read request that also carries a command is declined.** Antigravity sessions, and others that use the same protocol, allowed it without a card when its file was an ordinary one in the workspace. A command named only in the announcement counts too, and so do arguments that can't be checked. A read or search that finishes with a command and without asking closes the session.
 - An action that a managed session allowed shows by name in the conversation, such as "Read package.json", instead of an empty "Tool output" row.
 - The last session’s menu opens clear of its trigger. A second click closes the menu safely.
 - Guidelines checks the current revision after losing a save response. Refused task offers keep the recipient, and delayed responses leave newer dialogs alone.

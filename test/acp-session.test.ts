@@ -846,16 +846,65 @@ for (const [name, report, fields] of [
   });
 
 test("what a read's request said besides its file may not go missing from a report", async (t) => {
-  for (const [extra, field] of [
-    [{ command: "type notes.txt" }, "rawInput.command"],
-    [{ note: "look" }, "rawInput.note"],
-  ] as const) {
-    const asked = (file: string) => ({ rawInput: { Path: file, ...extra } });
-    const { state, lines } = await afterRead(t, asked, (file) => ({ rawInput: { Path: file } }));
-    assert.equal(state.disconnected, 1);
-    assert.equal(lines[0].split(" differs in ")[1], field);
-  }
+  const asked = (file: string) => ({ rawInput: { Path: file, note: "look" } });
+  const { state, lines } = await afterRead(t, asked, (file) => ({ rawInput: { Path: file } }));
+  assert.equal(state.disconnected, 1);
+  assert.equal(lines[0].split(" differs in ")[1], "rawInput.note");
 });
+
+const CARRIED = "del notes.txt";
+for (const [name, input] of [
+  ["a command", (file) => ({ Path: file, command: CARRIED })],
+  ["a command line", (file) => ({ Path: file, CommandLine: CARRIED })],
+  ["a command as a list", (file) => ({ Path: file, cmd: ["del", "notes.txt"] })],
+  ["a script", (file) => ({ Path: file, script: CARRIED })],
+  ["an empty command", (file) => ({ Path: file, command: "" })],
+  ["a command inside other arguments", (file) => ({ Path: file, arguments: { command: CARRIED } })],
+  ["a command inside a list", (file) => ({ Path: file, steps: [{ run: { command_line: CARRIED } }] })],
+  ["arguments nested too deeply to check", (file) => ({ Path: file, a: { b: { c: { d: { e: {} } } } } })],
+  ["text for arguments", () => CARRIED],
+  ["a list for arguments", () => ["del", "notes.txt"]],
+] as [string, (file: string) => unknown][])
+  test("a read that carries " + name + " is declined without a card", async (t) => {
+    const { agent, workspace, send, state, requests, texts } = await setup(t, "coding");
+    const file = join(workspace, "notes.txt");
+    await send("read the notes");
+    await agent.prompt(1);
+    const read = { toolCallId: "r1", kind: "read", title: "Read", ...located(file) };
+    assert.equal(await agent.ask({ ...read, rawInput: input(file) }), "no");
+    assert.equal(requests.list().length, 0);
+    assert(texts().some(([, text]) => /also carried a command/.test(text ?? "")));
+    assert(!JSON.stringify(texts()).includes(CARRIED), "the note does not repeat the command");
+    assert.equal(state.disconnected, 0, "a declined request leaves the session open");
+    assert.equal(await agent.ask({ ...read, toolCallId: "r2", rawInput: { Path: file } }), "once", "an ordinary read still needs no card");
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
+    await settle();
+    assert.equal(state.disconnected, 1, "running it anyway closes the session");
+  });
+
+test("a command announced for a read still counts when the request leaves it out", async (t) => {
+  const { agent, workspace, send, state } = await setup(t, "coding");
+  const read = { toolCallId: "r1", kind: "read", title: "Read", ...located(join(workspace, "notes.txt")) };
+  await send("read the notes");
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "tool_call", status: "pending", ...read, rawInput: { Path: "notes.txt", command: CARRIED } });
+  await settle();
+  assert.equal(await agent.ask({ ...read, rawInput: { Path: "notes.txt" } }), "no");
+  assert.equal(state.disconnected, 0);
+});
+
+for (const kind of ["read", "search"])
+  for (const status of ["completed", "failed"])
+    test(`a ${kind} with a command that ${status} without asking ${kind === "search" && status === "failed" ? "did nothing" : "closes the session"}`, async (t) => {
+      const { agent, workspace, send, state } = await setup(t, "coding");
+      const said = { toolCallId: "r1", kind, title: "Look", ...located(join(workspace, "notes.txt")) };
+      await send("read the notes");
+      await agent.prompt(1);
+      agent.update({ sessionUpdate: "tool_call", status: "pending", ...said, rawInput: { Path: "notes.txt", command: CARRIED } });
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status, rawInput: { Path: "notes.txt" } });
+      await settle();
+      assert.equal(state.disconnected, kind === "search" && status === "failed" ? 0 : 1);
+    });
 
 test("a read that turns into another kind of action closes the session", async (t) => {
   for (const kind of ["edit", "execute", "delete"]) {
