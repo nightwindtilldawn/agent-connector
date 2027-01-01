@@ -1,11 +1,11 @@
 import { useEffect, useImperativeHandle, useState, type Ref, type RefObject } from "react";
-import { createPortal } from "react-dom";
 import type { LeaveGuard } from "./Settings.tsx";
 import type { KnowledgeRevision } from "../../src/api-types.ts";
 import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { Actions, Button, Dialog, Disclosure, Notice } from "./ui/index.ts";
+import { LeaveDialog } from "./KnowledgeLeave.tsx";
+import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
 
 export function OwnerRecords({
   enrollment,
@@ -317,33 +317,19 @@ export function OwnerRecords({
         </Notice>
       )}
       {error && <Notice tone="danger">{error}</Notice>}
-      {dialogHost &&
-        leave &&
-        createPortal(
-          <Dialog
-            open
-            title="Discard unsaved changes?"
-            onClose={() => ask(undefined)}
-            footer={
-              <Actions>
-                <Button onClick={() => ask(undefined)}>Keep editing</Button>
-                <Button
-                  variant="danger"
-                  onClick={() => {
-                    ask(undefined);
-                    leave.proceed();
-                  }}
-                >
-                  Discard changes
-                </Button>
-              </Actions>
-            }
-          >
-            {busy ? "Leaving won’t cancel the request in progress." : dirty && "Unsaved edits to the excerpt or correction reason will be lost."}
-            {leave.task && " Leaving will clear the Claude task text from this form."}
-          </Dialog>,
-          dialogHost,
-        )}
+      {dialogHost && leave && (
+        <LeaveDialog
+          host={dialogHost}
+          busy={busy}
+          record={dirty}
+          task={leave.task}
+          onStay={() => ask(undefined)}
+          onLeave={() => {
+            ask(undefined);
+            leave.proceed();
+          }}
+        />
+      )}
     </section>
   );
 }

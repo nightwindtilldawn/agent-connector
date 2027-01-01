@@ -5,6 +5,7 @@ import { RefreshButton, Button, Notice, SettingsGroup } from "./ui/index.ts";
 import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
+import { TaskLeaveGuard } from "./KnowledgeLeave.tsx";
 import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
 import { AgentObservations } from "./AgentObservations.tsx";
@@ -114,6 +115,7 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
                   available={view.active.available}
                 />
               )}
+              {!view.active.available && <TaskLeaveGuard guard={guard} taskDraft={taskDraft} dialogHost={dialogHost} />}
               {view.active.available && (
                 <OwnerRecords
                   dialogHost={dialogHost}

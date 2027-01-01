@@ -353,6 +353,12 @@ app
           return Response.json(page);
         }; void 0;`);
         await wait("!document.querySelector('.claude-task textarea') && document.querySelector('.settings').textContent.includes('original project is unavailable')");
+        // The hidden text is still unsent, so leaving has to ask. Keeping it changes nothing.
+        await click("document.querySelector('#settings-tab-agents')");
+        await wait("document.querySelector('dialog[open]')?.textContent.includes('clear the Claude task text from this form')");
+        if (await run("document.querySelector('dialog[open]').textContent.includes('excerpt or correction')")) throw Error("The outage dialog names an excerpt that isn't there.");
+        await click(button("Keep editing"));
+        await wait("!document.querySelector('dialog[open]') && document.querySelector('.settings').textContent.includes('original project is unavailable')");
         await run("window.fetch = realFetch; void 0;");
         await wait("document.querySelector('.claude-task textarea')?.value === 'Synthetic memory task' && !("+allow+").checked");
         await click(allow);
