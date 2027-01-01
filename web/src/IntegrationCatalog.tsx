@@ -58,6 +58,7 @@ export function IntegrationCatalog({
           variant="primary"
           icon={<PlusIcon />}
           id="integration-catalog"
+          data-return="integration-catalog"
           className="catalog-open"
           onClick={() => {
             search("");
@@ -79,6 +80,7 @@ export function IntegrationCatalog({
       >
         <div
           className="ui-stack"
+          data-return-to="integration-catalog"
           ref={(el) => {
             searchBox.current = el?.querySelector("input") ?? null;
           }}

@@ -32,6 +32,17 @@ module.exports=async({run,wait,click,shot,sleep,w,key,theme})=>{
  await click(sel("#settings-tab-agents"));
  // Manage must land on the same dashboard as the spending row, never invoke the key editor.
  await wait(sel("#spend-agent-claude-agent"));
+ // A standalone API has no integration row to return to after its catalog closes.
+ const catalog=sel("#integration-catalog");
+ for(const target of ['[data-return="spend-agent-gemini-api-manage"]','#spend-agent-gemini-api']){
+   await press(catalog);
+   await press(sel("dialog[open] "+target));
+   await wait(sel(".spend-banner"));
+   assert.ok(await run("document.querySelector('.spend-banner').innerText.includes('Gemini API')"));
+   assert.equal(await run("!!document.querySelector('dialog[open]')"),false);
+   await press(sel(".manage-back"));
+   await wait("document.activeElement==="+catalog);
+ }
  await press(sel(".agent-nav [data-agent=codex]"));
  const manage=sel('[data-return="spend-agent-openai-api-manage"]');
  await press(manage);
