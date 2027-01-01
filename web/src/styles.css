@@ -218,7 +218,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .filter { display: block; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
-.side-toggle, .item-menu-button { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; border-radius: 6px; width: 28px; height: 28px; flex: none; display: inline-grid; place-items: center; }
+.side-toggle { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; border-radius: var(--radius-md); width: 28px; height: 28px; flex: none; display: inline-grid; place-items: center; }
 .side-toggle:hover { background: var(--code); color: var(--text); }
 .item-menu-button:hover, .item-menu-button[aria-expanded="true"] { color: var(--color-fg-primary); }
 .sidebar :focus-visible, .flyout :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -235,11 +235,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-count { margin-left: auto; font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--color-fg-muted); background: var(--code); border-radius: 999px; padding: 0 7px; flex: none; }
 .rename { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 4px 6px; margin: 2px 0; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--text); }
-.item-menu { position: relative; flex: none; }
-.item-menu-list { position: absolute; right: 0; top: 30px; z-index: 20; min-width: 140px; display: flex; flex-direction: column; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
-.item-menu-list button { border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
-.item-menu-list button:hover, .item-menu-list button:focus-visible { background: var(--code); }
-.item-menu-list button.danger { color: #e5484d; }
+.sidebar .ui-menu { flex: none; }
+.sidebar .item-menu-button { color: var(--muted); width: var(--control-height-sm); padding: 0; }
 .hidden-items { margin: 16px 12px 0; font-size: 12px; color: var(--muted); }
 .hidden-items summary { cursor: pointer; }
 .hidden-items h4 { margin: 10px 0 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
@@ -253,8 +250,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .row-wrap:not(.active):hover { background: var(--color-bg-hover); }
 .row-wrap.active .row-title { font-weight: 600; }
 .row.renaming { display: flex; align-items: center; gap: 10px; cursor: default; }
-.row-wrap .item-menu { margin-right: 4px; opacity: 0; transition: opacity 100ms; }
-.row-wrap:hover .item-menu, .row-wrap:focus-within .item-menu, .item-menu.open, .bar-head .item-menu { opacity: 1; }
+.row-wrap > .ui-menu { margin-right: var(--space-1); opacity: 0; transition: opacity 100ms; }
+.row-wrap:hover > .ui-menu, .row-wrap:focus-within > .ui-menu, .row-wrap > .ui-menu:has([aria-expanded="true"]) { opacity: 1; }
 .row-wrap .item-menu-button { width: 24px; height: 24px; }
 /* Hierarchy: a disclosure on the leading edge unfolds a session's sub-agents (opening the session is the row
    itself); unfolded, they hang off a thin guide under the disclosure. Semantic tokens only (docs/ui-color-theme-spec.md). */
@@ -316,7 +313,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 :root.sorting, :root.sorting * { cursor: grabbing !important; user-select: none !important; }
 :root.sorting .selection-box { opacity: 0 !important; transition: none !important; }
 :root.sorting .row-wrap.active:not(.sort-lifted) { background: var(--color-bg-selected); }
-:root.sorting .item-menu { visibility: hidden; }
+:root.sorting .sidebar .ui-menu { visibility: hidden; }
 .selection-box {
   position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; pointer-events: none;
   border-radius: 8px; background: var(--color-bg-selected);
