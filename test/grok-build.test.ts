@@ -496,6 +496,49 @@ test("a lossy project name cannot transfer a transcript through a move, a shorte
   }
 });
 
+test("BOM metadata and a bounded transcript tail preserve block order, byte ids and folded-name conflicts", () => {
+  const id = "abcedfab-0000-4000-8000-000000000017";
+  const folder = join(root, "grok", "agent-host-daemon", "sessions", id);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "meta.json"), "\uFEFF" + JSON.stringify(meta(id, { workspacePaths: [WORKTREE], updatedAtMs: Date.now() })));
+  const old = { role: "user", message: { content: "earlier" } };
+  const large = { role: "user", message: { content: "界".repeat(1400000) } };
+  const latest = {
+    role: "assistant",
+    message: {
+      content: [
+        { type: "text", text: "last" },
+        { type: "tool_use", name: "Write", input: { data: "x".repeat(5000) } },
+      ],
+    },
+  };
+  writeTranscript(id, grokBuildProjectKey(WORKTREE), [old, large, latest], false);
+  const { db, engine, integrations } = indexed();
+  try {
+    const session = listSessions(db, integrations, new Map(), new Set()).find((s) => s.sessionId === id)!;
+    assert.equal(session.state, "idle");
+    const read = () => conversationView(db, engine, session.key, 10, false, undefined, integrations)!.items;
+    const items = read();
+    const offset = Buffer.byteLength(JSON.stringify(old) + "\n" + JSON.stringify(large) + "\n");
+    assert.deepEqual(
+      items.map((i) => i.id),
+      [`o${offset}:0`, `o${offset}:1`],
+    );
+    assert.equal(items[0].text, "last");
+    assert.match(items[1].tool!.input!, /more characters/);
+    assert.ok(items[1].tool!.input!.length < 1600);
+    const moved = join(root, "Project.Tree");
+    assert.notEqual(grokBuildProjectKey(moved), grokBuildProjectKey(WORKTREE));
+    writeMeta(id, { workspacePaths: [moved], title: "Different workspace" });
+    writeTranscript(id, grokBuildProjectKey(moved), [old], false);
+    engine.poll();
+    assert.deepEqual(read(), []);
+  } finally {
+    db.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("a pre-normalization UUID retains its ledger key, conversation and measured usage across upgrades", async () => {
   const { importNativeBuildUsage } = await import("../src/agents/grok-native-usage.ts");
   const id = "abcdef16-0000-4000-8000-000000000016";

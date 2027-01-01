@@ -81,6 +81,7 @@ External sessions keep the first ledger spelling of their UUID so existing place
 If two workspace paths ever claim the same encoded project directory for one session, Connector withholds
 that directory's transcript. A move to a distinct directory can still show its own transcript. This check
 uses paths observed since discovery and any previous workspace still recorded by an earlier version.
+The preview reads complete records from the last 4 MiB and clips long text and tool inputs.
 The daemon's measurements appear in session details and count once toward Cursor. Measurements found
 only in the alternate `agent-host` store contribute to totals without identifying a daemon or managed chat.
 

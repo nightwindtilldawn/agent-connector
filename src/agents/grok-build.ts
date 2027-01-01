@@ -9,7 +9,7 @@
 // is shown only from a transcript the host has already written in the clear.
 //
 // Finding a session here is not identity, messaging authority or Team permission.
-import { readdirSync, readFileSync, lstatSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { config } from "../config.ts";
 import type { Db } from "../db.ts";
@@ -51,7 +51,8 @@ export function grokBuildProjectKey(cwd: string): string {
 // Host encoding is lossy. Never infer workspace identity from a project directory alone.
 // Keep one exact path per encoded name, or null once more than one path has claimed it.
 const fold = (name: string) => (process.platform === "win32" ? name.toLowerCase() : name);
-const projectName = (cwd: string) => fold(grokBuildProjectKey(cwd));
+// The transcript volume can be case-insensitive even when the workspace volume is not.
+const projectName = (cwd: string) => grokBuildProjectKey(cwd).toLowerCase();
 
 function rememberDocument(line: Line, id: string, paths: unknown) {
   const bindings = new Map<string, string | null>(line.state.projects);
@@ -81,7 +82,7 @@ export function boundWorkspace(state: string | null, id: string, cwd: string | n
 
 function readJson(path: string): any {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return undefined;
   }
@@ -178,40 +179,57 @@ export function grokBuildItems(value: any, offset: number): ConversationItem[] {
       out.push({
         id: `o${offset}:${i}`,
         role: "assistant",
-        tool: { name: part.name, input: part.input === undefined ? undefined : JSON.stringify(part.input, null, 2) },
+        tool: { name: clip(part.name), input: part.input === undefined ? undefined : clip(JSON.stringify(part.input)) },
       });
     }
   }
   return out;
 }
 
-export function grokBuildConversation(sessionId: string, limit: number, home = config.grokHome, expectedCwd?: string | null): ConversationItem[] | null {
+/** Bound synchronous work and retain byte-based ids even as the tail moves. */
+function recentItems(path: string, limit: number) {
+  const fd = openSync(path, "r");
+  try {
+    const size = fstatSync(fd).size;
+    // One extra byte distinguishes a complete first row from a clipped one.
+    const buffer = Buffer.alloc(Math.min(size, 4 * 1024 * 1024 + 1));
+    const base = size - buffer.length;
+    if (readSync(fd, buffer, 0, buffer.length, base) !== buffer.length) return [];
+    const items: ConversationItem[] = [];
+    let end = buffer.length;
+    while (end > 0 && items.length < limit) {
+      const newline = buffer.lastIndexOf(10, end - 1);
+      if (newline < 0 && base > 0) break;
+      const start = newline + 1;
+      const line = buffer.toString("utf8", start, end).trim();
+      end = newline;
+      if (!line) continue;
+      try {
+        const parts = grokBuildItems(JSON.parse(line), base + start);
+        for (let i = parts.length - 1; i >= 0 && items.length < limit; i--) items.push(parts[i]);
+      } catch {
+        // A partial write or broken line does not invalidate earlier records.
+      }
+    }
+    return items.reverse();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function grokBuildConversation(sessionId: string, limit: number, expectedCwd: string | null, home = config.grokHome): ConversationItem[] | null {
   const meta = grokBuildValidMeta(sessionId, home);
   if (!meta) return null;
   if (limit <= 0) return [];
   const cwd = grokBuildCwd(meta);
-  if (!cwd || (expectedCwd !== undefined && expectedCwd !== cwd)) return [];
+  if (!cwd || expectedCwd !== cwd) return [];
   const path = transcript(sessionId, cwd, home);
   if (!path) return [];
-  let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    return recentItems(path, limit);
   } catch {
     return [];
   }
-  const items: ConversationItem[] = [];
-  let offset = 0;
-  for (const line of text.split("\n")) {
-    const at = offset;
-    offset += Buffer.byteLength(line, "utf8") + 1;
-    if (!line.trim()) continue;
-    try {
-      items.push(...grokBuildItems(JSON.parse(line), at));
-    } catch {
-      // a broken line
-    }
-  }
-  return items.slice(-limit);
 }
 
 export const grokBuild: Agent = {

@@ -31,7 +31,7 @@ export function grokBuildIntegration(db: Db): AgentIntegration {
         if (!sessionId) return null;
         const row = indexed.get(`grok-build:${id}`) as { cwd: string | null; state: string | null } | undefined;
         if (!row) return null;
-        return grokBuildConversation(sessionId, limit, undefined, boundWorkspace(row.state, id, row.cwd)) ?? [];
+        return grokBuildConversation(sessionId, limit, boundWorkspace(row.state, id, row.cwd)) ?? [];
       },
       supportsPlan: false,
       footer: () => ({ kind: "readonly", title: "View-only · Continue in Grok Build" }),
