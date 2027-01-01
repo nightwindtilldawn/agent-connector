@@ -8,7 +8,7 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 import type { Db } from "./db.ts";
 import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
-import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
+import type { Agent, DocumentBinding, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
 import { noteAccess } from "./session-access.ts";
@@ -63,6 +63,7 @@ export class Engine extends EventEmitter {
   private agents: Map<string, Agent>;
   private db: Db;
   private chunk: number;
+  private readonly documentKeys = new Map<string, string[]>();
   /** The files whose last read failed. */
   private readonly failed = new Set<string>();
 
@@ -80,7 +81,17 @@ export class Engine extends EventEmitter {
     // later parser can clear a field the stored row still holds.
     const documents = [...this.agents.values()].filter((agent) => agent.document).map((agent) => agent.id);
     if (documents.length) {
-      this.db.prepare(`UPDATE files SET mtime = 0 WHERE agent IN (${documents.map(() => "?").join(",")})`).run(...documents);
+      const filter = `agent IN (${documents.map(() => "?").join(",")})`;
+      this.db.prepare(`UPDATE files SET mtime = 0 WHERE ${filter}`).run(...documents);
+      // Collect earlier spellings once so a first import doesn't scan every session for each document.
+      const keys = this.db.prepare(`SELECT key FROM sessions WHERE ${filter} ORDER BY rowid`).all(...documents);
+      for (const row of keys) {
+        const key = String(row.key);
+        const group = key.toLowerCase();
+        const spellings = this.documentKeys.get(group) ?? [];
+        spellings.push(key);
+        this.documentKeys.set(group, spellings);
+      }
     }
   }
 
@@ -192,15 +203,12 @@ export class Engine extends EventEmitter {
     const size = text ? text.length : fileSize;
     // A file that shrank was rewritten: read it again from the start. Keys are
     // per call, so calls already stored are not counted twice.
-    if (size < offset) {
+    if (size < offset && !agent.document) {
       offset = 0;
       state = {};
     }
-    // A document is rewritten whole: read it from the start whenever it changed.
-    if (agent.document) {
-      offset = 0;
-      state = {};
-    }
+    // Re-read the whole document, retaining the parser's identity evidence even on truncation.
+    if (agent.document) offset = 0;
     const seen = new Set<string>();
     const fd = text ? -1 : openSync(row.path, "r");
     let any = false;
@@ -291,7 +299,13 @@ export class Engine extends EventEmitter {
       return false;
     }
     if (!value || typeof value !== "object") return false;
-    agent.parseLine(value, { path, offset: 0, state }, sink);
+    const priorDocuments = (id: string) => {
+      const key = agent.id + ":" + id;
+      const lookup = this.db.prepare(`SELECT s.session_id, s.cwd, f.state FROM sessions s
+        LEFT JOIN files f ON f.path = s.file AND f.agent = s.agent WHERE s.agent = ? AND s.key = ?`);
+      return (this.documentKeys.get(key.toLowerCase()) ?? [key]).flatMap((k) => lookup.all(agent.id, k)) as unknown as DocumentBinding[];
+    };
+    agent.parseLine(value, { path, offset: 0, state, priorDocuments }, sink);
     return true;
   }
 

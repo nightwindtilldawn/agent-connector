@@ -10,10 +10,11 @@
 //
 // Finding a session here is not identity, messaging authority or Team permission.
 import { readdirSync, readFileSync, lstatSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { config } from "../config.ts";
+import type { Db } from "../db.ts";
 import { findFiles } from "../files.ts";
-import { titleFrom, type Agent, type ConversationItem } from "./types.ts";
+import { titleFrom, type Agent, type ConversationItem, type Line } from "./types.ts";
 
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const META = "meta.json";
@@ -22,9 +23,20 @@ export const grokBuildRoot = (home = config.grokHome) => join(home, "agent-host-
 export const grokBuildSessions = (home = config.grokHome) => join(grokBuildRoot(home), "sessions");
 export const grokBuildProjects = (home = config.grokHome) => join(grokBuildRoot(home), "projects");
 
-/** Ledger ids are lowercase. Folder names on disk keep the host's spelling. */
+/** New ledger ids are lowercase. Keep the original key for an already organized session. */
 export function grokBuildId(sessionId: string): string | undefined {
   return ID.test(sessionId) ? sessionId.toLowerCase() : undefined;
+}
+
+/** Older drafts could index both spellings. Keep the first key and its owner references. */
+export function grokBuildAliases(db: Db) {
+  const aliases = new Map<string, string>();
+  const rows = db.prepare("SELECT session_id FROM sessions WHERE key GLOB 'grok-build:*' ORDER BY rowid");
+  for (const row of rows.all()) {
+    const id = String(row.session_id);
+    if (!aliases.has(id.toLowerCase())) aliases.set(id.toLowerCase(), id);
+  }
+  return aliases;
 }
 
 /** The host's project folder name for one workspace path. */
@@ -34,6 +46,37 @@ export function grokBuildProjectKey(cwd: string): string {
     .replace(/[\\/.]/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+// Host encoding is lossy. Never infer workspace identity from a project directory alone.
+// Keep one exact path per encoded name, or null once more than one path has claimed it.
+const fold = (name: string) => (process.platform === "win32" ? name.toLowerCase() : name);
+const projectName = (cwd: string) => fold(grokBuildProjectKey(cwd));
+
+function rememberDocument(line: Line, id: string, paths: unknown) {
+  const bindings = new Map<string, string | null>(line.state.projects);
+  const remember = (name: string, cwd: string | null) => {
+    bindings.set(name, bindings.has(name) && bindings.get(name) !== cwd ? null : cwd);
+  };
+  const observe = (path: unknown) => {
+    if (typeof path === "string" && isAbsolute(path)) remember(projectName(path), fold(resolve(path)));
+  };
+  // Include the last indexed file even when the host changes folder spelling and back.
+  const prior = line.priorDocuments?.(id) ?? [];
+  line.state.sessionId = prior[0]?.session_id ?? id;
+  for (const row of prior) {
+    for (const [name, cwd] of JSON.parse(row.state ?? "{}").projects ?? []) remember(name, cwd);
+    observe(row.cwd);
+  }
+  if (Array.isArray(paths)) paths.forEach(observe);
+  line.state.projects = [...bindings];
+  return line.state.sessionId as string;
+}
+
+export function boundWorkspace(state: string | null, id: string, cwd: string | null) {
+  if (!cwd || !state) return null;
+  const record = JSON.parse(state);
+  return record.sessionId === id && new Map(record.projects).get(projectName(cwd)) === fold(resolve(cwd)) ? cwd : null;
 }
 
 function readJson(path: string): any {
@@ -193,7 +236,7 @@ export const grokBuild: Agent = {
     if (v?.schemaVersion !== 1 || typeof v.sessionId !== "string" || !ID.test(v.sessionId)) return;
     const folder = basename(dirname(line.path));
     if (folder.toLowerCase() !== v.sessionId.toLowerCase()) return;
-    const sessionId = folder.toLowerCase();
+    const sessionId = rememberDocument(line, folder.toLowerCase(), v.workspacePaths);
     const cwd = grokBuildCwd(v);
     const created = typeof v.createdAtMs === "number" ? v.createdAtMs : undefined;
     const updated = typeof v.updatedAtMs === "number" ? v.updatedAtMs : created;

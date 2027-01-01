@@ -77,6 +77,13 @@ Each surface is qualified on its own; **no session identifier is assumed to be v
 | **Grok Build** (SDK, managed, remote) | see the note below | Managed Grok Build (`grok-acp`) is separate. The SDK and remote sessions stay not integrated. The pinned Grok Build 2.0.15 program is what Managed Grok Build runs |
 | **Grok Bot** | a separate product with its own cache (`src/agents/grok-bot.ts`) | view-only; its routines and webhooks are a separate future surface |
 
+External sessions keep the first ledger spelling of their UUID so existing placements survive a restart.
+If two workspace paths ever claim the same encoded project directory for one session, Connector withholds
+that directory's transcript. A move to a distinct directory can still show its own transcript. This check
+uses paths observed since discovery and any previous workspace still recorded by an earlier version.
+The daemon's measurements appear in session details and count once toward Cursor. Measurements found
+only in the alternate `agent-host` store contribute to totals without identifying a daemon or managed chat.
+
 **Naming conflict to resolve.** Grok's own documentation on this machine calls the `grok` CLI itself "Grok Build"
 (`~/.grok/docs/user-guide/01-getting-started.md`: "Grok Build is a terminal-based AI coding assistant"; the
 default agent is named `grok-build`). This document follows the user's distinction and treats "Grok Build" (the

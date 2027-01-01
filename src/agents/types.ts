@@ -95,11 +95,19 @@ export interface Sink {
   event(event: UsageEvent, merge: "max" | "replace"): void;
 }
 
+export interface DocumentBinding {
+  session_id: string;
+  cwd: string | null;
+  state: string | null;
+}
+
 export interface Line {
   path: string;
   offset: number; // byte offset where the line starts
   /** Per-file memory a parser keeps between reads; saved with the offset. */
   state: Record<string, any>;
+  /** Earlier spellings and workspace bindings for a case-insensitive document id, oldest first. */
+  priorDocuments?(id: string): DocumentBinding[];
 }
 
 /** Something a session ran in the background, as its client reported it back to the session. */

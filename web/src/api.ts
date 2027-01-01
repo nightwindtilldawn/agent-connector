@@ -678,7 +678,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     name: "Grok Build",
     short: "Grok Build",
     color: "#9ca3af",
-    tokens: false,
+    tokens: "optional",
     statsNote: "For sessions opened in Grok Build, available token counts appear under Cursor.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },

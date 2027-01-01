@@ -456,6 +456,102 @@ test("an ambiguous or removed workspace clears the stored folder, including afte
   rmSync(join(root, "grok", "agent-host-daemon", "sessions", id), { recursive: true, force: true });
 });
 
+test("a lossy project name cannot transfer a transcript through a move, a shorter rewrite or restart", () => {
+  const id = "fabcde15-0000-4000-8000-000000000015";
+  const collision = join(root, "project.tree");
+  mkdirSync(collision, { recursive: true });
+  git(collision, "init", "-q", "-b", "main");
+  assert.equal(grokBuildProjectKey(WORKTREE), grokBuildProjectKey(collision));
+  const ledger = join(root, "workspace-binding.db");
+  writeMeta(id, { workspacePaths: [WORKTREE], title: "The original session" });
+  writeTranscript(id, grokBuildProjectKey(WORKTREE), [{ role: "user", message: { content: "original" } }]);
+  writeTranscript(id, grokBuildProjectKey(ELSEWHERE), [{ role: "user", message: { content: "elsewhere" } }]);
+  for (const restart of [false, true]) {
+    const db = openDb(ledger);
+    try {
+      const engine = new Engine(db, [grokBuild]);
+      const integrations = workbenchIntegrations(db);
+      const view = () => conversationView(db, engine, `grok-build:${id}`, 10, false, undefined, integrations)?.items.map((item) => item.text);
+      engine.discover();
+      engine.poll();
+      if (!restart) {
+        assert.deepEqual(view(), ["original"]);
+        writeMeta(id, { workspacePaths: [collision], title: "new" });
+        assert.deepEqual(view(), []);
+        engine.poll();
+      }
+      assert.equal(db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(`grok-build:${id}`)?.cwd, collision);
+      assert.deepEqual(view(), []);
+      writeMeta(id, { workspacePaths: [], title: "" });
+      engine.poll();
+      writeMeta(id, { workspacePaths: [ELSEWHERE] });
+      engine.poll();
+      assert.deepEqual(view(), ["elsewhere"]);
+      writeMeta(id, { workspacePaths: [collision] });
+      engine.poll();
+      assert.deepEqual(view(), []);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("a pre-normalization UUID retains its ledger key, conversation and measured usage across upgrades", async () => {
+  const { importNativeBuildUsage } = await import("../src/agents/grok-native-usage.ts");
+  const id = "abcdef16-0000-4000-8000-000000000016";
+  const legacy = id.toUpperCase();
+  const key = `grok-build:${legacy}`;
+  const ledger = join(root, "legacy-case.db");
+  const folder = join(root, "grok", "agent-host-daemon", "sessions", id);
+  writeMeta(id, { sessionId: legacy });
+  writeTranscript(id, grokBuildProjectKey(CWD), [{ role: "user", message: { content: "legacy" } }]);
+  const first = openDb(ledger);
+  new Engine(first, [grokBuild]).discover();
+  first
+    .prepare("INSERT INTO sessions (key, agent, session_id, file, cwd, updated_at) VALUES (?, 'grok-build', ?, ?, ?, ?)")
+    .run(key, legacy, join(folder, "meta.json"), CWD, T0);
+  first.close();
+  writeFileSync(
+    join(folder, "usage.json"),
+    JSON.stringify({ sessionId: legacy, turns: [{ endedAt: "2026-12-21T09:00:00Z", inputTokens: 8, outputTokens: 2 }] }),
+  );
+  try {
+    for (const duplicate of [false, true]) {
+      const db = openDb(ledger);
+      try {
+        if (duplicate)
+          db.prepare("INSERT INTO sessions (key, agent, session_id, file, cwd, updated_at) VALUES (?, 'grok-build', ?, ?, ?, ?)").run(
+            `grok-build:${id}`,
+            id,
+            join(folder, "meta.json"),
+            CWD,
+            T0,
+          );
+        const engine = new Engine(db, [grokBuild]);
+        const integrations = workbenchIntegrations(db);
+        importNativeBuildUsage(db, new Map());
+        engine.discover();
+        engine.poll();
+        if (!duplicate) assert.equal(db.prepare("SELECT count(*) n FROM sessions WHERE key = ? COLLATE NOCASE").get(key)?.n, 1);
+        const rows = listSessions(db, integrations, new Map(), new Set()).filter((s) => s.sessionId.toLowerCase() === id);
+        assert.deepEqual(
+          rows.map((s) => [s.key, s.tokens.total]),
+          [[key, 10]],
+        );
+        assert.deepEqual(
+          conversationView(db, engine, key, 10, false, undefined, integrations)?.items.map((item) => item.text),
+          ["legacy"],
+        );
+      } finally {
+        db.close();
+      }
+      writeMeta(id);
+    }
+  } finally {
+    rmSync(join(folder, "usage.json"), { force: true });
+  }
+});
+
 test("changing UUID capitalization keeps one session across restart", () => {
   const id = "abcdef15-0000-4000-8000-000000000015";
   assert.notEqual(id.toUpperCase(), id);
@@ -696,12 +792,13 @@ test("only the host's session folders are indexed, and transcript writes signal 
 
 test("discovery and Cursor usage together list one read-only chat and count the measured turn once", async () => {
   const { importNativeBuildUsage } = await import("../src/agents/grok-native-usage.ts");
-  const { sessionReportsTokens } = await import("../web/src/api.ts");
+  const { sessionTokenSummary } = await import("../web/src/api.ts");
   const { db, engine, integrations } = indexed();
   const path = join(root, "grok", "agent-host-daemon", "sessions", ARCHIVED, "usage.json");
   try {
     assert.equal(importNativeBuildUsage(db, new Map()).availability, "unavailable");
     assert.equal(summary(db, 0).total.calls, 0);
+    assert.equal(sessionTokenSummary(listSessions(db, integrations, new Map(), new Set()).find((s) => s.sessionId === ARCHIVED)!), undefined);
     const turn = { endedAt: "2026-12-21T09:00:00Z", inputTokens: 80, outputTokens: 20, primaryModelId: "test" };
     writeFileSync(path, JSON.stringify({ sessionId: ARCHIVED, turns: [turn] }));
     for (let i = 0; i < 2; i++) {
@@ -712,7 +809,10 @@ test("discovery and Cursor usage together list one read-only chat and count the 
       assert.equal(sessions.length, 1);
       assert.equal(sessions[0].agent, "grok-build");
       assert.equal(sessions[0].reachable, false);
-      assert.equal(sessionReportsTokens(sessions[0]), false);
+      assert.equal(sessionTokenSummary(sessions[0]), "Reported tokens · 100");
+      assert.equal(sessions[0].model, "test");
+      assert.equal(sessions[0].tokens.input, 80);
+      assert.equal(sessions[0].tokens.output, 20);
       assert.equal(summary(db, 0).total.total, 100);
       assert.equal(summary(db, 0).total.calls, 1);
       assert.equal(db.prepare("SELECT agent FROM events").get()?.agent, "grok-acp");
@@ -720,6 +820,39 @@ test("discovery and Cursor usage together list one read-only chat and count the 
   } finally {
     db.close();
     rmSync(path, { force: true });
+  }
+});
+
+test("only usage from the matching daemon is attached, even if managed and alternate host ids coincide", async () => {
+  const { importNativeBuildUsage } = await import("../src/agents/grok-native-usage.ts");
+  const { db, integrations } = indexed();
+  const managed = `grok-acp:${LIVE}`;
+  const external = `grok-build:${LIVE}`;
+  const alternate = join(root, "grok", "agent-host", "sessions", LIVE);
+  const daemon = join(root, "grok", "agent-host-daemon", "sessions", LIVE);
+  const report = (count: number) => JSON.stringify({ sessionId: LIVE, turns: [{ endedAt: "2026-12-21T09:00:00Z", inputTokens: count, outputTokens: 2 }] });
+  const seen = new Map();
+  const measure = () => {
+    importNativeBuildUsage(db, seen);
+    const rows = listSessions(db, integrations, new Map(), new Set());
+    return [rows.find((s) => s.key === managed)?.tokens.total, rows.find((s) => s.key === external)?.tokens.total, summary(db, 0).total.total];
+  };
+  try {
+    db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at) VALUES (?, 'grok-acp', ?, ?)").run(managed, LIVE, T0);
+    db.prepare(
+      "INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES ('managed', ?, 'grok-acp', 'managed', ?, 4,1,0,0,0)",
+    ).run(managed, T0);
+    mkdirSync(alternate, { recursive: true });
+    writeFileSync(join(alternate, "usage.json"), report(20));
+    assert.deepEqual(measure(), [5, 0, 27]);
+    writeFileSync(join(daemon, "usage.json"), report(8));
+    assert.deepEqual(measure(), [5, 10, 15]);
+    assert.deepEqual(measure(), [5, 10, 15]);
+    rmSync(join(daemon, "usage.json"));
+    assert.deepEqual(measure(), [5, 0, 27]);
+  } finally {
+    db.close();
+    for (const folder of [alternate, daemon]) rmSync(join(folder, "usage.json"), { force: true });
   }
 });
 
