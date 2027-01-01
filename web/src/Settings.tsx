@@ -260,7 +260,11 @@ export function SettingsDialog({
       scroll: here?.scrollTop ?? 0,
       notificationOrigin,
       spending,
-      focus: document.activeElement?.getAttribute("data-return") ?? (document.activeElement?.id.startsWith("spend-") ? document.activeElement.id : ""),
+      // A catalog closes on navigation. Return to its trigger instead of the unmounted row.
+      focus:
+        document.activeElement?.closest<HTMLElement>("[data-return-to]")?.dataset.returnTo ??
+        document.activeElement?.getAttribute("data-return") ??
+        (document.activeElement?.id.startsWith("spend-") ? document.activeElement.id : ""),
     };
     leave(() => {
       restore.current = back && last ? last : { scroll: 0, focus: "" };

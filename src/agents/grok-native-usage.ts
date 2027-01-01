@@ -9,6 +9,7 @@ import { config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { findFiles, statOrNull } from "../files.ts";
 import { buildUsage } from "./grok-build-usage.ts";
+import { grokBuildAliases } from "./grok-build.ts";
 
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UPDATE_METHODS = new Set(["session/update", "_x.ai/session/update"]);
@@ -19,7 +20,6 @@ export type NativeBuildAvailability = "absent" | "measured" | "partial" | "unava
 
 export type NativeBuildRow = {
   key: string;
-  session: string;
   model: string;
   at: number;
   input: number;
@@ -46,7 +46,6 @@ function sessionFolder(path: string) {
 function turnRows(sessionId: string, turnId: string, at: number, usage: NonNullable<ReturnType<typeof buildUsage>>) {
   return usage.rows.map((row, i) => ({
     key: `grok-native:${sessionId}:${turnId}:${row.model}:${i}`,
-    session: `grok-acp:${sessionId}`,
     model: row.model,
     at,
     input: row.input,
@@ -150,7 +149,11 @@ type Reading = { stamp: string; state: NativeBuildAvailability };
 export type NativeReadings = Map<string, Reading>;
 
 // Keep only file stamps and coverage between polls, never transcript contents.
-function scan(home: string, seen: NativeReadings, store?: (id: string, rows: NativeBuildRow[], complete: boolean) => void): NativeBuildAvailability {
+function scan(
+  home: string,
+  seen: NativeReadings,
+  store?: (id: string, rows: NativeBuildRow[], complete: boolean, file: string) => void,
+): NativeBuildAvailability {
   const files = sources(home);
   for (const id of seen.keys()) if (!files.has(id)) seen.delete(id);
   let measured = false,
@@ -169,7 +172,7 @@ function scan(home: string, seen: NativeReadings, store?: (id: string, rows: Nat
       const state = !parsed?.rows.length ? "unavailable" : parsed.complete ? "measured" : "partial";
       if (parsed?.rows.length) {
         try {
-          store?.(id, parsed.rows, parsed.complete);
+          store?.(id, parsed.rows, parsed.complete, file);
         } catch {
           seen.delete(id);
           missing = true;
@@ -200,7 +203,15 @@ export function importNativeBuildUsage(ledger: Db, seen: NativeReadings, home = 
   const clear = ledger.prepare("DELETE FROM events WHERE key GLOB ?");
   const previous = ledger.prepare("SELECT key FROM events WHERE key GLOB ?");
   let written = 0;
-  const availability = scan(home, seen, (id, rows, complete) => {
+  // Only the daemon's own folder identifies a discovered chat. Keep Cursor as
+  // the reporting agent and never attach an external turn to a managed session.
+  let existing: Map<string, string> | undefined;
+  const sessionKey = (id: string, file: string) => {
+    if (dirname(dirname(file)) !== hostRoots(home)[0]) return `grok-native:${id}`;
+    existing ??= grokBuildAliases(ledger);
+    return `grok-build:${existing.get(id) ?? id}`;
+  };
+  const availability = scan(home, seen, (id, rows, complete, file) => {
     const pattern = `grok-native:${id}:*`;
     if (!complete) {
       // A partial rewrite can change the file format or model split. Keep
@@ -210,9 +221,10 @@ export function importNativeBuildUsage(ledger: Db, seen: NativeReadings, home = 
     }
     ledger.exec("BEGIN");
     try {
+      const session = sessionKey(id, file);
       clear.run(pattern);
       for (const row of rows) {
-        write.run(row.key, row.session, row.model, row.at, row.input, row.output, row.reasoning, row.cacheRead, row.cacheWrite);
+        write.run(row.key, session, row.model, row.at, row.input, row.output, row.reasoning, row.cacheRead, row.cacheWrite);
       }
       ledger.exec("COMMIT");
       written += rows.length;

@@ -8,7 +8,8 @@ import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { SessionRecords } from "../src/knowledge/session-records.ts";
 import { SessionMemory } from "../src/knowledge/session-memory.ts";
 import { Projects } from "../src/messaging/projects.ts";
-import { memorySnapshot } from "../src/knowledge/viewer.ts";
+import { memorySnapshot, projectMemoryGraph } from "../src/knowledge/viewer.ts";
+import { networkOf, graphLayout, related } from "../web/src/memory-network.ts";
 import { connections, memoryRows, revisionRow } from "../web/src/memory-model.ts";
 import { serveWorkbench, wb } from "./workbench-client.ts";
 import { tempDir } from "./temp-dir.ts";
@@ -59,6 +60,15 @@ test("viewer is desktop-only and rejects mutations, anonymous and paired access"
   const headers = { origin: base, cookie: pair.headers.get("set-cookie")!.split(";")[0], "x-workbench-bind": bind };
   assert.equal((await fetch(base + "/api/v1/workbench/session", { headers })).status, 200);
   assert.equal((await fetch(url, { headers })).status, 403);
+  const graphUrl = url.replace("records", "graph");
+  assert.equal((await fetch(graphUrl)).status, 401);
+  assert.equal((await fetch(graphUrl, { headers })).status, 403);
+  assert.equal((await fetch(graphUrl, wb({ method: "POST", body: "{}" }))).status, 405);
+  assert.equal((await fetch(graphUrl.replace(enrollment, randomUUID()), wb())).status, 409);
+  const graph = await (await fetch(graphUrl, wb())).json();
+  assert.equal(graph.scope, "graph");
+  assert.equal(graph.records.rows[0].body, "Private correction");
+  assert.doesNotMatch(JSON.stringify(graph.shared), /Private correction|Owner grounds|shareId/);
   assert.equal((await fetch(url, wb({ method: "POST", body: "{}" }))).status, 405);
   const res = await fetch(url, wb());
   assert.equal(res.status, 200);
@@ -156,6 +166,61 @@ test("current record, older pin, exact observation and deletion follow existing 
   registry.change({ action: "withdraw", id: enrollment });
   for (const scope of ["records", "shared", "observations"]) assert.throws(() => read(scope));
 });
+test("universal graph keeps pins distinct from later private corrections, follows exact citations and revokes access", windows, (t) => {
+  const { db, owner, shared, enrollment, item, first, latest, submit, registry, read } = fixture(t);
+  const final = randomUUID();
+  owner.change({ action: "correct", enrollment, item, id: final, predecessor: latest, body: "Current decision", grounds: "Another reason" });
+  const id = randomUUID();
+  db.prepare(
+    "INSERT INTO knowledge_candidates (id,enrollment,collection,audience,item,revision,digest,span_start,span_end,kind,author_unit,proposed_at) VALUES(?,?,?,?,?,?,?,0,6,'observation','Test task',1)",
+  ).run(id, enrollment, randomUUID(), randomUUID(), item, item, first.digest);
+  const also = submit("Also shared");
+  const current = owner.read(enrollment, also).rows[0];
+  shared.share(enrollment, also, current.digest, randomUUID());
+  shared.contribute(enrollment, "Same session", "1", "Contribution A", "First");
+  shared.contribute(enrollment, "Same session", "2", "Contribution B", "Second");
+  const preview = read("shared");
+  const before = db.prepare("SELECT total_changes() n").get();
+  const graph = () => networkOf(projectMemoryGraph(enrollment, owner, shared));
+  const { nodes, edges } = graph();
+  assert.equal(nodes.length, 6);
+  assert.equal(nodes.filter((n) => n.id === also).length, 1);
+  assert.equal(nodes.find((n) => n.id === also)?.visibility, "Shared");
+  assert.equal(nodes.find((n) => n.id === final)?.visibility, "Owner only");
+  assert.equal(nodes.find((n) => n.id === id)?.visibility, "Owner only");
+  assert.equal(edges.find((e) => e.relation === "Cites")?.to.id, item);
+  assert.equal(edges.find((e) => e.relation === "Earlier version of")?.to.id, final);
+  assert.equal(edges.filter((e) => e.relation === "Same reporter").length, 1);
+  assert.equal(related(edges, nodes.find((n) => n.id === item)!).length, 2);
+  assert.deepEqual(read("shared"), preview);
+  assert.deepEqual(db.prepare("SELECT total_changes() n").get(), before);
+  const pin = shared.page(enrollment).rows.find((r) => r.revision === item)!;
+  shared.hide(enrollment, item, first.digest, pin.shareId);
+  assert.ok(!graph().nodes.some((n) => n.id === item));
+  assert.ok(!graph().edges.some((e) => e.relation === "Cites"));
+  owner.change({ action: "delete", enrollment, item, predecessor: final, id: randomUUID() });
+  assert.doesNotMatch(JSON.stringify(graph()), /Shared original|Current decision|Another reason/);
+  registry.change({ action: "withdraw", id: enrollment });
+  assert.throws(graph);
+});
+
+test("the owner graph spans multiple source pages, discloses its bound and reserves one position per record", windows, (t) => {
+  const { submit, enrollment, owner, shared } = fixture(t);
+  for (let i = 0; i < 156; i++) submit("Same wording");
+  const snapshot = () => projectMemoryGraph(enrollment, owner, shared);
+  const first = networkOf(snapshot());
+  assert.equal(first.nodes.length, 158);
+  assert.equal(first.limited, false);
+  const { points } = graphLayout(first.nodes);
+  assert.equal(new Set([...points.values()].map((p) => JSON.stringify(p))).size, 158);
+  assert.equal(first.edges.length, 1);
+  for (let i = 0; i < 344; i++) submit("Sample");
+  const more = snapshot();
+  assert.equal(more.records.rows.length, 500);
+  assert.ok(networkOf(more).limited);
+  assert.equal(more.shared.rows.length, 1);
+});
+
 test("one read transaction covers every projection and ends on error", windows, (t) => {
   const { db, owner, read } = fixture(t);
   const steps: string[] = [];

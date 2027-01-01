@@ -1,5 +1,5 @@
 // Launched by setup-desktop.mjs after build:web. No real profile or provider calls.
-import { app } from "electron";
+import { app, BrowserWindow, screen } from "electron";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,6 +7,20 @@ import { tmpdir } from "node:os";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { setupWindow, spendingSummary } from "../../app/api-setup.mjs";
+import { titleBarOptions } from "../../app/titlebar.mjs";
+
+function checkOverlay(host, dialog) {
+  const expected = host.getContentBounds();
+  const actual = dialog.getBounds();
+  // Windows can round the far edge out by one DIP on a fractional-scale display.
+  const rounding = Number.isInteger(screen.getDisplayMatching(expected).scaleFactor) ? 0 : 1;
+  assert.equal(actual.x, expected.x);
+  assert.equal(actual.y, expected.y);
+  for (const side of ["width", "height"]) {
+    const extra = actual[side] - expected[side];
+    assert.ok(extra >= 0 && extra <= rounding, `Overlay ${side} ${actual[side]} over ${expected[side]}`);
+  }
+}
 
 const root = mkdtempSync(join(tmpdir(), "ac-test-private-settings-"));
 const output = join(import.meta.dirname, "../../dist/api-setup-check");
@@ -95,11 +109,22 @@ app.whenReady().then(async () => {
     const previous=await summary();
     assert.equal(previous.limits.saved,true);
     assert.equal(previous.ledger,null);
+    const host=new BrowserWindow({show:false,width:820,height:690,...titleBarOptions("dark")});
+    host.setMenuBarVisibility(false);
+    await host.loadURL("data:text/html,<title>Settings</title>");
     for(const theme of ["light","dark"]){
       win.destroy();
-      win=await setupWindow({provider:"claude-agent",node,theme,root,limitsOnly:true,check:true});
+      const zoom=theme==="light"?1.25:1;
+      host.webContents.setZoomFactor(zoom);
+      win=await setupWindow({parent:host,provider:"claude-agent",node,theme,root,limitsOnly:true,check:true});
+      assert.ok(win.isModal());
+      checkOverlay(host,win);
+      assert.equal(win.webContents.getZoomFactor(),zoom);
       await until("!!document.querySelector('dialog[open] input')");
       assert.equal(await run("!!document.querySelector('input[type=password]')"),false);
+      assert.equal(await run("getComputedStyle(document.body).backgroundColor"),"rgba(0, 0, 0, 0)");
+      assert.equal(await run("getComputedStyle(document.querySelector('.api-limit-overlay')).backgroundColor"),"rgba(0, 0, 0, 0)");
+      assert.ok(await run("document.querySelector('dialog[open]').innerText.includes('Anthropic API')"));
       await snap("limits-"+theme);
       await type(1,"99999999");
       await until("document.body.innerText.includes('Exceeds monthly')");
@@ -107,7 +132,9 @@ app.whenReady().then(async () => {
       await click("Keep editing");
       assert.equal(await run("document.querySelectorAll('input')[1].value"),"99999999");
       if(theme==="dark"){
-        win.setSize(640,940);
+        host.setContentSize(640,940);
+        await until(`Math.abs(innerWidth - ${host.getContentBounds().width}) <= 1`);
+        checkOverlay(host,win);
         win.webContents.setZoomFactor(2);
         await snap("limits-error-zoom");
       }
@@ -119,6 +146,7 @@ app.whenReady().then(async () => {
       win=undefined;
       if(theme==="light")await open("claude-agent");
     }
+    host.destroy();
     await open("claude-agent","dark",true);
     await click("Open Claude chat");
     await until("!!document.querySelector('textarea')");

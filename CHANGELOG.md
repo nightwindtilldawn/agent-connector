@@ -13,6 +13,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Universal graph** in the desktop Memory viewer combines the enrolled project’s owner records, observations and shared copies with visibility labels. The viewer opens on Shared preview. Session permissions stay unchanged.
+
+- **Externally launched Grok Build sessions.** Agent Connector discovers sessions the user opens in Grok Build from the host daemon's `meta.json`, places them with the existing session organization rules, and keeps them view-only. It preserves earlier session keys, withholds transcripts with ambiguous workspace paths and shows measured tokens without counting them twice under Cursor. Finding a session does not grant messaging, Team tools, Shared Memory or spending.
 - **[API spending](docs/api-workbench.md#spending-in-settings).** Open a provider from Integrations or compare local API budgets in Usage. Review daily estimates, holds and reports, then adjust limits in the private Windows editor.
 - **[Private API conversations](docs/api-workbench.md).** Set up OpenAI and Anthropic in Windows Settings and open supervised chats from New session. Unreported estimates count toward the budget with a 20% buffer. With reporting enabled, open chats check provider costs every five hours and replace covered estimates automatically. Schema 54 upgrades the recognized billing trial without replaying requests.
 - [Shared Memory checkpoints](docs/ordinary-mcp-memory.md#contribution-checkpoints) prompt agents to share a reusable finding with evidence after checked work. Existing permissions apply. Automatic submissions have duplicate checks and limits per session and project.
@@ -125,6 +128,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **The deployment command works from Claude Code's shell and while the app is still closing.** `carry` and `recover` go on from a copy that now has every file they need; before, both ended at once. The command they print for settling a deployment that was cut short names the installation and the data folder, so it works from any shell. The app starts again also where a shell tells Windows not to look for programs in the current folder. A checkpoint leaves out the app's own `LOCK` files, waits up to 5 s for a file another program has open, and names the file if that doesn't help.
 - The last session’s menu opens clear of its trigger. A second click closes the menu safely.
 - Guidelines checks the current revision after losing a save response. Refused task offers keep the recipient, and delayed responses leave newer dialogs alone.
 - Leaving Knowledge asks before discarding unsent Claude task text, alongside any unfinished owner excerpt or correction. It still asks while the project folder is unavailable.

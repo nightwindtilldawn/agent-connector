@@ -70,6 +70,57 @@ app.whenReady().then(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,'Unsaved owner draft');
         editor.dispatchEvent(new Event('input',{bubbles:true}));void 0`);
       await click(entry);
+      await wait(contains("The shared copy stayed pinned."));
+      if(await run(contains("Corrections stay private")+" || "+contains("only the exact revision the owner shared"))) throw Error("Private text on entry");
+      await shot("opening");
+      await mode("Universal graph");
+      await wait("document.querySelectorAll('.mx-star button').length===8");
+      await wait(contains("Owner only"));
+      await wait(contains("Observation"));
+      await wait(contains("Shared copy"));
+      if (await run("document.querySelectorAll('.mx-sky line[data-tone]').length!==2")) throw Error("Expected a citation and an earlier pin");
+      if (size !== "wide") await run("document.querySelector('.mx-work').scrollIntoView({block:'start'})");
+      await shot("universal");
+      if(size==="wide"){
+        await click("document.querySelector('.mx-work [aria-label=\"Zoom in\"]')");
+        await wait(contains("125%"));
+        await action("125%");
+        await run(`const graphSearch=document.querySelector('.mx-search input');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(graphSearch,'Share the latest project decisions');
+          graphSearch.dispatchEvent(new Event('input',{bubbles:true}));void 0`);
+        await wait("document.querySelectorAll('.mx-star button').length===1");
+        await run(`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(graphSearch,'');
+          graphSearch.dispatchEvent(new Event('input',{bubbles:true}));void 0`);
+        await wait("document.querySelectorAll('.mx-star button').length===8");
+      }
+      await click(`document.querySelector('.mx-star button[aria-label^="Owner record · Shared"]')`);
+      await wait("document.querySelector('.mx-inspect')?.innerText.includes('Correction reason · Owner only') && "+contains("Private planning note."));
+      if (size === "wide") await shot("visibility");
+      const narrow = await run("document.querySelector('.mx-layout').clientWidth<=720");
+      const observation = "document.querySelector('.mx-star button[aria-label^=Observation]')";
+      await click(observation);
+      await wait("document.querySelector('.mx-inspect')?.innerText.includes('Cites')");
+      if (narrow) {
+        const revealed = "(()=>{const body=document.querySelector('.mx-inspect .mx-body').getBoundingClientRect();return body.top>=document.querySelector('.mx-toolbar').getBoundingClientRect().bottom-2 && body.top<innerHeight-20})()";
+        await wait(revealed);
+        await shot("graph-inspector");
+        await run("document.querySelector('.mx-layout').scrollTop=0");
+        await click(observation);
+        await wait(revealed);
+      }
+      await click("document.querySelector('.mx-inspect .ui-list-row button')");
+      await wait("document.querySelector('.mx-inspect')?.innerText.includes('Corrections stay private')");
+      if (narrow) await run("document.querySelector('.mx-layout').scrollTop=0");
+      await mode("Memory map");
+      await wait(contains("The shared copy stayed pinned."));
+      if (narrow) {
+        await sleep(120);
+        if (await run("document.querySelector('.mx-layout').scrollTop>50")) throw Error("Stale graph selection scrolled the map");
+      }
+      if (await run(contains("Private planning note."))) throw Error("Owner correction reason leaked into preview");
+      if(await run(contains("Corrections stay private")+" || "+contains("only the exact revision the owner shared"))) throw Error("Private wording retained after graph");
+      await mode("Owner records");
+      await wait(contains("Sessions can read"));
       await wait(contains("Linked records"));
       await wait("Math.abs(document.querySelector('.memory-explorer').getBoundingClientRect().bottom-innerHeight)<2");
       await shot("map");
@@ -196,6 +247,9 @@ app.whenReady().then(async () => {
         if(await run("window.extraReads || Array.from(document.querySelectorAll('#settings-panel button')).filter(b=>b.innerText.includes('Memory viewer')).length!==1"))throw Error("Viewer did not clean up on enrollment failure");
         await run("window.fetch=online;void 0");
         await click(entry);
+        await wait(contains("The shared copy stayed pinned."));
+        if(await run(contains("The next correction arrived automatically.")))throw Error("Private correction visible on reopen");
+        await mode("Owner records");
         await wait(contains("The next correction arrived automatically."));
       }
       await run("document.querySelector('.memory-explorer').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));void 0");
