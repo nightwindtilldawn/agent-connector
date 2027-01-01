@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
+import { cursorTokenRing } from "./agents/grok-token-ring.ts";
 import { composeEngine, watchTurns } from "./compose.ts";
 import { needsBillingUpgrade, tidyLedger } from "./db.ts";
 import { grokLaunchExecutable } from "./grok-build.ts";
@@ -167,6 +168,7 @@ const closeSetup = guided && process.send ? desktopOnboarding(db, config.dataDir
 let cursorStatus: NativeBuildAvailability = "absent";
 const server = startServer({
   nativeUsage: () => cursorStatus,
+  cursorReading: cursorTokenRing(config.grokHome),
   ...parts,
   launchers,
   nativeReleases,

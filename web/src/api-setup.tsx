@@ -308,7 +308,7 @@ function Editor({ initial, workspace, limitsOnly, reporting }: { reporting: bool
           onChange={(e) => prompt(e.currentTarget.value)}
         />
         <TextField
-          label="Stop at %"
+          label="Stop at (%)"
           error={!(limits.stopPercent >= 1 && limits.stopPercent <= 99) ? "Enter 1–99." : undefined}
           inputMode="numeric"
           value={percent}
@@ -322,7 +322,7 @@ function Editor({ initial, workspace, limitsOnly, reporting }: { reporting: bool
         <CardSection>
           <StatusList wrap>
             <StatusItem tone="neutral" label="Monthly stop" value={"$" + dollars(threshold(limits.monthlyCents, limits.stopPercent))} />
-            <StatusItem tone="neutral" label="First prompt stop" value={"$" + dollars(preview.stopAt)} />
+            <StatusItem tone="neutral" label="Per-prompt stop" value={"$" + dollars(preview.stopAt)} />
           </StatusList>
           <CardHelp>
             Up to ${dollars(preview.reserved)} is held before sending. Estimates include a 20% budget buffer until a matching cost report arrives. A stop can
@@ -336,7 +336,7 @@ function Editor({ initial, workspace, limitsOnly, reporting }: { reporting: bool
   );
   if (limitsOnly)
     return (
-      <main className="api-key-editor">
+      <main className="api-key-editor api-limit-overlay">
         <Dialog
           open
           title="Edit spending limits"
@@ -353,7 +353,10 @@ function Editor({ initial, workspace, limitsOnly, reporting }: { reporting: bool
             </Actions>
           }
         >
-          <CardHelp>{apiLabel(profile)} · USD · Monitored budget</CardHelp>
+          <span className="api-limit-provider">
+            <AgentLogo agent={profile.agent} size={18} />
+            {apiLabel(profile)} · USD · Monitored budget
+          </span>
           {!saved && <Notice tone="warning">Key removed. Reopen setup to reconnect.</Notice>}
           {fields}
           <Button
@@ -364,7 +367,7 @@ function Editor({ initial, workspace, limitsOnly, reporting }: { reporting: bool
               prompt("0.00");
             }}
           >
-            Set both to zero
+            Set both limits to zero
           </Button>
           {message && <Notice tone="danger">{message.text}</Notice>}
           {confirm}
@@ -470,4 +473,20 @@ async function start() {
   document.documentElement.dataset.theme = result.theme === "dark" ? "dark" : "light";
   root.render(<Editor initial={result.view} workspace={result.workspace} limitsOnly={result.limitsOnly} reporting={result.reporting} />);
 }
-start().catch(() => root.render(<Notice tone="danger">Private API setup requires the Windows desktop app and access to your encrypted storage.</Notice>));
+// Slow encrypted storage must never leave an invisible modal blocking Settings.
+const waiting = window.setTimeout(() => {
+  root.render(
+    <Dialog open title="Reading API settings…" onClose={() => window.close()}>
+      <CardHelp>Checking this computer for saved settings.</CardHelp>
+    </Dialog>,
+  );
+}, 350);
+start()
+  .finally(() => window.clearTimeout(waiting))
+  .catch(() =>
+    root.render(
+      <Dialog open title="API setup unavailable" onClose={() => window.close()}>
+        <Notice tone="danger">Private API setup requires the Windows desktop app and access to your encrypted storage.</Notice>
+      </Dialog>,
+    ),
+  );

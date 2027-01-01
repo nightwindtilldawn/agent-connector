@@ -5,7 +5,7 @@ import { setupProviders as apiProviders, type SetupProvider } from "../../src/ap
 import { Button, NavRow, FieldMessage, SettingsGroup, SettingRow } from "./ui/index.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 
-export function ApiSetupLink({ agent }: { agent?: string }) {
+export function ApiSetupLink({ agent, onNavigate }: { agent?: string; onNavigate?: () => void }) {
   const open = typeof window !== "undefined" && window.agentConnector?.openApiSetup;
   const spend = useContext(SpendingContext);
   const [busy, setBusy] = useState(false);
@@ -28,6 +28,11 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
   const rows = providers.map((p) => {
     const info = figures(spend.rows?.find((r) => r.id === p.id));
     const available = typeof window !== "undefined" && !!window.agentConnector?.apiSpending;
+    const destination = "spend-" + (agent ? "agent" : "billing") + "-" + p.id;
+    function dashboard() {
+      onNavigate?.();
+      spend.open(p.id);
+    }
     return (
       <Fragment key={p.id}>
         <SettingRow
@@ -49,21 +54,21 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
           }
         >
           {open ? (
-            <Button size="sm" aria-label={available ? "Manage " + apiLabel(p) : undefined} disabled={busy} onClick={() => edit(p.id)}>
+            <Button
+              size="sm"
+              variant="quiet"
+              aria-label={available ? "Manage " + apiLabel(p) : undefined}
+              data-return={available ? destination + "-manage" : undefined}
+              disabled={busy}
+              onClick={available ? dashboard : () => edit(p.id)}
+            >
               {available ? "Manage" : "Key & budget"}
             </Button>
           ) : (
             <span>Unavailable</span>
           )}
         </SettingRow>
-        {available && (
-          <NavRow
-            id={"spend-" + (agent ? "agent" : "billing") + "-" + p.id}
-            label="API spending"
-            summary={spend.loading ? "Reading…" : info.summary}
-            onOpen={() => spend.open(p.id)}
-          />
-        )}
+        {available && <NavRow id={destination} label="API spending" summary={spend.loading ? "Reading…" : info.summary} onOpen={dashboard} />}
       </Fragment>
     );
   });
@@ -76,11 +81,7 @@ export function ApiSetupLink({ agent }: { agent?: string }) {
   return agent ? (
     content
   ) : (
-    <SettingsGroup
-      id="private-api-setup"
-      title="API budgets"
-      help="Keys and budgets use the private desktop setup window. They do not change subscription sessions."
-    >
+    <SettingsGroup id="private-api-setup" title="API budgets" help="Choose a provider to manage API spending. Subscription sessions are separate.">
       {content}
     </SettingsGroup>
   );

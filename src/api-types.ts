@@ -27,6 +27,13 @@ export type ClaudeTaskView =
 
 /** A bounded desktop-only read. Shared rows deliberately omit owner actions and private history. */
 export type MemoryScope = "records" | "shared" | "observations";
+/** Desktop owner only. Never pass this combined view to a session. */
+export interface ProjectMemoryGraph {
+  scope: "graph";
+  records: KnowledgePage;
+  observations: CandidatePage;
+  shared: { rows: (SessionRecord & { item?: string })[]; next: string | null };
+}
 export interface MemoryQuery {
   enrollment: string;
   scope: MemoryScope;
@@ -147,7 +154,18 @@ export interface ModelUsage {
   origin?: string;
 }
 
+/** Latest desktop token ring. Input already includes both cache counts. */
+export interface CursorReading {
+  at: number;
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 export interface AgentUsage {
+  cursorReading?: CursorReading;
   models: ModelUsage[];
   charges: { integration: string; source: import("./billing-types.ts").PaidSource; cents: number | null; pending: number }[];
   /** Missing measurements stay distinct from a recorded zero. */

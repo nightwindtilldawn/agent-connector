@@ -83,6 +83,8 @@ export interface QuotaWindow {
 }
 
 export interface QuotaReading {
+  /** A display-only reading can expire before its plan resets. */
+  validUntil?: number;
   agent: string;
   account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];
@@ -488,6 +490,8 @@ export const api = {
     }),
   memoryViewer: (query: import("../../src/api-types.ts").MemoryQuery, signal: AbortSignal) =>
     get<import("../../src/api-types.ts").MemorySnapshot>("/api/v1/knowledge/viewer?" + new URLSearchParams({ ...query }), signal),
+  projectMemoryGraph: (enrollment: string, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").ProjectMemoryGraph>("/api/v1/knowledge/viewer?" + new URLSearchParams({ enrollment, scope: "graph" }), signal),
   desktopSession: (signal: AbortSignal) => get<{ via: string }>("/api/v1/workbench/session", signal),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>

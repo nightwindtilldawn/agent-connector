@@ -42,6 +42,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
+import { cursorQuota } from "./grok-usage.ts";
 import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
@@ -53,7 +54,7 @@ import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { SessionRecords } from "./knowledge/session-records.ts";
-import { memorySnapshot } from "./knowledge/viewer.ts";
+import { memorySnapshot, projectMemoryGraph } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
@@ -203,6 +204,7 @@ export interface ServerOptions {
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
   nativeUsage?: () => NativeBuildAvailability;
+  cursorReading?: () => import("./api-types.ts").CursorReading | undefined;
   /** The Provider Capability Registry, for its read-only Settings page. */
   registry?: Registry;
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
@@ -263,6 +265,7 @@ export function startServer({
   claudeQualification,
   boundServer,
   nativeUsage = nativeBuildAvailability,
+  cursorReading,
   externalShutdown = false,
   claudeReadPilot,
   sessionMemory,
@@ -463,6 +466,21 @@ export function startServer({
       notify();
     }
   }, 2000).unref();
+
+  // Project only the desktop's validated reading. Keep the catalog and account identity
+  // private, and leave the quota service's billing, registry and history inputs untouched.
+  function displayQuotas(desktop: boolean) {
+    const list = quotas?.list() ?? [];
+    if (!desktop) return list;
+    try {
+      const catalog = nativeReleases.find((r) => r.legacy);
+      const reading = catalog && grokBuildAllowance(catalog.view());
+      if (reading) return [...list, cursorQuota(reading)];
+    } catch {
+      // A broken optional catalog must not hide other providers' limits.
+    }
+    return list;
+  }
 
   const server = boundServer ?? createServer();
   server.on("request", async (req, res) => {
@@ -761,6 +779,8 @@ export function startServer({
             if (!desktopOwner) return json(res, 403, { error: "Open the memory viewer in the desktop app." });
             if (method !== "GET") return json(res, 405, { error: "Read only." });
             try {
+              if (url.searchParams.get("scope") === "graph")
+                return json(res, 200, projectMemoryGraph(url.searchParams.get("enrollment") ?? "", curation, sharedRecords));
               return json(res, 200, memorySnapshot(url.searchParams, curation, sharedRecords));
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
@@ -1339,7 +1359,10 @@ export function startServer({
         if (path === "/api/stats") {
           const edges = parseEdges(url.searchParams.get("edges"));
           if (!edges) return json(res, 400, { error: "edges: 2 to 400 increasing times" });
-          const report = url.searchParams.get("view") === "agents" ? agentUsage(db, edges, desktopOwner) : stats(db, edges);
+          const agents = url.searchParams.get("view") === "agents";
+          const report = agents ? agentUsage(db, edges, desktopOwner) : stats(db, edges);
+          const reading = desktopOwner && agents && cursorReading?.();
+          if (reading && reading.at >= edges[0] && reading.at < edges[edges.length - 1]) Object.assign(report, { cursorReading: reading });
           const availability = cursorAvailability(nativeUsage());
           if (availability) report.availability = availability;
           return json(res, 200, report);
@@ -1351,7 +1374,7 @@ export function startServer({
             requests.cards().filter((card) => desktopOwner || !desktopSession(card.agent)),
           );
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
-        if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        if (path === "/api/quotas") return json(res, 200, displayQuotas(desktopOwner));
         // Read-only: what the registry holds about each signed-in account. It changes nothing and reaches no service.
         if (path === "/api/registry") {
           return registry
@@ -1614,7 +1637,7 @@ export function startServer({
           const error = quotas.balances.setToolbarCurrency(agent, account, currency);
           if (error) return json(res, 400, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/balances/stop-counting" && quotas) {
           const { key } = await readBody(req);
@@ -1622,7 +1645,7 @@ export function startServer({
           const error = quotas.balances.stopCounting(key);
           if (error) return json(res, 409, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/balances/reference" && quotas) {
           const { key } = await readBody(req);
@@ -1630,11 +1653,11 @@ export function startServer({
           const error = quotas.balances.resetReference(key);
           if (error) return json(res, 404, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/quotas/refresh") {
           await quotas?.refresh(true);
-          return json(res, 200, quotas?.list() ?? []);
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         const hookSwitch = /^\/api\/hooks\/(claude|codex)$/.exec(path);
         if (hookSwitch) {

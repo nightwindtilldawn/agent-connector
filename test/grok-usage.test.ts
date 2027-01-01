@@ -18,6 +18,7 @@ process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
 process.env.ANTIGRAVITY_HOME = join(root, "antigravity-none");
 process.env.DSH_HOME = join(root, "dsh");
 
+const { cursorTokenRing } = await import("../src/agents/grok-token-ring.ts");
 const { openDb } = await import("../src/db.ts");
 const { agentUsage } = await import("../src/agent-usage.ts");
 const { summary } = await import("../src/queries.ts");
@@ -565,6 +566,87 @@ test("Empty and truncated measurements cannot erase recorded usage, and switchin
     assert.deepEqual(poll(), { written: 1, availability: "measured" });
     assert.equal(summary(db, 0).total.total, 35);
   } finally {
+    db.close();
+  }
+});
+
+const ringLine =
+  '2026-01-01T09:00:00.000Z DEBUG Setting token details for client token ring meta={module_version: "build", serving: "release", loop: "local_loop", action: "resumeAction", modelName: "grok-4.7", usedTokens: 138, maxTokens: 128000, inputTokens: 120, outputTokens: 18, cacheReadTokens: 90, cacheWriteTokens: 10}';
+const ringValue = { at: Date.parse("2026-01-01T09:00:00.000Z"), model: "grok-4.7", input: 120, output: 18, cacheRead: 90, cacheWrite: 10 };
+
+test("the latest complete Cursor token ring is a bounded snapshot, never a sum or a context limit", () => {
+  const home = join(root, "ring");
+  const dir = join(home, "agent-host-daemon"),
+    log = join(dir, "daemon.log");
+  mkdirSync(dir, { recursive: true });
+  const read = cursorTokenRing(home);
+  assert.equal(read(), undefined);
+  const older = ringLine.replace("09:00", "08:00").replace("grok-4.7", "grok-4.6");
+  writeFileSync(log, "x".repeat(800000) + "\n" + [older, ringLine, ringLine, ringLine.replace("09:00", "10:00")].join("\r\n"));
+  assert.deepEqual(read(), ringValue);
+  assert.strictEqual(read(), read());
+  writeFileSync(log, [ringLine, older, ""].join("\n"));
+  assert.deepEqual(read(), ringValue);
+  for (const invalid of [
+    ringLine.replace("138", "139"),
+    ringLine.replace("90,", "121,"),
+    ringLine.replace("120,", "-1,"),
+    ringLine.replace("128000", "137"),
+    ringLine.replace("2026", "2999"),
+    ringLine.replace("local_loop", "remote_loop"),
+    ringLine.replace("grok-4.7", "a path"),
+    "extra " + ringLine,
+    ringLine + " trailing",
+    ringLine.replace("120,", "99999999999999999999,"),
+  ]) {
+    writeFileSync(log, invalid + "\n");
+    assert.equal(read(), undefined, invalid);
+  }
+  writeFileSync(log, "x" + ringLine + "\n" + "x".repeat(524288 - ringLine.length - 1));
+  assert.equal(read(), undefined);
+  writeFileSync(log, ringLine + "\n");
+  assert.deepEqual(read(), ringValue);
+  rmSync(log);
+  assert.equal(read(), undefined);
+});
+
+test("Cursor readings stay on the desktop agent report, inside its period and outside every ledger total", async () => {
+  const db = openDb(":memory:");
+  const dataDir = join(root, "ring-server");
+  mkdirSync(dataDir);
+  let calls = 0;
+  const { server, base } = await serveWorkbench({
+    db,
+    dataDir,
+    nativeUsage: () => "unavailable",
+    cursorReading: () => {
+      calls++;
+      return ringValue;
+    },
+  });
+  try {
+    const at = ringValue.at;
+    const path = base + "/api/stats?view=agents&edges=" + at + "," + (at + 1);
+    const { code } = await fetch(base + "/api/v1/workbench/pair-codes", wb({ method: "POST", body: "{}" })).then((r) => r.json());
+    const bind = "a".repeat(64);
+    const pair = await fetch(base + "/api/v1/workbench/pair", { method: "POST", headers: { origin: base }, body: JSON.stringify({ code, bind }) });
+    const browser = await fetch(path, { headers: { origin: base, cookie: pair.headers.get("set-cookie")!.split(";")[0], "x-workbench-bind": bind } });
+    assert.equal(browser.status, 200);
+    assert.equal((await browser.json()).cursorReading, undefined);
+    for (const route of ["/api/summary", "/api/stats?edges=" + at + "," + (at + 1)])
+      assert.equal((await fetch(base + route, wb()).then((r) => r.json())).cursorReading, undefined);
+    assert.equal(calls, 0);
+    const report = await fetch(path, wb()).then((r) => r.json());
+    assert.deepEqual(report.cursorReading, ringValue);
+    assert.deepEqual(report.models, []);
+    assert.deepEqual(report.charges, []);
+    assert.deepEqual(report.availability, { "grok-acp": "unavailable" });
+    for (const end of [at, at + 2])
+      assert.equal((await fetch(base + "/api/stats?view=agents&edges=" + (end - 1) + "," + end, wb()).then((r) => r.json())).cursorReading, undefined);
+    assert.equal(db.prepare("SELECT count(*) as n FROM events").get()?.n, 0);
+  } finally {
+    server.close();
+    server.closeAllConnections();
     db.close();
   }
 });
