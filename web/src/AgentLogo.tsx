@@ -26,6 +26,7 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },
   "grok-acp": { src: cursor },
+  "grok-build": { src: cursor },
   "grok-bot": { src: grokBot },
   antigravity: { src: antigravity },
   "antigravity-cli": { src: antigravity },

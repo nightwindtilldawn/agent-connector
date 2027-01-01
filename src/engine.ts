@@ -1,13 +1,14 @@
 // The engine: finds every agent's transcripts, reads what is new in each and
 // stores it. Files are read from where the last read stopped, whole lines
-// only, so a line being written is picked up on the next pass. Turn marks are
+// only, so a line being written is picked up on the next pass. A document
+// agent (`document: true`) is one JSON file, rewritten whole. Turn marks are
 // taken from the same reading, and listened for beyond it (turn-marks.ts).
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 import type { Db } from "./db.ts";
 import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
-import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
+import type { Agent, DocumentBinding, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
 import { noteAccess } from "./session-access.ts";
@@ -62,6 +63,7 @@ export class Engine extends EventEmitter {
   private agents: Map<string, Agent>;
   private db: Db;
   private chunk: number;
+  private readonly documentKeys = new Map<string, string[]>();
   /** The files whose last read failed. */
   private readonly failed = new Set<string>();
 
@@ -74,6 +76,22 @@ export class Engine extends EventEmitter {
       if (!validIntegrationId(agent.id)) throw new Error("Invalid agent id.");
       if (this.agents.has(agent.id)) throw new Error(`Agent ${agent.id} is registered twice.`);
       this.agents.set(agent.id, agent);
+    }
+    // A complete document is the current record. Re-read it after a restart so a
+    // later parser can clear a field the stored row still holds.
+    const documents = [...this.agents.values()].filter((agent) => agent.document).map((agent) => agent.id);
+    if (documents.length) {
+      const filter = `agent IN (${documents.map(() => "?").join(",")})`;
+      this.db.prepare(`UPDATE files SET mtime = 0 WHERE ${filter}`).run(...documents);
+      // Collect earlier spellings once so a first import doesn't scan every session for each document.
+      const keys = this.db.prepare(`SELECT key FROM sessions WHERE ${filter} ORDER BY rowid`).all(...documents);
+      for (const row of keys) {
+        const key = String(row.key);
+        const group = key.toLowerCase();
+        const spellings = this.documentKeys.get(group) ?? [];
+        spellings.push(key);
+        this.documentKeys.set(group, spellings);
+      }
     }
   }
 
@@ -142,7 +160,18 @@ export class Engine extends EventEmitter {
     for (const row of rows) {
       const agent = this.agents.get(row.agent);
       const st = statOrNull(row.path);
-      if (!agent || !st) continue;
+      if (!agent) continue;
+      if (agent.watchOnly?.(row.path)) {
+        // A separate reader owns the contents. A disappearing transcript clears the open view too.
+        const size = st?.size ?? 0;
+        const mtime = st?.mtimeMs ?? 0;
+        if (size !== row.size || mtime !== row.mtime) {
+          this.db.prepare("UPDATE files SET size = ?, mtime = ? WHERE path = ?").run(size, mtime, row.path);
+          changed++;
+        }
+        continue;
+      }
+      if (!st) continue;
       if (st.size === row.size && st.mtimeMs === row.mtime) continue;
       try {
         const marks: TurnEvent[] = [];
@@ -174,10 +203,12 @@ export class Engine extends EventEmitter {
     const size = text ? text.length : fileSize;
     // A file that shrank was rewritten: read it again from the start. Keys are
     // per call, so calls already stored are not counted twice.
-    if (size < offset) {
+    if (size < offset && !agent.document) {
       offset = 0;
       state = {};
     }
+    // Re-read the whole document, retaining the parser's identity evidence even on truncation.
+    if (agent.document) offset = 0;
     const seen = new Set<string>();
     const fd = text ? -1 : openSync(row.path, "r");
     let any = false;
@@ -186,41 +217,50 @@ export class Engine extends EventEmitter {
       const readAt = (into: Buffer, at: number) => (text ? text.copy(into, 0, at, at + into.length) : readSync(fd, into, 0, into.length, at));
       const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, mtime, readAt, chunk: this.chunk });
       const sink = listener.beside(this.sink(agent.id, seen));
-      while (offset < size) {
-        const length = Math.min(this.chunk, size - offset);
-        const buffer = Buffer.alloc(length);
-        const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
-        const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
-        if (end < 0) {
-          // No whole line in this chunk. A line longer than a chunk is skipped.
-          if (length === this.chunk) {
-            listener.leave(offset);
-            offset += got;
-          }
-          break;
+      if (agent.document) {
+        any = this.readDocument(agent, row.path, size, state, sink, readAt);
+        // A write still in progress is left unread, so the next pass tries again.
+        if (!any) {
+          this.db.exec("ROLLBACK");
+          return false;
         }
-        let start = 0;
-        while (start <= end) {
-          const nl = buffer.indexOf(0x0a, start);
-          let text = buffer.toString("utf8", start, nl).trim();
-          if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-          if (text) {
-            let value: any;
-            try {
-              value = JSON.parse(text);
-            } catch {
-              value = undefined; // a broken line: skip it
+        offset = size;
+      } else
+        while (offset < size) {
+          const length = Math.min(this.chunk, size - offset);
+          const buffer = Buffer.alloc(length);
+          const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
+          const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
+          if (end < 0) {
+            // No whole line in this chunk. A line longer than a chunk is skipped.
+            if (length === this.chunk) {
+              listener.leave(offset);
+              offset += got;
             }
-            if (value && typeof value === "object") {
-              const line: Line = { path: row.path, offset: offset + start, state };
-              agent.parseLine(value, line, sink);
-              any = true;
-            }
+            break;
           }
-          start = nl + 1;
+          let start = 0;
+          while (start <= end) {
+            const nl = buffer.indexOf(0x0a, start);
+            let text = buffer.toString("utf8", start, nl).trim();
+            if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+            if (text) {
+              let value: any;
+              try {
+                value = JSON.parse(text);
+              } catch {
+                value = undefined; // a broken line: skip it
+              }
+              if (value && typeof value === "object") {
+                const line: Line = { path: row.path, offset: offset + start, state };
+                agent.parseLine(value, line, sink);
+                any = true;
+              }
+            }
+            start = nl + 1;
+          }
+          offset += end + 1;
         }
-        offset += end + 1;
-      }
       listener.finish(offset);
       for (const mark of listener.marks) this.emit("turn", mark);
       this.db
@@ -238,6 +278,37 @@ export class Engine extends EventEmitter {
     return any;
   }
 
+  /** One JSON document, with or without a trailing newline. A write still in progress is left for the next pass. */
+  private readDocument(
+    agent: Agent,
+    path: string,
+    size: number,
+    state: Record<string, any>,
+    sink: Sink,
+    readAt: (into: Buffer, at: number) => number,
+  ): boolean {
+    if (size <= 0 || size > this.chunk) return false;
+    const buffer = Buffer.alloc(size);
+    if (readAt(buffer, 0) !== size) return false;
+    let text = buffer.toString("utf8");
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    let value: any;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (!value || typeof value !== "object") return false;
+    const priorDocuments = (id: string) => {
+      const key = agent.id + ":" + id;
+      const lookup = this.db.prepare(`SELECT s.session_id, s.cwd, f.state FROM sessions s
+        LEFT JOIN files f ON f.path = s.file AND f.agent = s.agent WHERE s.agent = ? AND s.key = ?`);
+      return (this.documentKeys.get(key.toLowerCase()) ?? [key]).flatMap((k) => lookup.all(agent.id, k)) as unknown as DocumentBinding[];
+    };
+    agent.parseLine(value, { path, offset: 0, state, priorDocuments }, sink);
+    return true;
+  }
+
   /** What a parser stores through. `seen` collects the key of each session it stores a record for. */
   private sink(agent: string, seen: Set<string>): Sink {
     const db = this.db;
@@ -245,7 +316,7 @@ export class Engine extends EventEmitter {
     const fields = db.prepare(`
       UPDATE sessions SET
         file = COALESCE($file, file),
-        cwd = COALESCE($cwd, cwd),
+        cwd = CASE WHEN $clearCwd = 1 THEN NULL ELSE COALESCE($cwd, cwd) END,
         client = COALESCE($client, client),
         started_at = CASE WHEN $at IS NULL THEN started_at ELSE MIN(COALESCE(started_at, $at), $at) END,
         updated_at = CASE WHEN $at IS NULL THEN updated_at ELSE MAX(COALESCE(updated_at, $at), $at) END
@@ -281,7 +352,14 @@ export class Engine extends EventEmitter {
       return key;
     };
     const touch = (key: string, at: number | null, u?: SessionUpdate) =>
-      fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
+      fields.run({
+        file: u?.file ?? null,
+        cwd: typeof u?.cwd === "string" ? u.cwd : null,
+        clearCwd: u?.cwd === null ? 1 : 0,
+        client: u?.client ?? null,
+        at,
+        key,
+      });
     return {
       session(u: SessionUpdate) {
         const key = keyOf(u.sessionId);

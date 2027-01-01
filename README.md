@@ -230,9 +230,13 @@ There is no migration of offline permissions or automatic removal of old tempora
 ## Grok
 
 Grok CLI sessions are read from `~/.grok/sessions/…/updates.jsonl` (tokens per finished turn, the title
-from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots and their
-conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
-tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
+from `summary.json`, open sessions from `active_sessions.json`). Sessions opened in Grok Build itself
+are read from `~/.grok/agent-host-daemon/sessions/…/meta.json` and listed view-only. A conversation
+appears when the host has written its transcript and the workspace is unambiguous. Session details
+show tokens reported by that daemon. Usage counts them once under Cursor. Finding a session does not grant messaging or
+Team rights. Grok Bot's bots and their conversations come from the app's own cache in
+`%APPDATA%\Grok Bot\sand-client-persistence`; their tokens are kept only on Cursor's servers, so Grok
+Bot sessions show none.
 
 ## Antigravity CLI
 

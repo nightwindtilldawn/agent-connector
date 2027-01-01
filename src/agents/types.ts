@@ -29,7 +29,8 @@ export interface UsageEvent extends Tokens {
 export interface SessionUpdate {
   sessionId: string;
   file?: string;
-  cwd?: string;
+  /** A folder to store. `null` clears a folder the complete document no longer names. Left out: this update does not say. */
+  cwd?: string | null;
   client?: string;
   at?: number; // a line's time: widens started_at / updated_at
   /** A title candidate and its rank: 0 named by the user, 1 generated, 2 first prompt. */
@@ -94,11 +95,19 @@ export interface Sink {
   event(event: UsageEvent, merge: "max" | "replace"): void;
 }
 
+export interface DocumentBinding {
+  session_id: string;
+  cwd: string | null;
+  state: string | null;
+}
+
 export interface Line {
   path: string;
   offset: number; // byte offset where the line starts
   /** Per-file memory a parser keeps between reads; saved with the offset. */
   state: Record<string, any>;
+  /** Earlier spellings and workspace bindings for a case-insensitive document id, oldest first. */
+  priorDocuments?(id: string): DocumentBinding[];
 }
 
 /** Something a session ran in the background, as its client reported it back to the session. */
@@ -136,6 +145,13 @@ export interface Agent {
    * listed throws. That is asked in a step that nothing may interrupt, so it lists no folder it needn't.
    */
   discover(sessions?: ReadonlySet<string>): string[];
+  /**
+   * The discovered file is one JSON document, rewritten whole, not a jsonl log. The engine reads it from the start
+   * whenever its size or time changes, including when the writer left no trailing newline.
+   */
+  document?: true;
+  /** Signal a conversation refresh on changes. Only its dedicated reader may open this file. */
+  watchOnly?(path: string): boolean;
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
   items?(value: any, offset: number, source?: string | null): ConversationItem[];
