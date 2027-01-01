@@ -1,7 +1,34 @@
-import type { MemorySnapshot, SessionRecord } from "../api-types.ts";
+import type { MemorySnapshot, ProjectMemoryGraph, SessionRecord } from "../api-types.ts";
 import type { OwnerCuration } from "./curation.ts";
 import { EnrollmentError } from "./enrollment.ts";
 import type { SessionRecords } from "./session-records.ts";
+
+// Keep a busy project bounded. Preserve each cursor so the UI can disclose a partial graph.
+function collect<T>(page: (before: string | null) => { rows: T[]; next: string | null }) {
+  const rows: T[] = [];
+  let next: string | null = null;
+  do {
+    const batch = page(next);
+    rows.push(...batch.rows);
+    next = batch.next;
+  } while (next && rows.length < 500);
+  return { rows, next };
+}
+
+export function projectMemoryGraph(enrollment: string, owner: OwnerCuration, shared: SessionRecords | undefined): ProjectMemoryGraph {
+  if (!shared) throw new EnrollmentError("Memory view unavailable.");
+  return owner.snapshot(() => {
+    const records = collect((before) => owner.read(enrollment, null, before));
+    const observations = collect((before) => owner.candidates(enrollment, before));
+    const pins = collect((before) => shared.page(enrollment, before));
+    const items = owner.itemsOf(
+      enrollment,
+      pins.rows.filter((r) => r.kind === "owner").map((r) => r.revision),
+    );
+    const rows = pins.rows.map(({ shareId: _action, ...row }) => (row.kind === "owner" ? { ...row, item: items.get(row.revision) } : row));
+    return { scope: "graph", records, observations, shared: { rows, next: pins.next } };
+  });
+}
 
 // Read only through the existing, enrollment-checked projections. No session
 // grants, directory listings, unpinned successors or correction reasons are

@@ -27,6 +27,13 @@ export type ClaudeTaskView =
 
 /** A bounded desktop-only read. Shared rows deliberately omit owner actions and private history. */
 export type MemoryScope = "records" | "shared" | "observations";
+/** Desktop owner only. Never pass this combined view to a session. */
+export interface ProjectMemoryGraph {
+  scope: "graph";
+  records: KnowledgePage;
+  observations: CandidatePage;
+  shared: { rows: (SessionRecord & { item?: string })[]; next: string | null };
+}
 export interface MemoryQuery {
   enrollment: string;
   scope: MemoryScope;

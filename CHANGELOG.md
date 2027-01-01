@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Universal graph** in the desktop Memory viewer combines the enrolled project’s owner records, observations and shared copies with visibility labels. The viewer opens on Shared preview. Session permissions stay unchanged.
+
 - **Externally launched Grok Build sessions.** Agent Connector discovers sessions the user opens in Grok Build from the host daemon's `meta.json`, places them with the existing session organization rules, and keeps them view-only. It preserves earlier session keys, withholds transcripts with ambiguous workspace paths and shows measured tokens without counting them twice under Cursor. Finding a session does not grant messaging, Team tools, Shared Memory or spending.
 - **[API spending](docs/api-workbench.md#spending-in-settings).** Open a provider from Integrations or compare local API budgets in Usage. Review daily estimates, holds and reports, then adjust limits in the private Windows editor.
 - **[Private API conversations](docs/api-workbench.md).** Set up OpenAI and Anthropic in Windows Settings and open supervised chats from New session. Unreported estimates count toward the budget with a 20% buffer. With reporting enabled, open chats check provider costs every five hours and replace covered estimates automatically. Schema 54 upgrades the recognized billing trial without replaying requests.
