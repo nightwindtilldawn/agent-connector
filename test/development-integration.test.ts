@@ -988,6 +988,39 @@ test("an engine that stops in the middle leaves it interrupted, and the next one
   );
 });
 
+test("what an integration found goes to whoever has a branch's task now, and a branch named like a check is told of beside it", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.holds("task-1", ALPHA);
+  // "test" is the check's id too. It conflicts with "one", and "one" fails together with "two".
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }), "a.flag": "x\n" });
+  await w.branches.register(w.caller(ALPHA), { branch: "one", task: "task-1" });
+  await w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"));
+  await w.finished("two", { "b.flag": "x\n" }, BETA);
+  await w.finished("test", { "src/a.txt": lines({ 5: "test" }), "more.txt": "x\n" }, "codex:test", { needs: ["two"] });
+  const v = await w.integrate();
+  assert.deepEqual([v.state, v.failures.map((f) => [f.check, f.cause])], ["failed", [["test", "together"]]]);
+  assert.equal(v.inputs.find((i) => i.ref === "test")?.outcome, "conflict");
+  const news = (who: string) =>
+    w
+      .told(who)
+      .filter((n) => n.kind === "integration-failed")
+      .map((n) => n.facts.check ?? n.facts.ref)
+      .sort();
+  assert.deepEqual(news(LEAD), ["test", "test"], "the conflict, and the check");
+  // ALPHA loses its task before it reads that. Whoever has it next is told, and ALPHA again once it has it back.
+  const holds = async (who: string | null) => {
+    w.holds("task-1", who, "revoked");
+    w.later(1000);
+    await w.look();
+    return [news(ALPHA), news("codex:next"), news(LEAD)];
+  };
+  assert.deepEqual(await holds(null), [[], [], []]);
+  assert.deepEqual(await holds("codex:next"), [[], ["test", "test"], []]);
+  assert.deepEqual(await holds(ALPHA), [["test", "test"], [], []]);
+  assert.deepEqual(await holds(ALPHA), [[], [], []], "once");
+});
+
 test("an integration that the engine's end cut short is told once to the session that asked for it, and to nobody otherwise", async (t) => {
   let began = 0;
   const w = await world(t, {}, (_, { signal }) => {

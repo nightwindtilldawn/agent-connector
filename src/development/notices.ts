@@ -3,10 +3,12 @@
 // sender: its guards, limiters (a team run's turn limit and the pauses), journal and billing gate all apply, and it never
 // carries a branch's name, a path or a run's output. Nothing here retries, schedules or opens a session.
 //
-// Whom it concerns is asked twice: when it is written, and when it is counted, handed over or sent. In between a session
-// can have given its branch away or stopped leading. Then it hears nothing of it any more. Whether it is still about how
-// things are is asked just then too: what isn't, or can't be judged now, is kept back until a record settles it. One that works in another project
-// for now isn't woken: it could read nothing of it there. What waits for it stays until it is back.
+// Whom it is for is asked twice, by the same rule (Branches.audience): when it is written, and when it is counted, handed
+// over or sent. In between a session can have lost the task, given its branch away or stopped leading. Then it hears
+// nothing of it any more, and what it says of who has the task is worked out when it is read. Whether it is still about
+// how things are is asked just then too: what isn't, or can't be judged now, is kept back until a record settles it. One
+// that works in another project for now isn't woken: it could read nothing of it there. What waits for it stays until it
+// is back.
 //
 // A message whose arrival nobody can confirm isn't sent again. Once it had the time to be read, those who lead are told
 // the same in its place, and where that can't be either, the owner is shown it (passOn, unheard).
@@ -46,8 +48,10 @@ interface Row {
 export interface NoticesDeps {
   /** The sessions that lead these branches now. Without it: nobody. */
   leaders?(project: string, refs: readonly string[]): readonly string[];
-  /** Which branches concern a session now, by their names (Branches.concerns). */
-  concerns(project: string, session: string): (refs: readonly string[]) => boolean;
+  /** Whether news of a kind about these branches, by their names, is for a session now (Branches.audience). */
+  concerns(project: string, session: string): (refs: readonly string[], kind: NoticeKind) => boolean;
+  /** What it says by now, where that follows from who has the branch's task. Without it: what was written down. */
+  facts?(project: string, kind: NoticeKind, facts: Record<string, unknown>): Record<string, unknown>;
   /** Whether what a notice says is about how things are, by what is known now (Development.current). */
   current(project: string, notice: { kind: NoticeKind; about: string; facts: Record<string, unknown> }): boolean;
   /** The project a session's folder is in, as the claims place it. */
@@ -78,7 +82,9 @@ export class Notices {
 
   /**
    * Records it for each session, inside the caller's transaction. A session that was told this key before isn't told again.
-   * One that was withdrawn before anybody heard of it told nobody. `branches`: the names of those it is about.
+   * One that was withdrawn before it was read told nobody, and waits again. Its last message still counts: the next one
+   * keeps its distance, and where nobody can say whether that one arrived, no other is sent. `branches`: the names of
+   * those it is about.
    */
   tell(
     project: string,
@@ -91,14 +97,19 @@ export class Notices {
   ): number {
     let told = 0;
     const add = this.db.prepare(
-      "INSERT OR IGNORE INTO development_notices (id, project, session, kind, about, key, branches, facts, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+      "INSERT OR IGNORE INTO development_notices (id, project, session, kind, about, key, branches, facts, state, message, sent_at, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
-    const unheard = this.db.prepare("DELETE FROM development_notices WHERE project = ? AND session = ? AND key = ? AND state = 'void' AND message IS NULL");
+    // A settled row is never changed. This one makes way for one in its place, and one that was read stays.
+    const withdrawn = this.db.prepare(
+      `DELETE FROM development_notices WHERE project = ? AND session = ? AND key = ? AND state = 'void' RETURNING id, message, sent_at`,
+    );
+    const known = this.db.prepare("SELECT 1 FROM agent_messages WHERE id = ? AND state IN ('observed', 'failed')");
     for (const session of new Set(sessions)) {
       if (!session) continue;
-      unheard.run(project, session, key);
-      const id = `dn-${randomUUID().slice(0, 12)}`;
-      told += Number(add.run(id, project, session, kind, about, key, JSON.stringify(branches), JSON.stringify(facts), this.clock()).changes);
+      const before = withdrawn.get(project, session, key) as Pick<Row, "id" | "message" | "sent_at"> | undefined;
+      const [id, message, sentAt] = [before?.id ?? `dn-${randomUUID().slice(0, 12)}`, before?.message ?? null, before?.sent_at ?? null];
+      const its = [id, project, session, kind, about, key, JSON.stringify(branches), JSON.stringify(facts)] as const;
+      told += Number(add.run(...its, message === null || known.get(message) ? "waiting" : "sent", message, sentAt, this.clock()).changes);
     }
     return told;
   }
@@ -140,7 +151,17 @@ export class Notices {
     ).filter((r) => this.current(project, r));
     if (!rows.length) return [];
     const concerns = this.deps.concerns(project, session);
-    return rows.map((r) => ({ ...r, its: concerns(JSON.parse(r.branches)) }));
+    return rows.map((r) => ({ ...r, its: this.isFor(project, r, concerns) }));
+  }
+  /**
+   * Whether it is for its session now. What stands in for another session's news is for whoever leads there, and only while
+   * that may still not have arrived: not once it was read, or is no longer for that session either.
+   */
+  private isFor(project: string, r: Row, concerns = this.deps.concerns(project, r.session)): boolean {
+    const refs = JSON.parse(r.branches) as string[];
+    if (!r.key.startsWith(UNHEARD)) return concerns(refs, r.kind);
+    const first = this.row(r.key.slice(UNHEARD.length));
+    return !!first && this.unsure(project, first) && (this.deps.leaders?.(project, refs) ?? []).includes(r.session);
   }
   private settle(id: string, state: "seen" | "void") {
     this.db.prepare("UPDATE development_notices SET state = ?, settled_at = ? WHERE id = ?").run(state, this.clock(), id);
@@ -150,18 +171,12 @@ export class Notices {
   take(project: string, session: string): NoticeView[] {
     return writeTransaction(this.db, () => {
       const rows = this.open(project, session);
-      for (const r of rows) {
-        this.settle(r.id, r.its ? "seen" : "void");
-        // It has heard of it after all: nobody has to find that out any more.
-        if (r.its)
-          this.db
-            .prepare("UPDATE development_notices SET state = 'void', settled_at = ? WHERE key = ? AND settled_at IS NULL")
-            .run(this.clock(), UNHEARD + r.id);
-      }
+      for (const r of rows) this.settle(r.id, r.its ? "seen" : "void");
       return rows.flatMap((r) => {
         const { id, kind, about } = r;
         const notHeardBy = r.key.startsWith(UNHEARD) && this.row(r.key.slice(UNHEARD.length))?.session;
-        return r.its ? [{ ...{ id, kind, about }, ...(notHeardBy && { notHeardBy }), facts: JSON.parse(r.facts), at: Number(r.at) }] : [];
+        const facts = this.deps.facts?.(project, kind, JSON.parse(r.facts)) ?? JSON.parse(r.facts);
+        return r.its ? [{ ...{ id, kind, about }, ...(notHeardBy && { notHeardBy }), facts, at: Number(r.at) }] : [];
       });
     });
   }
@@ -186,6 +201,10 @@ export class Notices {
     if (state !== "sent" || Number(sent_at) > this.clock() - UNREAD_MS) return false;
     return this.db.prepare("SELECT state FROM agent_messages WHERE id = ?").get(message)?.state === "uncertain";
   }
+  /** The same of one that still holds and is still its session's. */
+  private unsure(project: string, row: Row): boolean {
+    return this.uncertain(row) && this.current(project, row) && this.isFor(project, row);
+  }
 
   /**
    * What holds and may not have reached the session it was for, with the sessions that lead there and those of them that
@@ -200,7 +219,7 @@ export class Notices {
       .all(project) as unknown as Row[];
     return sent.flatMap((row) => {
       const refs = JSON.parse(row.branches) as string[];
-      if (!this.uncertain(row) || !this.current(project, row) || !this.deps.concerns(project, row.session)(refs)) return [];
+      if (!this.unsure(project, row)) return [];
       const leading = this.deps.leaders?.(project, refs) ?? [];
       const told = this.db
         .prepare("SELECT * FROM development_notices WHERE project = ? AND key IN (?, ?) AND state <> 'void'")
@@ -271,7 +290,7 @@ export class Notices {
           if (!may(project)) return "Waking sessions for this was turned off.";
           if (this.elsewhere(project, at)) return "The session works in another project now.";
           const now = row.get(id, state) as unknown as Row | undefined;
-          const holds = !!now && this.current(project, now) && this.deps.concerns(project, session)(JSON.parse(now.branches));
+          const holds = !!now && this.current(project, now) && this.isFor(project, now);
           return holds ? undefined : "The finding no longer holds, was read, or is somebody else's now.";
         };
         const before = row.get(id, "waiting") as { message: string | null } | undefined;

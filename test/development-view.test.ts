@@ -151,7 +151,7 @@ test("where two branches meet, whose they are and what to do is said, and an unk
     ),
     ["Longer queue", "Longer queue, by its folder", "Several sessions work in its folder", "No session known"],
   );
-  assert.equal(whose(branch("a", { passedTo: "codex:2" }), named), "codex:2 holds its task now, Longer queue registered it");
+  assert.equal(whose(branch("a", { passedTo: "codex:2" }), named), "codex:2 got it with its task, Longer queue registered it");
   assert.equal(unheardSays({ kind: "ci-failed", branches: ["a"] }), "Failed check: a");
   assert.equal(unheardSays({ kind: "conflict", branches: ["a", "b"] }), "Conflict: a and b");
   assert.deepEqual(

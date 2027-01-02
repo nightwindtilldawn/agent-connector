@@ -23,7 +23,7 @@ import {
   type Touched,
   type Working,
 } from "./git.ts";
-import type { Notices } from "./notices.ts";
+import type { NoticeKind, Notices } from "./notices.ts";
 import { candidates, type Finding, finding, type Rank, type Side, sooner } from "./overlap.ts";
 import { BRANCH_NAME, DevelopmentError, type DevelopmentProjects } from "./settings.ts";
 import type { BranchSource, BranchState, BranchView, CiSummary, OverlapView } from "./types.ts";
@@ -125,7 +125,13 @@ interface Seen {
   working: Working | null;
 }
 
-const PASSED = "Its task is another session's now, and the branch with it.";
+/** Who corrects a branch. `heldBy` null: nobody holds its task. */
+interface Worker {
+  sessions: readonly string[];
+  heldBy?: null;
+}
+
+const PASSED = "Its task has passed to another session, and the branch with it.";
 export const isOpen = (r: Pick<BranchRow, "state">) => r.state === "active" || r.state === "complete";
 
 const lower = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
@@ -501,7 +507,7 @@ export class Branches {
   ): boolean {
     let changed = false;
     const tells = this.deps.projects.of(project).mode === "coordinate";
-    const passed = this.passed(project);
+    const audience = this.audience(project);
     const degree = new Map<string, number>();
     for (const { a, b, f } of found) if (f.kind === "conflict") for (const { id } of [a, b]) degree.set(id, (degree.get(id) ?? 0) + 1);
     const refIds = new Map([...current.values()].map((s) => [s.head.ref, s.id]));
@@ -563,11 +569,9 @@ export class Branches {
       // One nobody has read yet says what is so now, and not what was when it was written.
       if (row && row.kind === f.kind) this.deps.notices.renew(id, f.kind, all);
       // Said at every look, and heard once: whoever takes a branch on, or leads, since the last look is told now.
-      const sessions = [s, t].map((x) => x && (passed(x) ?? x.session));
       if (!tells) continue;
-      const leaders = f.kind === "conflict" ? this.leaders(project, [s.task, t?.task ?? null]) : [];
       const about = refs.filter((ref) => ref !== null);
-      this.deps.notices.tell(project, [...sessions, ...leaders], f.kind, id, `${f.kind}:${id}:${turn}`, about, all);
+      this.deps.notices.tell(project, audience(f.kind, about)!, f.kind, id, `${f.kind}:${id}:${turn}`, about, all);
     }
     for (const [name, row] of open)
       if (!still.has(name)) {
@@ -601,41 +605,62 @@ export class Branches {
     return rows.length === 1 ? String(rows[0]!.task) : null;
   }
 
+  /** The last claim on each task that a branch is registered for: the one that holds it, or where nobody does, the one before. */
+  private claims(project: string): Map<string, { session: string; state: string }> {
+    const rows = this.db
+      .prepare(
+        `SELECT task, session, state FROM work_claims WHERE project = $project
+           AND task IN (SELECT task FROM development_branches WHERE project = $project AND source = 'registered') ORDER BY state = 'active', acquired_at, rowid`,
+      )
+      .all({ $project: project }) as Array<{ task: string; session: string; state: string }>;
+    return new Map(rows.map((c) => [c.task, c]));
+  }
   /**
-   * The session that holds a registered branch's task now, where that is another one than registered it. The branch is that
-   * one's to take over: what becomes of it is told to that one, and the earlier session has no say in it any more. Null
-   * while its own session holds the task, and while nobody does.
+   * The session that had a registered branch's task last, where that is another one than registered it. The branch went to
+   * that one with the task, and the earlier session has no say in it any more: not while that one holds the task, and not
+   * once it is through with it either. Null where its own session had the task last.
    */
   passed(project: string): (b: Pick<BranchRow, "source" | "session" | "task">) => string | null {
-    const holder = new Map(this.held(project).map((c) => [c.task, c.session]));
+    const claims = this.claims(project);
     return ({ source, session, task }) => {
-      const now = source === "registered" && task ? holder.get(task) : undefined;
-      return now && now !== session ? now : null;
+      const last = source === "registered" && task ? claims.get(task)?.session : undefined;
+      return last && last !== session ? last : null;
     };
-  }
-  private held(project: string) {
-    return this.db.prepare("SELECT task, session FROM work_claims WHERE project = ? AND state = 'active'").all(project) as Array<{
-      task: string;
-      session: string;
-    }>;
   }
   /** The branches whose task this session holds and another one registered. */
   toTakeOver(project: string, session: string): Array<{ branch: string; task: string }> {
-    const passed = this.passed(project);
-    return this.rows(project).flatMap((r) => (isOpen(r) && passed(r) === session ? [{ branch: r.ref, task: r.task! }] : []));
+    const [claims, passed] = [this.claims(project), this.passed(project)];
+    return this.rows(project).flatMap((r) =>
+      isOpen(r) && passed(r) === session && claims.get(r.task!)!.state === "active" ? [{ branch: r.ref, task: r.task! }] : [],
+    );
   }
   /**
    * Who corrects a branch: whoever holds its task now. `heldBy` null: nobody holds it. Then it is for those who lead to
-   * decide, and for its session only where that finished the task itself and still knows it best, or nobody leads.
+   * decide, and for the session that had the task last only where that finished it and still knows the branch best.
    */
-  worker(project: string, branch: BranchRow, leaders: readonly string[]): { sessions: readonly string[]; heldBy?: null } {
-    const { session, source, task } = branch;
+  worker(project: string, { session, source, task }: BranchRow, leaders: readonly string[], claims = this.claims(project)): Worker {
     if (!session) return { sessions: leaders };
     if (source !== "registered" || !task) return { sessions: [session] };
-    const now = this.passed(project)(branch);
-    if (now || this.held(project).some((c) => c.task === task)) return { sessions: [now ?? session] };
-    const finished = this.db.prepare("SELECT 1 FROM work_claims WHERE task = ? AND session = ? AND state = 'completed'").get(task, session);
-    return { sessions: finished || !leaders.length ? [session, ...leaders] : leaders, heldBy: null };
+    const last = claims.get(task);
+    if (last?.state === "active") return { sessions: [last.session] };
+    return { sessions: last?.state === "completed" ? [last.session, ...leaders] : leaders, heldBy: null };
+  }
+  /**
+   * Whom a finding about some branches is for now, by what it is. It is asked when the finding is written down and again
+   * whenever it is handed over: a task passes on in between, and seeing a branch doesn't make it a session's to correct.
+   * Null: the finding goes by something else than who works on a branch or leads there.
+   */
+  audience(project: string): (kind: NoticeKind, refs: readonly string[]) => readonly string[] | null {
+    const [rows, claims, roles] = [new Map(this.rows(project).map((r) => [r.ref, r])), this.claims(project), this.roles(project)];
+    return (kind, refs) => {
+      const its = refs.flatMap((ref) => rows.get(ref) ?? []);
+      const leaders = roles.flatMap((role) => (role.whole || its.some((r) => role.reaches(r.task)) ? [role.session] : []));
+      const workers = (leading: readonly string[]) => its.flatMap((r) => this.worker(project, r, leading, claims).sessions);
+      if (kind === "ci-silent") return leaders;
+      if (kind === "ci-failed" || kind === "ci-verified") return workers(leaders);
+      if (kind === "overlap") return workers([]);
+      return kind === "conflict" || kind === "ci-escalated" || kind === "integration-failed" ? [...workers([]), ...leaders] : null;
+    };
   }
 
   /** Every live leading role in the project, and what it reaches: all of it, or only the tasks of a workstream or of one run. */
@@ -713,7 +738,10 @@ export class Branches {
       if (its && its.session !== session) {
         if (passed !== session) throw new DevelopmentError("refused", "Another session works on that branch.");
         if (task !== its.task)
-          throw new DevelopmentError("refused", "Its task is yours now. Name that task to take the branch over from the session that registered it.");
+          throw new DevelopmentError(
+            "refused",
+            "Its task passed to you. While you hold that task, name it to take the branch over from the session that registered it.",
+          );
         this.audit(caller, "development-take-over", project, `${ref}, from ${its.session}`, now);
       }
       this.db

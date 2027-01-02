@@ -603,8 +603,7 @@ export class CiMonitor {
     else {
       // That nobody has to correct it isn't so any more.
       this.deps.notices.withdraw(f.id, ["ci-escalated"]);
-      const facts = { corrections: f.corrections, allowed: settings.corrections, ...(whose.heldBy === null && { task: branch.task, heldBy: null }) };
-      this.tell(project, whose.sessions, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, facts);
+      this.tell(project, whose.sessions, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, { corrections: f.corrections, allowed: settings.corrections });
     }
     return [];
   }
@@ -644,7 +643,7 @@ export class CiMonitor {
     const check = `ci:${branch.id}:${f.source}:${f.name}:`;
     this.deps.notices.withdraw(f.id, ["ci-failed"]);
     // While it stays escalated nothing new is to be said, whatever the next commits come to. This is for whoever came since.
-    const heard = f.state === "escalated" ? this.toldOf(project, check) : new Set<string>();
+    const heard = f.state === "escalated" ? this.toldOf(f) : new Set<string>();
     const whom = [...sessions, ...leaders].filter((session) => !heard.has(session));
     this.tell(project, whom, "ci-escalated", f, `${check}${as}`, branch, { corrections: f.corrections, escalated: why });
     if (f.state === "escalated") return;
@@ -653,13 +652,14 @@ export class CiMonitor {
     this.deps.onChange?.();
   }
 
-  /** Who was told of an escalation of this check of a branch. One that was withdrawn before it was heard or sent told nobody. */
-  private toldOf(project: string, check: string): Set<string> {
+  /** Who was told of an escalation of this very check of a branch, in any failure of it. One that was withdrawn before it was read told nobody. */
+  private toldOf({ branch, source, name }: FailureRow): Set<string> {
     const rows = this.db
       .prepare(
-        "SELECT session FROM development_notices WHERE project = ? AND kind = 'ci-escalated' AND substr(key, 1, ?) = ? AND NOT (state = 'void' AND message IS NULL)",
+        `SELECT n.session FROM development_notices n JOIN development_failures f ON f.id = n.about
+          WHERE n.kind = 'ci-escalated' AND n.state <> 'void' AND f.branch = ? AND f.source = ? AND f.name = ?`,
       )
-      .all(project, check.length, check);
+      .all(branch, source, name);
     return new Set(rows.map((r) => String(r.session)));
   }
 

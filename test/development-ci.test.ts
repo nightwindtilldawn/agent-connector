@@ -6,6 +6,7 @@ import { AGAIN_MS } from "../src/development/ci.ts";
 import { classify, type Known, type Outcome, readLog } from "../src/development/ci-rules.ts";
 import { repositoryOf } from "../src/development/ci-github.ts";
 import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
+import { developmentTool } from "../src/development/tool.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
 import { FakeGithub, fails, gathers, type Job, jobId, passes } from "./development-github.ts";
 import type { EngineSender } from "../src/messaging/messenger.ts";
@@ -451,15 +452,144 @@ test("a failure that is escalated already is told to the task's next holder once
   }
 });
 
-test("where nobody holds a branch's task and nobody leads, the session that registered it is told as before", async (t) => {
+test("where nobody holds a branch's task and nobody leads, nobody is told to correct it until somebody does, and the owner sees it", async (t) => {
   const w = await world(t);
   w.github.run(w.main(), [passes()]);
   w.holds("task-1", WORKER);
   await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
-  w.holds("task-1", null, "released");
+  w.holds("task-1", null, "revoked");
   w.push([fails("tests", "a")]);
   await w.pass();
+  assert.deepEqual([w.told(), w.failure().state], [[], "open"]);
+  w.holds("task-1", WORKER);
+  await w.pass();
   assert.equal(w.told().length, 1);
+  // Whoever finished the task knows the branch best, and is told.
+  w.holds("task-1", null, "completed");
+  w.push([fails("tests", "b")]);
+  await w.pass();
+  assert.equal(w.told().length, 1);
+});
+
+test("a correction is for whoever is to make it when its message leaves and when it is read, and not for whoever was when it was written", async (t) => {
+  const { sent, on, send } = journaled(() => "observed");
+  const w = await world(t, { wake: true, corrections: 9 }, send);
+  on.ledger = w.db;
+  const tool = developmentTool(w.development, () => {});
+  /** What `status` tells a session: what to do about each failure, and whether nobody holds the task. */
+  const news = async (key: string) => {
+    const { principal, integration } = w.caller(key);
+    const said = (await tool.run({ principal, integration, idempotencyKey: "r", args: { action: "status" } } as never)) as any;
+    return said.news.map((n: any) => [/^Correct it on this branch/.test(n.next), n.facts.heldBy === null, n.facts.task ?? null]);
+  };
+  const [correct, nobodys] = [
+    [true, false, null],
+    [false, true, "task-1"],
+  ];
+  const NEXT = "codex:next";
+  const pass = async () => {
+    sent.length = 0;
+    w.later(11 * 60_000);
+    await w.development.pass();
+    return sent.slice();
+  };
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+
+  // The worker loses the task while its message is on its way.
+  on.meanwhile = () => w.holds("task-1", null, "revoked");
+  w.push([fails("tests", "a")]);
+  assert.deepEqual([await pass(), await news(WORKER)], [[], []]);
+  on.meanwhile = undefined;
+  // It is the leader's then, until another session has the task: also where the leader was woken for it and reads it only now.
+  assert.deepEqual(await pass(), [LEAD]);
+  w.holds("task-1", NEXT);
+  assert.deepEqual([w.notices.waiting(w.repo.path, LEAD), await news(LEAD)], [0, []]);
+  assert.deepEqual([await pass(), await news(NEXT), await news(WORKER)], [[NEXT], [correct], []]);
+
+  // Nobody has it again, and the leader is told of the next one. It takes the task before it reads that.
+  w.holds("task-1", null, "revoked");
+  w.push([fails("tests", "b")]);
+  assert.deepEqual(await pass(), [LEAD]);
+  w.holds("task-1", LEAD);
+  assert.deepEqual([await news(LEAD), await news(NEXT)], [[correct], []]);
+  // One that finds it unheld reads that.
+  w.holds("task-1", null, "released");
+  w.push([fails("tests", "c")]);
+  assert.deepEqual([await pass(), await news(LEAD)], [[LEAD], [nobodys]]);
+
+  // What was written down for a session that lost the task in between is its own again when it has it again.
+  w.holds("task-1", WORKER);
+  w.push([fails("tests", "d")]);
+  assert.deepEqual(await pass(), [WORKER]);
+  w.holds("task-1", null, "revoked");
+  assert.deepEqual([await pass(), await news(WORKER)], [[LEAD], []]);
+  w.holds("task-1", WORKER);
+  await pass();
+  assert.deepEqual([await news(WORKER), await news(LEAD)], [[correct], []]);
+});
+
+test("a session whose task goes and comes back is woken no sooner for it, and never again where its message may have arrived", async (t) => {
+  let becomes: "observed" | "uncertain" = "observed";
+  const { sent, on, send } = journaled(() => becomes);
+  const w = await world(t, { wake: true, corrections: 9 }, send);
+  on.ledger = w.db;
+  const pass = async (minutes: number) => {
+    sent.length = 0;
+    w.later(minutes * 60_000);
+    await w.development.pass();
+    return sent.slice();
+  };
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  const away = async () => {
+    w.holds("task-1", null, "released");
+    const none = await pass(1);
+    w.holds("task-1", WORKER);
+    return none;
+  };
+  w.push([fails("tests", "a")]);
+  assert.deepEqual([await pass(11), await away(), await pass(1)], [[WORKER], [], []], "ten minutes after the last one, not two");
+  assert.deepEqual(await pass(11), [WORKER]);
+  assert.equal(w.told(WORKER).length, 1);
+
+  becomes = "uncertain";
+  w.push([fails("tests", "b")]);
+  assert.deepEqual([await pass(11), await away(), await pass(11), await pass(70)], [[WORKER], [], [], []]);
+  assert.deepEqual(
+    w.notices.unheard(w.repo.path).map((n) => n.session),
+    [WORKER],
+    "nobody leads, so the owner sees that it may not have arrived",
+  );
+  assert.equal(w.told(WORKER).length, 1);
+});
+
+test("two checks whose names begin alike are two: the task's next holder is told of both", async (t) => {
+  const w = await world(t);
+  const NEXT = "codex:next";
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  const { commit } = w.push([{ ...machine(), name: "tests: windows" }]);
+  w.github.run(commit, [machine()]);
+  const checks = (who: string) => {
+    const all = w.notices.take(w.repo.path, who).map((n) => [n.kind, n.facts.check]);
+    return all.sort();
+  };
+  const both = [
+    ["ci-escalated", TESTS],
+    ["ci-escalated", `${TESTS}: windows`],
+  ];
+  await w.pass();
+  assert.deepEqual(checks(WORKER), both);
+  w.holds("task-1", NEXT);
+  await w.pass();
+  assert.deepEqual([checks(NEXT), checks(WORKER)], [both, []]);
+  await w.pass();
+  assert.deepEqual(checks(NEXT), [], "once");
 });
 
 test("a check that failed counts as failed, whosever it is, and those of the target's commit aren't the branch's", async (t) => {
