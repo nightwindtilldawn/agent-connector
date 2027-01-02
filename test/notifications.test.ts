@@ -15,7 +15,7 @@ import { labels } from "../web/src/message-labels.ts";
 import { cursorCacheLifetime, cursorQuota } from "../src/grok-usage.ts";
 import { currentQuotas } from "../web/src/currentQuotas.ts";
 import { dashboardReadings } from "../web/src/activity.ts";
-import { ringOf, ringPercent } from "../web/src/ring.ts";
+import { ringOf, ringPercent, ringSummary, worstLevel, lastReading } from "../web/src/ring.ts";
 import { sample } from "../experiments/notification-native/fixture.mjs";
 
 test("both styles and the shortcut share one ordered, deduplicated model", () => {
@@ -37,7 +37,7 @@ test("both styles and the shortcut share one ordered, deduplicated model", () =>
 
 test("Cursor shows the verified weekly window on both docks and toolbar until expiry, never a CLI or Bot percentage", () => {
   for (const usedPercent of [0, 17.5, 100]) {
-    const reading = cursorQuota({ observedAt: 100, validUntil: 150, resetAt: 200, usedPercent });
+    const reading = cursorQuota({ observedAt: 100, validUntil: 150, resetAt: 200, usedPercent }, 100);
     const bot = { agent: "grok-bot", windows: [{ ...reading.windows[0], usedPercent: 42 }], observedAt: 90, source: "other" };
     const input = [bot, { ...bot, agent: "grok" }, reading];
     for (const [now, failed, expected] of [
@@ -66,7 +66,7 @@ test("old shared readings disappear from the rings even while idle, and a new ac
   const observedAt = 1_800_000_000_000;
   const validUntil = observedAt + 86_400_000;
   const source = { observedAt, validUntil, resetAt: validUntil + 1, usedPercent: 0 };
-  const initial = cursorQuota(source);
+  const initial = cursorQuota(source, observedAt);
   const cutoff = observedAt + cursorCacheLifetime;
   assert.equal(initial.freshUntil, cutoff);
   const active = currentQuotas([initial], false, cutoff - 1);
@@ -74,7 +74,8 @@ test("old shared readings disappear from the rings even while idle, and a new ac
   for (const now of [cutoff, observedAt + 12 * 3600_000]) {
     const quotas = currentQuotas([initial], false, now);
     assert.equal(quotas[0].observedAt, observedAt);
-    assert.match(quotas[0].notice!, /out of date/);
+    assert.equal(quotas[0].lastUsedPercent, 0);
+    assert.match(lastReading(quotas[0])!.label, /Stale · 0% used/);
     assert.deepEqual(quotas[0].windows, []);
     assert.equal(ringPercent(ringOf(dashboardReadings(quotas, []).main[0])), "—");
     for (const style of ["hud", "traditional"] as const) {
@@ -82,11 +83,32 @@ test("old shared readings disappear from the rings even while idle, and a new ac
       assert.equal(ringPercent(readings[0].state!), "—");
     }
     assert.deepEqual(currentQuotas([initial], true, now), []);
-    const updated = cursorQuota({ ...source, observedAt: now, usedPercent: 1 });
+    const updated = cursorQuota({ ...source, observedAt: now, usedPercent: 1 }, now);
     assert.equal(ringPercent(ringOf(currentQuotas([updated], false, now)[0])), "99%");
   }
   assert.deepEqual(currentQuotas([initial], false, validUntil), []);
   assert.equal(initial.windows[0].usedPercent, 0);
+});
+
+test("expired usage keeps its timestamp without filling any meter or triggering a limit warning", () => {
+  const observedAt = Date.UTC(2026, 11, 31, 16);
+  const validUntil = observedAt + 60_000;
+  const historyUntil = observedAt + 3 * 86400000;
+  const now = observedAt + 27 * 3600000;
+  for (const usedPercent of [0, 1, 99, 100]) {
+    const source = { observedAt, validUntil, historyUntil, resetAt: validUntil, usedPercent };
+    const stale = cursorQuota(source, now);
+    const idle = currentQuotas([cursorQuota(source, observedAt)], false, now);
+    assert.deepEqual(idle, [stale]);
+    assert.equal(stale.windows.length, 0);
+    assert.equal(ringPercent(ringOf(stale)), "—");
+    assert.equal(worstLevel([stale]), "low");
+    assert.equal(lastReading(stale)!.label, "Stale · " + usedPercent + "% used");
+    assert.match(lastReading(stale)!.date, /2026/);
+    assert.doesNotMatch(ringSummary(stale).lines.join(" "), /remaining|left|Resets/);
+    assert.deepEqual(currentQuotas([stale], false, historyUntil), []);
+    assert.deepEqual(currentQuotas([stale], true, now), []);
+  }
 });
 
 test("stream evidence is bounded, scoped to sessions and never promotes handoff or pickup to delivery", () => {

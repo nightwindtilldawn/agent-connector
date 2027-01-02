@@ -16,13 +16,14 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     await run(ring+".click()");
     const pop=q(".ring-popover");
     await wait(pop+"?.innerText.includes('Cursor (Grok Build)')");
-    if(stale)await wait(pop+"?.innerText.includes('out of date') && !"+pop+".innerText.includes('100%')");
+    if(stale)await wait(pop+"?.innerText.includes('Stale · 0% used') && !"+pop+".innerText.includes('100%')");
     else if(!before)await wait(pop+"?.innerText.includes('Shared weekly')");
     await shot(name+"-toolbar");
     await run("Array.from("+pop+".querySelectorAll('button')).find(b=>b.textContent.includes('View Cursor usage')).click()");
     const panel=q(".usage-reading");
-    if(stale)await wait(panel+"?.innerText.includes('Out of date') && !"+panel+".innerText.includes('100%')");
+    if(stale)await wait(panel+"?.innerText.includes('Stale · 0% used') && !"+panel+".innerText.includes('100%')");
     else await wait(panel+"?.innerText.includes('75% remaining') && "+panel+".innerText.includes('Shared weekly')");
+    if(stale && await run(panel+".querySelectorAll('[role=progressbar],progress').length"))throw Error("Historical usage has a meter");
     if(stale||process.env.UI_PREVIEW_CURSOR==="fresh"){
       await wait(panel+"?.innerText.includes('Grok Bot cache') && document.body.innerText.includes('Third-party model credits')");
       if(await run("document.documentElement.scrollWidth>window.innerWidth+1"))throw Error("Usage overflow");
@@ -33,13 +34,13 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await wait(panel+"?.innerText.includes('99% remaining') && "+panel+".innerText.includes('1% used')");
       await shot(name+"-updated");
       process.send("cursor-old");
-      await wait(panel+"?.innerText.includes('Out of date') && !"+panel+".innerText.includes('100% remaining')");
+      await wait(panel+"?.innerText.includes('Stale · 0% used') && !"+panel+".innerText.includes('100% remaining')");
     }
     await w.loadURL(process.env.UI_PREVIEW_ORIGIN+"/strip.html");
     await wait(hud+"?.title.includes('"+(before||stale?"allowance unavailable":"75% left")+"')");
     await run(hud+".click()");
-    await wait(q(".hud-detail")+"?.innerText.includes('"+(before||stale?"Unavailable":"75% left")+"')");
-    if(stale)await wait(q(".hud-detail")+"?.innerText.includes('Out of date') && !"+q(".hud-detail")+".innerText.includes('100%')");
+    await wait(q(".hud-detail")+"?.innerText.includes('"+(stale?"Stale · 0% used":before?"Unavailable":"75% left")+"')");
+    if(stale)await wait(q(".hud-detail")+"?.innerText.includes('Stale · 0% used') && !"+q(".hud-detail")+".innerText.includes('100%')");
     else if(!before)await wait(q(".hud-detail")+".innerText.includes('Resets')");
     await shot(name+"-hud");
     if(stale && width===940){

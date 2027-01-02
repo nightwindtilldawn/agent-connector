@@ -141,12 +141,12 @@ if (sharedCursor) {
   put("sand.client.slice.client-meta.account-slot",1,"preview|example");
   const reset=Date.now()+86400_000;
   updateCursorReading=(percentUsed,age)=>put("sand.client.slice.account."+component("preview|example")+".weekly-usage.cache",3,{
-    kind:"present",selectedTeamId:null,expiresAtMs:Date.now()+600_000,
+    kind:"present",selectedTeamId:null,expiresAtMs:Date.now()+(age>86400_000?-60_000:600_000),
     reading:{readAtMs:Date.now()-age,usage:{unifiedPlanName:"Plus",isTeamSeat:false,isSandTrial:false,
       hasNonZeroIncludedLimit:true,percentUsed,nextResetMs:reset}},
   });
   const outdated=process.env.UI_PREVIEW_CURSOR==="stale";
-  updateCursorReading(outdated?0:25,outdated?12*3600_000:60_000);
+  updateCursorReading(outdated?0:25,outdated?27*3600_000:60_000);
 }
 const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-4.7", build:"a".repeat(64),
   file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
@@ -428,7 +428,7 @@ try {
   child.on("message", (message) => {
     // Only rewrite the fixture. The real watcher must discover it without a synthetic event.
     if (message === "cursor-updated") updateCursorReading?.(1,0);
-    if (message === "cursor-old") updateCursorReading?.(0,12*3600_000);
+    if (message === "cursor-old") updateCursorReading?.(0,27*3600_000);
     if (message === "edit-workspace") offlineOpen = false;
     if (message === "change") engine.emit("change");
     if (message === "temporary-entitlement") {

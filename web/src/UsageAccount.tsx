@@ -6,7 +6,7 @@ import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { chargeTotals } from "./agent-usage.ts";
 import { LimitRows } from "./Limits.tsx";
-import { ringOf, ringPercent } from "./ring.ts";
+import { lastReading, ringOf, ringPercent } from "./ring.ts";
 import { formatMoney } from "./money.ts";
 import { Disclosure, Notice } from "./ui/index.ts";
 
@@ -26,6 +26,20 @@ export function costText(charges: Charges, detail = false) {
 }
 const time = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean }) {
+  const last = lastReading(q);
+  if (last)
+    return (
+      <div className="usage-reading">
+        <div>
+          <small>Shared weekly · Last reading</small>
+          <strong>{last.label}</strong>
+          <small>
+            {last.date} · {q.source}
+          </small>
+          <small>{q.notice}</small>
+        </div>
+      </div>
+    );
   const state = ringOf({ ...q, windows: [] });
   const stale = failed || !!q.error;
   const earlier = q.observedAt != null && new Date(q.observedAt).toDateString() !== new Date().toDateString();

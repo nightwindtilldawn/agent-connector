@@ -88,6 +88,8 @@ export interface QuotaReading {
   /** Stop showing percentages before the evidence itself expires. */
   freshUntil?: number;
   staleNotice?: string;
+  /** Historical only. Never an input to a remaining percentage or alert. */
+  lastUsedPercent?: number;
   agent: string;
   account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];
