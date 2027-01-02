@@ -9,23 +9,23 @@ export const CURSOR_AGENT = "grok-acp";
 // A locally cached percentage loses its usefulness well before the account
 // evidence expires. Reopening Settings must not restart this interval.
 export const cursorCacheLifetime = 15 * 60_000;
+export const cursorStaleNotice = "Open Grok Bot to update this cache. For current limits, check Plan & Usage in Cursor.";
 
 /** Display only. Never insert this projection into quota history, billing or the registry. */
 export function cursorQuota(reading: NonNullable<NativeReleaseView["weeklyAllowance"]>, now = Date.now()) {
   const { observedAt, validUntil, historyUntil = validUntil, usedPercent, resetAt } = reading;
   const freshUntil = Math.min(validUntil, historyUntil, resetAt, observedAt + cursorCacheLifetime);
   const stale = now >= freshUntil;
-  const staleNotice = "Open Grok Bot to update this cache. For current limits, check Plan & Usage in Cursor.";
 
   return {
     agent: CURSOR_AGENT,
     observedAt,
     validUntil: historyUntil,
     freshUntil,
-    staleNotice,
+    staleNotice: cursorStaleNotice,
     ...(stale ? { lastUsedPercent: usedPercent } : {}),
     source: "Grok Bot cache",
-    notice: stale ? staleNotice : "Shared across Grok apps for included models.",
+    notice: stale ? cursorStaleNotice : "Shared across Grok apps for included models.",
     windows: stale ? [] : [{ id: "weekly", name: "Shared weekly", short: "Week", usedPercent, resetAt, windowSeconds: 604800 }],
   };
 }

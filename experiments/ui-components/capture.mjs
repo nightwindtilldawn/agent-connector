@@ -134,8 +134,9 @@ const { releaseProfile, operations, trialPrompt } = await import("../../src/grok
 // The disposable Bot account matches this desktop catalog. Its cache is
 // deliberately different from the CLI percentage in the same rehearsal.
 const sharedCursor = !!args["agents-only"] && !!process.env.UI_PREVIEW_USAGE;
+const legacyCursor = sharedCursor && process.env.UI_PREVIEW_CURSOR === "legacy";
 let updateCursorReading;
-if (sharedCursor) {
+if (sharedCursor && !legacyCursor) {
   const {cachePath,component,grokBotDir}=await import("../../src/agents/grok-bot.ts");
   const put=(key,schemaVersion,value)=>writeFileSync(cachePath(grokBotDir(),key),JSON.stringify(key)+"\n"+JSON.stringify({schemaVersion,value}));
   put("sand.client.slice.client-meta.account-slot",1,"preview|example");
@@ -357,6 +358,20 @@ const quotas = new Quotas(
 );
 quotas.on("reading", (reading) => observeReading(registry, reading));
 await quotas.refresh();
+if (legacyCursor) {
+  // Model the pre-368 desktop response, including its long hard expiry.
+  // Start the clock on the first read, independently of Electron startup time.
+  const list = quotas.list.bind(quotas);
+  let observedAt;
+  quotas.list = () => {
+    const rows = list();
+    observedAt ??= Date.now() - 15 * 60_000 + 5000;
+    return [...rows, {
+      agent:"grok-acp",source:"Grok Bot cache",observedAt,validUntil:observedAt+86400_000,
+      windows:[{id:"weekly",name:"Shared weekly",short:"Week",usedPercent:99,resetAt:observedAt+86400_000,windowSeconds:604800}],
+    }];
+  };
+}
 // A reported zero in a nonfirst currency has no reference for a ring.
 if(args["agents-only"] && quotas.balances.setToolbarCurrency("deepseek","","CNY"))throw Error("Fixture balance not available");
 const server = startServer({

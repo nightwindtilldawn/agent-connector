@@ -6,6 +6,20 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
   const q=s=>"document.querySelector("+JSON.stringify(s)+")";
   const ring=q('.topbar [data-agent="grok-acp"] .ring-hit');
   const hud=q('.hud-agent[data-provider="grok-acp"]');
+  if(process.env.UI_PREVIEW_CURSOR==="legacy"){
+    await w.loadURL(process.env.UI_PREVIEW_ORIGIN+"/");
+    const value=ring+"?.querySelector('.ring-value span:last-child')?.textContent";
+    await wait(value+"==='1%'");
+    await run(ring+".click()");
+    const pop=q(".ring-popover");
+    await wait(pop+"?.innerText.includes('1% remaining')");
+    await shot(label+"-legacy-live");
+    // No reload, change event, manual refresh or replacement reading.
+    await wait(value+"==='—' && "+pop+"?.innerText.includes('Stale · 99% used')");
+    await shot(label+"-legacy-expired");
+    console.log("Legacy Cursor expiry passed");
+    return;
+  }
   for(const [theme,width,zoom] of [["light",1280,1],["dark",1280,1],["dark",610,1],["light",940,1.5]]){
     const name=label+"-"+theme+"-"+width;
     w.setSize(width,760);
