@@ -141,7 +141,7 @@ export function ringSummary(q: QuotaReading): RingSummary {
   else lines.push(q.notice ?? "No plan limit or prepaid balance");
 
   const hasNumbers = q.windows.length > 0 || (q.balances?.length ?? 0) > 0;
-  const ago = q.observedAt ? `Updated ${timeAgo(q.observedAt)}` : null;
+  const ago = q.observedAt ? `${q.freshUntil !== undefined ? q.source + " ·" : "Updated"} ${timeAgo(q.observedAt)}` : null;
   if (q.error) lines.push(hasNumbers ? `${ago ?? "Not updated"} · couldn't refresh` : "Couldn't check");
   else if (ago) lines.push(ago);
   else if (s.kind !== "unmeasured" || s.why !== "none") lines.push("Not checked yet");

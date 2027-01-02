@@ -392,7 +392,8 @@ function BalancePopover({
         )}
         {q.observedAt ? (
           <span className="hc-muted" title={`${new Date(q.observedAt).toLocaleString()}${q.source ? ` · ${q.source}` : ""}`}>
-            Checked {timeAgo(q.observedAt)}
+            {q.freshUntil !== undefined ? q.source + " · " : "Checked "}
+            {timeAgo(q.observedAt)}
           </span>
         ) : (
           <span className="hc-muted">Not checked yet</span>

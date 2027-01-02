@@ -177,7 +177,8 @@ function PlanReading({ q, unavailable }: { q: QuotaReading; unavailable: boolean
       {!q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
       {q.observedAt != null && (
         <p className="muted small" title={q.source}>
-          Checked {new Date(q.observedAt).toLocaleString()}
+          {q.freshUntil !== undefined ? q.source + " · " : "Checked "}
+          {new Date(q.observedAt).toLocaleString()}
         </p>
       )}
     </div>

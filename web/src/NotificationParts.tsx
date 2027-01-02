@@ -1,6 +1,6 @@
 import { Fragment, createContext, useContext, useRef, useLayoutEffect } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS } from "./api.ts";
+import { AGENTS, timeAgo } from "./api.ts";
 import { clearFinished } from "./finished.ts";
 import { slots, type Activity, type Notifications, type Row } from "./notification-model.ts";
 import { ringPercent, percentText, remainingOf } from "./ring.ts";
@@ -175,6 +175,11 @@ export function Allowances({ readings, compact }: { readings: Notifications["rea
               </div>
             )}
             {state && state.kind === "balance" && <div>Balance against reference</div>}
+            {q.freshUntil !== undefined && q.observedAt != null && (
+              <div className="notify-reset">
+                {available ? q.source : "Out of date · " + q.source} · {timeAgo(q.observedAt)}
+              </div>
+            )}
             {available &&
               windows.map((w) => (
                 <div className="notify-window" key={w.id}>

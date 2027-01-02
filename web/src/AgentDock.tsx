@@ -211,7 +211,8 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
           <div className="hud-track" style={{ width: vertical ? cross : extent, height: vertical ? extent : cross }}>
             {agents.map((agent) => {
               const count = counts.get(agent);
-              const state = model.readings.find((r) => r.q.agent === agent)?.state;
+              const reading = model.readings.find((r) => r.q.agent === agent);
+              const state = reading?.state;
               const remaining = !prefs.indicators
                 ? ""
                 : !state || state.kind === "unmeasured"
@@ -221,6 +222,7 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
               const tip =
                 name(agent) +
                 remaining +
+                (prefs.indicators && reading?.q.freshUntil !== undefined ? " (" + (reading.q.windows.length ? reading.q.source : "out of date") + ")" : "") +
                 ", " +
                 (count?.waiting ?? 0) +
                 " waiting" +

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCurrentQuotas } from "./currentQuotas.ts";
 import type { AgentUsage, NativeReleaseView } from "../../src/api-types.ts";
 import { cursorQuota } from "../../src/grok-usage.ts";
 import { paidLabels } from "../../src/billing-types.ts";
@@ -42,7 +42,7 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
       <div>
         <small>
           {balance ? "Account balance" : "Account allowance"}
-          {stale ? " · Stale" : earlier ? " · Earlier reading" : ""}
+          {q.freshUntil !== undefined ? (q.windows.length ? " · Cached" : " · Out of date") : stale ? " · Stale" : earlier ? " · Earlier reading" : ""}
         </small>
         <LimitRows windows={q.windows} stale={stale} />
         {balance?.missing ? (
@@ -58,25 +58,29 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
         ) : (
           !q.windows.length && <strong>Unavailable</strong>
         )}
-        <small>{q.observedAt != null ? time(q.observedAt) : "Time unknown"} · Account-wide</small>
-        <Disclosure summary={q.source || "Account details"}>
-          <small>
-            {q.account?.label} {q.account?.plan} {q.observedAt != null && new Date(q.observedAt).toLocaleString()}
-          </small>
-          {q.balances?.map((b) => (
-            <div key={b.id}>
-              {b.label} · {b.amount} {b.currency}
-            </div>
-          ))}
-          {q.pools
-            ?.filter((p) => !p.reported && !p.retired)
-            .map((p) => (
-              <div key={p.key}>
-                {p.label} · {p.currency} unreported
+        <small>
+          {q.observedAt != null ? time(q.observedAt) : "Time unknown"} · {q.freshUntil !== undefined ? q.source : "Account-wide"}
+        </small>
+        {q.freshUntil === undefined && (
+          <Disclosure summary={q.source || "Account details"}>
+            <small>
+              {q.account?.label} {q.account?.plan} {q.observedAt != null && new Date(q.observedAt).toLocaleString()}
+            </small>
+            {q.balances?.map((b) => (
+              <div key={b.id}>
+                {b.label} · {b.amount} {b.currency}
               </div>
             ))}
-          <small>Independent of the model and usage period.</small>
-        </Disclosure>
+            {q.pools
+              ?.filter((p) => !p.reported && !p.retired)
+              .map((p) => (
+                <div key={p.key}>
+                  {p.label} · {p.currency} unreported
+                </div>
+              ))}
+            <small>Independent of the model and usage period.</small>
+          </Disclosure>
+        )}
         {q.notice && <small>{q.notice}</small>}
         {q.error && (
           <Notice tone="warning" title="Account refresh failed">
@@ -91,21 +95,16 @@ function Allowance({ quota: q, failed }: { quota: QuotaReading; failed?: boolean
 
 type Weekly = NativeReleaseView["weeklyAllowance"];
 export function BuildAllowance({ reading }: { reading: Weekly }) {
-  const [, refresh] = useState(0);
-  useEffect(() => {
-    if (!reading) return;
-    const timer = setTimeout(() => refresh((v) => v + 1), Math.max(0, reading.validUntil - Date.now() + 1));
-    return () => clearTimeout(timer);
-  }, [reading]);
-  if (!reading || reading.validUntil <= Date.now() || reading.observedAt > Date.now())
+  const current = useCurrentQuotas(reading ? [cursorQuota(reading)] : null)?.[0];
+  if (!current)
     return (
       <>
         <small>Cursor (Grok Build) allowance</small>
         <strong>Unavailable</strong>
-        <small>No current shared reading for this setup. Check Usage in the Grok dashboard.</small>
+        <small>No current shared reading. Check Plan &amp; Usage in Cursor.</small>
       </>
     );
-  return <Allowance quota={cursorQuota(reading)} />;
+  return <Allowance quota={current} />;
 }
 
 export function AccountSummary({
@@ -131,7 +130,7 @@ export function AccountSummary({
         {shared ? (
           <Allowance quota={shared} />
         ) : build ? (
-          <BuildAllowance reading={weeklyAllowance} />
+          <BuildAllowance reading={failed || quotas ? undefined : weeklyAllowance} />
         ) : quotas?.length ? (
           quotas.map((q) => <Allowance key={q.agent} quota={q} failed={failed} />)
         ) : (
@@ -142,7 +141,14 @@ export function AccountSummary({
         )}
       </div>
       <div>
-        <small>Additional charges</small>
+        {build && (
+          <>
+            <small>Third-party model credits</small>
+            <strong>See Cursor</strong>
+            <small>Plan &amp; Usage → Credit grants</small>
+          </>
+        )}
+        <small className={build ? "usage-extra" : undefined}>Additional charges</small>
         <strong>{missing ?? costText(charges, true)}</strong>
         <small>All accounts and models · Other costs may appear on your bill.</small>
         {charges.length > 0 && (
