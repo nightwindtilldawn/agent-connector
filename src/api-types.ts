@@ -2954,7 +2954,8 @@ export interface TeamReportTask {
   approved: boolean;
   completed: { by: "rule" | "owner"; at: number } | null;
   needsOwner: NeedsOwnerReason[];
-  listed: { reason: string; at: number } | null;
+  /** `why`: what stands behind it, where the engine names that, such as the criterion an approval can't complete it over. */
+  listed: { reason: string; at: number; why?: string } | null;
   /** Whose step a held task waits for (TeamTaskView.hold): only `with-owner` waits for the owner. */
   heldWith?: HeldWith;
   /** The blocking findings its counting reviews raised, and what became of them. Left out where none was raised. */

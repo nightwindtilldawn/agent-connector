@@ -83,7 +83,12 @@ test("the report lists what waits for the owner: a paused run, a run with its tu
     ],
     {
       A: [task("r-a", { needsOwner: ["disagreement"] }), task("r-b", { status: "done", needsOwner: ["plan"], completed: { by: "owner", at: 1 } })],
-      B: [task("r-x", { listed: { reason: "unassignable", at: 5 } })],
+      B: [
+        task("r-x", { listed: { reason: "unassignable", at: 5 } }),
+        task("r-y", { listed: { reason: "rule-cannot-complete", at: 6, last: "criterion-not-met" } }),
+        // What a worker said last, and no more: no agent's words, and nothing the engine names as the cause.
+        task("r-w", { listed: { reason: "claim-released", at: 7, last: "claimed" } }),
+      ],
       C: [task("r-z", { status: "done", completed: { by: "rule", at: 2 } })],
     },
   );
@@ -98,9 +103,18 @@ test("the report lists what waits for the owner: a paused run, a run with its tu
     [
       ["A", "a", ["disagreement"]],
       ["B", "x", ["unassignable"]],
+      ["B", "y", ["rule-cannot-complete (criterion-not-met)"]],
+      ["B", "w", ["claim-released"]],
     ],
   );
-  assert.deepEqual(report.totals, { runs: 3, ended: 1, tasks: 4, done: 2, sentBack: 0, turnsUsed: 64, acts: 0, stalls: 0 });
+  const listed = report.runs.find((r) => r.run === "B")!.tasks.map((t) => (t as { listed: unknown }).listed);
+  assert.deepEqual(listed, [
+    { reason: "unassignable", at: 5 },
+    { reason: "rule-cannot-complete", at: 6, why: "criterion-not-met" },
+    { reason: "claim-released", at: 7 },
+  ]);
+  assert.match(report.text, /listed: rule-cannot-complete \(criterion-not-met\)/);
+  assert.deepEqual(report.totals, { runs: 3, ended: 1, tasks: 6, done: 2, sentBack: 0, turnsUsed: 64, acts: 0, stalls: 0 });
   assert.match(
     report.text,
     /## Waits for you\n\n- Workstream "Search": paused\. It goes on when you resume it\.\n- Workstream "Billing": every turn of its limit is used \(30 of 30\)/,

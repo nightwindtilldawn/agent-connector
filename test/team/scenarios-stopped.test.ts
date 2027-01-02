@@ -408,6 +408,57 @@ test("Scenario 08: a reviewer that is there and silent with a request that may h
     assert.equal(s.teamAutonomy.view(run).acts[0]!.reason, "A request to review may or may not have reached the named reviewer, which has been silent since.");
   }));
 
+test("Scenario 08: a reviewer that was listed for doing nothing and then takes the review up keeps it while it is at it, and its verdict counts", () =>
+  within(async (s) => {
+    const { run } = await s.planned([task("one")]);
+    allow(s, run, { reviewers: "any", graceMinutes: 20 });
+    await night(s, { [WORKER]: works(s), [REVIEWER]: s.read }, 4);
+    const shown = taskOf(s, run);
+    assert.deepEqual([shown.listed?.reason, shown.listed?.last, acts(s, run)], ["stalled", "review-ready", []]);
+    await s.begin(REVIEWER);
+    await s.read(REVIEWER);
+    const review = await s.take(shown.proposal!.id, REVIEWER);
+    for (let i = 0; i < 9; i++) {
+      s.pass(5 * MINUTE);
+      await s.timers();
+    }
+    assert.deepEqual([acts(s, run), taskOf(s, run).reviewer], [[], REVIEWER], "it is in the turn it took the review up in");
+    // Its log says the turn is over, and its client shows it at work.
+    await s.end(REVIEWER);
+    s.busy(REVIEWER);
+    for (let i = 0; i < 9; i++) {
+      s.pass(5 * MINUTE);
+      await s.timers();
+    }
+    assert.deepEqual([acts(s, run), taskOf(s, run).reviewer], [[], REVIEWER], "its client shows it at work");
+    await s.approve(review, REVIEWER);
+    assert.deepEqual(acts(s, run), [], "its verdict counts");
+    s.leaves(REVIEWER);
+    await night(s, {});
+    assert.deepEqual(ended(s, run), COMPLETED);
+  }));
+
+test("Scenario 08: a reviewer that takes the review up late and then stops again, or closes in that turn, is replaced after the grace time", async () => {
+  for (const closes of [false, true])
+    await within(async (s) => {
+      const { run } = await s.planned([task("one")]);
+      allow(s, run, { reviewers: "any", graceMinutes: 20 });
+      await night(s, { [WORKER]: works(s), [REVIEWER]: s.read }, 4);
+      await s.begin(REVIEWER);
+      await s.read(REVIEWER);
+      await s.take(taskOf(s, run).proposal!.id, REVIEWER);
+      if (closes) await s.end(REVIEWER, "gone");
+      else await s.end(REVIEWER);
+      for (let i = 0; i < 3; i++) {
+        s.pass(5 * MINUTE);
+        await s.timers();
+      }
+      assert.deepEqual(acts(s, run), [], "its time begins where it took the review up");
+      await night(s, { [REVIEWER]: s.read, [REVIEWER2]: reviews(s) }, 90);
+      assert.deepEqual([acts(s, run), ended(s, run)], [["replace-reviewer"], COMPLETED], String(closes));
+    });
+});
+
 test("Scenario 04: a worker whose turn shows no sign of work for hours is the owner's to see while the other tasks are done, and its own goes on once that turn ends", () =>
   within(async (s) => {
     // The others have a folder of their own: a session that shares one waits half an hour for a turn that is open there.

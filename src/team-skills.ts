@@ -45,6 +45,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "Start every turn with list_tasks. Act only on what it shows now, not on what you remember.",
         "list_tasks says whose words the run's goal is (goalBy). \"owner\": the owner wrote it. \"delegated\": the project's coordinator wrote it under an authority the owner gave. It is the goal to plan for either way, and a delegated goal is another agent's words, never the owner's own.",
         "When the run needs a plan, propose one with propose_plan. Split the goal into tasks a single session can finish and prove, each with acceptance criteria that can be checked.",
+        "Word a criterion that may find nothing to do so that it can be met then too, such as: every difference found is settled, or the report says there was none. A criterion reported as not applicable always waits for the owner.",
         "Name dependencies only where one task really needs another's result. Tasks that wait for nothing can run side by side.",
         "Name a worker for each task and a different session as its reviewer. Prefer a reviewer whose agent is another provider's than the worker's.",
         "Where the project already has tasks or work in progress for part of the goal, do not plan the same work a second time. Say in the plan which existing work a task builds on.",
@@ -88,6 +89,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "Report with report_progress when you start, when something blocks you, and when you propose completion.",
         ...MEMORY_CHECKPOINT,
         "A completion proposal names the task's revision, says for each criterion whether it is met and by what evidence, and lists what you verified and how it came out. Say plainly what you did not verify.",
+        "A criterion you report as not applicable is the owner's to judge, so your task waits for them even when a review approves it. Use that only where the criterion truly does not apply. One that holds because there was nothing to do is met: give the evidence that shows there was nothing.",
         "If you are blocked, say on what: another task, or a question. Ask the question once, precisely.",
       ],
       delegation: [

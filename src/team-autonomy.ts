@@ -974,6 +974,13 @@ export class TeamAutonomy {
     return this.deps.claims.owes(run, task).some((o) => o.session === session && reasons.includes(o.reason) && o.stop?.why !== BACKGROUND_WAIT);
   }
 
+  /** When a session took up the review of a proposal that it has open now, or 0. */
+  private takenUp(proposal: string | undefined, session: string): number {
+    if (proposal === undefined) return 0;
+    const row = this.db.prepare("SELECT max(taken_at) AS at FROM work_reviews WHERE proposal = ? AND session = ? AND state = 'active'").get(proposal, session);
+    return Number((row as { at: number | null }).at ?? 0);
+  }
+
   /** The place in the ledger from which the task's reviewer is the one named now. Another naming, another place. */
   private reviewerSince(task: string): number | null {
     const row = this.db.prepare("SELECT review_cutoff FROM team_run_tasks WHERE task = ?").get(task) as { review_cutoff: number | null } | undefined;
@@ -1477,6 +1484,16 @@ export class TeamAutonomy {
     // Or it is there, and silent with a request that may not have reached it. Nobody is replaced for that by a pass
     // that can't tell whether it is there.
     let silent: number | null = null;
+    // Or it stopped, by what it left undone or by its provider. Then it isn't at it now: not in a turn, by the records
+    // or by its client. Only one that has been gone for the grace time is taken for stopped whatever its last signs say.
+    const stopped = need === "reviewerStalled";
+    let left = false;
+    const atIt = async () => {
+      if (!named) return false;
+      if (!stopped) return silent !== null && (await this.ifIdle(named, silent, wakes)) === null;
+      left = ((await this.goneFor(run.id, what, named)) ?? -1) >= policy.graceMs;
+      return !left && (!!this.deps.inTurn?.(named) || !!(await this.deps.working?.(named)));
+    };
     if (named) {
       const gone = need === "reviewerGone" ? await this.goneFor(run.id, what, named) : null;
       if (need === "reviewerGone" && gone === null && policy.reviewers !== "off")
@@ -1486,12 +1503,17 @@ export class TeamAutonomy {
         need === "reviewerGone"
           ? (gone ?? (silent === null ? null : this.clock() - silent))
           : need === "reviewerStalled"
-            ? Math.max(
-                this.lasting(run.id, what, true) ?? 0,
-                this.clock() - Math.max(shown.listed?.at ?? this.deps.stop?.(named)?.since ?? this.clock(), this.partSince(run.id, shown.task, "set-reviewer")),
+            ? Math.min(
+                // One that has taken the review up since has its time from there.
+                this.clock() - this.takenUp(shown.proposal?.id, named),
+                Math.max(
+                  this.lasting(run.id, what, true) ?? 0,
+                  this.clock() -
+                    Math.max(shown.listed?.at ?? this.deps.stop?.(named)?.since ?? this.clock(), this.partSince(run.id, shown.task, "set-reviewer")),
+                ),
               )
             : this.lasting(run.id, what, true);
-      if (lasted === null) return false;
+      if (lasted === null || (stopped && (await atIt()))) return false;
       if (resumes && this.headless && shown.proposal) {
         // Before anybody else is considered, and without the grace time: taking the same session up again takes
         // nothing from anybody. Decided by the part that holds the owner's delegation, with this pass's own reading
@@ -1502,6 +1524,7 @@ export class TeamAutonomy {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
           if (!unchanged(again, shown) || again.reviewer !== named || again.proposal?.id !== shown.proposal?.id) return false;
           if (this.reviewerSince(shown.task) !== since) return false;
+          if (stopped && !left && this.deps.inTurn?.(named)) return false;
           return this.reviewerNeed(run.id, again, this.deps.wakes.list({ run: run.id })) === need;
         });
         if (round.outcome === "resumed") return true;
@@ -1516,7 +1539,7 @@ export class TeamAutonomy {
       // last thing before the act, a reviewer that came back keeps its review.
       if ((await this.deps.presence(next.session)) !== "here") continue;
       if (named && need === "reviewerGone" && silent === null && (await this.goneFor(run.id, what, named)) === null) return false;
-      if (named && silent !== null && (await this.ifIdle(named, silent, wakes)) === null) return false;
+      if (await atIt()) return false;
       const done = this.tried(() =>
         this.act(run.id, policy.revision, () => {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
@@ -1528,6 +1551,7 @@ export class TeamAutonomy {
           const still = this.deps.wakes.list({ run: run.id });
           if (this.reviewerNeed(run.id, again, still) !== need) return null;
           if (named && silent !== null && this.silentSince(run.id, still, named, "set-reviewer", shown.task, ASKED_OF_REVIEWER) === null) return null;
+          if (named && stopped && !left && (this.deps.inTurn?.(named) || this.clock() - this.takenUp(shown.proposal?.id, named) < policy.graceMs)) return null;
           if (this.reviewerCannot(next.session, shown.task) !== null) return null;
           return (stamp) => {
             const reason = ENGINE_REASONS[silent === null ? need : "reviewerSilent"];

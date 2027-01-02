@@ -3,7 +3,7 @@
 // files left the folder, were called deleted, and both tasks waited for the owner.
 // Real repositories, snapshots and logs in temporary folders. No agent is started.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { headMark, leftBehind } from "../src/branch-files.ts";
@@ -781,8 +781,55 @@ test("what a merge left out is told for every branch that keeps that merge, and 
   });
   assert.deepEqual(await works(t, kept, upstream), gone, "another branch keeps the merge, and only this one has the file again");
   assert.deepEqual(await works(t, merges(back), upstream), gone, "it is back in the folder, and in no commit");
+  const amended = merges((on) => void on("commit", "-q", "--amend", "-m", "merge, in better words"));
+  assert.deepEqual(await works(t, amended, upstream), gone, "the merge was made anew with other words");
+  const moved = merges((on) => {
+    on("branch", "-q", "before", "HEAD~1");
+    on("commit", "-q", "--allow-empty", "-m", "more");
+    on("rebase", "-q", "--rebase-merges", "--force-rebase", "before");
+  });
+  assert.deepEqual(await works(t, moved, upstream), ["done", []], "git merged anew when it was put on its base again, and took the file");
+  // A file of one's own under the same name, which git doesn't keep, goes elsewhere: that says nothing of the other.
+  const mine = (on: Git, at: string) => {
+    upstream(on, at);
+    writeFileSync(join(at, "new.js"), "nothing to do with it, and long enough to be told again\n");
+  };
+  const renamed = async (s: World, on: Git) => {
+    await s.poll();
+    on("merge", "-q", "-s", "ours", "-m", "merge", "upstream");
+    renameSync(join(s.project, "new.js"), join(s.project, "renamed.js"));
+  };
+  assert.deepEqual(await works(t, renamed, mine), gone, "an untracked file of that name was renamed");
   const dropped = merges((on) => void on("reset", "-q", "--keep", "HEAD~1"));
   assert.deepEqual(await works(t, dropped, upstream), ["done", []], "the merge was taken back, and nothing has it");
+});
+
+test("a merge that puts the other side's change into a file renamed here left nothing out, and one that doesn't did", async (t) => {
+  const lines = [...Array(30).keys()].map((n) => `line ${n}`);
+  const upstream = (on: Git, at: string) => {
+    const write = (more: string[]) => writeFileSync(join(at, "long.txt"), [...lines, ...more, ""].join("\n"));
+    const commit = (said: string) => {
+      on("add", "-A");
+      on("commit", "-qm", said);
+    };
+    write([]);
+    commit("long");
+    on("switch", "-qc", "upstream");
+    write(["the owner's fix"]);
+    commit("fix");
+    on("switch", "-q", "-");
+  };
+  const merges =
+    (...how: string[]) =>
+    async (s: World, on: Git) => {
+      await s.poll();
+      on("mv", "long.txt", "moved.txt");
+      on("commit", "-qm", "moved");
+      on("merge", "-q", ...how, "-m", "merge", "upstream");
+    };
+  assert.deepEqual(await works(t, merges(), upstream), ["done", []], "git put the fix into the file's new place");
+  const gone = ["open", [["sensitive-change", "files", "D long.txt deleted"]]];
+  assert.deepEqual(await works(t, merges("-s", "ours"), upstream), gone, "the fix is nowhere");
 });
 
 test("a file made in a commit that was dropped again doesn't make another's of the same name the worker's own", async (t) => {

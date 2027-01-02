@@ -204,7 +204,9 @@ task that was claimed since and given back, or whose claim ended, are never offe
 What is then done is what is done for a session that is gone, by the same acts, with the same checks, limits and
 record. A live claim is ended only with `endGoneClaims`, and only if a listed session can take the task at that
 moment. A session in a turn is never taken to have stopped, by its turn records or by what its client shows when it is
-asked, right before the act once more.
+asked, right before the act once more. That holds for a reviewer too: one that was listed for ending its turns without
+a verdict, or whose provider had stopped it, and that is at work again keeps its review. Once it has taken the review
+up, its grace time begins there.
 
 Nobody is named who can't help. A session whose own provider stopped it is passed over while it waits, and one that a
 wake-up may not have reached is passed over until that is settled. So is every

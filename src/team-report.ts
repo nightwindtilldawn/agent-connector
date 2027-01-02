@@ -142,15 +142,26 @@ const HELD_WORDS: Partial<Record<HeldWith, string>> = {
   "with-arbiter": "held after review rounds without progress: an arbiter is asked",
 };
 
+/** What a task is listed for, where the engine also names what stands behind it: an approval that can't complete it, say. */
+const CAUSED: readonly string[] = [
+  "rule-cannot-complete",
+  "completion-waiting",
+  "reviewer-cannot-review",
+  "worker-cannot-claim",
+  "worker-cannot-report",
+  "worker-blocked",
+];
+const causeOf = (l: { reason: string; last?: string | null }) => (l.last && CAUSED.includes(l.reason) ? l.last : undefined);
+
 /** A task that isn't done and is marked or listed for the owner, with why: the engine's own codes, written as words. */
 export const ownerWaitWords = (w: { key: string; title: string; reasons: readonly string[] }) =>
   `${w.key} ${JSON.stringify(w.title)}: ${w.reasons.map((r) => r.replaceAll("-", " ")).join(", ")}`;
 
 /** Why a task waits for the owner, as the report's list of what waits has it: its marks, then what it is listed for. */
-export const ownerReasons = (t: { needsOwner: readonly string[]; listed: { reason: string } | null }): string[] => [
-  ...t.needsOwner,
-  ...(t.listed ? [t.listed.reason] : []),
-];
+export const ownerReasons = (t: { needsOwner: readonly string[]; listed: { reason: string; last?: string | null; why?: string } | null }): string[] => {
+  const why = t.listed && (t.listed.why ?? causeOf(t.listed));
+  return [...t.needsOwner, ...(t.listed ? [`${t.listed.reason}${why ? ` (${why})` : ""}`] : [])];
+};
 
 /** Whether a run's policy allows anything now, and how many steps were taken under it. */
 export const policyWords = (p: { stands: boolean; why: string | null; actsUsed: number }) =>
@@ -244,7 +255,7 @@ function taskOf(
     approved: counting.some((r) => r.verdict === "approved"),
     completed: t.completed,
     needsOwner: t.needsOwner,
-    listed: t.listed ? { reason: t.listed.reason, at: t.listed.at } : null,
+    listed: t.listed ? { reason: t.listed.reason, at: t.listed.at, ...(causeOf(t.listed) && { why: causeOf(t.listed) }) } : null,
     ...(t.hold && { heldWith: t.hold.with }),
     ...(findings && { findings }),
     ...(t.background && { background: t.background }),
@@ -465,7 +476,7 @@ export function reportText(r: Omit<TeamReport, "text">): string {
           : task.needsOwner.length
             ? `waits for you: ${task.needsOwner.join(", ")}`
             : task.listed
-              ? ((task.heldWith && HELD_WORDS[task.heldWith]) ?? `listed: ${task.listed.reason}`)
+              ? ((task.heldWith && HELD_WORDS[task.heldWith]) ?? `listed: ${task.listed.reason}${task.listed.why ? ` (${task.listed.why})` : ""}`)
               : task.background
                 ? `its worker waits on ${task.background.kind} until ${iso(task.background.until).slice(11, 16)}Z`
                 : task.status;

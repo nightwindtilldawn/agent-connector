@@ -17,7 +17,9 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
 - **`held`**: runs that go no further until the owner acts. A run is listed as `paused`, or as `turn-limit` when it is
   running, every turn of its limit is used, and it hasn't ended.
 - **`forOwner`**: tasks that aren't done and are marked or listed for the owner, each with the reasons the Team page
-  shows. Also, in the owner's report only, each task a run's leader asked to adopt that stays where it is, with why
+  shows. Where the engine knows what stands behind one, it follows in brackets: `rule-cannot-complete
+  (criterion-not-met)` is an approved task whose worker reported a criterion as not met or not applicable, which the
+  owner judges. A task's own `listed` has it as `why`. Also, in the owner's report only, each task a run's leader asked to adopt that stays where it is, with why
   ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)). It is no run's task, so its `key` is
   `not adopted`.
 - **`stops`**: what else stops a run that hasn't ended now. These are the [unattended check](team-overnight.md)'s own

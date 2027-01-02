@@ -297,13 +297,18 @@ async function changedHere(
 /**
  * What the merges made here left out of the branch they took: a file that one changed or added since the two parted, and
  * that the merge has as its own side had it. The folder shows nothing of that, and merged back it takes the other's work
- * away. Every branch or tag that has the merge is asked, this one and any other: what one of them has by now after all
+ * away. Where its own side had renamed the file, git puts the other's change into the file's new place, and that is no
+ * omission. Every branch or tag that has the merge is asked, this one and any other: what one of them has by now after all
  * it didn't leave out, and a merge that nothing has any more left out nothing.
  */
 async function leftOut(folder: string, stays: readonly Stay[], ms: number): Promise<Changed[]> {
   const out: Changed[] = [];
-  for (const stay of stays)
-    for (const merge of stay.merges) {
+  for (const stay of stays) {
+    // A merge that was made anew, with other words or on another base, is told by git's record as any other commit.
+    const made = [...new Set([...stay.merges, ...stay.made.map((m) => m.commit)])];
+    const found = made.length ? await ask(folder, ["rev-list", "--no-walk", "--min-parents=2", "--parents", ...made], ms) : "";
+    for (const line of found.split("\n").filter(Boolean)) {
+      const [merge, own, ...others] = line.split(" ");
       // The end of this stay, where it has the merge and is checked out or a branch has it still. Then the others.
       const has = !(await ask(folder, ["rev-list", "--max-count=1", merge, "--not", stay.end], ms)).trim();
       const refs = ["for-each-ref", "--count=1", "--contains", stay.end, "refs/heads", "refs/remotes", "refs/tags"];
@@ -311,21 +316,24 @@ async function leftOut(folder: string, stays: readonly Stay[], ms: number): Prom
       const kept = await keptAt(folder, { ...stay, made: [{ commit: merge, from: merge, merge: true }] }, ms);
       const tips = [...(here ? [stay.end] : []), ...kept];
       if (!tips.length) continue;
-      const [, own, ...others] = (await ask(folder, ["rev-list", "--parents", "--max-count=1", merge], ms)).trim().split(" ");
       for (const other of others) {
         const base = (await ask(folder, ["merge-base", own, other], ms).catch(() => "")).trim();
         if (!base) continue;
         const theirs = (await changedIn(folder, base, other, ms)).filter((f) => f.status !== "D");
         // A name that can't be asked about isn't compared: as with any other, a deletion of it shows in the folder.
         const names = theirs.flatMap((f) => (/[\r\n]/.test(f.path) ? [] : [f.path]));
-        const at = await filesAt(folder, [merge, own, other, ...tips], names, ms);
+        const renames = new Map((await changedIn(folder, base, own, ms)).flatMap((f) => (f.old && !/[\r\n]/.test(f.path) ? [[f.old, f.path] as const] : [])));
+        const at = await filesAt(folder, [merge, own, other, ...tips], [...new Set([...names, ...renames.values()])], ms);
         for (const path of names) {
+          const place = at(own, path) === null ? renames.get(path) : undefined;
+          if (place && at(merge, place) !== at(own, place)) continue;
           const [now, had, its] = [at(merge, path), at(own, path), at(other, path)];
           const without = its !== null && now === had && now !== its ? tips.filter((tip) => at(tip, path) !== its) : [];
           if (without.length) out.push({ status: without.some((tip) => at(tip, path) === null) ? "D" : "M", path });
         }
       }
     }
+  }
   return out;
 }
 
@@ -495,8 +503,9 @@ export async function leftBehind(
   const here = await changedHere(folder, all, by, held, ms);
   const shown = new Set(changed.flatMap((f) => (went.has(f.path) ? [] : [f.path, f.old ?? []].flat())));
   committed.push(...here.files.filter((f) => !shown.has(f.path) || (f.old && !shown.has(f.old))));
-  // The folder may show such a file as another thing: as new, where it was fetched back and not committed yet.
-  const deleted = new Set(changed.flatMap((f) => (went.has(f.path) ? [] : f.status === "D" ? f.path : (f.old ?? []))));
+  // The folder may show such a file as another thing: as new, where it was fetched back and not committed yet, or as the
+  // old name of one that was never this file. Only a deletion that the folder shows says the same.
+  const deleted = new Set(changed.flatMap((f) => (f.status === "D" && !went.has(f.path) ? [f.path] : [])));
   committed.push(...(await leftOut(folder, all, ms)).filter((f) => !(f.status === "D" ? deleted : shown).has(f.path)));
   for (const stay of all) renamed.set(stay, new Set([...before(nets.get(stay) ?? []), ...(here.renamed.get(stay) ?? [])]));
   const told = new Set(committed.flatMap((f) => (f.status === "D" ? [f.path] : [])));
