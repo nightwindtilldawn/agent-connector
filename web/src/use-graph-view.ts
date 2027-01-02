@@ -24,6 +24,7 @@ export function useGraphView(port: RefObject<HTMLDivElement | null>, size: Size,
   const place = useCallback(
     (next: GraphView) => {
       cancelAnimationFrame(frame.current);
+      frame.current = 0;
       target.current = next.zoom;
       paint(next);
       setZoom(next.zoom);
@@ -31,7 +32,7 @@ export function useGraphView(port: RefObject<HTMLDivElement | null>, size: Size,
     [paint],
   );
   function pan(point: Point) {
-    place(panView({ x: point.x, y: point.y, zoom: view.current.zoom }, layout, size));
+    place(panView(view.current, point, layout, size));
   }
   function reveal(p: Point) {
     const v = view.current;
@@ -40,39 +41,47 @@ export function useGraphView(port: RefObject<HTMLDivElement | null>, size: Size,
     if (x < 16 || x > size.w - 16 || y < 16 || y > size.h - 16) pan({ x: middle.x - p.x * v.zoom, y: middle.y - p.y * v.zoom });
   }
   function change(value: number, anchor = middle) {
-    place(zoomAt(view.current, anchor, value, fit.zoom));
+    place(zoomAt(view.current, anchor, value, layout, size));
   }
   useLayoutEffect(() => {
     paint(view.current);
     const el = port.current!;
+    let anchor: Point;
+    let last = 0;
+    function toward(z: number) {
+      return zoomAt(view.current, anchor, z, layout, size);
+    }
+    function tick(time: number) {
+      const step = 1 - Math.exp(-Math.max(1, time - last) / 32);
+      last = time;
+      const remaining = target.current - view.current.zoom;
+      if (Math.abs(remaining) < 0.001) return place(toward(target.current));
+      paint(toward(view.current.zoom + remaining * step));
+      frame.current = requestAnimationFrame(tick);
+    }
     function wheel(e: WheelEvent) {
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !e.deltaY || e.buttons || e.defaultPrevented) return;
       e.preventDefault();
       const rect = el.getBoundingClientRect();
-      const anchor = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      anchor = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? size.h : 1;
       const delta = Math.max(-240, Math.min(240, e.deltaY * units));
-      const next = zoomAt(view.current, anchor, target.current * Math.exp(-delta * 0.002), fit.zoom);
+      const next = toward(target.current * Math.exp(-delta * 0.002));
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return place(next);
-      cancelAnimationFrame(frame.current);
+      // Keep a single clock even if input arrives before every paint.
       target.current = next.zoom;
-      const from = view.current;
-      const start = performance.now();
-      function tick(time: number) {
-        const t = Math.max(0, (time - start) / 115);
-        if (t >= 1) return place(next);
-        const z = next.zoom + (from.zoom - next.zoom) * (1 - t) ** 3;
-        paint(zoomAt(from, anchor, z, fit.zoom));
+      if (!frame.current) {
+        last = performance.now();
         frame.current = requestAnimationFrame(tick);
       }
-      frame.current = requestAnimationFrame(tick);
     }
     el.addEventListener("wheel", wheel, { passive: false });
     return () => {
       cancelAnimationFrame(frame.current);
+      frame.current = 0;
       el.removeEventListener("wheel", wheel);
     };
-  }, [port, paint, place, size.h, fit.zoom]);
+  }, [port, paint, place, size, layout]);
 
   function reset() {
     place({ x: 0, y: 0, zoom: 1 });

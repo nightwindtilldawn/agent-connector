@@ -152,7 +152,7 @@ test("zoom preserves the cursor's world point through fractional and clamped ste
   const x = (anchor.x - view.x) / view.zoom,
     y = (anchor.y - view.y) / view.zoom;
   for (const z of [1.625, 1.01, 2.2, 100, 0, 0.85, 1.5]) {
-    view = zoomAt(view, anchor, z, 0.6);
+    view = zoomAt(view, anchor, z, { w: 1000, h: 600 }, { w: 600, h: 500 });
     assert.equal(view.zoom, Math.min(maxZoom, Math.max(0.6, z)));
     assert.ok(Math.abs(view.x + x * view.zoom - anchor.x) < 1e-9);
     assert.ok(Math.abs(view.y + y * view.zoom - anchor.y) < 1e-9);
@@ -170,10 +170,25 @@ test("fit centers the whole layout even on a portrait viewport, pan works withou
       assert.ok(v.x >= -1e-9 && v.y >= -1e-9 && v.zoom <= 1);
       assert.equal(v.x * 2 + graph.w * v.zoom, port.w);
       assert.equal(v.y * 2 + graph.h * v.zoom, port.h);
-      const moved = panView({ ...v, x: 10000, y: -10000 }, graph, port);
+      const moved = panView(v, { x: 10000, y: -10000 }, graph, port);
       assert.ok(moved.x < port.w && moved.y + graph.h * moved.zoom > 0);
     }
     const p = { x: 47, y: -25, zoom: 1 };
-    assert.deepEqual(panView(p, port, port), p);
+    assert.deepEqual(panView(fitView(port, port), p, port, port), p);
   }
+});
+
+test("zoom at a margin cannot lose the graph and a subsequent drag never snaps", () => {
+  const size = { w: 800, h: 500 };
+  const start = panView(fitView(size, size), { x: 400, y: 250 }, size, size);
+  const edge = zoomAt(start, { x: 100, y: 50 }, 3, size, size);
+  assert.deepEqual(edge, { x: 400, y: 250, zoom: 3 });
+  assert.deepEqual(panView(edge, { x: 404, y: 254 }, size, size), edge);
+  const anchored = zoomAt(edge, { x: 760, y: 460 }, 1, size, size);
+  assert.deepEqual(anchored, { x: 640, y: 390, zoom: 1 });
+  assert.deepEqual(panView(anchored, { x: 644, y: 394 }, size, size), anchored);
+  assert.deepEqual(panView(anchored, { x: 636, y: 386 }, size, size), { x: 636, y: 386, zoom: 1 });
+  const opposite = zoomAt({ x: -400, y: -250, zoom: 1 }, { x: 700, y: 450 }, 3, size, size);
+  assert.equal(opposite.x + size.w * 3, 400);
+  assert.equal(opposite.y + size.h * 3, 250);
 });

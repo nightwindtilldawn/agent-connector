@@ -127,6 +127,20 @@ app.whenReady().then(async () => {
           })()`);
           await sleep(260);
           if((await box()).w<=moved.w)throw Error("Line wheel did not zoom in");
+          // One event per frame. Restarting the animation clock on every
+          // event can leave the view frozen until the stream finishes.
+          const stream=await run(`(async()=>{
+            const port=document.querySelector(".mx-universe"),sky=port.firstElementChild;
+            const widths=[];
+            for(let i=0;i<12;i++){
+              await new Promise(requestAnimationFrame);
+              widths.push(sky.getBoundingClientRect().width);
+              port.dispatchEvent(new WheelEvent("wheel",{cancelable:true,deltaY:-12,clientX:${x},clientY:${y}}));
+            }
+            return widths;
+          })()`);
+          if(stream[10]<=stream[0]+5)throw Error("Sustained wheel stalled "+stream.join(","));
+          await sleep(350);
         }
         if(size!=="wide") await run("document.querySelector('.mx-tools').scrollIntoView({block:'end'})");
         await action("Fit graph");
@@ -140,6 +154,21 @@ app.whenReady().then(async () => {
         })()`);
         await shot("fit");
         if(fitted.w<before.w-1){
+          if(size==="narrow"){
+            const aim = await run(`(() => {
+              const b=document.querySelector('.mx-overview').getBoundingClientRect();
+              const x=Math.round(b.x+b.width*.34),y=Math.round(b.y+b.height*.65);
+              return {x,y,dx:x-b.x,dy:y-b.y};
+            })()`);
+            const {x,y}=aim;
+            web.sendInputEvent({type:"mouseMove",x,y});
+            web.sendInputEvent({type:"mouseDown",x,y,button:"left",clickCount:1});
+            web.sendInputEvent({type:"mouseUp",x,y,button:"left",clickCount:1});
+            await wait("!document.querySelector('.mx-sky').inert");
+            const detail=await box();
+            if(Math.hypot(aim.dx-detail.x-(aim.dx-fitted.x)*detail.w/fitted.w,aim.dy-detail.y-(aim.dy-fitted.y)*detail.h/fitted.h)>1)throw Error("Overview click lost its anchor");
+            await action("Fit graph");
+          }
           await click("document.querySelector('.mx-overview')");
           await wait("!document.querySelector('.mx-sky').inert");
           await wait("document.activeElement?.dataset.node");

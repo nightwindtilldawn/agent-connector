@@ -217,17 +217,26 @@ export function fitView(graph: Size, port: Size): GraphView {
   return { zoom, x: (port.w - graph.w * zoom) / 2, y: (port.h - graph.h * zoom) / 2 };
 }
 
-export function zoomAt(view: GraphView, anchor: Point, requested: number, minimum: number): GraphView {
-  const zoom = clamp(requested, minimum, maxZoom);
+export function zoomAt(view: GraphView, anchor: Point, requested: number, graph: Size, port: Size): GraphView {
+  const zoom = clamp(requested, fitView(graph, port).zoom, maxZoom);
   const ratio = zoom / view.zoom;
-  return { zoom, x: anchor.x + (view.x - anchor.x) * ratio, y: anchor.y + (view.y - anchor.y) * ratio };
+  const scale = (cursor: number, offset: number, length: number) => {
+    // In the margin, anchor the nearest edge. Magnifying empty space could
+    // otherwise push even the last visible corner completely out of reach.
+    const fixed = clamp(cursor, offset, offset + length * view.zoom);
+    return fixed + (offset - fixed) * ratio;
+  };
+  return { zoom, x: scale(anchor.x, view.x, graph.w), y: scale(anchor.y, view.y, graph.h) };
 }
 
-export function panView(view: GraphView, graph: Size, port: Size): GraphView {
-  // The middle of the viewport can reach either edge, even at 100%.
-  const bound = (offset: number, extent: number, span: number) => {
-    const inset = Math.min(span, extent * view.zoom) / 2;
-    return clamp(offset, inset - extent * view.zoom, span - inset);
+export function panView(view: GraphView, point: Point, graph: Size, port: Size): GraphView {
+  // A drag normally stops with the edge at the middle of the viewport.
+  // Zooming out about a visible point can expose a wider margin. Allow a
+  // smooth drag back from there, without increasing that margin or snapping.
+  const bound = (offset: number, start: number, extent: number, span: number) => {
+    const length = extent * view.zoom;
+    const inset = Math.min(span, length) / 2;
+    return clamp(offset, Math.min(start, inset - length), Math.max(start, span - inset));
   };
-  return { zoom: view.zoom, x: bound(view.x, graph.w, port.w), y: bound(view.y, graph.h, port.h) };
+  return { zoom: view.zoom, x: bound(point.x, view.x, graph.w, port.w), y: bound(point.y, view.y, graph.h, port.h) };
 }
