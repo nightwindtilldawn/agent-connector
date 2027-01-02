@@ -84,8 +84,23 @@ import {
   type PlanText,
 } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
-import { type ReviewHistory, reviewHistory } from "./team-review-history.ts";
-import { beginWait, endWait, openWait, WAIT_KINDS, WAIT_LIMITS, type WaitKind, waitsOf } from "./team-waits.ts";
+import { type ReviewHistory, reviewHistory, rulingOn, type VerdictRuling } from "./team-review-history.ts";
+import {
+  beginWait,
+  type ChecksSeen,
+  type ChecksSource,
+  type ChecksUnknown,
+  dueBy,
+  endWait,
+  followed,
+  lookedAt,
+  openWait,
+  seenChecks,
+  WAIT_KINDS,
+  WAIT_LIMITS,
+  type WaitKind,
+  waitsOf,
+} from "./team-waits.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { type Allowed, approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -100,6 +115,7 @@ import {
   type TeamWorkHost,
   type TurnLogs,
 } from "./team-work.ts";
+import type { LeaderRounds } from "./team-review-rounds.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { executionError, executionMode, requireTarget, targetEpoch, type ExecutionTarget } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -269,6 +285,11 @@ export interface ClaimDeps {
     ownCalls?: (session: string, turnAt: number, endAt: number) => string;
     /** Whether an agent's sessions are given a tool, by the dispatcher's own check: a task isn't offered to one that couldn't accept. */
     offered?: (agent: string, tool: string) => unknown;
+    /**
+     * What a run's policy says of review rounds its leader manages, as the policy actually stands
+     * (TeamAutonomy.leaderRounds). Without it no leader manages any: two change requests in a row wait for the owner.
+     */
+    leaderRounds?: (run: string, now: number) => LeaderRounds;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
     reply?: (agent: string, session: string, id: string) => string | undefined;
     /**
@@ -276,6 +297,11 @@ export interface ClaimDeps {
      * all. `only`: of these messages and no other of the session's.
      */
     heard?: (to: { agent: string; sessionId: string }, only?: string[]) => unknown;
+    /**
+     * What Team reads of development coordination for a wait on a CI check (`ChecksSource`, src/team-waits.ts). Without
+     * it, or until there is one, nothing is seen of any check, and a wait is due when the time its holder gave has come.
+     */
+    checks?: () => ChecksSource | undefined;
     failed?: (error: unknown) => void;
   };
   /**
@@ -324,7 +350,27 @@ interface OwnProposal {
   id: string;
   revision: number;
   underReview?: true;
-  verdicts: Array<Review & { at: string }>;
+  /** Each as it was given. `ruling`: what an arbiter ruled of its blocking findings since, where one did. */
+  verdicts: Array<Review & { at: string; ruling?: VerdictRuling }>;
+}
+
+/**
+ * A holder's own wait, as list_tasks gives it back. `due`: the time it gave has come, or the checks it waits on ended
+ * with nothing that is its branch's to correct. `follows`: for a wait on a CI check the engine follows, the branch and
+ * the exact commit it is on. Without it, and once the branch has moved, the wait is the time its holder gave. `checks`:
+ * what development coordination found of that commit's checks since the wait began: only runs their service says were
+ * for that branch. A failed check there is told by the development tool. `checksUnknown`: for a wait on a CI check that
+ * is shown no `checks`, why, in a fixed word (CHECKS_UNKNOWN, src/team-waits.ts). Only `running` says that a check still
+ * goes: with any other the holder looks itself.
+ */
+export interface OwnWait {
+  kind: WaitKind;
+  note: string;
+  until: string;
+  due: boolean;
+  follows?: { branch: string; commit: string };
+  checks?: Omit<ChecksSeen, "at"> & { at: string };
+  checksUnknown?: ChecksUnknown;
 }
 
 /** One task in an agent's view. Dependencies outside the view are never named. */
@@ -356,8 +402,8 @@ export interface AgentTask {
         blockedOnTaskOutsideView?: true;
         /** In a team run, while it is still reported blocked: who acted on that since, so the session can go on. */
         blockerAnsweredBy?: "run-leader" | "owner" | "task-done" | "new-revision";
-        /** In a team run: what the caller itself reported it waits on in the background, and whether that time has come. */
-        waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean };
+        /** In a team run: what the caller itself reported it waits on in the background, and whether it is due. */
+        waitingOn?: OwnWait;
         /** The caller's own completion proposal waiting for the owner, with the verdicts reviewers gave on it. Reviewer-reported text. */
         proposal?: OwnProposal;
       }
@@ -820,6 +866,7 @@ export class WorkClaims {
       actorOf: (caller) => this.actorOf(caller),
       related: deps.related,
       named: (task) => this.team.named(task),
+      held: (task) => this.team.heldWithoutProgress(task),
     });
     const host: TeamWorkHost = {
       db,
@@ -850,11 +897,16 @@ export class WorkClaims {
         this.confirmWithin(this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposal) as ProposalRow, evidence, actor, reason, at);
       },
       offered: deps.teamWork?.offered,
+      leaderRounds: deps.teamWork?.leaderRounds,
       sessionNow: deps.sessionNow,
       foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
       folderBlocker: deps.teamWork?.folders?.blockerOf && ((folder) => deps.teamWork?.folders?.blockerOf?.(folder)),
       reaches: deps.teamWork?.folders?.reaches && ((from, folder) => deps.teamWork!.folders!.reaches!(from, folder)),
       ownCalls: deps.teamWork?.ownCalls,
+      checks: (wait) => {
+        const source = deps.teamWork?.checks?.();
+        return source ? seenChecks(db, source, wait) : null;
+      },
       causes: deps.teamWork?.causes,
     };
     this.teamHost = host;
@@ -1785,6 +1837,51 @@ export class WorkClaims {
     return { designation, replaced };
   }
 
+  /**
+   * A workstream's run handed to another session under the run's own autonomy policy (src/team-autonomy.ts): the
+   * owner's scoped grant for that workstream, by the same preview (`scopePreview`), decided in the write. It stays in
+   * the workstream: the grant is for `scope`, under the project's folder as verified in the write, and it ends exactly
+   * the designation that led the run and no other. Ending that designation ends the offers and undecided reviews that
+   * are open under it, so, as for `grantUnder`, the write refuses (`open-work`) while there are any unless the
+   * owner's policy said a handoff may end them (`terms.endOpen`). `allowed` is as for `designate`. Every history
+   * names the engine.
+   */
+  async succeed(
+    request: { project: string; scope: string; session: string; role: string },
+    terms: { replaces: string; endOpen: boolean },
+    leads: { id: string },
+    allowed: Allowed & { still: () => void; made: (designation: string) => void; last?: () => Promise<void> },
+  ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
+    const scoped: ScopeRequest = { kind: "grant", ...request };
+    const verify = () => {
+      const next = this.scopePreview(scoped);
+      if (!next.identity) throw new ClaimError("scope-unavailable", "Agent Connector can't verify the project's folder now. Nothing changed.");
+      const ends = next.summary.affected.map((a) => a.id);
+      if (ends.length !== 1 || ends[0] !== terms.replaces) throw new ClaimError("stale", "Who leads this workstream changed. Nothing changed.");
+      if (!terms.endOpen && next.summary.affected.some((a) => a.offers.length > 0 || a.reviews.length > 0))
+        throw new ClaimError(
+          "open-work",
+          "The leader this would replace has open offers or undecided reviews, and the run's policy doesn't let a handoff end them.",
+        );
+      return next.identity;
+    };
+    return this.designate(request.project, request.session, request.role, { scope: request.scope, verify }, leads, allowed);
+  }
+
+  /**
+   * The role a workstream's run is led under, by the live designation that leads it: the role, the actions that role
+   * has now (what a successor appointed from it would be given), and whether offers or undecided reviews are open
+   * under the designation, which its end would end. Null for a designation that isn't live or is for the whole
+   * project. A plain read, for the policy that may hand such a run on (src/team-autonomy.ts).
+   */
+  scopedLead(designation: string): { scope: string; role: string; label: string; actions: string[]; open: boolean } | null {
+    const d = this.row<{ id: string; scope: string; role: string }>("SELECT id, scope, role FROM work_designations WHERE id=? AND state='live'", designation);
+    const role = d?.scope ? roleTemplate(d.role) : null;
+    if (!d || !role) return null;
+    const open = this.offers.madeUnder(d.id).length > 0 || this.reviews.activeUnder(d.id).length > 0;
+    return { scope: d.scope, role: role.id, label: role.label, actions: [...role.actions], open };
+  }
+
   /** The same of one project, as its owner has it set now. */
   teamIn(project: string): boolean {
     return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE project = ? AND team <> 'off' AND mode <> 'off'", project);
@@ -2036,6 +2133,14 @@ export class WorkClaims {
   }
 
   /**
+   * The identity trust one session was last observed at, or null when no record of it is left: for the reading of who
+   * could lead (src/team-leadership.ts). A plain read. It allows nothing: every call is still decided by its own identity.
+   */
+  observedTrust(session: string): TrustLevel | null {
+    return this.lastObserved([session]).get(session)?.trust ?? null;
+  }
+
+  /**
    * Why the session that leads a run wouldn't be given the leader's view of this task (`overseer`), or null. A plain
    * read with no call to go by, so its identity is the one it was last observed with. One never observed isn't known
    * to be too low: that session is told, and the read it then makes says which it is.
@@ -2226,7 +2331,10 @@ export class WorkClaims {
       }
       if (progress === "blocked") this.team.blocked(task.id, at);
       // Any report is the holder back at its task: the wait it reported before is over. A new one takes its place.
-      const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting }, at) : null;
+      // A wait on a CI check says now which branch and commit it is on, where the engine can follow that (followed).
+      const checks = waiting?.kind === "ci" ? this.deps.teamWork?.checks?.() : undefined;
+      const on = checks ? followed(checks, { session: claim.session, project: claim.project, task: task.id }) : null;
+      const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting, on }, at) : null;
       if (!wait) endWait(this.db, claim.id, "reported", at);
       if (wait) this.team.waitsInBackground(task.id, at);
       return {
@@ -2234,7 +2342,7 @@ export class WorkClaims {
         claim: claim.id,
         note: seq,
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
-        ...(wait && { waitingUntil: iso(wait.until) }),
+        ...(wait && { waitingUntil: iso(wait.until), ...(wait.on && { follows: { branch: wait.on.branch, commit: wait.on.head } }) }),
         ...(proposalId && {
           proposal: proposalId,
           awaiting: !this.team.byRule(task.id)
@@ -2836,10 +2944,19 @@ export class WorkClaims {
    * list to choose from: designate checks the one chosen again.
    */
   async candidates(project: unknown): Promise<DesignationCandidate[]> {
+    return (await this.leaderPlaces(project)).map(({ session, agent, title }) => ({ session, agent, title }));
+  }
+
+  /**
+   * The same list, with whether each session's folder can be read for this project as a role that is part of Team
+   * asks (`designate`'s own test, `projectNow`): one that can't couldn't use such a role from there. For the reading
+   * of who could lead (src/team-leadership.ts). A plain read: designate checks the one chosen again.
+   */
+  async leaderPlaces(project: unknown): Promise<Array<DesignationCandidate & { read: boolean }>> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const listed = this.deps.sessionsListed ? await this.deps.sessionsListed() : [];
     const seen = new Set<string>();
-    const out: DesignationCandidate[] = [];
+    const out: Array<DesignationCandidate & { read: boolean }> = [];
     for (const s of listed) {
       const principal: AgentSessionPrincipal = {
         kind: "agent-session",
@@ -2853,7 +2970,7 @@ export class WorkClaims {
       if (seen.has(session) || !SESSION_KEY.test(session)) continue;
       if (this.deps.projectOf(s.workspace) !== project || !this.deps.access.check(principal, s.agent).ok) continue;
       seen.add(session);
-      out.push({ session, agent: s.agent, title: s.title });
+      out.push({ session, agent: s.agent, title: s.title, read: this.projectNow(s.workspace) === project });
     }
     return out;
   }
@@ -3703,6 +3820,27 @@ export class WorkClaims {
       this.settleDue(at);
       return this.team.offerAgain(task, held, at);
     });
+  }
+
+  // ---- review rounds a run's leader manages (src/team-review-rounds.ts): what its steps need, in its own transaction ----
+
+  /**
+   * Whether a session is as separate from everyone who ever held a task as the project requires of a reviewer
+   * (WorkReviews.separate): null when it is. An arbiter's binding judgment is held to the same rule.
+   */
+  separation(session: { session: string; integration: string }, task: string, project: string) {
+    return this.reviews.separate(session, task, this.settings(project).reviewSeparation);
+  }
+
+  /** A task's acceptance criteria at a revision, as the ledger recorded them, or null. */
+  acceptanceAt(task: string, revision: number): string[] | null {
+    return this.criteriaAt(task, revision);
+  }
+
+  /** A step out of a hold was recorded by the session that made the call: what follows from it for the task (TeamWork.roundsStepped). */
+  reviewRoundsStep(task: string, step: Parameters<TeamWork["roundsStepped"]>[1], caller: AgentCaller, at: number): void {
+    if (!this.db.isTransaction) throw new Error("reviewRoundsStep is called inside the step's own transaction.");
+    this.team.roundsStepped(task, step, this.actorOf(caller), at);
   }
 
   /** The owner clears one reason a run's task needs them for, as the page showed it (`mark`). With none left a review may complete it again. */
@@ -5164,10 +5302,22 @@ export class WorkClaims {
     return !!p && !!task.project && this.reviews.deciding({ id: p.id, task: task.id }, this.settings(task.project))?.state !== "changes-requested";
   }
 
-  /** The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due. */
-  private ownWait(claim: string): { waitingOn?: { kind: WaitKind; note: string; until: string; due: boolean } } {
+  /**
+   * The wait the caller itself reported on its claim, for list_tasks: its own words back, and whether it is due, by the
+   * rule that decides whether it is asked (dueBy). With what development coordination found of the checks it waits on,
+   * where that is known: its own branch's, and evidence only. Where it isn't, with the reason, so that a holder asked at
+   * its time can tell checks that still run from checks nobody reads. Both come from the one read of what is on record
+   * that decides whether it is asked: no service is asked for it, and nothing is sent because of it.
+   */
+  private ownWait(claim: string): { waitingOn?: OwnWait } {
     const wait = openWait(this.db, claim);
-    return wait ? { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due: this.clock() >= wait.until } } : {};
+    if (!wait) return {};
+    const { seen, unknown } = lookedAt(this.db, this.deps.teamWork?.checks?.(), wait);
+    const checks = seen && { ...seen, at: iso(seen.at) };
+    const follows = wait.on && { branch: wait.on.branch, commit: wait.on.head };
+    const due = dueBy(wait, this.clock(), seen) !== null;
+    const told = { ...(follows && { follows }), ...(checks && { checks }), ...(unknown && { checksUnknown: unknown }) };
+    return { waitingOn: { kind: wait.kind, note: wait.note, until: iso(wait.until), due, ...told } };
   }
 
   /** The caller's own pending proposal on its claim, for list_tasks, with the verdicts given on it: what was said, not by whom. */
@@ -5176,7 +5326,7 @@ export class WorkClaims {
     if (!p) return {};
     const verdicts = this.reviews.verdicts(p.id).flatMap((v) => {
       const review = storedReview(v.review);
-      return review ? [{ ...review, at: iso(v.verdict_at as number) }] : [];
+      return review ? [{ ...review, at: iso(v.verdict_at as number), ...rulingOn(this.db, v.task, v.id) }] : [];
     });
     // A holder can see that work is in progress without learning the reviewer's identity or review id.
     return { proposal: { id: p.id, revision: p.revision, ...(this.reviews.activeOn(p.id) && { underReview: true as const }), verdicts } };

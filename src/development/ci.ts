@@ -24,6 +24,8 @@ export interface CiRun {
   /** The check's name, the same for every commit. */
   name: string;
   commit: string;
+  /** The branch it was run for, where its service says so. Unset or null: it doesn't, and the run is of its commit alone. */
+  branch?: string | null;
   /** What its log is asked for by, or null when it has none. */
   job: string | null;
   state: "pending" | "passed" | "failed" | "skipped";
@@ -82,6 +84,7 @@ interface RunRow {
   attempt: number;
   name: string;
   commit_id: string;
+  branch: string | null;
   job: string | null;
   state: CiRun["state"];
   conclusion: string | null;
@@ -263,15 +266,17 @@ export class CiMonitor {
   private keep(project: string, source: string, runs: readonly CiRun[]): void {
     const now = this.clock();
     const put = this.db.prepare(
-      `INSERT INTO development_runs (project, source, run, attempt, name, commit_id, job, state, conclusion, step, url, started_at, ended_at, at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO development_runs (project, source, run, attempt, name, commit_id, job, state, conclusion, step, url, started_at, ended_at, at, branch)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(project, source, run, attempt, name) DO UPDATE SET state = excluded.state, conclusion = excluded.conclusion, step = excluded.step, job = excluded.job,
-         url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at,
+         url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at, branch = coalesce(excluded.branch, branch),
          at = CASE WHEN state IS excluded.state THEN at ELSE excluded.at END WHERE state = 'pending'`, // since when it is what it is
     );
     writeTransaction(this.db, () => {
-      for (const r of runs)
-        put.run(...([project, source, r.run, r.attempt, r.name, r.commit, r.job, r.state, r.conclusion, r.step, r.url, r.startedAt, r.endedAt, now] as const));
+      for (const r of runs) {
+        const times = [r.startedAt, r.endedAt, now] as const;
+        put.run(...([project, source, r.run, r.attempt, r.name, r.commit, r.job, r.state, r.conclusion, r.step, r.url, ...times, r.branch ?? null] as const));
+      }
     });
     this.deps.onChange?.();
   }
@@ -298,10 +303,14 @@ export class CiMonitor {
 
   /** Each check's latest run of a commit, by source and name. */
   private latest(project: string, commit: string): Map<string, RunRow> {
-    const rows = this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ?").all(project, commit) as unknown as RunRow[];
+    return this.latestOf(this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ?").all(project, commit) as unknown as RunRow[]);
+  }
+
+  /** The same among the runs given. `each`: of every run by itself, so that only a run's own later attempt takes an earlier one's place. */
+  private latestOf(rows: readonly RunRow[], each = false): Map<string, RunRow> {
     const by = new Map<string, RunRow>();
     for (const r of rows) {
-      const name = `${r.source}\0${r.name}`;
+      const name = `${r.source}\0${r.name}${each ? `\0${r.run}` : ""}`;
       const before = by.get(name);
       // A run that was cancelled or skipped doesn't take back what an earlier one said.
       if (!before || (r.state !== "skipped" && (before.state === "skipped" || later(r, before) > 0))) by.set(name, r);
@@ -571,7 +580,11 @@ export class CiMonitor {
 
   /** What the checks say of one exact commit. Null: nothing yet. */
   summary(project: string, commit: string): CiSummary | null {
-    const latest = this.latest(project, commit);
+    return this.summed(project, commit, this.latest(project, commit));
+  }
+
+  /** What these runs of a commit say together. */
+  private summed(project: string, commit: string, latest: ReadonlyMap<string, RunRow>): CiSummary | null {
     const runs = [...latest.values()];
     if (!runs.length) return null;
     const of = (state: CiRun["state"]) => runs.filter((r) => r.state === state).length;
@@ -579,6 +592,48 @@ export class CiMonitor {
     const first = runs.find((r) => r.state === "failed") ?? runs.find((r) => r.state === "pending") ?? runs[0]!;
     const state = failed ? "failed" : pending ? "pending" : passed ? "passed" : "none";
     return { state, commit, passed, failed, pending, excused: failed ? this.excused(project, latest) : 0, url: first.url };
+  }
+
+  /**
+   * What a service's checks say now of one exact commit **of one branch**, for what waits on them (src/team-waits.ts). A
+   * read of what is on record: nothing is asked of any service, and nothing follows from it here. The summary of a
+   * commit, which everything of development coordination's own goes by, is every run of the commit, whatever branch it
+   * was for. That isn't enough here: two branches can be at one commit, and a run for one says nothing of the other.
+   *
+   * - `read`: whether the owner lets the engine read a service's checks in the project now, and each run that is on
+   *   record of the commit is of one it reads. What a service said before it was turned off stays on record, and nobody
+   *   looks whether it is still so.
+   * - `unattributed`: a service's run of the commit is on record without the branch it was for (its service didn't say,
+   *   or it was recorded before that was kept). It may be this branch's or another's, so nothing can be said of the branch.
+   * - `checks`: what the runs for this very branch say together, or null with none. `at`: when the last of them was
+   *   found as it is, by the engine's clock: that is when it was looked at, which can be long after it happened.
+   *   `endedAt`: when the last of them ended, by its service's own word, null while one runs or where one doesn't say.
+   *   Each run counts by itself, by its own last attempt: two runs of one check can go at once (one for a push and one
+   *   for its pull request), and the one begun later says nothing of the other. The commit's summary goes by the later.
+   *
+   * The owner's own checks (`local`) are of a commit and of no branch, and aren't a service's: they are left out.
+   */
+  found(
+    project: string,
+    commit: string,
+    branch: string,
+  ): { read: boolean; unattributed: boolean; checks: (CiSummary & { at: number; endedAt: number | null }) | null } {
+    const all = this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ? AND source <> ?").all(project, commit, LOCAL);
+    const rows = all as unknown as RunRow[];
+    const sources = this.deps.sources.map((s) => s.id);
+    const read = this.deps.projects.asksGithub(project) && sources.length > 0 && rows.every((r) => sources.includes(r.source));
+    const latest = this.latestOf(
+      rows.filter((r) => r.branch === branch),
+      true,
+    );
+    const summary = this.summed(project, commit, latest);
+    const runs = [...latest.values()];
+    const ended = runs.some((r) => r.state === "pending" || r.ended_at === null) ? null : Math.max(...runs.map((r) => Number(r.ended_at)));
+    return {
+      read,
+      unattributed: rows.some((r) => r.branch === null),
+      checks: summary && { ...summary, at: Math.max(...runs.map((r) => Number(r.at))), endedAt: ended },
+    };
   }
 
   /** How many of a commit's failed checks nobody has to correct. One that only gathers the others is as they are. */

@@ -8,7 +8,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { COORDINATION_ACTS, COORDINATION_POWERS, type CoordinationEscalation, type CoordinationStop } from "../src/api-types.ts";
+import {
+  COORDINATION_ACTS,
+  COORDINATION_POWERS,
+  COORDINATION_REQUEST_KINDS,
+  type CoordinationEscalation,
+  type CoordinationStop,
+  type CoordinatorWakeups,
+  WAKE_HOLDS,
+  WAKE_STATES,
+} from "../src/api-types.ts";
 import { COORDINATION_LIMITS, PLANS_CONSEQUENCE } from "../src/team-coordination.ts";
 import {
   type AuthorityDraft,
@@ -22,7 +31,10 @@ import {
   moveSaid,
   type Names,
   POWERS,
+  requestSaid,
+  requestsWaiting,
   spare,
+  wakeupsSaid,
 } from "../web/src/team-coordinator-view.ts";
 import { type Held, heldNow, pickOf } from "../web/src/team-pick.ts";
 import { limitReviewed } from "../web/src/turn-limit.ts";
@@ -46,6 +58,11 @@ test("the form's limits and powers are the engine's", () => {
   assert.deepEqual([...POWERS.map((p) => p.id)].sort(), [...COORDINATION_POWERS].sort());
   // The consequence of approving plans is said in the form in the engine's own sentence.
   assert.ok(POWERS.find((p) => p.id === "plans")?.help?.includes(PLANS_CONSEQUENCE));
+  assert.match(
+    POWERS.find((p) => p.id === "plans")!.help!,
+    /^It can read the tasks in the plans it may approve\./,
+    "what it reads is said where the owner allows it",
+  );
 });
 
 test("what the form sends is what the engine takes, and the view it answers reads back as the form", async () => {
@@ -166,6 +183,123 @@ test("each act the engine records is said in a sentence, with the names the page
     const line = actSaid({ seq: 1, revision: 1, kind, session: "alpha:coord", detail: {}, reason: "", at: 0 }, names);
     assert.ok(line.endsWith(".") && !line.includes("undefined") && !line.includes("null"), `${kind}: ${line}`);
   }
+});
+
+test("what a leader asked the coordinator is said by its kind, its workstream and how it stands, whatever its state", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  await w.appoint();
+  w.grant([a.scope], { attention: {} });
+  const asked = await w.ask("alpha:l1", a.run, { kind: "order", words: "We block Mobile: may we go first?" });
+  const [open] = w.coordination.view(w.project).requests;
+  assert.deepEqual(requestSaid(open, names), { title: `Asks for a place in the order · [${a.scope}]`, state: "Waiting for the coordinator", answer: null });
+  assert.equal((await w.act("answer", { asked: asked.asked, words: "Yes." })).ok, true);
+  const shown = () => requestSaid(w.coordination.view(w.project).requests[0], names);
+  assert.equal(shown().state, "Answered");
+  // The answer is shown as its author's: with nobody appointed, and when another session coordinates.
+  const answer = { by: "alpha:coord", words: "Yes." };
+  assert.deepEqual(shown().answer, answer);
+  w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+  assert.deepEqual([w.coordination.view(w.project).coordinator, shown().answer], [null, answer]);
+  await w.appoint("beta:spare");
+  assert.deepEqual([w.coordination.view(w.project).coordinator?.session, shown().answer], ["beta:spare", answer]);
+  // Every kind and state has words of its own.
+  const lines = new Set<string>();
+  for (const kind of COORDINATION_REQUEST_KINDS)
+    for (const state of ["open", "answered", "withdrawn", "lapsed"] as const) {
+      const said = requestSaid({ ...open, kind, state }, names);
+      assert.ok(said.title && said.state && !`${said.title}${said.state}`.includes("undefined"), `${kind} ${state}`);
+      lines.add(`${said.title}|${said.state}`);
+    }
+  assert.equal(lines.size, COORDINATION_REQUEST_KINDS.length * 4);
+});
+
+test("beside what leaders asked, the page says how many requests still wait, never a bare number of something", () => {
+  const of = (...states: Array<"open" | "answered" | "withdrawn" | "lapsed">) => requestsWaiting(states.map((state) => ({ state })));
+  assert.equal(of("open"), "1 waiting");
+  assert.equal(of("open", "answered", "open", "lapsed"), "2 waiting");
+  // A list of requests that are all settled isn't headed by a nought, which would read as an empty list.
+  assert.equal(of("answered", "withdrawn", "lapsed"), "None waiting");
+});
+
+test("what waking the coordinator came to is said with what couldn't be measured, never as nothing", () => {
+  const none: CoordinatorWakeups = {
+    runs: [],
+    hours: 24,
+    coordinator: 0,
+    leaders: 0,
+    tokens: { input: 0, cached: 0, output: 0 },
+    unmeasured: 0,
+    withoutWake: 0,
+    recent: [],
+  };
+  // Where no run pays for it and none did, the page says nothing of it. Nor where an earlier engine doesn't.
+  assert.deepEqual([wakeupsSaid(undefined, names), wakeupsSaid(none, names)], [null, null]);
+  const said = wakeupsSaid(
+    {
+      ...none,
+      runs: [
+        { run: "r1", workstream: "a", allowed: 5, used: 2, waiting: 1, hold: "busy" },
+        { run: "r2", workstream: "b", allowed: 0, used: 1, waiting: 0, hold: null },
+      ],
+      coordinator: 3,
+      leaders: 1,
+      tokens: { input: 1200, cached: 80_000, output: 950 },
+      unmeasured: 1,
+      withoutWake: 2,
+      recent: [
+        {
+          id: "w1",
+          run: "r1",
+          answer: false,
+          reasons: ["coordination-asked", "coordination-plan"],
+          state: "answered",
+          at: 7,
+          tokens: { input: 1200, cached: 80_000, output: 950 },
+        },
+        { id: "w2", run: "gone", answer: true, reasons: ["coordination-answered"], state: "sent", at: 6, tokens: null },
+      ],
+    },
+    names,
+  )!;
+  assert.equal(said.meta, "3");
+  assert.deepEqual(
+    said.runs.map((r) => [r.says, r.waits]),
+    [
+      ["[a]: 2 of 5 used.", "1 decision waits to be told. Its session is in a turn."],
+      ["[b]: 1 used, none allowed now.", ""],
+    ],
+  );
+  assert.deepEqual(said.lines, [
+    "In the last 24 hours the coordinator was woken 3 times, and leaders 1 time for its answers.",
+    "3 turns measured: 1.2K input, 80K cached input, 950 output tokens.",
+    "1 turn not measured: still going on, or its client's log doesn't say what it used.",
+    "2 decisions needed no wake-up of their own: they went with another, or were read in a turn that was going on anyway.",
+  ]);
+  assert.deepEqual(
+    said.recent.map((r) => [r.says, r.used]),
+    [
+      [
+        "Coordinator woken for [run r1], about what a leader asks the coordinator and about a plan the coordinator may approve.",
+        "Read · 1.2K input, 80K cached input, 950 output tokens",
+      ],
+      ["Leader woken for a run that ended, about the coordinator's answer.", "Sent, not read yet · Tokens not measured"],
+    ],
+  );
+  // With nothing measured there is no sum to read as zero.
+  assert.doesNotMatch(wakeupsSaid({ ...none, coordinator: 1, unmeasured: 1 }, names)!.lines.join(" "), /measured: 0/);
+  // Every state and every hold has words.
+  const each = (state: (typeof WAKE_STATES)[number]) =>
+    wakeupsSaid(
+      { ...none, coordinator: 1, recent: [{ id: "w", run: "r1", answer: false, reasons: ["coordination-turns"], state, at: 1, tokens: null }] },
+      names,
+    )!.recent[0]!.used;
+  for (const state of WAKE_STATES) assert.doesNotMatch(each(state), /undefined/);
+  for (const hold of WAKE_HOLDS)
+    assert.doesNotMatch(
+      wakeupsSaid({ ...none, runs: [{ run: "r", workstream: "a", allowed: 1, used: 0, waiting: 2, hold }] }, names)!.runs[0]!.waits,
+      /no words/,
+    );
 });
 
 test("a request for turns says what accepting it would change now, and offers nothing that can't be done", () => {

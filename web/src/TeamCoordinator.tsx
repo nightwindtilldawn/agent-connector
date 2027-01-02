@@ -18,8 +18,11 @@ import {
   moveSaid,
   type Names,
   POWERS,
+  requestSaid,
+  requestsWaiting,
   spare,
   type TurnRun,
+  wakeupsSaid,
 } from "./team-coordinator-view.ts";
 import { clock, sessionName, sessionOf, streamName } from "./team-view.ts";
 import { MOVED } from "./team-pick.ts";
@@ -195,7 +198,9 @@ export function ProjectTurns(shared: Shared) {
     change: { action: running ? "pause-project" : "resume-project", project: data.project, runs: runs.map((r) => r.id) },
   };
   const acts = view?.acts ?? [];
+  const asked = view?.requests ?? [];
   const names = namesOf(data);
+  const woken = view && wakeupsSaid(view.wakeups, names);
   return (
     <>
       {total && runs.length > 0 && (
@@ -247,6 +252,49 @@ export function ProjectTurns(shared: Shared) {
             <CardHelp>
               {view.moreActs} earlier {view.moreActs === 1 ? "act isn't" : "acts aren't"} listed here.
             </CardHelp>
+          )}
+        </Disclosure>
+      )}
+      {view && asked.length > 0 && (
+        <Disclosure section summary="Asked by leaders" meta={requestsWaiting(asked)}>
+          <ul className="team-coordinator-acts">
+            {asked.map((r) => {
+              const said = requestSaid(r, names);
+              return (
+                <li key={r.id}>
+                  <p>{said.title}</p>
+                  <p className="team-meta">
+                    {clock(r.createdAt)} · {said.state}
+                  </p>
+                  <Said by={sessionName(data, r.session)}>{r.words}</Said>
+                  {said.answer && <Said by={sessionName(data, said.answer.by)}>{said.answer.words}</Said>}
+                </li>
+              );
+            })}
+          </ul>
+        </Disclosure>
+      )}
+      {woken && (
+        <Disclosure section summary="Coordinator wake-ups" meta={woken.meta}>
+          {woken.runs.map((r) => (
+            <CardHelp key={r.run}>
+              {r.says} {r.waits}
+            </CardHelp>
+          ))}
+          {woken.lines.map((line) => (
+            <CardHelp key={line}>{line}</CardHelp>
+          ))}
+          {woken.recent.length > 0 && (
+            <ul className="team-coordinator-acts">
+              {woken.recent.map((r) => (
+                <li key={r.id}>
+                  <p>{r.says}</p>
+                  <p className="team-meta">
+                    {clock(r.at)} · {r.used}
+                  </p>
+                </li>
+              ))}
+            </ul>
           )}
         </Disclosure>
       )}

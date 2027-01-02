@@ -326,7 +326,7 @@ The whole text is fixed:
 
 > Agent Connector team wake-up `<id>`: there is work waiting for this session. Call list_tasks.
 
-Only the wake-up's own id is put in. It never carries a task's text, the goal or any agent's words.
+Only the wake-up's own id is put in. It never carries a task's text, the goal or any agent's words. The project's coordinator has a fixed text of its own, which names `team_coordinate`.
 
 ### Causes
 
@@ -339,6 +339,8 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 | `work-open` | The session that holds the claim |
 | `review-ready` | The reviewer the event names |
 | `task-blocked`, `task-stalled`, `task-done`, `plan-decided` | The run's leader, gathered for 60 seconds into one wake-up |
+| `coordination-asked`, `coordination-plan`, `coordination-turns` | The project's coordinator, gathered the same way, on a turn of the run they are about. Only where the owner allowed that run to pay for it ([Waking the coordinator](team-autonomy.md#waking-the-coordinator)) |
+| `coordination-answered` | The leader that asked the coordinator, gathered with its others |
 
 - **The module that owns an event raises its cause** by calling `arise(cause, recipient, run)` in the transaction that made the event possible. `arise` joins that transaction and only writes rows.
 - **A leader's cause names no session.** It belongs to whichever designation leads the run when the wake-up is sent. When the leader changes, storage moves the leader's own causes in the statement that makes the change, and no other session's cause is touched.
@@ -349,7 +351,7 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 - **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent, together or, where one goes away after the turn was reserved, in the next wake-up (see "The last look"). A predicate that answers `null` says "not at this moment" or "can't be told": that cause keeps waiting and is asked about again. The wake-up is cancelled only when none remain. A reason with no predicate never sends.
 - **A read settles a cause only if its answer showed it.** The owning module also registers one predicate per reason in the `shows` registry. It is given the whole `list_tasks` answer and says whether the cause's record is in it. A reason with no predicate counts as not shown, so its cause still gets its wake-up.
 
-Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them. The first five ask a session for something. They stand while it is something the session owes the run and its tool would let it (next section):
+Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start; `src/team-coordinator-wakes.ts` for the four between a run and the coordinator, whose predicates are there too). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them. The first five ask a session for something. They stand while it is something the session owes the run and its tool would let it (next section):
 
 | Reason | Raised when | Subject | Stands while | Shown by an answer with |
 |---|---|---|---|---|
@@ -648,7 +650,7 @@ Each of the run's tasks carries `overseen`:
 | `reason` | `stalled`, `blocked`, or for a task the reason it was listed for the owner by, such as `claim-released`, `offer-declined` or `late-change`. |
 | `session` | Whose it is to do. Left out for a task, and for the holder's or the offered session's part where the leader could also review the task. |
 | `since` | When it was reported or listed. |
-| `next` | What the leader may do, as the engine would let it now: `message-session` (messaging's own contact rules allow it, or ask the owner first), `offer-task` (the task names nobody, and the project lets a leader offer), or `owner-decides`. |
+| `next` | What the leader may do, as the engine would let it now: `message-session` (messaging's own contact rules allow it, or ask the owner first), `offer-task` (the task names nobody, and the project lets a leader offer), `review-rounds` (its review rounds stopped making progress: `team_run` says what the leader may do, [Review rounds](team-review-rounds.md)), or `owner-decides`. |
 
 - An entry is there exactly while its wake-up would still be sent. It goes when the item moves: the session does it, the leader answers the blocker, the owner settles it, or it is no longer that session's to do. After two change requests in a row nothing is there until the owner has decided, as for the wake-ups.
 - What the leader itself left undone isn't there. Only the owner is told of that.
@@ -917,6 +919,7 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 | `worker-cannot-claim` | It is offered to its session, which `claim_task` would refuse, so nobody asks it. `listed.last` says why, such as `no-tool`. The offer stands: the task leaves the list once the session can take it. Naming another session settles it as well (`name-worker`) |
 | `advisory-review` | Its reviewer's verdict doesn't count for the run's rule: it is below the project's review trust, or it was when it was given (`team_review_levels` keeps the level that stood then, written with the verdict). Not said of a verdict from before another reviewer was named |
 | `no-reviewer` | Its proposal waits for a review, and it names no reviewer, so nobody is asked |
+| `no-progress` | Its review rounds stopped making measurable progress, where the owner's policy lets the run's leader manage them, so nobody is asked for another ([Review rounds](team-review-rounds.md)). `listed.last` says whose it is to end: `with-leader`, `with-arbiter` or `with-owner` |
 | `scope-unavailable` | Its part of the project was suspended or can't be verified, so no call about it is let through. This is said before whatever else the task is listed for. When it was suspended, delegating it again settles it (`delegate-task`), once its offer or claim has ended. When it can't be verified, restoring the workstream or making the folder readable does |
 | `completion-waiting` | It is approved, and what its completion waits for has lasted as long as a review may stay open. `listed.last` says what, in the words of `waits` below |
 | `rule-cannot-complete` | The approved proposal cannot complete automatically. `listed.last` gives the reason (`needs-report`, `criterion-not-met`, `verification-failed`, `reviewer-revoked`, `separation` or `evidence-full`). |
@@ -1135,7 +1138,7 @@ A mark on the task, with one or more reasons. While there is any, no review comp
 | `sensitive-change` | While the task was offered or held, a file in its folder was deleted, or one changed that is on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
 | `unassessed` | What was changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, work in a session's log outside its recorded turns (`no-record`), two looks at a folder that can't be compared (`folder-gap`), a log or a folder that couldn't be read for as long as a review may stay open, or a time the task spent in another project (`task-moved`) |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
-| `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task |
+| `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task. Not marked for a second change request that was recorded as its leader's to manage when it was given, under a policy that stood right then ([Review rounds](team-review-rounds.md)). Marked as well for a task held there once its leader handed it over or the policy stopped allowing it |
 | `late-change` | As above. The task stays done |
 
 The list matches whole words of a path and never reads a file. It errs toward the owner, and is no security boundary.
@@ -1405,6 +1408,7 @@ A task is under "Needs you" when the engine does nothing more with it by itself.
 | Its worker waits for a task that waits for it (`worker-blocked` with `circular`), or it depends on such a task (`waits-in-circle`) | Answer that worker in its conversation, or "Open in Plan" and change what the task comes after |
 | It comes after a task that was cancelled, in the run or outside it (`dependency-cancelled`) | "Open in Plan" and change what it comes after, then approve it as it stands. Or reopen the cancelled one |
 | Its session holds it and can't hand in its work (`worker-cannot-report`) | "End its claim", then offer it again or name another session |
+| Its review rounds stopped making progress (`no-progress`) | Its leader looks into it, asks an arbiter or hands it to you. Naming another reviewer or worker ends the hold. Once it is yours, "Let them go on" does too |
 | It was offered to a session that can't take it (`worker-cannot-claim`), such as one whose client isn't given the tool | Name another session in the task. It leaves the list by itself once that session can take it |
 | Its part of the project was suspended, or can't be verified (`delegate-task`) | "Delegate it again", once nobody holds it. That makes another revision, so it stands before "Approve as it now stands": one approval after it is enough. A part that wasn't suspended still has the task: then its workstream is restored, or the project's folder made readable, and the page says that instead |
 | Its named reviewer hasn't the role to review in the task's part of the project (`give-role`) | "Give its reviewer the role", for the whole project or that one workstream. With that session closed, the page says to open it first and doesn't offer the control. Or name another reviewer, or confirm the work |

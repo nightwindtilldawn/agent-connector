@@ -31,6 +31,8 @@ interface RunData {
   id: number;
   name: string | null;
   head_sha: string;
+  head_branch?: string | null;
+  head_repository?: { full_name?: string } | null;
   status: string;
   conclusion: string | null;
   run_attempt: number;
@@ -134,7 +136,9 @@ export class GithubActions implements CiSource {
       if (seen.get(String(run.id)) === version) continue;
       const jobs = await this.jobs(`repos/${repository}/actions/runs/${run.id}/jobs?filter=all`, may);
       const workflow = run.name ?? "Workflow";
-      const about = { run: String(run.id), commit: run.head_sha };
+      // The branch it was for, where GitHub says so of a branch of this very repository. A fork's branch may have the name of one here.
+      const here = run.head_repository?.full_name?.toLowerCase() === repository.toLowerCase();
+      const about = { run: String(run.id), commit: run.head_sha, branch: (here && run.head_branch) || null };
       for (const job of jobs)
         taken.runs.push({
           ...about,

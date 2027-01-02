@@ -217,6 +217,8 @@ export interface ServerOptions {
   teamPlans?: TeamPlans;
   /** What the owner allowed a run without asking (docs/team-autonomy.md); without it, its routes are off. */
   teamAutonomy?: import("./team-autonomy.ts").TeamAutonomy;
+  /** Who could lead a run (docs/team-autonomy.md, "Who can lead"); without it, its route is off. */
+  teamLeadership?: import("./team-leadership.ts").TeamLeadership;
   /** Who a message from the Team page is for (docs/team-conversation.md); without it, a message that names a recipient is refused. */
   teamRecipients?: import("./team-recipient.ts").TeamRecipients;
   /** What the owner allowed a project's coordinator (ADR 0012); without it, its routes are off. */
@@ -288,6 +290,7 @@ export function startServer({
   teamWakes,
   teamPlans,
   teamAutonomy,
+  teamLeadership,
   teamRecipients,
   teamCoordination,
   workGuidelines,
@@ -1106,6 +1109,25 @@ export function startServer({
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
               return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // Who could lead a run (docs/team-autonomy.md, "Who can lead"): whether one session meets what leading asks,
+          // what it lacks, and who could instead. It reads only: naming a leader is decided by its own write.
+          if (teamLeadership && path === "/api/v1/working-state/leadership" && method === "GET") {
+            const project = url.searchParams.get("project");
+            const session = url.searchParams.get("session");
+            const run = url.searchParams.get("run");
+            // A run says itself which project and which part of it: with none, the part where one would be started.
+            const target = run ? teamLeadership.targetOf(run) : project ? { project, scope: url.searchParams.get("scope") ?? "", run: null } : null;
+            if (!target) return json(res, run ? 404 : 400, { error: run ? "There's no such run." : "Name a project or a run." });
+            const told = toldOf(desktopOwner);
+            if (session !== null && !told(session)) return json(res, 404, { error: "There's no such session." });
+            try {
+              const view = await teamLeadership.view(target, session);
+              return json(res, 200, { ...view, alternatives: view.alternatives.filter((a) => told(a.session)) });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;

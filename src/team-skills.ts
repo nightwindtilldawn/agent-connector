@@ -69,6 +69,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       recovery: [
         "A task listed for the owner waits for the owner unless the owner's policy covers it. Say what is needed in one line and go on with whatever does not depend on it.",
         "After an interruption or a restart, read list_tasks again and continue from what it shows. Never start something a second time because you are unsure whether the first try arrived.",
+        "A worker that waits on tests, a build or a CI check is not stalled. A stall after a wait says its session did not answer, not that its job failed. Do not start that job again or move its task for elapsed time alone. Go on with what does not depend on it.",
         "If you take over a run from another leader, its approved plan, tasks and history are yours as they stand. Do not propose a new plan unless the run asks for one.",
       ],
     },
@@ -100,6 +101,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
       ],
       recovery: [
         "When you start something that finishes later, such as a test run, a build or a CI check, report that you are waiting on it with report_progress and how long it should take, then end your turn. You are woken when it is due. Use the wait for other independent work you hold.",
+        "A wait that is due asks you to look. It says nothing of how the thing you started came out. If it still runs, report the wait again. Never start it a second time because time passed. A check result shown with your wait is evidence for your report and completes nothing. A wait on a CI check is on one commit: after another, register the branch and report the wait again.",
         "After an interruption, read list_tasks, look at what your earlier turn left in the folder, and continue. Do not redo finished steps and do not send the same proposal twice.",
         "If you cannot finish, release the task with release_task and a reason rather than holding it.",
       ],

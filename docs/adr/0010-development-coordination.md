@@ -130,7 +130,7 @@ in place is made from both, table by table (`src/deployment/reconcile.ts`):
 | `as then` | The checkpoint's | Sessions, turns and usage, which are read again from the agents' logs, and workstreams |
 
 What was made since the checkpoint is gone from a table of the second and third kind, and the preview counts it. A new table fails a test until it is named there with what becomes of it. The rules go by how a name begins, so without that it
-could fall under one that nobody chose for it. Team is paused after such a restoration, until the owner goes on. What runs and a project coordinator were allowed without asking stays on record and ends, so that nothing acts on it until the owner allows it again.
+could fall under one that nobody chose for it. Team is paused after such a restoration, until the owner goes on. What runs and a project coordinator were allowed without asking stays on record and ends, so that nothing acts on it until the owner allows it again. So does a delegation to create workers, with every request and start a leader made under one: a session that was started outside is there whatever the ledger says, so it still counts against a new delegation and the same request starts nothing again ([delegated workers](../team-workers.md#after-going-back-to-a-checkpoint)).
 
 Rows of the three kinds refer to each other, and one that goes is made good in those that stay:
 

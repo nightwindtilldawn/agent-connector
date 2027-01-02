@@ -503,6 +503,15 @@ export const api = {
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
   /** What a run may do without asking, and what was done under it (docs/team-autonomy.md). */
   teamAutonomy: (run: string) => get<import("../../src/api-types.ts").AutonomyView>(`/api/v1/working-state/autonomy?run=${encodeURIComponent(run)}`),
+  /**
+   * Whether a session could lead a run now, what it lacks, and who could instead (docs/team-autonomy.md, "Who can
+   * lead"). For a run that goes on, or for the part of a project where one would be started. It reads only.
+   */
+  teamLeadership: (of: { run: string } | { project: string; scope: string | null }, session: string | null, signal?: AbortSignal) => {
+    const query = new URLSearchParams("run" in of ? { run: of.run } : { project: of.project, scope: of.scope ?? "" });
+    if (session !== null) query.set("session", session);
+    return get<import("../../src/api-types.ts").LeadershipView>(`/api/v1/working-state/leadership?${query}`, signal);
+  },
   /** Allows it or withdraws it. Allowing is refused outside the desktop app. */
   changeTeamAutonomy: (body: Record<string, unknown>) =>
     post<{ ok: true; result: import("../../src/api-types.ts").AutonomyView }>("/api/v1/working-state/autonomy", body),

@@ -18,7 +18,7 @@ export function workerTool(workers: TeamWorkers): AgentTool {
   return {
     name: "team_workers",
     description:
-      "Name the run, task, revision and leader designation from list_tasks. Use list to see eligible workers and choices. For changes supply a unique request ID and reuse it on retry. Ask the owner with help or request-review and a reason. With the listed grant, create using provider and model, assign a listed worker, or cancel or retire a creation by its ID. Creation opens a blank conversation. Wait until list shows the worker, then assign. Assignment makes an ordinary offer. Withdraw it before retirement. Never appoints a reviewer or changes permissions.",
+      "Name the run, task, revision and leader designation from list_tasks. Use list to see eligible workers, which approved choices can start now, and the run's worker counts against the grant's limits. If a choice is unavailable, name another listed one. For changes supply a unique request ID and reuse it on retry. Ask the owner with help or request-review and a reason. With the listed grant, create using provider and model, assign a listed worker, or cancel or retire a creation by its ID. Creation opens a blank conversation. Wait until list shows the worker, then assign. Assignment makes an ordinary offer. Withdraw it before retirement. Never appoints a reviewer or changes permissions.",
     requiredTrust: "corroborated",
     listed: () => workers.listed(),
     inputSchema: z.toJSONSchema(command, { target: "draft-7" }),

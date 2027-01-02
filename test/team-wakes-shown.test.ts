@@ -5,12 +5,12 @@
 import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { WAKE_REASONS, type WakeReason } from "../src/api-types.ts";
+import { WORK_WAKE_REASONS, type WorkWakeReason } from "../src/api-types.ts";
 import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, REVIEWS, type Setup, task, WORKER, WORKER2 } from "./team-engine.ts";
 
 type Known = Record<string, string>;
 interface Way {
-  reason: WakeReason;
+  reason: WorkWakeReason;
   what: string;
   to: string;
   before(s: Setup): Promise<Known>;
@@ -24,7 +24,7 @@ interface Way {
 }
 
 /** The part of an answer that names what each reason is about, for the one task. */
-const PARTS: Record<WakeReason, (answer: any, task: any) => unknown> = {
+const PARTS: Record<WorkWakeReason, (answer: any, task: any) => unknown> = {
   "plan-requested": ({ run }) => (run?.mayPropose ? run.id : null),
   "plan-decided": ({ run }) => run?.plan ?? null,
   "task-offered": (_a, t) => t?.offer?.id ?? null,
@@ -288,8 +288,8 @@ const WAYS: Way[] = [
   },
 ];
 
-test("every reason a session is woken for is looked at here", () => {
-  assert.deepEqual(new Set(WAYS.map((w) => w.reason)), new Set(WAKE_REASONS));
+test("every reason a run's own session is woken for is looked at here", () => {
+  assert.deepEqual(new Set(WAYS.map((w) => w.reason)), new Set(WORK_WAKE_REASONS));
 });
 
 for (const { reason, what, to, before, happens, shows, settled, after } of WAYS)

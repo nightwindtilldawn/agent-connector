@@ -31,9 +31,13 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `workers` | Sessions that may be named in place of a worker that is gone, in the owner's order | Up to 12 |
 | `reviewers` | `off`, `any`, `prefer-cross-provider` or `require-cross-provider` | Only sessions the owner already designated to review |
 | `standby` | Sessions that may take over leading, in the owner's order | Up to 4 |
+| `succession` | `listed`: only the standbys may take over. `familiar`: after them, a session that knows the run's work may | `listed` unless set |
+| `workstreamHandoff` | For a workstream's run only: that it may be handed on at all, to a successor given the role its leader holds (`role`), and whether that may end the offers and undecided reviews open under that leader (`endOpen`) | `null` unless set. Refused for a whole project's run, and for any role but the leader's |
 | `endGoneClaims` | The claim of a worker that is gone may be ended, so that a stand-in from `workers` can be named | Off unless set |
 | `graceMinutes` | How long a session must have been gone before another is named | 1 to 60, default 10 |
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
+| `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
+| `coordinatorWakes` | For a workstream's run: the most times it pays a turn to wake the project's coordinator ([Waking the coordinator](#waking-the-coordinator)) | 0 (off), or up to 20 |
 
 Every field is off when it is left out. A policy with only `minutes` allows nothing.
 
@@ -57,9 +61,11 @@ and withdraw it.
 
 A [worker delegation](team-workers.md) lasts at most an hour by itself. While a run has a policy, the owner can give
 one for longer, up to the policy's own end. It is still the same grant with the same limits on starts, and it ends
-with the policy, however short the policy's remaining time made it. A restart still ends every delegation: the installation it was pinned to is lost, and nothing is
-started again on a guess. After a restart a run goes on with the sessions it has and the stand-ins the policy
-lists. Creating new workers needs the owner again.
+with the policy, however short the policy's remaining time made it. A restart no longer ends a delegation that still
+stands, and extends none: nothing is done under it until each of its choices was compared again with what the owner
+reviewed, and nothing is started again on a guess ([After a restart](team-workers.md#after-a-restart)). A choice
+that reads differently needs the owner again. Going back to a checkpoint is something else: it ends every delegation,
+and what was started under one still counts ([After going back to a checkpoint](team-workers.md#after-going-back-to-a-checkpoint)).
 
 ## What is done under it
 
@@ -69,7 +75,7 @@ lists. Creating new workers needs the owner again.
 | `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
 | `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, or was gone | `TeamRuns.setReviewer` |
-| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader | `WorkClaims.designate` |
+| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader. For a workstream's run, only with `workstreamHandoff` | `WorkClaims.designate`, or `WorkClaims.succeed` for a workstream's run |
 
 Each act goes through the code path the owner's own button uses, so every check that path makes still holds:
 
@@ -150,29 +156,215 @@ and again in the transaction that names it.
 Cross-provider means the reviewer's agent bills to a different provider than the worker's
 (the integration's billing declaration, or the agent's id where it declares none).
 
+## Who can lead
+
+Leading a run asks the same things of every session, whichever agent it is a session of
+([src/team-leadership.ts](../src/team-leadership.ts)). Nothing in that list names an agent, a version or a file.
+Each requirement is answered from what the engine already knows of the session, as met, missing, or not known now:
+
+| Requirement | Met when | Read from |
+| --- | --- | --- |
+| `open` | Its agent lists it as an open session now | The session source's own verdict, the one a failover goes by |
+| `access` | The owner hasn't revoked its access | The access record every call is asked |
+| `scope` | Its folder is in the run's project, and for a workstream's run the workstream is active, not hidden from agents, and the project's folder can be verified | The project's folders and the scoped grant's own checks |
+| `tools` | Its client is given every tool that leading this run takes (`list_tasks` always, `propose_plan` while the run has no approved plan, `assign_task` where the project lets a designated session offer tasks), and its own client reported a tool list that is the engine's list as it stands now and has each of them | The dispatcher's reading of what a call would be let through to. Then what the session's own client reported ([MCP readiness](mcp-readiness.md), `advertised`). The Capability Registry's record of its agent's clients only words the answer |
+| `identity` | Its calls were last identified at the level a leader's calls need | The identity the engine last observed for it |
+| `free` | It has no part in another run, and no handoff that isn't settled | The same records a change of leader checks |
+| `apart` | It doesn't judge this run's work: it isn't named to review one of its tasks, took no review of one, arbitrates no dispute over one, isn't designated to review in this part of the project, doesn't coordinate the project, and approved no plan of the workstream | The run's tasks, reviews, designations and the coordinator's approvals. Who arbitrates is read through one seam (`LeadershipDeps.arbitrates`), filled where decision 4's record exists |
+
+"Not known now" is no verdict on a session. A session that never called has no observed identity.
+
+That a client is given a tool is not that it has it. A client that listed no tools, or listed them before the list
+changed, calls none of the newer ones, and Team's tools are among those that come and go. So `tools` is met only on
+evidence of that very session: a relay tied to it reported a list, lately, that is the engine's list as it stands.
+A current list without a tool the run takes is missing, and so is a connected client that listed nothing. Everything
+else isn't known: no report tied to the session, a report gone stale (90 seconds), or a list from before the tools
+changed. A connected client reports by itself, every 30 seconds, and lists again when it is told the list changed.
+A session whose client isn't running now therefore isn't known to have the tools. The Capability Registry's record is
+of an agent's clients on this computer and never of one session: it makes nobody eligible, and neither does a file
+check or a version result, which aren't asked.
+
+The reading refuses nothing. `GET /api/v1/working-state/leadership` answers it for the owner, for a run (`run`) or
+for the part of a project where one would be started (`project`, `scope`), with the session asked about (`session`)
+and up to eight sessions of the project that meet every requirement now. Those that know the run's work come first
+and are marked. The owner may still name any session: the write that gives a run makes the checks it always made,
+and no new one. A project coordinator reads the same for the sessions the owner listed for it to name, with
+`team_coordinate` called with `eligibility: <workstream>` and no act. Naming a leader under its authority refuses
+exactly what it refused before.
+
+## When the leader is gone
+
+A failover considers, in this order:
+
+1. The owner's `standby` sessions, in the owner's order.
+2. Only with `succession: "familiar"`: the sessions that know the run's work, most familiar first.
+
+A session knows a run's work by the run's own records, in this order. Which agent it is of plays no part, and
+neither does where the page shows it:
+
+1. It led this run before, and the engine handed the run on when it was gone. Newest first.
+2. It holds or held a claim on one of the run's tasks while the run went on. Newest claim first.
+3. The plan names it as the worker of one of the run's tasks. In the plan's order.
+4. For a workstream's run: it has or had a role for that workstream. Newest first.
+
+A session that led this run and stopped leading it in any other way than the first is in no place at all, whichever
+record would put it in one: the owner named another in its place, a coordinator did, or its role ended (removed, its
+access revoked, its workstream suspended). The engine doesn't put back what anybody else changed. The records of
+places 2 to 4 keep such a session, so the bar is on the whole order. A reviewer of the run's work can be in the last
+place by its role, and is never named, because it isn't `apart`.
+
+Each session considered must be there now and must miss none of the requirements above. For a session the owner
+listed, what isn't known now doesn't count against it, with one exception: the owner named it for exactly this, and
+the write still makes every check of its own. The exception is `tools`. A run handed to a session whose client
+can't call what leading takes is a run nobody leads, so that takes evidence whoever listed the session, and a standby
+whose client hasn't reported the current tool list is passed over and shown as such. For a session the engine chose
+because it knows the work, whatever isn't known now counts as missing: the engine names nobody on a guess. One that
+falls short leaves the next its turn.
+
+Readings are made again at the last moment. The successor's tool list is asked for once more before the write, and the
+gone leader once more after it: one that came back keeps its run. And everything that can be read without waiting is
+read again inside the write that gives the run. What the successor's client reported of its tools is part of that, so
+a report that went stale while the leader was asked for, or a list from before the tools changed, gives no run. Nor is
+a session named that lost its access, took a review or joined another run meanwhile. A session the owner didn't list
+must also still know the run's work in that write: if its only connection ended meanwhile, such as a task the owner
+gave to another, nobody is named and the next pass reads the order anew.
+
+The successor continues the same run. The approved plan, the tasks and who is named for each, every claim, review
+and open finding, the turns used and the turn limit, the policy's end and its count of acts all stay as they are.
+Nothing is copied and nothing is started again. One statement ends the earlier leader's designation, makes the
+successor's and gives it the run, so the run has one leader before it and one after it, also when the engine stops
+at any point. A leader that returns after the handoff leads nothing: its designation ended, and its calls under it
+are refused. It is then the first that knows the run, should the run pass on again.
+
+### A workstream's run
+
+A workstream's run is handed on only on the owner's word for that run: `workstreamHandoff` in the policy that
+stands. A list of standbys alone never handed such a run on, and still doesn't. A policy written before this term
+existed has none, so upgrading changes nothing for it: the run waits for the owner, and nothing is said to wait.
+
+The word is explicit because of what the handoff ends. The successor is given the owner's scoped grant for that
+workstream, and that grant ends the gone leader's role for it. Offers and undecided reviews open under that role end
+with it. So the owner says two things, and the page shows both before they tick:
+
+- **The role.** The write names the role the run's leader holds (`AutonomyView.scoped` reads it). The engine
+  refuses any other, keeps the role's actions as they are then, and hands the run on only while the leader's role is
+  still that one with those actions. Otherwise the run waits, and the view says `held: "role-changed"`.
+- **What may end.** With `endOpen: false`, the run isn't handed on while an offer or an undecided review is open
+  under its leader: it waits, with `held: "open-work"`, and nobody is considered. The write checks it once more, so
+  an offer opened in between holds the handoff too. With `endOpen: true` they end with the role, on record as the
+  engine's act.
+
+The run stays in its workstream. The grant is for that workstream alone, for that run, and only if the designation it
+would end is exactly the one that led the run when it was read. A session that leads another workstream's run isn't
+`free`, so it isn't taken. The start form sends no such word: a run that doesn't exist yet has no leader whose role
+could be named. The owner allows it in the run's own "Without asking" section.
+
+**No session is created to lead.** When nobody that exists can lead, the run keeps its leader and waits for the
+owner. The policy view says so while it lasts (`handoff`): who leads and is gone, since when, whether the grace time
+still runs (`grace`) or nobody could be named (`no-successor`), each session that was passed over with what it
+lacks, `held` where a workstream's run is held whoever would be named, and `fresh: "not-authorized"`. A policy has
+no term that allows creating a leader, and a [worker delegation](team-workers.md) is not one: the run's leader asks
+for it, for workers, and a restart ends it. What it says is of the policy revision and the leader it was found under:
+once the owner writes another policy, nothing of the one before is shown, also by a pass that was still looking. The
+handoff view is kept in memory like the grace count. After a restart
+it is absent until a pass has looked.
+
+## Waking the coordinator
+
+Off unless the owner sets `coordinatorWakes` for a run. Without it a [project coordinator](adr/0012-project-coordinator-and-team-conversation.md)
+reads what waits for it when it next has a turn. With it, a run may start that turn, and pays for it: one of the run's
+own turns for each wake-up, within its turn limit. The number is the most this run pays for, over the whole run. One
+that definitely never arrived gives its turn and its place back. One nobody can tell of keeps both.
+
+**What wakes it.** Only a decision that is the coordinator's to make at that moment, under an authority that stands
+and covers the run's workstream:
+
+| Reason | Arises when | Gone when |
+| --- | --- | --- |
+| `coordination-asked` | The run's leader records a request with `ask-coordinator` | It was answered, taken back or lapsed |
+| `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced. It waits while the run is paused, the workstream is hidden from agents, or the plan couldn't be created as it is written |
+| `coordination-turns` | The run has one or two turns left and unfinished work, the authority has `turns`, and another run in scope has a turn to give. Not for a run at 1,000 turns, the most a run may have | The limit changed, the work is done, or nobody has a turn to give |
+
+A plan the owner wrote or edited is the owner's to decide: it wakes nobody, and the coordinator neither reads nor
+approves it. Nor does progress, a note, a finished or a stalled
+task, CI, or a notification: those stay in what the coordinator reads anyway. When the coordinator answers a request,
+the leader that asked is told the same way (`coordination-answered`), as with any other of its own run's wake-ups.
+
+**No polling.** Each reason arises inside the write that creates it: the request, the plan, the turn that was counted,
+the policy, the authority, or what gave another run turns to spare (a limit, a move, a new run, a turn given back).
+What the coordinator's own move leaves its two runs with is no reason. No model is asked whether there is something to do. The engine's pass only delivers what
+has arisen.
+
+**One wake-up for many.** What comes within a minute goes together. A decision is told once. A coordinator in a turn
+isn't sent a second prompt: `list_tasks` and `team_coordinate` show what waits, in the same turn, also beside each
+act's answer. What was shown there is settled in every run of the project and costs nothing. What the coordinator
+couldn't decide at that moment isn't settled by being named: it is told once it can be decided. That is so for a
+plan of a paused run or a hidden workstream, for one that couldn't be created as it is written (it names a session at
+work in another run, say), for turns only a paused run could give, and for everything while everything is paused. Only what it never saw is sent after the turn. Nothing is steered into a turn that is already running.
+
+**Little to read.** The wake-up is a fixed sentence that names `team_coordinate`, whose reading has what the
+coordinator decides by: the ids, the numbers, what leaders ask, and the tasks of a plan it may approve, with nobody in
+them named. Plans share 12,000 characters of one reading. The tasks of one that doesn't fit are read by calling the
+tool with its id as `plan` and no act. What may be read and what may be approved is one rule, asked at that moment: no
+plan is shown, and none approved, under an authority that was withdrawn, has expired or is stopped for now. What
+stands in the way of creating a plan is asked of the module that approves it, as the owner's page asks it. The
+coordinator is told that something does, and the owner's page says what. The wake-up doesn't send the session through the project's whole task list. A
+session whose client doesn't offer that tool isn't woken: the wake-up waits as `not-ready`.
+
+**What stops it.** The reason, the authority at its revision, the coordinator's designation and the run's policy are
+read again when the wake-up is decided, when the turn is reserved and right before the handoff, and storage refuses the
+charge where they don't hold. A pause, the run's turn limit, billing, the session's access and its folder hold it as
+they hold any wake-up. It raises no limit, and nothing here spends anything a provider's own settings don't allow.
+
+**What it came to.** The Team page's "Coordinator wake-ups", and `wakeups` in `GET /api/v1/working-state/coordination`,
+say how many each run paid for and why one waits, and for the last 24 hours how often the coordinator and the leaders
+were woken and the tokens of the turns that followed: input, input from the cache and output, as each client's own log
+counts them. A turn whose tokens aren't known is counted as not measured, never as none. One is measured once it is
+over: when its log says so, or, where a client's log has no end for a turn, as soon as that client is seen idle. What is
+counted at the moment the session's next turn begins is that turn's.
+
 ## What it never does
 
 - It never spends anything and never changes billing. A turn limit counts deliveries. Whether a delivery may cost
   anything is still billing's decision at each one, and Subscription Only still refuses what it refused.
 - It never changes a run's turn limit.
 - It grants no access to memory, files or tools.
-- It opens no session, and designates no session the owner didn't name in the policy.
+- It opens and creates no session. It designates no session the owner didn't name in the policy, unless the policy
+  says a session that knows the run's work may lead.
 - It completes no task and approves no plan.
 - It does nothing for a run without a policy.
 
 ## The leader's tool
 
-`team_run` is offered only while some run has a policy. It needs a corroborated identity. It has one action,
-`status`, which reads and changes nothing: the turns used, the limit, the turns left, and what the policy allows
-until when. Any other action, and any other argument, is refused as invalid.
+`team_run` is offered only while some run has a policy. It needs a corroborated identity. Its action `status` reads
+and changes nothing: the turns used, the limit, the turns left, and what the policy allows until when. Its other
+actions are for review rounds the leader manages and for an arbiter, and do nothing unless the run's policy says
+`reviewRounds` ([Review rounds](team-review-rounds.md)). Any other action, and any argument an action doesn't
+take, is refused as invalid.
 
 A run at its limit wakes nobody. A leader that sees the turns left won't cover the work left says so in its report,
 which the owner reads. It gets a turn whenever a plan is decided and whenever a task is done, which is when it looks.
 
 ## Limits
 
-- A run for one workstream (ADR 0009) has no failover: its leader holds a scoped grant, which the owner reviews in
-  a preview of its own.
+- No session is created to lead a run. Where nobody that exists can lead, the run waits for the owner.
+- A successor isn't given the [worker delegation](team-workers.md) the earlier leader asked for. That grant is bound
+  to the designation that asked, so the successor asks the owner again.
+- A session's identity is the one last observed for it, within the time those records are kept. One that hasn't
+  called within it isn't known, and the engine doesn't choose it by itself.
+- A run is handed only to a session whose client is connected and has reported the current tool list. A session
+  that is open but whose client isn't running, or a client that doesn't list again after the tools changed, isn't
+  handed a run, listed or not. A relay several sessions share is tied to one of them only by that session's own
+  call, so such a session is known to have the tools only for as long as that call's grant lasts.
+- Which clients report their list, and how soon after a change, was rehearsed with test agents only. No real
+  client's behaviour was measured for this.
+- A workstream's run can't be allowed to be handed on with the goal. The owner allows it once the run exists.
+- The grace time and the handoff view are kept in memory. A restart starts the count again and shows no handoff
+  until a pass has looked.
+- A succession order of the owner's own for every run ("personal succession lists") isn't built. The standby list is
+  per run.
+- Who arbitrates a run's work (ADR 0011, decision 4) is read through one seam, `LeadershipDeps.arbitrates`. Until
+  that decision's record is connected to it, nobody is known to arbitrate. It is tested with a stand-in.
 - Grok's tool lists are reviewed by themselves and don't declare `team_run`. A Grok leader isn't told its turns left.
 - A leader of a run without a policy isn't offered `team_run` either, so it isn't told its turns left.
 - The page's forms weren't driven in a browser test. Their rules are tested by themselves
@@ -188,6 +380,20 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
 - **While the run goes on.** The overview has a "Without asking" section. Opened, it reads how the policy stands,
   what it allows, and each step taken under it with Agent Connector's reason. The owner can change it, name
   stand-ins for a worker and for the leader, or withdraw it.
+- **Who may lead next.** Under the standby list the form has one more box, "Then a session that knows the run's
+  work", off unless ticked. A ticked standby that couldn't lead now is said under the list, with what it lacks,
+  while it can still be changed.
+- **A workstream's run.** For a run led for one workstream the form has two more boxes, both off unless ticked:
+  "This workstream's run may be handed on", which names the role the successor is given and says that the gone
+  leader's role ends, and under it "Also when the leader has open offers or undecided reviews". What is allowed
+  reads back as a line of its own. Where the leader's role has changed since, the line says so and the box opens
+  unticked.
+- **The coordinator.** For a workstream's run the form has "Wake the project's coordinator for this run", off unless
+  ticked, and with it the most times.
+- **A handoff that waits.** While the leader is gone and nobody leads in its place, the section says who is gone,
+  since when, and for each session passed over what it lacks.
+- **Naming a leader.** In the Leader dialog, a session about to be named that couldn't lead now is said with what
+  it lacks and who could instead. The button stays the owner's: the reading refuses nothing.
 - **Changing one thing changes nothing else.** The form shows everything the policy says, both of its limits
   included (how long a session must be gone, and the most steps), and sends all of it back. Its hours are empty,
   which keeps the end the policy has: only hours the owner types set a new end. Over a policy the owner withdrew or
@@ -206,5 +412,13 @@ Allowing and changing work in the desktop app only, as the engine says where it 
 - [src/team-autonomy.ts](../src/team-autonomy.ts): the policy, the leader's read and the engine's pass.
 - [src/team-autonomy-schema.ts](../src/team-autonomy-schema.ts): the tables and the rules the ledger keeps.
 - [src/team-autonomy-tools.ts](../src/team-autonomy-tools.ts): `team_run`.
+- [src/team-leadership.ts](../src/team-leadership.ts): what leading asks, who knows a run's work, and the owner's
+  reading.
+- [src/team-coordinator-wakes.ts](../src/team-coordinator-wakes.ts) and its
+  [schema](../src/team-coordinator-wakes-schema.ts): what wakes the coordinator, who pays, and what it came to. The
+  wake-ups themselves are those of [Team](team.md#wake-ups).
 - `GET` and `POST /api/v1/working-state/autonomy`, and `autonomy` on the run's `start` action.
+- `GET /api/v1/working-state/leadership`.
 - [test/team/autonomy.test.ts](../test/team/autonomy.test.ts): each act rehearsed with test agents and a real engine.
+- [test/team/succession.test.ts](../test/team/succession.test.ts) and
+  [test/team-leadership.test.ts](../test/team-leadership.test.ts): who can lead, and who leads when the leader is gone.

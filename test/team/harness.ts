@@ -228,6 +228,8 @@ export class Harness {
   async start() {
     if (this.current) throw new Error("The rehearsal's engine is already running.");
     this.current = await this.compose();
+    // A new engine knows nothing of what the agents' relays reported to the last one: each reports again.
+    await this.agents.heartbeat(true);
     await this.read();
   }
 
@@ -282,6 +284,9 @@ export class Harness {
     if (!parts || this.ticking) return;
     this.ticking = true;
     try {
+      // The agents' relays report on timers of their own: what each open session's client holds is current evidence
+      // for this pass, as it is for an engine whose clients are connected (src/messaging/readiness.ts).
+      await this.agents.heartbeat();
       await this.read();
       parts.messenger.follow();
       await parts.messenger.followPulls();
