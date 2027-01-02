@@ -19,7 +19,8 @@ const NEXT: Record<NoticeView["kind"], string> = {
   overlap: "Both changed these paths, and Git merges them. Nothing has to be done. Keep further changes there small.",
   "ci-failed":
     "Correct it on this branch, commit and push. The next run is checked by itself, and you are told how it went. If the failure isn't yours, say so to whoever leads.",
-  "ci-escalated": "The corrections allowed are used up, or it can't be told whose failure it is. Stop trying variations. Whoever leads, or the owner, decides.",
+  "ci-escalated":
+    "facts.escalated says why: the corrections allowed are used up, or no change of the branch corrects it. Stop trying variations. Whoever leads, or the owner, decides. If the same check really fails later, the branch's session is told.",
   "ci-verified": "The correction passed. Nothing more is needed.",
   "integration-failed":
     "The combination doesn't pass or doesn't merge. Where two branches conflict, one of their sessions can propose a commit that has both in it, with action resolve. The owner approves it.",

@@ -151,6 +151,7 @@ test("where two branches meet, whose they are and what to do is said, and an unk
   );
   assert.match(correction({ state: "correcting", corrections: 1 } as FailureView, 3), /Correction 2 of 3/);
   assert.match(correction({ state: "escalated", corrections: 1 } as FailureView, 1), /told 1 time, and it still fails/);
+  assert.match(correction({ state: "escalated", corrections: 0, class: "infrastructure" } as FailureView, 1), /^No change of the branch corrects this\./);
   assert.match(causeSays({ check: "c", cause: "together", refs: ["a", "b"] }, "main"), /^a and b pass alone and fail together\.$/);
   assert.equal(inputSays({ outcome: "conflict", against: null } as never).label, "Left out: conflicts with several of them together");
 });

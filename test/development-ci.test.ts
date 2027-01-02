@@ -126,6 +126,77 @@ test("flaky, infrastructure and pre-existing failures aren't the worker's", asyn
   assert.equal(w.told(LEAD).length, 1);
 });
 
+/** A job that its machine ended before anything of the project ran. */
+const machine = (name = "tests"): Job => ({ name, conclusion: "failure", step: "Set up job" });
+
+test("a check that was escalated as the machine's and then really fails is told to its worker once, also after a restart", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  const run = w.github.run(w.head(), [machine()]);
+  await w.pass();
+  const at = w.head().slice(0, 7);
+  assert.deepEqual([w.failure().state, w.told(), w.told(LEAD)], ["escalated", [`ci-escalated infrastructure ${at}`], [`ci-escalated infrastructure ${at}`]]);
+  // The very same commit, tried again on a machine that works: now it is the branch's.
+  w.github.again(run, [fails("tests", "adds two numbers")]);
+  w.later(60_000);
+  await w.restart().look();
+  assert.deepEqual([w.failure().class, w.failure().state, w.failure().corrections], ["regression", "open", 0]);
+  const [notice, ...more] = w.notices.take(w.repo.path, WORKER);
+  assert.deepEqual([notice?.kind, notice?.facts.evidence, notice?.facts.corrections, more], ["ci-failed", ["adds two numbers"], 0, []]);
+  for (let i = 0; i < 3; i++) await w.restart().look();
+  assert.deepEqual([w.told(), w.told(LEAD)], [[], []], "one word, however often it is read again");
+});
+
+test("a commit that a machine ended isn't counted against the worker, and the corrections allowed still end it", async (t) => {
+  const w = await world(t, { corrections: 2 });
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  const kinds = (who = WORKER) => w.told(who).map((s) => s.split(" ").slice(0, 2).join(" "));
+  const said: Array<[string, number, string[], string[]]> = [];
+  // The machine's, the branch's, the machine's twice, and then the branch's until nobody is told any more.
+  for (const job of [
+    machine(),
+    fails("tests", "a"),
+    machine(),
+    machine(),
+    fails("tests", "a"),
+    machine(),
+    fails("tests", "a"),
+    machine(),
+    fails("tests", "a"),
+  ]) {
+    w.push([job]);
+    await w.pass();
+    said.push([w.failure().state, w.failure().corrections, kinds(), kinds(LEAD)]);
+  }
+  const [stops, fixes] = [["ci-escalated infrastructure"], ["ci-failed regression"]];
+  assert.deepEqual(said, [
+    ["escalated", 0, stops, stops],
+    ["open", 0, fixes, []], // nobody had told its worker anything it could have corrected
+    ["escalated", 0, stops, stops], // it did correct something, and the machine keeps that from being seen
+    ["escalated", 0, [], []],
+    ["open", 1, fixes, []],
+    ["escalated", 1, stops, stops],
+    ["escalated", 2, ["ci-escalated regression"], ["ci-escalated regression"]],
+    ["escalated", 2, [], []],
+    ["escalated", 3, [], []],
+  ]);
+});
+
+test("a check that only machines ended and that passes then begins with no corrections used when it fails anew", async (t) => {
+  const w = await world(t, { corrections: 1 });
+  w.github.run(w.main(), [passes()]);
+  w.github.run(w.head(), [machine()]);
+  await w.pass();
+  w.push([passes()]);
+  await w.pass();
+  w.told();
+  const { commit } = w.push([fails("tests", "a")]);
+  await w.pass();
+  assert.deepEqual([w.failure().corrections, w.told()], [0, [`ci-failed regression ${commit.slice(0, 7)}`]]);
+});
+
 test("a check that failed counts as failed, whosever it is, and those of the target's commit aren't the branch's", async (t) => {
   const w = await world(t);
   const at = (jobs: Job[]) => w.github.run(w.head(), jobs);

@@ -19,6 +19,7 @@ reasons are in [ADR 0010](adr/0010-development-coordination.md).
   A session starts one if it leads all the branches in it, or, where nobody leads any of them, if a finished branch of its own is in it. Those whose branch is in it, and those who lead one of them, see it.
 - **Checks.** GitHub Actions and the integration's own checks are followed for each branch's exact commit. A new failure goes to the session that has the branch, with what the log names. An infrastructure
   failure is run again a limited number of times. What also fails on the target isn't the branch's. After three corrections that don't help, the owner and the leader hear of it once and the worker is left alone.
+  A failure that a machine or the network caused is told to the session and the leader, and isn't counted as a correction. If the same check then really fails, the session is told that once, within the same limit.
 - **Deployments.** Every version that runs is on record, with who put it there and on whose approval, or that nobody recorded it.
 - **Restorations.** The plan says beforehand what would be lost. The owner approves that exact plan in the desktop app.
 
@@ -201,7 +202,7 @@ Now it waits for that Git, or for its lock to be at rest. One after the sixth re
 - A plan for an upgrade says what is removed or rewritten by comparing rows. A table that an upgrade gives another name counts as gone, with its rows.
 - After a restoration to a version without development coordination, its settings are given again. What it used up isn't forgotten.
 - The page works a plan out and gives the command. It doesn't start it: whatever replaces the engine can't be the engine's own child.
-- After an escalation nobody is told of that check of that branch again, also when it passes for a while and fails anew. The page and the tool's `status` still show it.
+- Once the corrections allowed are used up nobody is told of that check of that branch again, also when it passes for a while and fails anew. The page and the tool's `status` still show it. That a machine caused it is told once, and once more after each time its session was told to correct it.
 - A version from before 5 December 2026 doesn't know the lock, so nothing goes back to one.
 - After the stop, other programs than engines can still write. No file of the owner's is written over: what is there is moved to the run's folder and looked at after that, and the gate is opened only on files that nobody has touched since the last look. What remains is the moment of that check, about 0.1 s for this repository's 1,472 files and next to nothing for the ledger, which comes last, and a write that leaves the file's time as it was. Packages that were prepared or put aside aren't compared.
 - That needs a drive on which a file can have a second name (NTFS). On another a restoration with data is refused before anything is moved. The replaced files stay in the run's folder beside its checkpoint, and nothing removes them.

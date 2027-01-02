@@ -325,6 +325,47 @@ test("Team background: a failed check adds no Team wake-up to development coordi
     assert.equal(completions(h, "a"), 1);
   }));
 
+/** A session that, whenever it is woken, reads what is new to it of its branches: each news once, by kind and class. */
+const hears =
+  (heard: string[]): Script =>
+  async (turn) => {
+    const { news } = (await turn.call("development", { action: "status" })).result as { news: Array<{ kind: string; facts: Record<string, unknown> }> };
+    heard.push(...news.map((n) => [n.kind, n.facts.class].filter(Boolean).join(" ")));
+  };
+/** The engine ends and starts again on the same ledger, as main.ts starts one. */
+async function restarts(h: Harness) {
+  await h.stop();
+  await h.start();
+  await h.parts.development.recover();
+}
+
+test("Team background: a worker that heard of a machine's failure is woken once when the same check then really fails, with restarts in between", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    const [worker, leader]: [string[], string[]] = [[], []];
+    h.agents.script(team.worker, hears(worker));
+    h.agents.script(team.leader, hears(leader));
+    const before = turnsOf(h, team.worker);
+    w.ends(w.first(), [{ name: "tests", conclusion: "failure", step: "Set up job" }]);
+    await w.pass();
+    assert.deepEqual([worker, leader], [["ci-escalated infrastructure"], ["ci-escalated infrastructure"]]);
+
+    // Somebody has the machine do it again. Now it runs, and names what the commit broke.
+    await restarts(h);
+    github.again(w.first(), [fails("tests", "adds two numbers")]);
+    h.advance(10 * MINUTE);
+    await w.pass();
+    assert.deepEqual([worker, leader], [["ci-escalated infrastructure", "ci-failed regression"], ["ci-escalated infrastructure"]]);
+    await restarts(h);
+    for (let i = 0; i < 3; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([worker.length, turnsOf(h, team.worker)], [2, before + 2], "one turn for each, however often it is read");
+  }));
+
 test("Team background: a result that comes after the task changed hands wakes nobody for it and completes nothing", () =>
   rehearsed(async (h, github) => {
     let other = "";

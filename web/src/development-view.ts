@@ -142,6 +142,7 @@ export const CLASS: Record<CiClass, { label: string; tone: Tone }> = {
   unknown: { label: "Cause unknown", tone: "warning" },
 };
 export function correction(f: FailureView, allowed: number): string {
+  if (f.state === "escalated" && f.class === "infrastructure") return "No change of the branch corrects this. It waits for you or the leader.";
   if (f.state === "escalated") return `Its worker was told ${counted(f.corrections, "time")}, and it still fails. It waits for you or the leader.`;
   if (f.state === "correcting") return `Its worker was told. Correction ${f.corrections + 1} of ${allowed}.`;
   if (f.state === "verified") return "A later run of a new commit passed.";
