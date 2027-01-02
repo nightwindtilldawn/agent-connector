@@ -23,6 +23,7 @@ import type { AgentSessionPrincipal } from "../principal.ts";
 import { canonicalPath } from "../projects.ts";
 import {
   type AcpTool,
+  type Contradiction,
   type Verdict,
   carriesCommand,
   connectorCall,
@@ -99,7 +100,7 @@ type Rejection =
   | "tool-unapproved"
   | "command-failed-unapproved"
   | "tool-wrong-session";
-type Mismatch = { kind: string; fields: string[] };
+type Mismatch = Contradiction & { kind: string };
 type SessionEnd =
   | Rejection
   | NativeStopReason
@@ -166,6 +167,9 @@ async function openSession(pipe: AcpPipe, name: string, workspace: string, serve
 
 /** The parts of a tool that say what it does. */
 const FIELDS = ["rawInput", "content", "locations"] as const;
+const FIELD_NAMES = { rawInput: "the arguments", content: "the change", locations: "the file location" };
+/** The parts that differ, without the names of single arguments. */
+const differingFields = ({ fields }: Mismatch) => FIELDS.filter((key) => fields.some((field) => field === key || field.startsWith(key + ".")));
 /** Adds what a report or request says to its tool. A command that a later version leaves out is remembered. */
 function take(tool: AcpTool, said: Record<string, unknown>) {
   for (const key of FIELDS) if (said[key] !== undefined && said[key] !== null) tool[key] = said[key];
@@ -441,7 +445,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         ? {
             phase,
             kind: plainKind(mismatch.kind),
-            fields: FIELDS.filter((key) => mismatch.fields.some((field) => field === key || field.startsWith(key + "."))),
+            fields: differingFields(mismatch),
           }
         : { phase };
       audit.record({ kind: "system", component: AGENT }, "acp-session-end", info.sessionId, cause, JSON.stringify(detail));
@@ -453,8 +457,9 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       const prefix = `[acp] ${AGENT}:${info.sessionId.slice(0, 8)}`;
       if (!saved) console.warn(`${prefix} audit unavailable: ${cause} (${phase})`);
       if (mismatch) {
-        const { kind, fields } = mismatch;
-        console.warn(`${prefix} closed: a report on an allowed ${plainKind(kind)} differs in ${fields.join(", ") || "its files"}`);
+        const { kind, fields, written } = mismatch;
+        const how = written.length ? `; not matched: ${written.join(", ")}` : "";
+        console.warn(`${prefix} closed: a report on an allowed ${plainKind(kind)} differs in ${fields.join(", ")}${how}`);
       }
     } catch {
       // Diagnostics must never prevent teardown.
@@ -532,9 +537,12 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         retire(tool);
       }
     } else if (tool.state === "granted" || tool.state === "done") {
-      const fields = contradiction(tool, update, workspace);
-      if (fields) {
-        return reject("tool-report-mismatch", NAME + "'s report does not match the action that was allowed.", { kind: tool.kind, fields });
+      const found = contradiction(tool, update, workspace);
+      if (found) {
+        const mismatch = { kind: tool.kind, ...found };
+        const parts = differingFields(mismatch).map((field) => FIELD_NAMES[field]);
+        const reason = `${NAME}'s report does not match the action that was allowed. It describes ${parts.join(" and ")} differently.`;
+        return reject("tool-report-mismatch", reason, mismatch);
       }
     }
     if (typeof kind === "string" && kind !== tool.kind) {

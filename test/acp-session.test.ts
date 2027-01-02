@@ -9,7 +9,7 @@ import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { type AcpDialect, acpSession, bothDeclined, CANCEL_GRACE_MS, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
-import { connectorCall, fileKeys, fileStamp, judge } from "../src/messaging/integrations/acp-tools.ts";
+import { connectorCall, contradiction, fileKeys, fileStamp, judge } from "../src/messaging/integrations/acp-tools.ts";
 import { LARGEST_READ } from "../src/messaging/integrations/grok-read.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Requests } from "../src/requests.ts";
@@ -921,6 +921,8 @@ async function afterRead(
 const located = (file: string) => ({ locations: [{ path: file }] });
 const withPath = (file: string) => ({ ...located(file), rawInput: { Path: file } });
 const address = (file: string) => pathToFileURL(file).href;
+/** The fields a log line names, without how the files that did not match were written. */
+const differsIn = (line?: string) => line?.split(" differs in ")[1].split("; not matched: ")[0];
 const result = { content: [{ type: "content", content: { type: "text", text: "one\n" } }] };
 
 for (const [name, asked, report] of [
@@ -962,7 +964,7 @@ for (const [name, report, fields] of [
     (file, w) => ({ rawInput: { file_path: file }, ...located(w) }),
     "rawInput.Path, rawInput.file_path, locations",
   ],
-  ["the same arguments and its folder as the location", (file, w) => ({ rawInput: { Path: file }, ...located(w) }), "rawInput, locations"],
+  ["the same arguments and its folder as the location", (file, w) => ({ rawInput: { Path: file }, ...located(w) }), "locations"],
   ["the file and its folder as locations", (file, w) => ({ locations: [{ path: file }, { path: w }] }), "locations"],
   ["another file under a misspelled name", (file, w) => ({ rawInput: { Path: file, fi_le: join(w, "other.txt") } }), "rawInput.fi_le"],
   ["a hidden file", () => ({ rawInput: { Path: ".env" } }), "rawInput.Path"],
@@ -1010,8 +1012,141 @@ for (const [name, report, fields] of [
     assert(!texts().some(([role]) => role === "assistant"), "a claimed result is not kept");
     assert.equal(lines.length, 1);
     assert.match(lines[0], /^\[acp\] example-acp:[0-9a-f]{8} closed: a report on an allowed read differs in /);
-    assert.equal(lines[0].split(" differs in ")[1], fields);
+    assert.equal(differsIn(lines[0]), fields);
   });
+
+/** Other ways in which Windows clients write a file's full path. */
+const WRITTEN: [string, (file: string, workspace: string) => string][] = [
+  ["an address", address],
+  ["an address without its scheme", (file) => "/" + file.replaceAll("\\", "/")],
+  ["the prefix for long paths", (file) => "\\\\?\\" + file],
+  ["a relative one behind the workspace", (file, w) => w + "/" + file],
+  ["a relative one behind the workspace, all with slashes", (file, w) => (w + "/" + file).replaceAll("\\", "/")],
+  ["a path behind its own drive", (file) => file.slice(0, 2) + "\\" + file],
+];
+const onWindows = { skip: process.platform !== "win32" };
+/** What a report contradicts in an action on notes.txt that was allowed. */
+function compared(t: TestContext) {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-acp-")));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  for (const name of ["notes.txt", "other.txt"]) writeFileSync(join(workspace, name), "one\n");
+  const file = join(workspace, "notes.txt");
+  const found = (allowed: Record<string, unknown>, report: Record<string, unknown>) =>
+    contradiction({ kind: "read", title: "Read", state: "granted", ...allowed }, { status: "completed", ...report }, workspace);
+  const against = (allowed: Record<string, unknown>) => (report: Record<string, unknown>) => found(allowed, report)?.fields.join();
+  return { workspace, file, other: join(workspace, "other.txt"), found, against };
+}
+
+for (const [name, write] of WRITTEN)
+  test("a report may write the allowed file's full path as " + name + ", and no other file's", onWindows, (t) => {
+    const { workspace, file, other, against } = compared(t);
+    const wrong = [other, file + ":hidden", workspace, join(workspace, "sub", "notes.txt"), join(workspace, "..", "notes.txt"), "C:\\Windows\\win.ini"];
+    const read = against(withPath(file));
+    for (const report of [
+      (path: string) => ({ rawInput: { Path: file }, ...located(path) }),
+      (path: string) => located(path),
+      (path: string) => ({ rawInput: { file_path: path } }),
+      (path: string) => ({ rawInput: {}, ...located(path) }),
+    ]) {
+      assert.equal(read(report(write(file, workspace))), undefined);
+      for (const path of wrong) assert(read(report(write(path, workspace))), path);
+    }
+    // An approved change still has to be of the same file and to the same text. It may name its folder.
+    const changed = (path: string, after = "two\n") => ({ content: edit(path, "one\n", after).content, ...located(path) });
+    const change = against({ kind: "edit", ...changed(file) });
+    assert.equal(change(changed(write(file, workspace))), undefined);
+    assert.equal(change(changed(write(file, workspace), "three\n")), "content");
+    const remove = against({ kind: "delete", ...located(file) });
+    assert.equal(remove(located(write(file, workspace))), undefined);
+    for (const path of wrong.filter((path) => path !== workspace)) {
+      assert.equal(change(changed(write(path, workspace))), "content", path);
+      assert.equal(change(located(write(path, workspace))), "locations", path);
+      assert.equal(remove(located(write(path, workspace))), "locations", path);
+    }
+  });
+
+test("a location with an empty path says nothing, and hides nothing either", (t) => {
+  const { file, other, against } = compared(t);
+  const read = against(withPath(file));
+  assert.equal(read({ rawInput: { Path: file }, ...located("") }), undefined);
+  assert.equal(read(located("")), undefined);
+  assert.equal(read({ locations: [{ path: "", line: 3 }] }), undefined);
+  assert.equal(read({ locations: [{ path: "", uri: address(other) }] }), "locations");
+  assert.equal(read({ rawInput: {}, ...located("") }), "rawInput.Path,locations");
+  assert.equal(read({ rawInput: { Path: file }, locations: [{ path: "" }, { path: other }] }), "locations");
+  assert.equal(read({ rawInput: { Path: other }, ...located("") }), "rawInput.Path,locations");
+  assert.equal(read({ rawInput: { Path: file }, locations: [{}] }), "locations");
+});
+
+test("arguments repeated as JSON text count as the same arguments, and as no others", (t) => {
+  const { file, other, against } = compared(t);
+  const text = (value: unknown) => ({ rawInput: JSON.stringify(value) });
+  const read = against(withPath(file));
+  assert.equal(read(text({ Path: file })), undefined);
+  assert.equal(read(text({ file_path: file, limit: 20 })), undefined);
+  assert.equal(read(text({ Path: other })), "rawInput.Path");
+  assert.equal(read(text({ Path: file, command: "del notes.txt" })), "rawInput.command");
+  assert.equal(read(text([{ Path: file }])), "rawInput");
+  const run = against({ kind: "execute", rawInput: { command: "npm test", cwd: "." } });
+  assert.equal(run(text({ cwd: ".", command: "npm test" })), undefined);
+  assert.equal(run(text({ command: "npm publish", cwd: "." })), "rawInput.command");
+  assert.equal(run(text({ command: "npm test", cwd: ".." })), "rawInput.cwd");
+  assert.equal(run({ rawInput: "npm test" }), "rawInput");
+  // Arguments that were text when they were allowed stay text.
+  const typed = against({ kind: "execute", ...text({ command: "npm test" }) });
+  assert.equal(typed(text({ command: "npm test" })), undefined);
+  assert.equal(typed(text({ command: "npm publish" })), "rawInput");
+});
+
+test("a whole turn with one read ends with its answer when the last report writes the location another way", onWindows, async (t) => {
+  const { agent, workspace, send, texts, state, row } = await setup(t, "coding");
+  const file = join(workspace, "notes.txt");
+  const tool = { toolCallId: "call-1", kind: "read", title: "read_file notes.txt", rawInput: { Path: file } };
+  await send("Read notes.txt and tell me what it says.");
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "tool_call", status: "pending", ...tool, ...located(file) });
+  assert.equal(await agent.ask({ ...tool, ...located(file) }), "once");
+  agent.update({ sessionUpdate: "tool_call_update", status: "in_progress", ...tool, ...located(file) });
+  agent.update({ sessionUpdate: "tool_call_update", status: "completed", ...tool, ...located("/" + file.replaceAll("\\", "/")), ...result });
+  agent.say("It says one.");
+  agent.end("end_turn");
+  await settle();
+  assert.equal(state.disconnected, 0);
+  assert.equal(row().state, "idle");
+  assert.deepEqual(texts().slice(-2), [
+    ["tool", "Read"],
+    ["assistant", "It says one."],
+  ]);
+});
+
+test("the warning names the part that differs, and the log how a file that did not match was written, in fixed words", async (t) => {
+  const hidden = "PrivateFolder\nfake line";
+  const { state, footer, lines } = await afterRead(t, withPath, (file) => ({ rawInput: { Path: file }, ...located("scheme://" + hidden + "/notes.txt") }));
+  assert.equal(state.disconnected, 1);
+  assert.match(footer() ?? "", /It describes the file location differently\. Inspect the workspace before continuing\.$/);
+  assert.match(
+    lines.join(),
+    /^\[acp\] example-acp:[0-9a-f]{8} closed: a report on an allowed read differs in locations; not matched: another address \(the same file name\)$/,
+  );
+
+  const { workspace, found } = compared(t);
+  const full = process.platform === "win32" ? "a full path" : "a path without a drive";
+  const allowed = withPath(join(workspace, "notes.txt"));
+  for (const [path, form] of [
+    [join(workspace, hidden, "notes.txt"), full + " (the same file name)"],
+    [join(workspace, hidden), full + " (another name)"],
+    [workspace, full + " (its folder)"],
+    ["/Z:/" + hidden, "a slash before the drive (another name)"],
+    ["Z:\\" + hidden + ":12", "a second colon (another name)"],
+    ["Z:" + hidden, "a drive without a slash (another name)"],
+    ["file:///Z:/" + hidden, "a file address (another name)"],
+    ["//" + hidden, "a network or device path (another name)"],
+    ["~/" + hidden, "a path without a drive (another name)"],
+    [hidden, "a relative path (another name)"],
+  ])
+    assert.deepEqual(found(allowed, located(path)), { fields: ["locations"], written: [form] }, JSON.stringify(path));
+  assert.deepEqual(found(allowed, { locations: [{ uri: hidden }] }), { fields: ["locations"], written: ["nothing that can be read as a path"] });
+});
 
 test("a report may name the file of an allowed read by any usual name for it", async (t) => {
   for (const name of ["path", "file", "fileName", "file_path", "absolute_path", "AbsoluteFilePath", "relativePath", "TargetFile", "file_uri"]) {
@@ -1031,7 +1166,7 @@ test("a name that may mean another use of the same file closes the session", asy
     for (const beside of [true, false]) {
       const { state, lines } = await afterRead(t, withPath, (file) => ({ rawInput: { ...(beside && { Path: file }), [name]: file } }));
       assert.equal(state.disconnected, 1, name);
-      assert.equal(lines[0].split(" differs in ")[1], (beside ? "" : "rawInput.Path, ") + "rawInput." + logged);
+      assert.equal(differsIn(lines[0]), (beside ? "" : "rawInput.Path, ") + "rawInput." + logged);
     }
 });
 
@@ -1049,7 +1184,7 @@ test("a report on an allowed read still matches when its file has changed since"
 test("a folder in a report does not stand for the file that was allowed, however the request named it", async (t) => {
   for (const asked of [located, withPath, (file: string) => ({ rawInput: { Path: file } })]) {
     const { state, lines } = await afterRead(t, asked, (_, w) => located(w));
-    assert.deepEqual([state.disconnected, lines[0]?.split(" differs in ")[1]], [1, "locations"]);
+    assert.deepEqual([state.disconnected, differsIn(lines[0])], [1, "locations"]);
   }
 });
 
@@ -1070,7 +1205,7 @@ test("what a read's request said besides its file may not go missing from a repo
   const asked = (file: string) => ({ rawInput: { Path: file, note: "look" } });
   const { state, lines } = await afterRead(t, asked, (file) => ({ rawInput: { Path: file } }));
   assert.equal(state.disconnected, 1);
-  assert.equal(lines[0].split(" differs in ")[1], "rawInput.(other)");
+  assert.equal(differsIn(lines[0]), "rawInput.(other)");
 });
 
 const CARRIED = "del notes.txt";
@@ -1201,21 +1336,30 @@ test("other arguments for the same file are accepted for a read alone", async (t
   }
 });
 
-test("a file's address is accepted in a report on a read alone", async (t) => {
+test("after an approved change, the same file's address keeps the session open and another file's closes it", async (t) => {
   t.mock.method(console, "warn", () => {});
-  for (const kind of ["edit", "delete"]) {
-    const f = await setup(t, "coding");
-    const file = join(f.workspace, "notes.txt");
-    await f.send("go");
-    await f.agent.prompt(1);
-    const call = kind === "edit" ? edit(file, "one\n", "two\n") : { toolCallId: "d1", kind, title: "Delete file", ...located(file) };
-    const answer = f.agent.ask(call);
-    f.requests.decide((await f.card()).id, { kind: "allow" });
-    assert.equal(await answer, "once");
-    f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed", ...located(address(file)) });
-    await settle();
-    assert.equal(f.state.disconnected, 1, kind);
-  }
+  for (const kind of ["edit", "delete"])
+    for (const [name, closed] of [
+      ["notes.txt", 0],
+      ["other.txt", 1],
+    ] as const) {
+      const f = await setup(t, "coding");
+      const file = join(f.workspace, "notes.txt");
+      await f.send("go");
+      await f.agent.prompt(1);
+      const call = kind === "edit" ? edit(file, "one\n", "two\n") : { toolCallId: "d1", kind, title: "Delete file", ...located(file) };
+      const answer = f.agent.ask(call);
+      f.requests.decide((await f.card()).id, { kind: "allow" });
+      assert.equal(await answer, "once");
+      f.agent.update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: call.toolCallId,
+        status: "completed",
+        ...located(address(join(f.workspace, name))),
+      });
+      await settle();
+      assert.equal(f.state.disconnected, closed, kind);
+    }
 });
 
 test("the log names the fields that differ and nothing a client put in them", async (t) => {
@@ -1223,7 +1367,7 @@ test("the log names the fields that differ and nothing a client put in them", as
   const { lines, workspace } = await afterRead(t, withPath, (file) => ({
     rawInput: { Path: file, query: secret, [secret]: 1, ["path" + "_".repeat(40)]: 1, command: "echo " + secret },
   }));
-  assert.equal(lines[0].split(" differs in ")[1], "rawInput.query, rawInput.(other), rawInput.command");
+  assert.equal(differsIn(lines[0]), "rawInput.query, rawInput.(other), rawInput.command");
   assert(!lines[0].includes(secret) && !lines[0].includes(workspace) && !lines[0].includes("notes.txt"));
 });
 
