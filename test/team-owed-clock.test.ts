@@ -189,7 +189,8 @@ test("a session that is at work, or whose log still grows, isn't silent, however
     s.says.delete(WORKER);
     await s.end(WORKER);
     await pass(s, 3);
-    assert.deepEqual([wakesFor(s, offered!).length, shown(s, run)], [2, false]);
+    // It was, and only read: that is a stall like any other, and nothing of the quiet turn is left.
+    assert.deepEqual([wakesFor(s, offered!).length, listed(s, run)], [2, ["stalled", "task-offered"]]);
   }));
 
 // ---- the clock set back anywhere ----
