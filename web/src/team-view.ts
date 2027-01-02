@@ -784,6 +784,8 @@ export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: str
   };
 }
 
+/** The engine's own line on a wait, word for word (NOTED_WAIT, src/team-waits.ts). Any other line is its holder's. */
+export const NOTED = "Noted by Agent Connector: the checks of its branch were still running.";
 /** What a holder says it started that finishes by itself, by the kind it gave (src/team-waits.ts). */
 const STARTED: Record<string, string> = { tests: "its tests", build: "a build", ci: "a CI check" };
 type Background = TeamTaskView["background"];
@@ -795,12 +797,17 @@ export const startedAs = (wait: Background): string =>
   `${(wait && STARTED[wait.kind]) ?? "something its holder started"}${wait ? `, until about ${clock(wait.until)}` : ""}`;
 /**
  * A holder's wait on something it started (docs/team-recovery.md), in a sentence: what, until about when, and that
- * nothing is asked of it before then. Its one line about it is its own words, and is said as that.
+ * nothing is asked of it before then. Its one line about it is its own words, and is said as that. Where the engine
+ * noted the wait (src/team-waits.ts, NOTED_WAIT), that line says so itself.
  */
 function backgroundAs(wait: { kind: string; note: string; until: number } | undefined): string {
   const until = wait ? ` until about ${clock(wait.until)}` : "";
-  const said = wait?.note ? ` In its own words: “${wait.note}”` : "";
-  return `Its holder started ${(wait && STARTED[wait.kind]) ?? "something that finishes by itself"} and waits for it${until}. It is asked for nothing meanwhile, and is woken for the task by then.${said}`;
+  const noted = wait?.note === NOTED;
+  const said = wait?.note ? (noted ? ` ${wait.note}` : ` In its own words: “${wait.note}”`) : "";
+  const began = noted
+    ? "Its branch's checks run, and it waits for them"
+    : `Its holder started ${(wait && STARTED[wait.kind]) ?? "something that finishes by itself"} and waits for it`;
+  return `${began}${until}. It is asked for nothing meanwhile, and is woken for the task by then.${said}`;
 }
 
 /** What a task waits for that needs nobody, in a sentence, or null: nothing, or something the owner is shown it for. */

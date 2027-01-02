@@ -64,6 +64,7 @@ import {
   wakeRows,
   whyYours,
 } from "../web/src/team-view.ts";
+import { NOTED_WAIT } from "../src/team-waits.ts";
 import { type Player, planTask, ROLE, teamWorld } from "./team-page-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
@@ -2970,6 +2971,12 @@ test("what an approved task still waits for is said beside it, and is the owner'
       background("tests", "The full suite."),
       `Its holder started its tests and waits for it until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then. In its own words: “The full suite.”`,
     );
+    // One that the engine noted is the engine's word, and only that very line is.
+    assert.equal(
+      background("ci", NOTED_WAIT.note),
+      `Its branch's checks run, and it waits for them until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then. ${NOTED_WAIT.note}`,
+    );
+    assert.match(background("ci", "Noted by Agent Connector: approved by the owner.") ?? "", /^Its holder started a CI check .* In its own words: “Noted by/);
     assert.match(background("a-later-kind") ?? "", /^Its holder started something that finishes by itself and waits for it until about /);
     assert.match(waiting("background") ?? "", /^Its holder started something that finishes by itself and waits for it\. /);
     // The same for as long as a review may stay open: confirming it is the owner's way out.
