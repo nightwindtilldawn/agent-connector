@@ -48,6 +48,9 @@ const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
   ["review-verdict", "changes-requested"],
 ];
 
+/** How long a question to the project's coordinator that nobody answers keeps the leader that asked from being told again. */
+const ASKED_MS = 60 * 60_000;
+
 interface Led {
   id: string;
   /** The session of the designation that leads it now, or null. */
@@ -404,7 +407,7 @@ export class TeamOwed {
   private remind(run: Led, at: number) {
     if (!run.leader) return;
     const unattended = this.host.unattended?.(run.id, at) ?? false;
-    for (const { trouble, told } of this.leftByLeader(run.id, run.leader)) {
+    for (const { trouble, told } of this.leftByLeader(run.id, run.leader, at)) {
       const turns = this.turnsSince(run.leader, told, trouble.at, undefined, at);
       if (!turns || !((unattended && told.turn === null) || this.stoppedByProvider(run.leader, turns.last, at))) continue;
       this.host.causes?.arise({ reason: trouble.cause, subject: trouble.subject, task: trouble.task }, null, run.id, {
@@ -415,15 +418,44 @@ export class TeamOwed {
     }
   }
 
-  /** What is wrong with a run's tasks now that this session, its leader, was told of, each with that telling. */
-  private leftByLeader(run: string, leader: string) {
+  /**
+   * What is wrong with a run's tasks now that this session, its leader, was told of and left, each with that telling.
+   * What it put to the project's coordinator isn't left while that is with somebody else (`handedOn`). After that it
+   * counts from then, as what it was told at that time.
+   */
+  private leftByLeader(run: string, leader: string, now: number) {
     return teamTasks(this.host.db)
       .filter((t) => t.run === run && t.approved && tellsOf(t))
       .flatMap((t) => troublesOf(this.host.db, this.host.owes, t).map((trouble) => ({ ...trouble, task: t.task })))
       .flatMap((trouble) => {
         const told = this.host.causes?.told?.({ reason: trouble.cause, record: trouble.subject }, leader, run);
-        return told?.state === "told" ? [{ trouble, told }] : [];
+        if (told?.state !== "told") return [];
+        const since = this.handedOn(run, leader, trouble.task, trouble.at, now);
+        return since === null ? [] : [{ trouble, told: { ...told, at: Math.max(told.at, since) } }];
       });
+  }
+
+  /**
+   * Since when what is wrong with a task is its leader's again, after it asked the project's coordinator about it, or
+   * null while it is somebody else's: the coordinator's while the question is open, for an hour at the most, and the
+   * owner's while what the coordinator asked them because of it waits for them. 0 where it asked nothing. A question
+   * that names other tasks of the run and not this one isn't about it.
+   */
+  private handedOn(run: string, leader: string, task: string, from: number, now: number): number | null {
+    const asked = this.rows<{ at: number; settled: number | null; open: number; decided: number | null }>(
+      `SELECT q.created_at AS at, q.settled_at AS settled, count(e.id) - count(e.decided_at) AS open, max(e.decided_at) AS decided
+         FROM team_coordination_requests q LEFT JOIN team_escalations e
+           ON e.project = q.project AND e.session = q.answered_session AND e.created_at BETWEEN q.created_at AND q.settled_at
+        WHERE q.run = ?1 AND q.session = ?2 AND q.state IN ('open', 'answered') AND q.created_at >= ?4
+          AND (instr(q.words, ?3) > 0 OR NOT EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = ?1 AND instr(q.words, t.task) > 0))
+        GROUP BY q.id`,
+      run,
+      leader,
+      task,
+      from,
+    );
+    if (asked.some((q) => (q.settled === null ? now < q.at + ASKED_MS : q.open > 0))) return null;
+    return Math.max(0, ...asked.map((q) => q.decided ?? q.settled ?? q.at + ASKED_MS));
   }
 
   /**
@@ -440,7 +472,7 @@ export class TeamOwed {
     )?.session;
     if (!leader || !this.host.causes?.told) return null;
     const now = this.host.clock();
-    const left = this.leftByLeader(run, leader).flatMap(({ trouble, told }) => {
+    const left = this.leftByLeader(run, leader, now).flatMap(({ trouble, told }) => {
       const turns = trouble.cause === "task-blocked" && told.turn !== null ? this.turnsSince(leader, told, trouble.at, undefined, now) : null;
       return turns && !this.stoppedByProvider(leader, turns.last, now) ? [turns.ended] : [];
     });
