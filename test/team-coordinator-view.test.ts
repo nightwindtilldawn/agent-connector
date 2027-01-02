@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { COORDINATION_ACTS, COORDINATION_POWERS, type CoordinationEscalation, type CoordinationStop } from "../src/api-types.ts";
+import { COORDINATION_ACTS, COORDINATION_POWERS, COORDINATION_REQUEST_KINDS, type CoordinationEscalation, type CoordinationStop } from "../src/api-types.ts";
 import { COORDINATION_LIMITS, PLANS_CONSEQUENCE } from "../src/team-coordination.ts";
 import {
   type AuthorityDraft,
@@ -22,6 +22,8 @@ import {
   moveSaid,
   type Names,
   POWERS,
+  requestSaid,
+  requestsWaiting,
   spare,
 } from "../web/src/team-coordinator-view.ts";
 import { type Held, heldNow, pickOf } from "../web/src/team-pick.ts";
@@ -166,6 +168,43 @@ test("each act the engine records is said in a sentence, with the names the page
     const line = actSaid({ seq: 1, revision: 1, kind, session: "alpha:coord", detail: {}, reason: "", at: 0 }, names);
     assert.ok(line.endsWith(".") && !line.includes("undefined") && !line.includes("null"), `${kind}: ${line}`);
   }
+});
+
+test("what a leader asked the coordinator is said by its kind, its workstream and how it stands, whatever its state", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  await w.appoint();
+  w.grant([a.scope], { attention: {} });
+  const asked = await w.ask("alpha:l1", a.run, { kind: "order", words: "We block Mobile: may we go first?" });
+  const [open] = w.coordination.view(w.project).requests;
+  assert.deepEqual(requestSaid(open, names), { title: `Asks for a place in the order · [${a.scope}]`, state: "Waiting for the coordinator", answer: null });
+  assert.equal((await w.act("answer", { asked: asked.asked, words: "Yes." })).ok, true);
+  const shown = () => requestSaid(w.coordination.view(w.project).requests[0], names);
+  assert.equal(shown().state, "Answered");
+  // The answer is shown as its author's: with nobody appointed, and when another session coordinates.
+  const answer = { by: "alpha:coord", words: "Yes." };
+  assert.deepEqual(shown().answer, answer);
+  w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+  assert.deepEqual([w.coordination.view(w.project).coordinator, shown().answer], [null, answer]);
+  await w.appoint("beta:spare");
+  assert.deepEqual([w.coordination.view(w.project).coordinator?.session, shown().answer], ["beta:spare", answer]);
+  // Every kind and state has words of its own.
+  const lines = new Set<string>();
+  for (const kind of COORDINATION_REQUEST_KINDS)
+    for (const state of ["open", "answered", "withdrawn", "lapsed"] as const) {
+      const said = requestSaid({ ...open, kind, state }, names);
+      assert.ok(said.title && said.state && !`${said.title}${said.state}`.includes("undefined"), `${kind} ${state}`);
+      lines.add(`${said.title}|${said.state}`);
+    }
+  assert.equal(lines.size, COORDINATION_REQUEST_KINDS.length * 4);
+});
+
+test("beside what leaders asked, the page says how many requests still wait, never a bare number of something", () => {
+  const of = (...states: Array<"open" | "answered" | "withdrawn" | "lapsed">) => requestsWaiting(states.map((state) => ({ state })));
+  assert.equal(of("open"), "1 waiting");
+  assert.equal(of("open", "answered", "open", "lapsed"), "2 waiting");
+  // A list of requests that are all settled isn't headed by a nought, which would read as an empty list.
+  assert.equal(of("answered", "withdrawn", "lapsed"), "None waiting");
 });
 
 test("a request for turns says what accepting it would change now, and offers nothing that can't be done", () => {

@@ -15,6 +15,9 @@ import { AgentTools, type ToolCall } from "../src/messaging/agent-tools.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
+import { TeamAttention } from "../src/team-attention.ts";
+import { TeamAutonomy } from "../src/team-autonomy.ts";
+import { TEAM_RUN_TOOL, teamRunTool } from "../src/team-autonomy-tools.ts";
 import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
@@ -151,14 +154,30 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     clock,
     onChange,
   });
-  const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination)].map((t) => [t.name, t]));
+  const attention = new TeamAttention(db, { coordination, runs, claims, clock, onChange });
+  // The leader's tool as the engine registers it. No run here has an autonomy policy, and the engine's pass is never
+  // made, so the parts of it that wake and replace sessions are never reached.
+  const autonomy = new TeamAutonomy(db, {
+    runs,
+    claims,
+    leadership: undefined as never,
+    wakes: undefined as never,
+    presence: async () => "here",
+    clock,
+    onChange,
+  });
+  const leaderTool = teamRunTool(autonomy, { attention });
+  const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination), leaderTool].map((t) => [t.name, t]));
   for (const tool of tools.values()) registry.register(tool);
   let n = 0;
   const keys = `c${++worlds}-`;
   /** One call through a tool's own handler, as the relay's dispatcher makes it. */
-  const call = (session: string, name: string, args: Record<string, unknown> = {}) => {
+  const call = (session: string, name: string, args: Record<string, unknown> = {}, offered = false) => {
     const principal = who(session);
-    return tools.get(name)!.run({
+    // `offered`: only as the engine's registry offers the tool now, as every list and call of a client reads it.
+    const tool = offered ? registry.get(name) : tools.get(name);
+    if (!tool) return Promise.resolve<Record<string, unknown>>({ ok: false, code: "not-offered" });
+    return tool.run({
       principal,
       integration: principal.agent,
       args,
@@ -233,6 +252,21 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
       ...rest,
     });
   };
+  /** A run's leader asks the coordinator, takes a request back, and reads its run's status, through its own tool. */
+  const ask = (session: string, run: { id: string; leader: string | null }, fields: Record<string, unknown> = {}) =>
+    call(session, TEAM_RUN_TOOL, {
+      action: "ask-coordinator",
+      run: run.id,
+      designation: run.leader,
+      kind: "turns",
+      words: "We need four more turns to finish the review.",
+      request: `${keys}q${++requests}`,
+      ...fields,
+    });
+  const takeBack = (session: string, run: { id: string; leader: string | null }, asked: unknown) =>
+    call(session, TEAM_RUN_TOOL, { action: "withdraw-request", run: run.id, designation: run.leader, asked });
+  const status = (session: string, run: { id: string; leader: string | null }, offered = false) =>
+    call(session, TEAM_RUN_TOOL, { action: "status", run: run.id, designation: run.leader }, offered);
   /** The leader of a run proposes a plan for its own workstream. */
   const propose = (session: string, run: { id: string; leader: string | null }, scope: string, tasks: PlanTask[] = [planTask("parse")]) => {
     const proposal: PlanProposal = { schema: PLAN_SCHEMA, workstream: { existing: scope }, tasks };
@@ -269,6 +303,11 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     grant,
     reading,
     act,
+    attention,
+    leaderTool,
+    ask,
+    takeBack,
+    status,
     propose,
     waiting,
     count,

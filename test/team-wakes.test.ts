@@ -3422,6 +3422,40 @@ test("a turn of the recipient's own renews a cause once, and its wake-up waits f
   );
 });
 
+test("a repeat that says its event can be told sooner moves a waiting cause's time, only ever sooner, and no other repeat moves any", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  const at = s.time.now;
+  const time = (subject: string) =>
+    (s.db.prepare("SELECT not_before, state FROM team_wake_causes WHERE subject = ?").get(subject) as { not_before: number | null; state: string }).not_before;
+  const repeat = (subject: string, opts: { notBefore?: number; sooner?: boolean }) => s.wakes.arise(offer(subject), "beta:b2", run.id, opts);
+  // An event that can be told in an hour, as a wait that is due then, and one with a backoff of its own.
+  repeat("o1", { notBefore: at + 3_600_000 });
+  repeat("o2", { notBefore: at + 3_600_000 });
+  // Repeats as they always came: with the same time, a later one, an earlier one, or none. Its time stays.
+  for (const opts of [{ notBefore: at + 3_600_000 }, { notBefore: at + 7_200_000 }, { notBefore: at + 1000 }, {}])
+    assert.deepEqual(repeat("o2", opts), { arisen: false, why: "repeat" });
+  assert.equal(time("o2"), at + 3_600_000, "a backoff nobody said is over is kept");
+  // One that says so: sooner, and never later again.
+  assert.deepEqual(repeat("o1", { notBefore: at + 7_200_000, sooner: true }), { arisen: false, why: "repeat" });
+  assert.equal(time("o1"), at + 3_600_000, "only ever sooner");
+  assert.deepEqual(repeat("o1", { notBefore: at + 1000, sooner: true }), { arisen: false, why: "repeat" }, "it is the same cause");
+  assert.deepEqual([time("o1"), time("o2")], [at + 1000, at + 3_600_000], "and no other cause's time moved");
+  s.time.now = at + 1000;
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2").at(-1), ["sent", null, "task-offered:o1 task-offered:o2"], "it goes at its new time, and takes along what waits, as always");
+  // Once somebody was told, nothing moves: only what the recipient itself did renews a cause.
+  assert.deepEqual(repeat("o1", { notBefore: at, sooner: true }), { arisen: false, why: "repeat" });
+  assert.equal(time("o1"), at + 1000);
+  // A turn of the recipient's own raises it again, with that turn's minute. That is no time the event arose with, and
+  // no result shortens it.
+  await s.read(B2);
+  const minute = s.time.now + TEAM_DEFAULTS.askAgainMs;
+  assert.deepEqual(s.wakes.arise(offer("o1"), "beta:b2", run.id, { attempt: turnAct("beta:b2", 7), notBefore: minute }), { arisen: true, renewed: true });
+  assert.deepEqual(repeat("o1", { notBefore: at, sooner: true }), { arisen: false, why: "repeat" });
+  assert.equal(time("o1"), minute, "the minute after its own turn is kept");
+});
+
 test("a dismissal raises what still stands again, once, and nothing that no longer does", async () => {
   const s = setup();
   const { run } = await s.settled();

@@ -34,9 +34,18 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^(team_(autonomy|autonomy_acts|run_ends|waits)|session_access|desktop_only_agents)$/, "stays"],
   // What became of a run and who had a part in it, and the generations by which a reading of that is known to be old.
   [/^team_(run_events|target_events|membership)$/, "stays"],
-  // What a project coordinator was allowed, did, approved, asked for and had a part in, and the version of a project's turn
-  // limits. The order it gave the workstreams is content, and goes back with them.
-  [/^team_(coordination(_acts|_approvals|_parts)?|escalations|turn_revisions)$/, "stays"],
+  // What a project coordinator was allowed, did, approved, asked for, was asked and had a part in, and the version of a
+  // project's turn limits. The order it gave the workstreams is content, and goes back with them.
+  [/^team_(coordination(_acts|_approvals|_parts|_requests)?|escalations|turn_revisions)$/, "stays"],
+  // What a leader had started under the owner's worker delegation, and every request it made: a session that was
+  // started outside is there whatever the ledger says, a start counts against the run's bounds for good, and the same
+  // request sent again is answered by its receipt and starts nothing. The delegations stay with them, and end (endPolicies).
+  [/^team_worker_(grants|requests|history)$/, "stays"],
+  // A task held after review rounds without progress stays held: that was a refusal, and an earlier ledger doesn't lift
+  // it. What an arbiter was asked and ruled is on record, and its part in the workstream with it. That a change request
+  // was the leader's to manage was decided with the verdict, under the policy as it stood then, and is kept by the
+  // verdict's id, which is never given again: for a verdict the earlier ledger doesn't have, it says nothing.
+  [/^team_(review_rounds|review_holds|arbitrations)$/, "stays"],
   [/^team_priorities$/, "as then"],
   // How often somebody called in the last minute.
   [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],
@@ -73,10 +82,32 @@ const TRUST = `UPDATE main.knowledge_trust AS t SET revision = revision + 1 WHER
 /**
  * Ends what a run or a project coordinator was allowed without asking, with whatever was given for as long as that (the
  * ledger's own trigger). It stays on record, and isn't in force after a restoration until the owner allows it again.
+ *
+ * So does a delegation to create workers. An engine that only starts again takes one that still stands up again
+ * (src/team-workers.ts). After going back it was given for a ledger that isn't there any more: it ends here, by the
+ * ledger's own rule for a revoked one, which cancels what never reached a client and holds the place of every start
+ * that may have. The owner delegates again.
+ *
+ * A place is held for the owner to look at in the run's own view. Where the run began after the checkpoint it isn't
+ * there any more, and nobody could look: such a start would take one of the installation's working-session places
+ * for good, and its session could be given nothing else. So what is still held for a run that is gone is released
+ * here, after the delegations ended. The request stays as its receipt, and its history gets the line.
  */
 export function endPolicies(db: DatabaseSync, tables: ReadonlySet<string>, clock: number, add: Add): void {
   for (const table of ["team_autonomy", "team_coordination"])
     if (tables.has(table)) add(table, db.prepare(`UPDATE main.${table} SET withdrawn_at = max(?, written_at) WHERE withdrawn_at IS NULL`).run(clock).changes);
+  if (tables.has("team_worker_grants"))
+    add("team_worker_grants", db.prepare("UPDATE main.team_worker_grants SET revoked = max(?, created) WHERE revoked IS NULL").run(clock).changes);
+  if (tables.has("team_worker_requests"))
+    add(
+      "team_worker_requests",
+      db
+        .prepare(
+          `UPDATE main.team_worker_requests SET state = 'released', updated = max(?, updated)
+            WHERE state IN ('requested', 'waiting', 'assigned', 'quarantined') AND run NOT IN (SELECT id FROM main.team_runs)`,
+        )
+        .run(clock).changes,
+    );
 }
 /**
  * What a record that stays needs of rows that go, written down with it before they are gone. `with`: the table of that
@@ -148,6 +179,9 @@ export function endForbidden(db: DatabaseSync, clock: number): number {
   );
   each(`UPDATE main.work_reviews SET state = 'ended', reason = 'designation-ended', ${over("taken_at")} AND state = 'active' AND task IN (${tasks})`);
   each(`UPDATE main.work_claims SET state = 'revoked', reason = 'apart', ${over("renewed_at")} AND state = 'active' AND task IN (${tasks})`);
+  // Nor does it rule on a dispute there (src/team-review-rounds.ts). The hold it was asked about stays as it is.
+  if (db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'team_arbitrations'").get())
+    each(`UPDATE main.team_arbitrations SET state = 'ended', reason = 'apart', ${over("asked_at")} AND state = 'open' AND task IN (${tasks})`);
   const named = db.prepare(`SELECT 1 FROM main.team_run_tasks WHERE :session IN (agent, reviewer) AND task IN (${tasks} AND r.state <> 'ended')`);
   for (const a of approvals) if (named.get(a)) concerned.add(a);
   const apart = `(SELECT a.session FROM main.team_runs r JOIN main.team_coordination_approvals a ON a.project = r.project AND a.workstream = r.leader_scope

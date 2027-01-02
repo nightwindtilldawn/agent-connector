@@ -50,10 +50,11 @@ const PLANS = MIGRATIONS.find((m) => m.description.startsWith("Team: a run's pla
 const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
 const OLD_LEADER = roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id;
 const REVIEWER = roleTemplates().find((r) => r.actions.includes("review"))!.id;
-// The roles later revisions add to the catalogue (docs/team-coordinator.md; ADR 0012's coordinator with authority). A
-// ledger from before them records them at its first start here, beside the roles it recorded, which stay as written.
+// The roles later revisions add to the catalogue (docs/team-coordinator.md; ADR 0012's coordinator with authority;
+// the arbiter of docs/team-review-rounds.md). A ledger from before them records them at its first start here, beside
+// the roles it recorded, which stay as written.
 const ADDED_ROLES = roleTemplates()
-  .filter((r) => r.actions.includes("coordinate"))
+  .filter((r) => r.actions.includes("coordinate") || r.actions.includes("arbitrate"))
   .map((r) => r.id);
 /** The roles a ledger recorded before this revision, as text: every recorded role but the ones added since. */
 const recordedRoles = (db: Db): string => {

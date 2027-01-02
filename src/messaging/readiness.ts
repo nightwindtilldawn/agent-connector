@@ -420,11 +420,10 @@ export interface ReadinessSubject {
 const unknown = (reason: string): ReadinessLevel => ({ state: "unknown", reason });
 const RANK: TrustLevel[] = ["routing", "corroborated", "verified"];
 
-/**
- * Each session's readiness now, keyed "<agent>:<session id>". Every answer comes from its own evidence; where the
- * evidence is missing or stale the answer is "unknown", and a relay tied to no session is counted, never guessed at.
- */
-export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubject[], now = Date.now()): Promise<Map<string, SessionReadiness>> {
+type Catalog = { names: Set<string>; digest: string; tools: ReturnType<ReadinessDeps["catalog"]> };
+
+/** The evidence held at one moment: the relays and grants that are current then, and which session each relay names. */
+function evidenceAt(deps: ReadinessDeps, now: number) {
   const relays = deps.readiness.fresh(now);
   const grants = deps.grants.live(now);
   // Nothing is reconciled here. Whether a relay is shared, and which of a report and a call was the later check, were
@@ -435,7 +434,7 @@ export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubjec
     const named = sessionOf(r);
     if (named && now - named.verifiedAt < READINESS.ttlMs) namedBy.set(r, named);
   }
-  const catalogs = new Map<string, { names: Set<string>; digest: string; tools: ReturnType<ReadinessDeps["catalog"]> }>();
+  const catalogs = new Map<string, Catalog>();
   const catalogOf = (i: AgentIntegration) => {
     let c = catalogs.get(i.id);
     if (!c) {
@@ -445,22 +444,57 @@ export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubjec
     }
     return c;
   };
+  return { relays, grants, namedBy, catalogOf };
+}
+
+/** Which of that evidence is one session's, and what its client's tool list says by it. Read without waiting. */
+function tiedTo(deps: ReadinessDeps, held: ReturnType<typeof evidenceAt>, s: ReadinessSubject) {
+  const { relays, grants, namedBy, catalogOf } = held;
+  const id = sessionKey(s);
+  const integration = deps.integrations.get(s.agent);
+  const byHandshake = relays.filter((r) => {
+    const named = namedBy.get(r);
+    return !!named && sessionKey(named.principal) === id;
+  });
+  const mine = grants.filter((g) => sessionKey(g.principal) === id);
+  const byCall = relays.filter((r) => !byHandshake.includes(r) && mine.some((g) => g.relayId === r.relayId && g.integration === r.integration));
+  const tied = [...byHandshake, ...byCall];
+  const unattributedRelays = relays.filter((r) => r.integration === s.agent && r.phase !== "started" && !tied.includes(r) && !namedBy.get(r)).length;
+  const open = tied.filter((r) => r.phase !== "started");
+
+  let advertised: SessionReadiness["advertised"];
+  const current = integration ? catalogOf(integration) : undefined;
+  const listed = open.filter((r) => r.tools);
+  const matching = listed.find((r) => r.catalog === current?.digest);
+  if (matching) advertised = { state: true, at: matching.reportedAt, tools: (matching.tools as string[]).filter((t) => current?.names.has(t)) };
+  else if (listed.length) advertised = unknown("The tool list changed after it was advertised.");
+  else if (open.length) advertised = { state: false, reason: "The client has not listed the tools yet.", at: Math.max(...open.map((r) => r.reportedAt)) };
+  else advertised = unknown("No relay tied to this session has reported a tool list.");
+  return { integration, byHandshake, mine, tied, unattributedRelays, open, current, advertised };
+}
+
+/**
+ * What a session's client reported of its tools, as that stands at this very moment: `advertised` of `readinessOf`,
+ * read without waiting. For a write that must not go by a reading taken before something else was waited for: a
+ * report goes stale, and a list is no evidence once the tools changed.
+ */
+export function advertisedNow(deps: ReadinessDeps, s: ReadinessSubject, now = Date.now()): SessionReadiness["advertised"] {
+  return tiedTo(deps, evidenceAt(deps, now), s).advertised;
+}
+
+/**
+ * Each session's readiness now, keyed "<agent>:<session id>". Every answer comes from its own evidence; where the
+ * evidence is missing or stale the answer is "unknown", and a relay tied to no session is counted, never guessed at.
+ */
+export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubject[], now = Date.now()): Promise<Map<string, SessionReadiness>> {
+  const held = evidenceAt(deps, now);
+  const { namedBy } = held;
   const out = new Map<string, SessionReadiness>();
   for (const s of sessions) {
     const id = sessionKey(s);
-    const integration = deps.integrations.get(s.agent);
+    const { integration, byHandshake, mine, tied, unattributedRelays, open, current, advertised } = tiedTo(deps, held, s);
     const declared = !!integration?.identity && !!integration.sessions && (integration.tools?.length ?? 0) > 0;
     const supported: ReadinessLevel = declared ? { state: true } : { state: false, reason: "This agent declares no Agent Connector tools." };
-    const byHandshake = relays.filter((r) => {
-      const named = namedBy.get(r);
-      return !!named && sessionKey(named.principal) === id;
-    });
-    const mine = grants.filter((g) => sessionKey(g.principal) === id);
-    const byCall = relays.filter((r) => !byHandshake.includes(r) && mine.some((g) => g.relayId === r.relayId && g.integration === r.integration));
-    const tied = [...byHandshake, ...byCall];
-    const unattributedRelays = relays.filter((r) => r.integration === s.agent && r.phase !== "started" && !tied.includes(r) && !namedBy.get(r)).length;
-
-    const open = tied.filter((r) => r.phase !== "started");
     const connected: ReadinessLevel = open.length
       ? { state: true, at: Math.max(...open.map((r) => r.reportedAt)) }
       : tied.length
@@ -470,15 +504,6 @@ export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubjec
               ? `${unattributedRelays} connected relay${unattributedRelays === 1 ? "" : "s"} of this agent ${unattributedRelays === 1 ? "is" : "are"} tied to no session yet.`
               : "No relay has reported for this session.",
           );
-
-    let advertised: SessionReadiness["advertised"];
-    const current = integration ? catalogOf(integration) : undefined;
-    const listed = open.filter((r) => r.tools);
-    const matching = listed.find((r) => r.catalog === current?.digest);
-    if (matching) advertised = { state: true, at: matching.reportedAt, tools: (matching.tools as string[]).filter((t) => current?.names.has(t)) };
-    else if (listed.length) advertised = unknown("The tool list changed after it was advertised.");
-    else if (open.length) advertised = { state: false, reason: "The client has not listed the tools yet.", at: Math.max(...open.map((r) => r.reportedAt)) };
-    else advertised = unknown("No relay tied to this session has reported a tool list.");
 
     // Trust as the engine's own check found it: the strongest among current evidence for this session.
     const named = byHandshake.flatMap((r) => namedBy.get(r) ?? []);

@@ -18,6 +18,8 @@ import {
   moveSaid,
   type Names,
   POWERS,
+  requestSaid,
+  requestsWaiting,
   spare,
   type TurnRun,
 } from "./team-coordinator-view.ts";
@@ -195,6 +197,7 @@ export function ProjectTurns(shared: Shared) {
     change: { action: running ? "pause-project" : "resume-project", project: data.project, runs: runs.map((r) => r.id) },
   };
   const acts = view?.acts ?? [];
+  const asked = view?.requests ?? [];
   const names = namesOf(data);
   return (
     <>
@@ -248,6 +251,25 @@ export function ProjectTurns(shared: Shared) {
               {view.moreActs} earlier {view.moreActs === 1 ? "act isn't" : "acts aren't"} listed here.
             </CardHelp>
           )}
+        </Disclosure>
+      )}
+      {view && asked.length > 0 && (
+        <Disclosure section summary="Asked by leaders" meta={requestsWaiting(asked)}>
+          <ul className="team-coordinator-acts">
+            {asked.map((r) => {
+              const said = requestSaid(r, names);
+              return (
+                <li key={r.id}>
+                  <p>{said.title}</p>
+                  <p className="team-meta">
+                    {clock(r.createdAt)} · {said.state}
+                  </p>
+                  <Said by={sessionName(data, r.session)}>{r.words}</Said>
+                  {said.answer && <Said by={sessionName(data, said.answer.by)}>{said.answer.words}</Said>}
+                </li>
+              );
+            })}
+          </ul>
         </Disclosure>
       )}
       {moving && total && (

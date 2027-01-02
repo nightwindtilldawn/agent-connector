@@ -8,7 +8,11 @@
 //   - the engine may name another worker for a task whose named worker is gone, from the sessions the owner listed;
 //   - the engine may name a reviewer for a proposal that has none, or whose named reviewer can't review or is gone,
 //     from the sessions the owner designated as reviewers, another provider's first;
-//   - the engine may hand a run whose leader is gone to a session the owner listed as its standby.
+//   - the engine may hand a run whose leader is gone to a session the owner listed as its standby, and, only where
+//     the owner said so (`succession`), to a session that knows the run's work. Either must meet every requirement of
+//     leading it (src/team-leadership.ts). A workstream's run is handed on only on the owner's word for that run
+//     (`workstreamHandoff`), which names the role given and says whether what is open under the gone leader may end,
+//     and it stays in its workstream.
 //
 // A run's turn limit is the owner's alone: one ceiling for the whole run, set with the goal and changed only by the
 // owner. Its leader uses any number of turns up to it and is told how many are left (TeamAutonomy.leader). Nothing
@@ -21,9 +25,10 @@
 // recorded with its reason and the revision that allowed it, and every history names the engine for it, never the
 // owner.
 //
-// What it never does: spend anything, change billing, grant access to memory, files or tools, open a session, create a
-// designation for a session the owner didn't name, complete a task, or act for a run without a policy. A turn limit
-// counts deliveries. Whether a delivery may cost anything is still billing's decision at each one.
+// What it never does: spend anything, change billing, grant access to memory, files or tools, open or create a
+// session, create a designation for a session the owner didn't name unless the owner allowed succession to a session
+// that knows the work, complete a task, or act for a run without a policy. A turn limit counts deliveries. Whether a
+// delivery may cost anything is still billing's decision at each one.
 import { z } from "zod";
 import {
   AUTONOMY_ACTS,
@@ -31,14 +36,18 @@ import {
   type AutonomyActKind,
   type AutonomyPolicy,
   type AutonomyView,
+  type LeaderHandoff,
   REVIEWER_RULES,
   type ReviewerRule,
+  SUCCESSION_RULES,
   type TeamTaskView,
   type TeamWake,
+  type WorkstreamHandoff,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
+import { bars, type TeamLeadership } from "./team-leadership.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
 import { BACKGROUND_WAIT } from "./team-waits.ts";
@@ -56,6 +65,8 @@ export const AUTONOMY_LIMITS = {
   standby: 4,
   /** The most acts under one revision. */
   acts: { max: 200, default: 40 },
+  /** Review rounds in a row without progress before a task is held for its leader, where the owner turned that on (0 is off). */
+  reviewRounds: { min: 2, max: 5, default: 2 },
 } as const;
 
 // What the owner's page reads is in the shared contract (src/api-types.ts), which the page can import.
@@ -83,9 +94,25 @@ const written = z.strictObject({
   workers: z.array(session).max(AUTONOMY_LIMITS.workers).default([]),
   reviewers: z.enum(REVIEWER_RULES).default("off"),
   standby: z.array(session).max(AUTONOMY_LIMITS.standby).default([]),
+  /**
+   * Who may take over leading. `listed`: the standby list alone, as before. `familiar`: those first, then a session
+   * that knows the run's work. Left out, it is `listed`: nothing passes to a session the owner didn't name unasked.
+   */
+  succession: z.enum(SUCCESSION_RULES).default("listed"),
+  /**
+   * For a workstream's run only, and never by default: that it may be handed on, to a successor given this role, the
+   * one its leader holds, and whether that may end what is open under the leader it replaces. The role is named so
+   * that what the owner allows is what the page showed. Left out or null, a workstream's run is handed to nobody.
+   */
+  workstreamHandoff: z
+    .strictObject({ role: z.string().min(1).max(64), endOpen: z.boolean() })
+    .nullable()
+    .default(null),
   endGoneClaims: z.boolean().default(false),
   graceMinutes: z.number().int().min(AUTONOMY_LIMITS.grace.min).max(AUTONOMY_LIMITS.grace.max).default(AUTONOMY_LIMITS.grace.default),
   actsMax: z.number().int().min(1).max(AUTONOMY_LIMITS.acts.max).default(AUTONOMY_LIMITS.acts.default),
+  /** Off unless the owner says a number: a policy written without it lets no leader manage review rounds. */
+  reviewRounds: z.union([z.literal(0), z.number().int().min(AUTONOMY_LIMITS.reviewRounds.min).max(AUTONOMY_LIMITS.reviewRounds.max)]).default(0),
 });
 const ownerCommand = z.discriminatedUnion("action", [written, z.strictObject({ action: z.literal("withdraw"), run: key, revision: z.number().int().min(1) })]);
 /** A policy given with the goal, for a run that doesn't exist yet: it has no earlier end to keep. */
@@ -104,9 +131,12 @@ interface PolicyRow {
   workers: string;
   reviewers: ReviewerRule;
   standby: string;
+  succession: AutonomyPolicy["succession"];
+  scoped_handoff: string | null;
   end_claims: number;
   grace_ms: number;
   acts_max: number;
+  review_rounds: number;
   withdrawn_at: number | null;
 }
 
@@ -118,9 +148,12 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   workers: JSON.parse(r.workers) as string[],
   reviewers: r.reviewers,
   standby: JSON.parse(r.standby) as string[],
+  succession: r.succession,
+  workstreamHandoff: r.scoped_handoff === null ? null : (JSON.parse(r.scoped_handoff) as WorkstreamHandoff),
   endGoneClaims: Number(r.end_claims) === 1,
   graceMs: Number(r.grace_ms),
   actsMax: Number(r.acts_max),
+  reviewRounds: Number(r.review_rounds),
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
 });
 
@@ -128,7 +161,12 @@ export type Presence = "here" | "gone" | "unknown";
 
 export interface TeamAutonomyDeps {
   runs: Pick<TeamRuns, "run" | "setAgent" | "setReviewer" | "pausedAll">;
-  claims: Pick<WorkClaims, "runTasks" | "candidates" | "reviewerStop" | "readForTask" | "designate" | "checkDesignation" | "revokeClaim" | "owes">;
+  claims: Pick<
+    WorkClaims,
+    "runTasks" | "candidates" | "reviewerStop" | "readForTask" | "designate" | "succeed" | "scopedLead" | "checkDesignation" | "revokeClaim" | "owes"
+  >;
+  /** Who could lead a run, and who knows its work (src/team-leadership.ts). A reading: it gives nobody a run. */
+  leadership: Pick<TeamLeadership, "eligibility" | "equipped" | "recheck" | "familiar">;
   wakes: { list(filter: { run?: string | null }): TeamWake[] };
   /**
    * What a session's own integration says of it now, as a verdict. `gone`: closed, not one of its sessions, or its
@@ -162,12 +200,20 @@ const agentOf = (s: string) => s.slice(0, s.indexOf(":"));
  */
 export function autonomyFor(view: AutonomyView, visible: (session: string) => boolean): AutonomyView {
   const hidden = (v: unknown): v is string => typeof v === "string" && v.includes(":") && !visible(v);
-  const unseen = [...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []), ...view.acts.flatMap((a) => Object.values(a.detail))].some(hidden);
+  const waits = view.handoff ? [view.handoff.leader, ...view.handoff.passedOver.map((p) => p.session)] : [];
+  const unseen = [
+    ...(view.policy ? [...view.policy.workers, ...view.policy.standby] : []),
+    ...view.acts.flatMap((a) => Object.values(a.detail)),
+    ...waits,
+  ].some(hidden);
   if (!unseen) return view;
+  // A handoff that waits for a leader this reader isn't told of is not told either. One it is told of names no such session.
+  const { handoff, ...rest } = view;
   return {
-    ...view,
+    ...rest,
     policy: view.policy && { ...view.policy, workers: view.policy.workers.filter(visible), standby: view.policy.standby.filter(visible) },
     acts: view.acts.map((a) => ({ ...a, detail: Object.fromEntries(Object.entries(a.detail).map(([k, v]) => [k, hidden(v) ? null : v])) })),
+    ...(handoff && visible(handoff.leader) && { handoff: { ...handoff, passedOver: handoff.passedOver.filter((p) => visible(p.session)) } }),
   };
 }
 
@@ -181,6 +227,22 @@ const ENGINE_REASONS = {
   reviewerStalled: "The named reviewer ended its turns without a verdict.",
   leaderGone: "The run's leader is gone, and something waited for it.",
 } as const;
+
+/**
+ * Whether a policy lets a run pass to anybody when its leader is gone. A workstream's run only where the owner said
+ * so for that run in so many words (`workstreamHandoff`): a list of standbys alone never did, and still doesn't.
+ */
+const hands = (policy: AutonomyPolicy, scope: string) =>
+  (policy.standby.length > 0 || policy.succession === "familiar") && (scope === "" || policy.workstreamHandoff !== null);
+/** A role's actions name each action once, so two lists of one length with nothing missing are the same. */
+const sameActions = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+/**
+ * Creating a session to lead is nothing a policy can allow today: no authorization of the owner's names it (a worker
+ * grant is for workers, asked for by the run's leader). Where nobody that exists can lead, the run waits for the owner.
+ */
+export const FRESH_LEADER = "not-authorized" as const;
+/** A successor that no longer met a requirement of leading when its write came: nothing changed, and the next has its turn. */
+const NOT_ELIGIBLE = "not-eligible";
 
 /** What a session is asked for as a task's worker, and as its reviewer (the reasons of what it owes, src/team-owes.ts). */
 const ASKED_OF_WORKER: readonly string[] = ["task-offered", "work-open", "changes-requested"];
@@ -211,6 +273,13 @@ export class TeamAutonomy {
   /** Since when each thing a pass watches has held (`lasting`), and what the pass under way has asked about. */
   private readonly lastingSince = new Map<string, number>();
   private asked = new Set<string>();
+  /**
+   * Each run whose leader is gone and whose handoff waits, as the last pass found it: for the owner's view only. In
+   * memory like the count it rests on, so a restart shows none until a pass has looked, and nothing is decided by it.
+   * Each is of the policy's revision and the leader's designation the pass went by. Under any other it says nothing:
+   * the owner who changed the policy isn't told what became of the one before, also not by a pass that ends late.
+   */
+  private readonly handoffs = new Map<string, { revision: number; led: string; handoff: LeaderHandoff }>();
 
   constructor(db: Db, deps: TeamAutonomyDeps) {
     this.db = db;
@@ -222,6 +291,11 @@ export class TeamAutonomy {
 
   private newest(run: string): PolicyRow | undefined {
     return this.db.prepare("SELECT * FROM team_autonomy WHERE run = ? ORDER BY revision DESC LIMIT 1").get(run) as PolicyRow | undefined;
+  }
+
+  /** The workstream a run is led for, "" for the whole project, or undefined where there's no such run. */
+  private scopeOf(run: string): string | undefined {
+    return (this.db.prepare("SELECT leader_scope FROM team_runs WHERE id = ?").get(run) as { leader_scope: string } | undefined)?.leader_scope;
   }
 
   private used(run: string, revision: number): number {
@@ -252,6 +326,21 @@ export class TeamAutonomy {
     return row && this.stop(run, now) === null ? policyOf(row) : null;
   }
 
+  /**
+   * What a run's policy says of review rounds its leader manages (docs/team-review-rounds.md), read as the ledger
+   * stands in the caller's transaction: the owner's number and the revision that says it. `standing`: whether the
+   * policy allows anything right now, by the same reading as everything else it allows. A pause is the one stop that
+   * passes by itself, so it is told apart: nothing is decided under a paused policy, and nothing held under it is
+   * taken from its leader. Null where no leader manages rounds: no policy, the number 0, withdrawn, past its time, its
+   * steps used, or the run ended.
+   */
+  leaderRounds(run: string, now = this.clock()): { rounds: number; revision: number; standing: boolean } | null {
+    const row = this.newest(run);
+    if (!row || Number(row.review_rounds) === 0) return null;
+    const why = this.stop(run, now);
+    return why === null || why === "paused" ? { rounds: Number(row.review_rounds), revision: Number(row.revision), standing: why === null } : null;
+  }
+
   private actsOf(run: string, limit = 200): AutonomyAct[] {
     return (
       this.db.prepare("SELECT * FROM team_autonomy_acts WHERE run = ? ORDER BY seq DESC LIMIT ?").all(run, limit) as unknown as Array<
@@ -274,6 +363,12 @@ export class TeamAutonomy {
   view(run: string, now = this.clock()): AutonomyView {
     const row = this.newest(run);
     const why = this.stop(run, now);
+    const led = this.deps.runs.run(run);
+    // A handoff waits only under a policy that stands, as the revision and the designation it was found under.
+    const found = why === null ? this.handoffs.get(run) : undefined;
+    const handoff = found && found.revision === Number(row?.revision) && found.led === led?.leader ? found.handoff : undefined;
+    // What a handoff of a workstream's run would give and end, for the owner to allow or not: its leader's role now.
+    const lead = led?.leader && led.state !== "ended" ? this.deps.claims.scopedLead(led.leader) : null;
     return {
       run,
       policy: row ? policyOf(row) : null,
@@ -281,6 +376,8 @@ export class TeamAutonomy {
       why,
       actsUsed: row ? this.used(run, Number(row.revision)) : 0,
       acts: this.actsOf(run),
+      ...(handoff && led?.leaderSession === handoff.leader && { handoff }),
+      ...(lead && { scoped: { workstream: lead.scope, role: lead.role, label: lead.label, actions: lead.actions } }),
     };
   }
 
@@ -343,10 +440,20 @@ export class TeamAutonomy {
   private write(run: { id: string }, revision: number, command: Omit<Written, "minutes">, now: number, until: number) {
     if (new Set(command.workers).size !== command.workers.length || new Set(command.standby).size !== command.standby.length)
       return refuse("invalid", "Name each session once.");
+    // That a workstream's run may be handed on is said for the role its leader holds as this is written, and kept
+    // with the actions that role has now: what the owner allowed is what stood in front of them, and no more.
+    let handoff: WorkstreamHandoff | null = null;
+    if (command.workstreamHandoff) {
+      const led = this.deps.runs.run(run.id)?.leader;
+      const lead = led ? this.deps.claims.scopedLead(led) : null;
+      if (!lead) return refuse("invalid", "Only a workstream's run that has a leader can be allowed to pass to another session.");
+      if (lead.role !== command.workstreamHandoff.role) return refuse("stale", "The run's leader changed since the page showed it. Read it again.");
+      handoff = { role: lead.role, actions: lead.actions, endOpen: command.workstreamHandoff.endOpen };
+    }
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, end_claims, grace_ms, acts_max)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, grace_ms, acts_max, review_rounds)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
@@ -356,9 +463,12 @@ export class TeamAutonomy {
         JSON.stringify(command.workers),
         command.reviewers,
         JSON.stringify(command.standby),
+        command.succession,
+        handoff && JSON.stringify(handoff),
         command.endGoneClaims ? 1 : 0,
         command.graceMinutes * 60_000,
         command.actsMax,
+        command.reviewRounds,
       );
   }
 
@@ -370,23 +480,12 @@ export class TeamAutonomy {
    * and a leader paces its work inside it. Refused with the same words whatever the reason.
    */
   leader(caller: AgentCaller, command: LeaderCommand): Record<string, unknown> {
-    const me = sessionKey(caller.principal);
     askFirst(this.db);
     try {
       // One reading of the ledger, as the designation's own check asks for: it writes nothing.
       return writeTransaction(this.db, () => {
         const now = this.clock();
-        const run = this.deps.runs.run(command.run);
-        if (
-          !run ||
-          run.state === "ended" ||
-          run.leader !== command.designation ||
-          run.leaderSession !== me ||
-          (caller.current && !caller.current()) ||
-          !meetsTrust(caller.principal.trust, "corroborated")
-        )
-          return refuse("not-leading", "This is for the session that leads the run, under the designation it leads by. Call list_tasks.");
-        this.deps.claims.checkDesignation(caller, run.project, command.designation, "oversee");
+        const run = this.leading(caller, command);
         const policy = this.standing(run.id, now);
         return {
           ok: true,
@@ -398,7 +497,9 @@ export class TeamAutonomy {
             until: new Date(policy.until).toISOString(),
             replacesWorkers: policy.workers.length > 0,
             appointsReviewers: policy.reviewers !== "off",
-            failover: policy.standby.length > 0,
+            failover: hands(policy, this.scopeOf(run.id) ?? ""),
+            // After how many review rounds in a row without progress a task is held for this leader. 0: the owner decides disputes.
+            reviewRounds: policy.reviewRounds,
           },
         };
       });
@@ -406,6 +507,26 @@ export class TeamAutonomy {
       if (error instanceof ClaimError) return { ok: false, code: error.code, refused: error.message };
       throw error;
     }
+  }
+
+  /**
+   * The run a call leads, by the check every call of a run's leader goes through, inside the caller's own
+   * transaction: the run not ended, led by the designation the call names, that designation the caller's and usable
+   * now, and an identity the engine derived itself. Refused with the same words whatever the reason.
+   */
+  leading(caller: AgentCaller, command: { run: string; designation: string }) {
+    const run = this.deps.runs.run(command.run);
+    if (
+      !run ||
+      run.state === "ended" ||
+      run.leader !== command.designation ||
+      run.leaderSession !== sessionKey(caller.principal) ||
+      (caller.current && !caller.current()) ||
+      !meetsTrust(caller.principal.trust, "corroborated")
+    )
+      return refuse("not-leading", "This is for the session that leads the run, under the designation it leads by. Call list_tasks.");
+    this.deps.claims.checkDesignation(caller, run.project, command.designation, "oversee");
+    return run;
   }
 
   // ---- the engine's part ----
@@ -440,8 +561,10 @@ export class TeamAutonomy {
     let acts = 0;
     const seen = new Set<string>();
     this.asked = seen;
+    const looked = new Set<string>();
     try {
       for (const run of this.runs(this.clock())) {
+        looked.add(run);
         try {
           acts += await this.passRun(run);
         } catch (error) {
@@ -451,6 +574,8 @@ export class TeamAutonomy {
     } finally {
       // What no pass asks about any more is no longer waited for: its count begins again if it comes back.
       for (const k of this.lastingSince.keys()) if (!seen.has(k)) this.lastingSince.delete(k);
+      // A run this pass had no reason to look at has no handoff that waits under a policy.
+      for (const run of this.handoffs.keys()) if (!looked.has(run)) this.handoffs.delete(run);
       this.passing = false;
     }
     if (acts) this.deps.onChange?.();
@@ -460,9 +585,11 @@ export class TeamAutonomy {
   private async passRun(runId: string): Promise<number> {
     const policy = this.standing(runId);
     const run = this.deps.runs.run(runId);
+    const passes = !!policy && !!run && hands(policy, this.scopeOf(runId) ?? "");
+    if (!passes) this.handoffs.delete(runId);
     if (!policy || !run) return 0;
     const wakes = this.deps.wakes.list({ run: runId });
-    if (policy.standby.length && (await this.failover(run, policy, wakes))) return 1;
+    if (passes && (await this.failover(run, policy, wakes))) return 1;
     let acts = 0;
     for (const shown of this.deps.claims.runTasks(runId)) {
       if (!approved(shown)) continue;
@@ -790,13 +917,29 @@ export class TeamAutonomy {
   }
 
   /**
-   * A run whose leader is gone while something waits for it goes to the first standby that is there. The standby is
-   * designated as the owner's own page would designate it, which ends the earlier leader's designation and hands the
-   * run over in one transaction: the approved plan, every task, claim, review and the run's history stay as they are.
-   * A plan the earlier leader proposed and the owner hasn't decided goes stale, as with any change of leader.
+   * A run whose leader is gone while something waits for it goes to the first session that may take it and can lead
+   * it: the owner's standbys in the owner's order, then, only where the policy says so (`succession`), the sessions
+   * that know the run's work, most familiar first (TeamLeadership.familiar). Each one, listed or not, must miss no
+   * requirement of leading this run (src/team-leadership.ts, `bars`): one that falls short is passed over and leaves
+   * the next its turn, and so is one of which something can't be told, unless the owner listed it and it isn't its
+   * tools that can't be told. Nobody is created: with nobody left the run waits for the owner, and the view says so
+   * (`handoff`).
+   *
+   * The successor is designated as the owner's own page would designate it, which ends the earlier leader's
+   * designation and hands the run over in one transaction: the approved plan, every task, claim, review and the run's
+   * history stay as they are, and so do the run's turns, the policy's end and its count of acts. So there is one
+   * leader at every moment, before the write and after it, whatever stops in between. A plan the earlier leader
+   * proposed and the owner hasn't decided goes stale, as with any change of leader.
+   *
+   * A workstream's run is handed on only under the owner's word for it in the policy that stands
+   * (`workstreamHandoff`): without it this does nothing and says nothing, as before there was such a word. With it
+   * the run stays in its workstream: its successor is given the owner's scoped grant for that workstream and nothing
+   * wider, from the role the owner named, while that is still the leader's role with the actions it had. That grant
+   * ends the leader's designation and with it the offers and undecided reviews open under it, so while any is open
+   * the run is handed on only if the owner said that too. Otherwise it waits, and the view says why (`held`).
    *
    * Only for a leader that still leads and is gone. A run nobody leads is as the owner left it: they removed its
-   * leader, or revoked its access, and whoever leads next is theirs to name. The standby's designation is for this
+   * leader, or revoked its access, and whoever leads next is theirs to name. The successor's designation is for this
    * run: storage ends it in the statement that ends the run (src/team-autonomy-schema.ts).
    */
   private async failover(
@@ -804,26 +947,67 @@ export class TeamAutonomy {
     policy: AutonomyPolicy,
     wakes: TeamWake[],
   ): Promise<boolean> {
-    // A run for one workstream is led under a scoped grant, which the owner reviews in a preview of its own.
-    const scope = (this.db.prepare("SELECT leader_scope FROM team_runs WHERE id = ?").get(run.id) as { leader_scope: string } | undefined)?.leader_scope;
+    const scope = this.scopeOf(run.id);
     const was = run.leaderSession;
+    const led = run.leader;
+    // A workstream's run only under the owner's word for it, in the policy that stands (`hands`). Asked here too, so
+    // that nothing reaches this for such a run on a list of standbys alone, whoever calls it.
+    const terms = scope ? policy.workstreamHandoff : null;
     // Something waits for it as the run's leader. What waits for the same session as a worker or a reviewer is that
     // task's matter, and no reason to take the run from it.
     const waits = (w: TeamWake[]) => !!this.heldFor(w, was ?? "", undefined, LEADER_REASONS);
-    if (scope !== "" || !was || !run.leader || !waits(wakes)) return false;
-    const gone = await this.goneFor(run.id, "leading", was);
-    if (gone === null || gone < policy.graceMs) return false;
-    // The standby is appointed from the role the leader it replaces was appointed from, as that designation recorded
+    const asks = scope !== undefined && !!was && !!led && (scope === "" || terms !== null) && waits(wakes);
+    const gone = asks ? await this.goneFor(run.id, "leading", was) : null;
+    if (scope === undefined || !was || !led || gone === null) {
+      this.handoffs.delete(run.id);
+      return false;
+    }
+    const waiting = (state: LeaderHandoff["state"], passedOver: LeaderHandoff["passedOver"] = [], held?: LeaderHandoff["held"]) => {
+      const handoff = { leader: was, since: this.clock() - gone, state, passedOver, fresh: FRESH_LEADER, ...(held && { held }) };
+      this.handoffs.set(run.id, { revision: policy.revision, led, handoff });
+    };
+    if (gone < policy.graceMs) {
+      waiting("grace");
+      return false;
+    }
+    // The successor is appointed from the role the leader it replaces was appointed from, as that designation recorded
     // it: nothing here names a role.
-    const role = (this.db.prepare("SELECT role FROM work_designations WHERE id = ?").get(run.leader) as { role: string } | undefined)?.role;
+    const role = (this.db.prepare("SELECT role FROM work_designations WHERE id = ?").get(led) as { role: string } | undefined)?.role;
     if (!role) return false;
-    const listed = new Set((await this.deps.claims.candidates(run.project)).map((c) => c.session));
+    // For a workstream's run, what the owner allowed is one role with the actions it had, and what may end with the
+    // leader's designation. Read here so that the view can say why nobody is considered, and again in the write.
+    const within = (): LeaderHandoff["held"] | null => {
+      if (!terms) return null;
+      const lead = this.deps.claims.scopedLead(led);
+      if (!lead || lead.role !== terms.role || !sameActions(lead.actions, terms.actions)) return "role-changed";
+      return !terms.endOpen && lead.open ? "open-work" : null;
+    };
+    const held = within();
+    if (held) {
+      waiting("no-successor", [], held);
+      return false;
+    }
+    const target = { project: run.project, scope, run: run.id };
     const reason = ENGINE_REASONS.leaderGone;
-    // In the owner's order. One the owner's own path refuses leaves the next its turn.
-    for (const to of policy.standby) {
-      if (to === was || !listed.has(to) || (await this.deps.presence(to)) !== "here") continue;
+    const known = policy.succession === "familiar" ? this.deps.leadership.familiar(run.id).filter((s) => !policy.standby.includes(s)) : [];
+    const passedOver: LeaderHandoff["passedOver"] = [];
+    // The owner's order first. One that falls short, or that the owner's own path refuses, leaves the next its turn.
+    for (const [to, listed] of [...policy.standby.map((s) => [s, true] as const), ...known.map((s) => [s, false] as const)]) {
+      if (to === was) continue;
+      const presence = await this.deps.presence(to);
+      const reading = await this.deps.leadership.eligibility(target, to, { presence });
+      // Nobody is named that isn't known to be there. Beyond that, what is missing bars anybody, and what can't be
+      // told bars a session the owner didn't list (src/team-leadership.ts, `bars`).
+      const lacks = reading.requirements.filter((r) => bars(r, listed) || (r.id === "open" && r.state !== "met"));
+      if (presence !== "here" || lacks.length) {
+        passedOver.push({ session: to, listed, lacks });
+        continue;
+      }
       // Read again after those lookups: a leader that came back while they ran keeps its run.
-      if ((await this.goneFor(run.id, "leading", was)) === null) return false;
+      if ((await this.goneFor(run.id, "leading", was)) === null) {
+        this.handoffs.delete(run.id);
+        return false;
+      }
       let at = 0;
       // At its own time: the policy still stands, the run is still led as it was, and something still waits for
       // that leader.
@@ -840,46 +1024,87 @@ export class TeamAutonomy {
           !waits(this.deps.wakes.list({ run: run.id }))
         )
           throw new ClaimError("stale", "The run changed.");
+        // The role the owner allowed, as it is in this write. What is open under the leader is the grant's own check.
+        if (within() === "role-changed") throw new ClaimError("stale", "The run changed.");
+        // A session the owner didn't list is considered for one reason, that it knows the run's work. If the records
+        // stopped saying so meanwhile (its task was given to another, say), the next pass reads the order anew.
+        if (!listed && !this.deps.leadership.familiar(run.id).includes(to)) throw new ClaimError("stale", "The run changed.");
+        // The successor once more, as it is in this write: what was read of it before took time, and access, a review
+        // taken or a part in another run may have changed since. So may what its client reported of its tools: the
+        // leader was asked for after that list was read, which waits, and a report gone stale meanwhile or a list
+        // from before the tools changed hands the run to nobody. It leaves the next its turn.
+        const lacks = this.deps.leadership.recheck(target, to, listed);
+        if (lacks) {
+          passedOver.push({ session: to, listed, lacks: [lacks] });
+          throw new ClaimError(NOT_ELIGIBLE, lacks.says);
+        }
       };
       try {
-        const made = await this.deps.claims.designate(
-          run.project,
-          to,
-          role,
-          undefined,
-          { id: run.id },
-          {
-            policy: policy.revision,
-            reason,
-            // The designation looks the standby up itself, which takes time. After that, and with nothing looked up
-            // after it, the leader is asked for once more: one that came back meanwhile keeps its run, whatever
-            // still waits for it.
-            last: async () => {
-              // First the standby's own source looks up afresh what the write will read of it without waiting.
-              await this.deps.lookAgain?.(to);
-              if ((await this.goneFor(run.id, "leading", was)) === null) throw new ClaimError("stale", "The leader is there again.");
-            },
-            // Inside the designation's own transaction, before it reads anything else.
-            still: stillStands,
-            made: (toDesignation) => {
-              // The policy once more, as the last thing before the act is written. The designation asked the
-              // standby's agent and read its folder's project in between, which takes time of its own: a policy
-              // that ended meanwhile gives no run, and the act's time is this one. A throw undoes the designation
-              // with it. The run is led by the standby by now, so only the policy is asked about.
-              at = this.clock();
-              if (this.standing(run.id, at)?.revision !== policy.revision) throw new ClaimError("stale", "The run changed.");
-              // For this run, and said so where every check of what a designation reaches reads it.
-              this.db.prepare("INSERT INTO team_autonomy_standbys(designation, run, made_at) VALUES (?, ?, ?)").run(toDesignation, run.id, at);
-              this.record(run.id, policy.revision, "failover", null, { from: was, to, fromDesignation: run.leader, toDesignation }, reason, at);
-            },
+        const allowed = {
+          policy: policy.revision,
+          reason,
+          // The designation looks the standby up itself, which takes time. After that, and with nothing looked up
+          // after it, the leader is asked for once more: one that came back meanwhile keeps its run, whatever
+          // still waits for it.
+          last: async () => {
+            // First the standby's own source looks up afresh what the write will read of it without waiting.
+            await this.deps.lookAgain?.(to);
+            // Its client's tool list once more: the one it reported when this pass began to ask may be an old one
+            // by now, and a run isn't handed to a session on a list its client no longer holds.
+            const tools = await this.deps.leadership.equipped(target, to);
+            if (bars(tools, listed)) {
+              passedOver.push({ session: to, listed, lacks: [tools] });
+              throw new ClaimError(NOT_ELIGIBLE, tools.says);
+            }
+            if ((await this.goneFor(run.id, "leading", was)) === null) throw new ClaimError("stale", "The leader is there again.");
           },
-        );
-        if (made.state === "live") return true;
+          // Inside the designation's own transaction, before it reads anything else.
+          still: stillStands,
+          made: (toDesignation: string) => {
+            // The policy once more, as the last thing before the act is written. The designation asked the
+            // standby's agent and read its folder's project in between, which takes time of its own: a policy
+            // that ended meanwhile gives no run, and the act's time is this one. A throw undoes the designation
+            // with it. The run is led by the standby by now, so only the policy is asked about.
+            at = this.clock();
+            if (this.standing(run.id, at)?.revision !== policy.revision) throw new ClaimError("stale", "The run changed.");
+            // For this run, and said so where every check of what a designation reaches reads it.
+            this.db.prepare("INSERT INTO team_autonomy_standbys(designation, run, made_at) VALUES (?, ?, ?)").run(toDesignation, run.id, at);
+            // `chosen` says by which of the owner's two permissions it was named.
+            const detail = { from: was, to, fromDesignation: led, toDesignation, chosen: listed ? "listed" : "familiar", ...(scope && { scope }) };
+            this.record(run.id, policy.revision, "failover", null, detail, reason, at);
+          },
+        };
+        // A workstream's run is led under a scoped grant: its successor is given that grant, for that workstream.
+        const made = terms
+          ? await this.deps.claims.succeed(
+              { project: run.project, scope, session: to, role },
+              { replaces: led, endOpen: terms.endOpen },
+              { id: run.id },
+              allowed,
+            )
+          : await this.deps.claims.designate(run.project, to, role, undefined, { id: run.id }, allowed);
+        if (made.state === "live") {
+          this.handoffs.delete(run.id);
+          return true;
+        }
       } catch (error) {
         if (!(error instanceof ClaimError)) throw error;
-        if (error.code === "stale") return false;
+        if (error.code === "stale") {
+          // Left as it was found: the next pass reads what waits now.
+          this.handoffs.delete(run.id);
+          return false;
+        }
+        // Something was opened under the leader since this pass read it, and the owner didn't allow ending it: that
+        // holds whoever would be named, so nobody else is tried.
+        if (error.code === "open-work") {
+          waiting("no-successor", passedOver, "open-work");
+          return false;
+        }
+        // The owner's own path refused it, in words that are that path's own: the view says only that it did.
+        if (error.code !== NOT_ELIGIBLE) passedOver.push({ session: to, listed, lacks: [] });
       }
     }
+    waiting("no-successor", passedOver);
     return false;
   }
 }

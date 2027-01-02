@@ -36,15 +36,6 @@ const ALL = {
   priority: {},
   dependencies: {},
 };
-const TABLES = [
-  "team_coordination",
-  "team_coordination_acts",
-  "team_coordination_approvals",
-  "team_coordination_parts",
-  "team_escalations",
-  "team_priorities",
-  "team_turn_revisions",
-];
 
 /** One installation: its data folder, the engine that runs on it, checkpoints, and going back to one. */
 class Site {
@@ -188,6 +179,39 @@ test("a repeated request is answered from the record after a restoration, whiche
     assert.deepEqual([answer.ok, answer.repeated, answer.act], [true, true, was.act]);
   }
   assert.deepEqual(s.rows("SELECT turn_limit FROM team_runs ORDER BY leader_scope = ? DESC", a.scope), ["8", "11"], "nothing was moved again");
+  s.stop();
+});
+
+test("what leaders asked the coordinator stays on record after a restoration and waits for nobody, also what a run started since asked", async () => {
+  const { s, a, b } = await two("asked", { powers: { ...ALL, attention: {} } });
+  const answered = await s.world.ask("alpha:l2", b.run, { kind: "decision" });
+  assert.equal((await s.world.act("answer", { request: "said", asked: answered.asked, words: "Yes, drop it." })).state, "answered");
+  const before = await s.world.ask("alpha:l1", a.run, { request: "before" });
+  const then = await s.checkpoint();
+  // Since then: Mobile's run ended and another began under the same leader, which asks for it under the same authority.
+  s.world.runs.stop(b.run.id);
+  const since = s.world.begin(b.scope, 5);
+  const later = await s.world.ask("alpha:l2", since);
+  assert.deepEqual([before.state, later.state], ["open", "open"]);
+
+  await s.restore(then);
+  s.start();
+  const w = s.world;
+  // The run started since is gone without having ended. Its request is kept, and lapses with the authority, which
+  // the restoration ends: nobody is left that could answer it. The answer given before stays its author's.
+  assert.deepEqual(s.rows("SELECT 1 FROM team_runs WHERE id = ?", since.id), []);
+  assert.deepEqual(s.rows("SELECT id, state FROM team_coordination_requests ORDER BY created_at"), [
+    `${answered.asked} answered`,
+    `${before.asked} lapsed`,
+    `${later.asked} lapsed`,
+  ]);
+  assert.deepEqual(s.rows("SELECT answer, answered_session FROM team_coordination_requests WHERE state = 'answered'"), ["Yes, drop it. alpha:coord"]);
+  assert.equal(refused(await w.act("answer", { asked: before.asked, words: "Yes." })), "no-authority");
+  assert.equal(refused(await w.ask("alpha:l1", w.runs.run(a.run.id)!)), "no-coordinator");
+  // The same calls again answer from the record, and their ids are still taken.
+  const again = await w.ask("alpha:l1", w.runs.run(a.run.id)!, { request: "before" });
+  assert.deepEqual([again.repeated, again.asked, again.state], [true, before.asked, "lapsed"]);
+  assert.equal(refused(await move(w, a.run.id, b.run.id, 1, "said")), "request-reused");
   s.stop();
 });
 
@@ -878,21 +902,40 @@ for (const mode of ["ask", "allow"] as const)
     s.stop();
   });
 
-/** What the checkpoint would be if the version before the coordinator had made it: no such table, and nothing that needs one. */
+/**
+ * What the checkpoint would be if the version before the coordinator had made it: nothing in it that that version
+ * didn't make. It is read from an empty ledger of that version, so it holds for whatever a later version adds: each
+ * view, table, index and column made since is gone, and the triggers are that version's own again. Every later
+ * migration then finds what it found the first time.
+ */
 function olden(file: string) {
+  type Made = { type: string; name: string; sql: string | null };
+  const made = (db: ReturnType<typeof openDb>) =>
+    db.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid").all() as unknown as Made[];
+  const columns = (db: ReturnType<typeof openDb>, table: string) =>
+    (db.prepare(`PRAGMA table_info("${table}")`).all() as unknown as Array<{ name: string }>).map((c) => c.name);
+  const old = openDb(":memory:", former);
+  const then = made(old);
+  const had = new Set(then.map((o) => `${o.type} ${o.name}`));
   const db = openDb(file);
-  const triggers = db
-    .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND (sql LIKE '%team_coordination%' OR sql LIKE '%team_turn_revisions%')")
-    .all() as Array<{ name: string }>;
-  for (const { name } of triggers) db.exec(`DROP TRIGGER ${name}`);
-  // This synthetic checkpoint predates both coordination (53) and API billing (54).
-  db.exec(`DROP VIEW billing_current_statements;
-    DROP TABLE billing_gateway_statements;
-    DROP TABLE billing_gateway_usage;
-    DROP TABLE billing_gateway_prompts;`);
-  for (const table of [...TABLES].reverse()) db.exec(`DROP TABLE IF EXISTS ${table}`);
+  db.exec("PRAGMA foreign_keys = OFF");
+  const now = made(db);
+  for (const o of now) if (o.type === "trigger") db.exec(`DROP TRIGGER "${o.name}"`);
+  // A view goes before the tables it reads.
+  for (const o of now) if (o.type === "view" && !had.has(`view ${o.name}`)) db.exec(`DROP VIEW "${o.name}"`);
+  for (const o of now) if (o.type === "index" && !had.has(`index ${o.name}`)) db.exec(`DROP INDEX "${o.name}"`);
+  for (const o of [...now].reverse()) if (o.type === "table" && !had.has(`table ${o.name}`)) db.exec(`DROP TABLE "${o.name}"`);
+  for (const o of then) {
+    if (o.type !== "table") continue;
+    const known = columns(old, o.name);
+    // The newest first: a later column's own check may name an earlier one, which then can't go before it.
+    for (const column of columns(db, o.name).reverse()) if (!known.includes(column)) db.exec(`ALTER TABLE "${o.name}" DROP COLUMN "${column}"`);
+    assert.deepEqual(columns(db, o.name), known, `${o.name} has the columns that version knew`);
+  }
+  for (const o of then) if (o.type === "trigger") db.exec(o.sql!);
   db.exec(`PRAGMA user_version = ${COORDINATOR - 1}`);
   db.close();
+  old.close();
   openDb(file, former).close();
 }
 

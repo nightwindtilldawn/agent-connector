@@ -18,7 +18,7 @@ import { ownCalls, TurnChanges } from "./turn-changes.ts";
 import { WorkspaceSnapshots } from "./workspace-snapshots.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
 import { listedTools, offeredTool } from "./messaging/agent-api.ts";
-import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
+import { advertisedNow, Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { AuditLog } from "./messaging/audit.ts";
@@ -33,13 +33,17 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
+import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
+import { TeamLeadership } from "./team-leadership.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
+import { ReviewRounds } from "./team-review-rounds.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
+import type { ChecksSource } from "./team-waits.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
@@ -240,6 +244,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
   // recorded no history is current, and nothing completes by the rule.
   const turnLogs: { now?: TurnLogs } = {};
+  // What a wait on a CI check is told by development coordination (docs/team-recovery.md). Set where that is composed,
+  // further down: until then nothing is seen of any check.
+  const checksSeen: { by?: ChecksSource } = {};
   // Team wake-ups (docs/team.md): Agent Connector's own short notices that tell a session to call list_tasks. The
   // messenger's sender for them is taken here, once, and held by this module alone. main.ts runs their pass on a timer.
   const teamWakes = new TeamWakes(db, {
@@ -323,12 +330,15 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       folders: teamBaselines,
       ownCalls: (session, turnAt, endAt) => ownCalls(db, engine, session, turnAt, endAt),
       offered,
+      // Review rounds a run's leader manages: read from the run's policy as it actually stands when a verdict is given.
+      leaderRounds: (run, now) => teamAutonomy.leaderRounds(run, now),
       // Where a channel can tell "can't be read now" from "not known", that read: the first is asked again, the second didn't arrive.
       reply: (agent, session, id) => {
         const replies = integrations.get(agent)?.replies;
         return (replies?.read ? replies.read(session, id) : replies?.status(session, id))?.state;
       },
       heard: (to, only) => messenger.follow(Date.now(), to, only),
+      checks: () => checksSeen.by,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),
@@ -402,32 +412,56 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   for (const tool of organizeTools(workClaims, organizer)) tools.register(tool);
   // Team autonomy (docs/team-autonomy.md): what the owner allowed a run's leader and the engine to do without asking.
   // With no policy written it reads one row and does nothing, and its tool is in no list.
+  const namedOnly = (session: string) => {
+    const split = session.indexOf(":");
+    return {
+      kind: "agent-session" as const,
+      agent: session.slice(0, split),
+      sessionId: session.slice(split + 1),
+      workspace: null,
+      evidence: [],
+      trust: "routing" as const,
+    };
+  };
+  // Its integration's own verdict on whether the session is there. "Couldn't tell now" is no verdict: nobody is
+  // replaced on it, and nobody is named on it.
+  const presence = async (session: string) => {
+    const principal = namedOnly(session);
+    if (!access.check(principal, principal.agent).ok) return "gone" as const;
+    const sessions = integrations.get(principal.agent)?.sessions;
+    if (!sessions) return "unknown" as const;
+    try {
+      const eligible = await sessions.eligibility(principal.sessionId);
+      return eligible.ok ? ("here" as const) : isUnavailable(eligible) ? ("unknown" as const) : ("gone" as const);
+    } catch {
+      return "unknown" as const;
+    }
+  };
+  // Who could lead a run (docs/team-autonomy.md, "Who can lead"): one list of requirements for every agent, read from
+  // what the engine already knows of a session. It reads only. A session's tools are met on what its own client
+  // reported (readiness), and the Capability Registry's record of its agent's clients makes nobody eligible.
+  const teamLeadership = new TeamLeadership(db, {
+    claims: workClaims,
+    access: (session) => access.check(namedOnly(session), namedOnly(session).agent).ok,
+    presence,
+    offered,
+    readiness: (sessions) => readinessOf(readinessDeps, sessions),
+    // The same evidence of one session's tool list at this very moment, for the write that hands a run on.
+    advertised: (session) => {
+      const { agent, sessionId } = namedOnly(session);
+      return advertisedNow(readinessDeps, { agent, sessionId, workspace: null, listed: true });
+    },
+    recorded: (agent) => recordedToolStartup(registry, agent),
+    // Who arbitrates, or arbitrated, a dispute over a run's work never leads it (ADR 0011, decisions 2 and 4): read
+    // from the arbitrations' own record, whatever became of each.
+    arbitrates: (run, session) => !!db.prepare("SELECT 1 FROM team_arbitrations WHERE run = ? AND session = ? LIMIT 1").get(run, session),
+  });
   const teamAutonomy = new TeamAutonomy(db, {
     runs: teamRuns,
     claims: workClaims,
+    leadership: teamLeadership,
     wakes: teamWakes,
-    // Its integration's own verdict on whether the session is there. "Couldn't tell now" is no verdict: nobody is
-    // replaced on it, and nobody is named on it.
-    presence: async (session) => {
-      const split = session.indexOf(":");
-      const principal = {
-        kind: "agent-session" as const,
-        agent: session.slice(0, split),
-        sessionId: session.slice(split + 1),
-        workspace: null,
-        evidence: [],
-        trust: "routing" as const,
-      };
-      if (!access.check(principal, principal.agent).ok) return "gone";
-      const sessions = integrations.get(principal.agent)?.sessions;
-      if (!sessions) return "unknown";
-      try {
-        const eligible = await sessions.eligibility(principal.sessionId);
-        return eligible.ok ? "here" : isUnavailable(eligible) ? "unknown" : "gone";
-      } catch {
-        return "unknown";
-      }
-    },
+    presence,
     // A failure to look up changes nothing: the write then reads nothing fresh of the session, and names nobody on it.
     lookAgain: async (session) => {
       const split = session.indexOf(":");
@@ -440,7 +474,18 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     reviews: (agent) => !!offered(agent, "review_task"),
     onChange: () => engine.emit("change"),
   });
-  tools.register(teamRunTool(teamAutonomy));
+  // What a workstream's leader asks the project's coordinator (src/team-attention.ts). The coordination service is
+  // made further down and only asked when a leader calls.
+  const teamAttention = new TeamAttention(db, {
+    coordination: { attending: (project, workstream, at) => teamCoordination.attending(project, workstream, at) },
+    runs: teamRuns,
+    claims: workClaims,
+    onChange: () => engine.emit("change"),
+  });
+  // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
+  // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
+  const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
+  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }));
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
@@ -455,6 +500,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     ...outside,
   });
   tools.register(developmentTool(development, ({ principal }, why) => new AuditLog(db).record(principal, "development", null, "refused", why)));
+  // Team reads four things of it for a holder's wait on a CI check, each as its last look left it, and writes none.
+  checksSeen.by = {
+    wakes: (project) => development.projects.wakes(project),
+    retargeted: (project) => development.branches.retargeted(project),
+    branches: (project) => development.branches.rows(project),
+    found: (project, commit, branch) => development.ci.found(project, commit, branch),
+  };
   // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
   // session it could write to, and the same reading asked again when a message arrives and before it is handed over.
   const teamRecipients = new TeamRecipients(db, {
@@ -476,6 +528,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     state: workingState,
     workstreams,
     identity: (project) => nativeRoot(projects, project),
+    leadership: (target, session) => teamLeadership.eligibility(target, session),
     onChange: () => engine.emit("change"),
   });
   tools.register(teamCoordinateTool(teamCoordination));
@@ -492,6 +545,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workClaims.sweep();
     teamRuns.reconcile();
     workGuidelines.sweep();
+    // What a leader asked the coordinator under an authority whose time has passed is over (src/team-attention.ts).
+    teamAttention.sweep();
     try {
       organizer.tick();
     } catch (error) {
@@ -617,6 +672,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamPlans,
     teamWakes,
     teamAutonomy,
+    teamLeadership,
     teamRecipients,
     teamCoordination,
     turnLogs,

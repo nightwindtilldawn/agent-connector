@@ -58,7 +58,16 @@ const ACTIONS: readonly DesignatedAction[] = [
   // exact designation and grants the power the act uses (src/team-coordination.ts). It changes what other sessions
   // do, so it needs an identity the engine derived itself.
   { id: "direct", requiredTrust: "corroborated", team: true },
+  // Rule on a review dispute a run's leader asked about (docs/team-review-rounds.md). The action by itself allows
+  // nothing: each ruling also needs an arbitration that names this session, on a task it had no part in, in a run it
+  // neither leads nor coordinates. A ruling binds other sessions, so it needs an identity the engine derived itself.
+  { id: "arbitrate", requiredTrust: "corroborated", team: true },
 ];
+
+/** The action a ruling on a review dispute needs. Named here once, for the engine's checks. */
+export const ARBITRATE_ACTION = "arbitrate";
+/** The action that makes a session its project's coordinator, which an arbiter must not be. */
+export const COORDINATE_ACTION = "coordinate";
 
 const ROLES: readonly RoleTemplate[] = [
   {
@@ -115,6 +124,18 @@ const ROLES: readonly RoleTemplate[] = [
       "Can read one report across the project's team runs, and decide what you allow it in writing: nothing until you do, and nothing outside those terms. It can't raise the project's turns, lead a workstream whose plan it approved, or approve anything for itself. A project has at most one.",
     actions: ["coordinate", "direct"],
     exclusive: true,
+  },
+  // An arbiter (docs/adr/0011-team-autonomy-decisions.md, decision 4): an independent third session a run's leader
+  // may ask to rule on a review dispute, while the owner's policy for that run allows it. Several sessions can hold
+  // it. It reviews nothing and leads nothing: a session that also has a part in a task can't arbitrate that task.
+  {
+    schema: ROLE_SCHEMA,
+    id: "arbiter",
+    label: "Arbiter",
+    summary:
+      "Can rule on a review dispute in a team run when its leader asks, on a task it had no part in. A ruling upholds or dismisses findings against the task's approved criteria. It approves nothing, completes nothing and changes no criterion.",
+    actions: ["arbitrate"],
+    exclusive: false,
   },
 ];
 

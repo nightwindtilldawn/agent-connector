@@ -146,3 +146,33 @@ export function teamAutonomySchema(db: Db) {
     CREATE TABLE desktop_only_agents (agent TEXT PRIMARY KEY) WITHOUT ROWID;
   `);
 }
+
+/**
+ * Who may take over a run whose leader is gone (docs/team-autonomy.md, "Succession"): only the sessions the owner
+ * listed, as before and by default, or also a session that knows the run's work. A column of the policy, as fixed as
+ * the rest of a revision: an earlier revision says `listed`, which is what every policy allowed before this.
+ *
+ * And whether a workstream's run may be handed on at all (`scoped_handoff`). A policy written before this version has
+ * none, so its standby list goes on allowing nothing for a workstream's run, as it did: such a handoff ends the
+ * scoped designation of the leader it replaces, which the owner has to have said in so many words. Where it is
+ * there it names the role the successor is given, the actions that role had when the owner decided, and whether the
+ * handoff may end the offers and undecided reviews that are open under the leader it replaces.
+ */
+export function teamSuccessionSchema(db: Db) {
+  db.exec(`
+    ALTER TABLE team_autonomy ADD COLUMN succession TEXT NOT NULL DEFAULT 'listed' CHECK (succession IN ('listed', 'familiar'));
+    ALTER TABLE team_autonomy ADD COLUMN scoped_handoff TEXT CHECK (scoped_handoff IS NULL OR CASE WHEN json_valid(scoped_handoff)
+      THEN coalesce(json_type(scoped_handoff, '$.role') = 'text' AND json_type(scoped_handoff, '$.actions') = 'array'
+        AND json_type(scoped_handoff, '$.endOpen') IN ('true', 'false'), 0)
+      ELSE 0 END);
+    DROP TRIGGER team_autonomy_fixed;
+    CREATE TRIGGER team_autonomy_fixed BEFORE UPDATE ON team_autonomy
+      WHEN OLD.withdrawn_at IS NOT NULL OR NEW.withdrawn_at IS NULL OR NEW.run IS NOT OLD.run OR NEW.revision IS NOT OLD.revision
+        OR NEW.written_at IS NOT OLD.written_at OR NEW.until IS NOT OLD.until
+        OR NEW.workers IS NOT OLD.workers OR NEW.reviewers IS NOT OLD.reviewers
+        OR NEW.standby IS NOT OLD.standby OR NEW.grace_ms IS NOT OLD.grace_ms OR NEW.acts_max IS NOT OLD.acts_max
+        OR NEW.end_claims IS NOT OLD.end_claims OR NEW.review_rounds IS NOT OLD.review_rounds
+        OR NEW.succession IS NOT OLD.succession OR NEW.scoped_handoff IS NOT OLD.scoped_handoff
+      BEGIN SELECT RAISE(ABORT, 'A policy revision is only withdrawn, once.'); END;
+  `);
+}

@@ -17,6 +17,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
+import { noteResults } from "./team-waits.ts";
 import { type LedgerPlace, openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
@@ -94,6 +95,8 @@ export class TeamOwed {
     const runs = this.runs();
     if (!runs.length) return;
     for (const run of runs) {
+      // What a wait's checks came to is on record before its holder is asked for that (src/team-waits.ts).
+      if (this.host.checks) noteResults(this.host.db, run.id, this.host.checks, at);
       const owed = this.host.owes(run.id).filter((o) => o.stop?.how !== "no");
       const stalls = openStalls(this.host.db, { run: run.id });
       const of = (o: Owed) => stalls.find((s) => s.session === o.session && s.reason === o.reason && s.subject === o.subject);
@@ -118,12 +121,16 @@ export class TeamOwed {
         now: at,
         ...(turn && { attempt: turnAct(o.session, turn.last, turn.last === told?.turn ? turn.ended : undefined) }),
         ...(notBefore !== null && { notBefore }),
+        // Only as the event itself: a turn of its own that renews it has its own time.
+        ...(o.sooner && !turn && { sooner: true }),
       }) as { arisen?: boolean } | undefined;
       if (raised?.arisen === false) return false;
       if (stall) this.over(stall, at);
       return true;
     };
     if (again && told.state === "coming") {
+      // On its way already. Where its time came sooner than was known when it arose, the cause that waits takes that.
+      if (o.sooner) arise();
       if (stall) this.over(stall, at);
       return;
     }
