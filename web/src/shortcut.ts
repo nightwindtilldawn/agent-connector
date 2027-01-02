@@ -96,6 +96,7 @@ declare global {
       openApiReporting?: (provider: string) => Promise<boolean>;
       editApiLimits?: (provider: string) => Promise<boolean>;
       openApiSetup?: (provider: string) => Promise<boolean>;
+      openUsageKey?: (source: string) => Promise<boolean>;
     };
   }
 }

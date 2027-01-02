@@ -92,6 +92,14 @@ export function validSetupKey(key: unknown): key is string {
   return typeof key === "string" && /^[!-~]{8,4096}$/.test(key) && !/^(sk-ant-|sk-admin-|https?:\/\/)/i.test(key);
 }
 
+/** A key that only reads usage (usage-key.ts), for the private window alone. It never holds the key itself. */
+export interface UsageKeyView {
+  source: string;
+  revision: string;
+  saved: boolean;
+}
+export type UsageKeyAction = { source: string; revision: string } & ({ action: "save"; key: string } | { action: "remove" });
+
 /** Only this projection crosses into the desktop Workbench. */
 export interface LedgerSummary {
   month: string;

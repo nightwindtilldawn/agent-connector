@@ -364,6 +364,7 @@ Small shared helpers in `src/` have no row.
 | `src/deployment/` | Which versions ran here, checkpoints, and moving to another version or back with the owner's approval. `run.ts` is its command |
 | `src/billing.ts`, `src/billing-meter.ts` | Whether a turn may start under the owner's billing settings, and metering it |
 | `src/quotas.ts`, `src/balances.ts` | Plan limits: pacing and keeping readings; balances in the provider's own currency |
+| `src/cloud-usage.ts`, `src/cloud-usage-worker.ts` | [Tokens of agents that run on a provider's computers](docs/cursor-cloud-usage.md), asked of the provider |
 | `src/registry/` | What is known about each provider's clients and accounts, for **Settings → Diagnostics** |
 | `src/client-compatibility.ts`, `src/client-check.ts` | [Checks of an installed client](docs/client-qualification.md), which start no session |
 | `src/native-start.ts`, `src/session-launcher.ts`, `src/native-*.ts` | New sessions in an agent's own client; sessions Agent Connector starts and owns |

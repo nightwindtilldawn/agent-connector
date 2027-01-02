@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
-import { cursorTokenRing } from "./agents/grok-token-ring.ts";
+import { cursorLogUsage } from "./agents/grok-token-ring.ts";
 import { composeEngine, watchTurns } from "./compose.ts";
 import { needsBillingUpgrade, tidyLedger } from "./db.ts";
 import { grokLaunchExecutable } from "./grok-build.ts";
@@ -26,6 +26,10 @@ import { desktopOnboarding, additionalReleases } from "./desktop-onboarding.ts";
 import { antigravityReleases } from "./antigravity-cli.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
 import { importNativeBuildUsage, type NativeReadings, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
+import { CLOUD_USAGE_SOURCES } from "./agents/cloud-usage-sources.ts";
+import { readInWorker } from "./cloud-usage-worker.ts";
+import { cloudStateFile, cloudUsageReader } from "./cloud-usage.ts";
+import { usageKeyFile } from "./api-routes/usage-key.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
@@ -166,9 +170,21 @@ const guided = agyReleases
 const nativeReleases = grokProfiles && guided ? [grokProfiles.releases, ...Object.values(guided)] : [];
 const closeSetup = guided && process.send ? desktopOnboarding(db, config.dataDir, guided, () => engine.emit("change")) : undefined;
 let cursorStatus: NativeBuildAvailability = "absent";
+// Usage that providers keep for agents on their own computers. Off until the owner saves a key for it.
+const cloudUsage = CLOUD_USAGE_SOURCES.map((source) => ({
+  agent: source.agent,
+  reader: cloudUsageReader({
+    db,
+    source,
+    stateFile: cloudStateFile(config.dataDir, source.id),
+    keyFile: usageKeyFile(config.dataDir),
+    read: (known) => readInWorker({ source: source.id, dataDir: config.dataDir, known }),
+    changed: () => engine.emit("change"),
+  }),
+}));
 const server = startServer({
   nativeUsage: () => cursorStatus,
-  cursorReading: cursorTokenRing(config.grokHome),
+  cloudUsage: () => Object.fromEntries(cloudUsage.map(({ agent, reader }) => [agent, reader.view()])),
   ...parts,
   launchers,
   nativeReleases,
@@ -318,15 +334,24 @@ function begin() {
   readAntigravity();
   setInterval(readAntigravity, 10_000).unref();
   // Host-native Grok Build usage is a whole usage.json document, or a daemon updates.jsonl when that file is absent.
+  // Without either, it is what the host logs of each model call.
   const nativeBuildRead: NativeReadings = new Map();
+  const hostLog = cursorLogUsage(db);
   const readNativeBuild = () => {
-    const { written, availability } = importNativeBuildUsage(db, nativeBuildRead);
+    const logged = hostLog.tick();
+    const { written, availability } = importNativeBuildUsage(db, nativeBuildRead, undefined, hostLog);
     const changed = cursorStatus !== availability;
     cursorStatus = availability;
-    if (written || changed) engine.emit("change");
+    if (logged || written || changed) engine.emit("change");
   };
   readNativeBuild();
   setInterval(readNativeBuild, 10_000).unref();
+  // Each reader keeps its own pace; without a saved key this is one look at a file's time.
+  const readCloud = () => {
+    for (const { reader } of cloudUsage) void reader.tick();
+  };
+  readCloud();
+  setInterval(readCloud, 10_000).unref();
   setInterval(() => {
     if (engine.discover()) engine.poll();
   }, config.discoverMs);

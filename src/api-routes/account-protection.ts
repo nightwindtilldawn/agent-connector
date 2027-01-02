@@ -85,7 +85,7 @@ if ($operation -eq 'seal') {
 [Console]::Write([Convert]::ToBase64String($result))
 `;
 
-export function accountBinding(provider: string, id: string, purpose: "inference" | "reporting") {
+export function accountBinding(provider: string, id: string, purpose: "inference" | "reporting" | "usage") {
   return JSON.stringify(["agent-connector-api-v1", provider, id, purpose]);
 }
 export function protect(operation: "seal" | "open", binding: string, value: string): string {

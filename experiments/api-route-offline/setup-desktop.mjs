@@ -28,6 +28,8 @@ try {
       LOCALAPPDATA: root,
       APPDATA: root,
       AC_SETUP_NODE: process.execPath,
+      // "usage-key" stops after that window.
+      AC_SETUP_ONLY: process.argv[3] ?? "",
     },
   });
   const code = await new Promise((done, fail) => {

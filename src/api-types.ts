@@ -154,18 +154,21 @@ export interface ModelUsage {
   origin?: string;
 }
 
-/** Latest desktop token ring. Input already includes both cache counts. */
-export interface CursorReading {
-  at: number;
-  model: string;
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
+/** What is known of a provider's cloud agents (src/cloud-usage.ts). Runs the provider gives no count for are never counted as zero. */
+export interface CloudUsageStatus {
+  id: string;
+  state: "off" | "reading" | "ready" | "refused" | "failed";
+  readAt?: number;
+  agents: number;
+  /** Runs, by what the provider gave for them. */
+  measured: number;
+  waiting: number;
+  missing: number;
 }
 
 export interface AgentUsage {
-  cursorReading?: CursorReading;
+  /** Desktop app only. By the agent the usage is reported under. */
+  cloud?: Record<string, CloudUsageStatus>;
   models: ModelUsage[];
   charges: { integration: string; source: import("./billing-types.ts").PaidSource; cents: number | null; pending: number }[];
   /** Missing measurements stay distinct from a recorded zero. */

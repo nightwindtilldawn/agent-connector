@@ -4,7 +4,7 @@ import { cursorQuota } from "../../src/grok-usage.ts";
 import { paidLabels } from "../../src/billing-types.ts";
 import type { QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
-import { chargeTotals } from "./agent-usage.ts";
+import { chargeTotals, periodName, type cursorMeters } from "./agent-usage.ts";
 import { LimitRows } from "./Limits.tsx";
 import { lastReading, ringOf, ringPercent } from "./ring.ts";
 import { formatMoney } from "./money.ts";
@@ -128,6 +128,8 @@ export function AccountSummary({
   missing,
   build,
   weeklyAllowance,
+  meters,
+  days,
 }: {
   quotas?: QuotaReading[];
   failed?: boolean;
@@ -135,16 +137,29 @@ export function AccountSummary({
   missing?: string;
   build: boolean;
   weeklyAllowance?: Weekly;
+  /** Cursor's: what its Grok and its third-party models used in this many days. */
+  meters?: ReturnType<typeof cursorMeters>;
+  days?: number;
 }) {
   const shared = build && !failed && quotas?.find((q) => q.validUntil !== undefined);
+  const meter = (source: "grok" | "external", name: string) =>
+    meters && (
+      <>
+        <small>
+          {name} · {periodName(days ?? 1)}
+        </small>
+        <strong>{meters[source] ? meters[source] + " tokens" : meters.none}</strong>
+      </>
+    );
   return (
     <div className="usage-account">
       <div>
         {!build && failed && <Notice tone="warning">Account refresh failed. Any readings shown are from the last successful update.</Notice>}
-        {shared ? (
-          <Allowance quota={shared} />
-        ) : build ? (
-          <BuildAllowance reading={failed || quotas ? undefined : weeklyAllowance} />
+        {meter("grok", "Grok models")}
+        {build ? (
+          <div className="usage-extra">
+            {shared ? <Allowance quota={shared} /> : <BuildAllowance reading={failed || quotas ? undefined : weeklyAllowance} />}
+          </div>
         ) : quotas?.length ? (
           quotas.map((q) => <Allowance key={q.agent} quota={q} failed={failed} />)
         ) : (
@@ -155,13 +170,8 @@ export function AccountSummary({
         )}
       </div>
       <div>
-        {build && (
-          <>
-            <small>Third-party model credits</small>
-            <strong>See Cursor</strong>
-            <small>Plan &amp; Usage → Credit grants</small>
-          </>
-        )}
+        {meter("external", "Third-party models")}
+        {build && <small>Credits left: see Plan &amp; Usage → Credit grants in Cursor</small>}
         <small className={build ? "usage-extra" : undefined}>Additional charges</small>
         <strong>{missing ?? costText(charges, true)}</strong>
         <small>All accounts and models · Other costs may appear on your bill.</small>
@@ -175,6 +185,7 @@ export function AccountSummary({
           </Disclosure>
         )}
       </div>
+      {meters?.other && <small className="usage-other">Other or unnamed models · {meters.other} tokens</small>}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { identifiedAntigravityResponse } from "./agents/antigravity-usage.ts";
 import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import type { Db } from "./db.ts";
 import type { AgentUsage, ModelUsage } from "./api-types.ts";
-import { CURSOR_AGENT, displayUsageAgent, usageOrigin } from "./grok-usage.ts";
+import { CURSOR_AGENT, CURSOR_LOG, displayUsageAgent, usageOrigin } from "./grok-usage.ts";
 import { periodOf } from "./stats.ts";
 
 export function agentUsage(db: Db, edges: number[], includeBilling: boolean): AgentUsage {
@@ -14,6 +14,8 @@ export function agentUsage(db: Db, edges: number[], includeBilling: boolean): Ag
   const sums = new Map<string, ModelUsage>();
   const counters = new Map<string, ((key: string) => boolean) | undefined>(TRANSCRIPT_AGENTS.map((a) => [a.id, a.identifiedResponse]));
   counters.set("antigravity", identifiedAntigravityResponse);
+  // Cursor's own log gives one row per model call. Its other sources give turns or runs.
+  counters.set(CURSOR_AGENT, (key) => key.startsWith(CURSOR_LOG + ":"));
   const events = db.prepare(`SELECT agent,model,at,input+cache_read+cache_write AS prompt,output,key
      FROM events WHERE at >= ? AND at < ?`);
   for (const e of events.iterate(from, to)) {

@@ -1,6 +1,6 @@
 // Launched by setup-desktop.mjs after build:web. No real profile or provider calls.
 import { app, BrowserWindow, screen } from "electron";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -83,6 +83,48 @@ app.whenReady().then(async () => {
       await type(4,"wrkspc_Changed");
       assert.equal(await run("document.querySelector('[name=reporting-key]').value"),"");
       await type(5,"sk-ant-admin-sample-only");
+    }
+    // A key that only reads usage: kept with the engine's data, with no budget, chat or account.
+    {
+      const data=join(root,"engine-data");
+      mkdirSync(data);
+      const over=new BrowserWindow({show:false,width:820,height:690,...titleBarOptions("light")});
+      await over.loadURL("data:text/html,<title>Settings</title>");
+      for(const [theme,zoom] of [["light",1],["dark",1],["light",2]]){
+        over.webContents.setZoomFactor(zoom);
+        win=await setupWindow({parent:over,provider:"cursor-cloud",node,theme,root:data,check:true});
+        checkOverlay(over,win);
+        await until("!!document.querySelector('dialog[open] input[type=password]')");
+        assert.equal(await run("document.querySelectorAll('input').length"),1);
+        assert.equal(await run("window.privateApiSetup.preview({action:'open',revision:'none'})"),null);
+        assert.equal(await run("window.privateApiSetup.save({action:'save',provider:'openai-api',revision:'none',key:'synthetic-wrong-window'})"),null);
+        if(theme==="light"&&zoom===1){
+          await snap("usage-key-new");
+          await type(0,"short");
+          await click("Save key");
+          await until("document.body.innerText.includes('The key wasn’t changed')");
+          await type(0,"synthetic-cursor-usage-key");
+          await click("Save key");
+          await until("document.body.innerText.includes('Key saved')");
+          assert.equal(await run("document.querySelector('input').value+document.body.innerText.includes('synthetic')"),"false");
+        }
+        await until("document.body.innerText.includes('Remove key')");
+        await snap("usage-key-"+theme+"-"+zoom);
+        if(zoom===2){
+          await click("Remove key");
+          await until("document.body.innerText.includes('Remove this key')");
+          await snap("usage-key-remove");
+          await run("[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Remove key').at(-1).click()");
+          await until("document.body.innerText.includes('Key removed')");
+        }
+        win.destroy();
+      }
+      over.destroy();
+      win=undefined;
+      assert.ok(existsSync(join(data,"api-accounts","accounts.sqlite")));
+      assert.ok(!existsSync(join(root,"AgentConnector-API-Setup")),"apart from the paid accounts");
+      console.log("Passed the usage key window.");
+      if(process.env.AC_SETUP_ONLY==="usage-key"){ result=0; return; }
     }
     await open("claude-agent");
     await type(0,"sk-ant-synthetic-private-1234");

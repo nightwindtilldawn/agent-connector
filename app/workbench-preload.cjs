@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("agentConnector", {
         editApiLimits: (provider) => ipcRenderer.invoke("api-setup:open", provider, false, "limits"),
         openApiReporting: (provider) => ipcRenderer.invoke("api-setup:open", provider, true, "reporting"),
         openApiSetup: (provider) => ipcRenderer.invoke("api-setup:open", provider),
+        openUsageKey: (source) => ipcRenderer.invoke("usage-key:open", source),
       }
     : {}),
   setupAgent: (request) => ipcRenderer.invoke("agents:setup", request),
