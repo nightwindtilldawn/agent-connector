@@ -9,7 +9,9 @@
 //   the turn, and no other session in the same folder was active meanwhile;
 // - partial: the baseline came late (the engine reads logs every 2 s; a turn
 //   whose first call finished before it may have changed files already), so
-//   files may be missing and per-file counts may be short;
+//   files may be missing and per-file counts may be short. Where the folder was
+//   looked at right before the turn began (`earlier`), the turn is measured
+//   from there instead and nothing is missing;
 // - shared: another session in the same folder was active during the turn.
 //   Files this turn's own tool calls named are attributed to it; the rest
 //   are listed as changed during the turn, not attributed.
@@ -96,6 +98,11 @@ export class TurnChanges {
   private since: number;
   private now: () => number;
   private ticks: () => number;
+  /**
+   * A snapshot of the folder from right before a recorded turn began, with no other session at work there since, where
+   * something took one (src/team-baselines.ts). It is only the baseline of a turn whose own came late.
+   */
+  earlier?: (record: number, folder: string) => string | undefined;
   private open = new Map<string, Open>();
   private finishing = new Map<Promise<void>, Open>();
 
@@ -218,10 +225,12 @@ export class TurnChanges {
   private finishNow(key: string, turn: Open, endAt: number, move?: TurnMove) {
     this.open.delete(key);
     const { took } = turn;
+    // Asked now: whoever took it may let go of it once the turn is over.
+    const earlier = turn.record === undefined ? undefined : this.earlier?.(turn.record, turn.cwd);
     // By the end's own time, where it has one. (One written later was given a later time, unless the clock was set back
     // meanwhile.) Otherwise by when the runtime was last seen in the turn.
     const ran = took && move && (move.endTimed ? !turn.cut && endAt > took.at : move.busyAt !== undefined && move.busyAt > took.ticks);
-    this.track(key, turn, this.finish(key, turn, endAt, Boolean(ran) && move?.endedAt === endAt));
+    this.track(key, turn, this.finish(key, turn, endAt, { its: move?.endedAt === endAt, ran: Boolean(ran), earlier }));
   }
 
   /** The turn's measurement comes to nothing: there will be no row for it. */
@@ -293,11 +302,13 @@ export class TurnChanges {
     await this.shots.settled();
   }
 
-  /** `measured`: what comes of it is the measurement of the turn's record. */
-  private async finish(key: string, turn: Open, endAt: number, measured: boolean) {
-    const from = await turn.base;
+  /**
+   * `its`: the end is the one its record has, so what comes of it can be the measurement of that record. It is where the
+   * turn was still running once its baseline had been taken (`ran`), or is measured from `earlier`.
+   */
+  private async finish(key: string, turn: Open, endAt: number, { its, ran, earlier }: { its: boolean; ran: boolean; earlier?: string }) {
+    let from = await turn.base;
     const to = await this.shots.snapshot(turn.cwd);
-    const changed = await this.shots.diff(turn.cwd, from, to);
 
     // Late baseline: a model call of this turn finished before it was taken. Only calls after the turn's start
     // count: the previous turn's last reply often lands milliseconds before the next prompt (a queued or injected
@@ -305,6 +316,13 @@ export class TurnChanges {
     const early = this.db.prepare("SELECT COUNT(*) AS n FROM events WHERE session = ? AND at > ? AND at < ?").get(key, turn.turnAt, turn.baselineAt) as {
       n: number;
     };
+    // Its own baseline came too late, or nobody knows that it didn't: then it is measured from right before the turn
+    // began, if something was seen there, and nothing of it is missing.
+    const before = earlier && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier, to).catch(() => null) : null;
+    if (before) from = earlier!;
+    const changed = before ?? (await this.shots.diff(turn.cwd, from, to));
+    const late = early.n > 0 && !before;
+    const measured = its && (ran || before !== null);
     // Other sessions in the same folder that did something during the turn.
     const others = (
       this.db
@@ -324,7 +342,7 @@ export class TurnChanges {
     const elsewhere = gone.length ? await this.shots.wentWithBranch(turn.cwd, from, gone) : new Set<string>();
     const files: StoredFile[] = changed.map((f) => ({ ...f, ...(elsewhere.has(f.path) && { branch: true }), attributed: !shared || callsName(named, f) }));
 
-    const status: TurnStatus = early.n > 0 ? "partial" : shared ? "shared" : "complete";
+    const status: TurnStatus = late ? "partial" : shared ? "shared" : "complete";
     const note =
       status === "partial"
         ? "The workspace was first read after this turn had already started working; files changed before that may be missing."

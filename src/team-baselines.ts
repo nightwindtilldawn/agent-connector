@@ -904,6 +904,17 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   }
 
   /**
+   * The state of a folder right before a turn that is going on, from the look its check begins at: for the turn's own
+   * measurement, where that began too late (TurnChanges.earlier). Not one from longer before, and none where another
+   * session was at work around the turn: what had changed since might be anybody's. Nor for a turn in a folder inside
+   * its checkout, whose snapshots are kept apart.
+   */
+  rightBefore(record: number, folder: string): string | undefined {
+    const turn = this.open.get(record);
+    return turn?.early === "soon" && folderKey(folder) === turn.key ? turn.before?.tree : undefined;
+  }
+
+  /**
    * Notes whether another session was at work in the turn's own checkout during it, by the turns seen here and by what
    * the records and the logs say (src/team-beside.ts): then nobody can say which of them changed a file. One in a
    * checkout inside this one, or around it, may only have changed what is in both.
