@@ -708,9 +708,9 @@ export class CiMonitor {
     return this.summed(project, commit, this.latest(project, commit));
   }
 
-  /** The names of a commit's failed checks. One that only failed because another did has no failure of its own to correct (`follows`), and is among them. */
-  failedNames(project: string, commit: string): string[] {
-    return [...this.latest(project, commit).values()].filter((r) => r.state === "failed").map((r) => r.name);
+  /** The names of a commit's checks in one state. A failed one that only failed because another did has no failure of its own to correct (`follows`), and is among them. */
+  names(project: string, commit: string, state: CiRun["state"]): string[] {
+    return [...this.latest(project, commit).values()].filter((r) => r.state === state).map((r) => r.name);
   }
 
   /** What these runs of a commit say together. */

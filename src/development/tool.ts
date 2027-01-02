@@ -72,17 +72,14 @@ export function developmentTool(development: Development, refused: (call: Pick<T
     const concerns = branches.concerns(project, session);
     const reviews = branches.reviews(project, session);
     const reads = (refs: readonly string[]) => concerns(refs) || reviews(refs);
-    // How many of its checks passed, and which failed. One that failed only because another did isn't among the failures.
-    const checks = ({ ci }: BranchView) =>
-      ci && {
-        checks: {
-          commit: ci.commit,
-          passed: ci.passed,
-          running: ci.pending,
-          failed: development.ci.failedNames(project, ci.commit).slice(0, 30),
-          excused: ci.excused,
-        },
-      };
+    // Which of its checks passed, run and failed, by name. One that failed only because another did isn't among the failures.
+    const checks = ({ ci }: BranchView) => {
+      if (!ci) return null;
+      // The counts are of all of them, the names of so many at the most.
+      const of = (count: number, state: "passed" | "pending" | "failed") => ({ count, names: development.ci.names(project, ci.commit, state).slice(0, 30) });
+      const [passed, running, failed] = [of(ci.passed, "passed"), of(ci.pending, "pending"), of(ci.failed, "failed")];
+      return { checks: { commit: ci.commit, passed, running, failed, excused: ci.excused } };
+    };
     const named = new Map(view.branches.map((b) => [b.id, b]));
     const refsOf = (...ids: Array<string | null>) => ids.flatMap((id) => (id === null ? [] : (named.get(id)?.ref ?? [])));
     const worker = (id: string | null) => (id === null ? null : (named.get(id)?.passedTo ?? named.get(id)?.session ?? null));

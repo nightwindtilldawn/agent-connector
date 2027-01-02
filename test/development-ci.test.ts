@@ -59,7 +59,13 @@ test("while a session reviews a task it reads that task's branch and its checks 
   assert.deepEqual((await status()).branches, [], "nothing of it before it reviews the task");
   w.reviews("task-1", REVIEWER);
   const seen = await status();
-  const checks = { commit: w.head(), passed: 1, running: 0, failed: ["CI / tests"], excused: 0 };
+  const checks = {
+    commit: w.head(),
+    passed: { count: 1, names: ["CI / lint"] },
+    running: { count: 0, names: [] },
+    failed: { count: 1, names: ["CI / tests"] },
+    excused: 0,
+  };
   assert.deepEqual(
     seen.branches.map((b: any) => [b.branch, b.task, b.reviewing, b.ci, b.checks]),
     [["feature", "task-1", true, "failed", checks]],
