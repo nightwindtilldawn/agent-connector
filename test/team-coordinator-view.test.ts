@@ -58,6 +58,11 @@ test("the form's limits and powers are the engine's", () => {
   assert.deepEqual([...POWERS.map((p) => p.id)].sort(), [...COORDINATION_POWERS].sort());
   // The consequence of approving plans is said in the form in the engine's own sentence.
   assert.ok(POWERS.find((p) => p.id === "plans")?.help?.includes(PLANS_CONSEQUENCE));
+  assert.match(
+    POWERS.find((p) => p.id === "plans")!.help!,
+    /^It can read the tasks in the plans it may approve\./,
+    "what it reads is said where the owner allows it",
+  );
 });
 
 test("what the form sends is what the engine takes, and the view it answers reads back as the form", async () => {

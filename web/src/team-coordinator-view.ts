@@ -33,7 +33,7 @@ export const POWERS: ReadonlyArray<{ id: CoordinationPower; label: string; help?
   {
     id: "plans",
     label: "Approve workstream plans",
-    help: "The sessions a plan names can take its tasks without asking you, as with a plan you approve yourself. A coordinator that approves a workstream's plan takes no other part in that workstream.",
+    help: "It can read the tasks in the plans it may approve. The sessions a plan names can take its tasks without asking you, as with a plan you approve yourself. A coordinator that approves a workstream's plan takes no other part in that workstream.",
   },
   { id: "priority", label: "Set which workstream goes first", help: "Order only. Each waiting workstream keeps its turn." },
   { id: "dependencies", label: "Add or remove a dependency between tasks" },
