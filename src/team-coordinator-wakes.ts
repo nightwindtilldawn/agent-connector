@@ -101,7 +101,7 @@ export class CoordinatorWakes {
       .all(r.id, who.revision) as Array<{ id: string }>)
       arise("coordination-asked", id);
     const plan = this.waitingPlan(r.id);
-    if (plan && this.deps.coordination.decidesPlan(r.id, plan.proposal, at) !== "no") arise("coordination-plan", `${plan.id}:${plan.revision}@${who.revision}`);
+    if (plan && this.deps.coordination.decidesPlan(r.id, plan, at) !== "no") arise("coordination-plan", `${plan.id}:${plan.revision}@${who.revision}`);
     if (this.short(r, 0) && this.deps.coordination.couldFund(r.id, at) !== "no") arise("coordination-turns", `${r.id}:${r.limit}@${who.revision}`);
   }
 
@@ -134,7 +134,7 @@ export class CoordinatorWakes {
       this.decision(cause, to, run.id, (r, revision, at) => {
         const plan = this.waitingPlan(r.id);
         if (!plan || cause.subject !== `${plan.id}:${plan.revision}@${revision}`) return false;
-        return MAY[this.deps.coordination.decidesPlan(r.id, plan.proposal, at)];
+        return MAY[this.deps.coordination.decidesPlan(r.id, plan, at)];
       }),
     "coordination-turns": (cause, to, run) =>
       this.decision(cause, to, run.id, (r, revision, at, wake) => {
@@ -193,9 +193,9 @@ export class CoordinatorWakes {
   };
 
   /**
-   * Whether the coordinator could make a run's decision at this moment, by the rules its own acts are refused by. Not
-   * while the run is paused or its workstream hidden, for a plan; not while only a paused run has turns to give; and
-   * nothing while everything is paused. Each of these may pass.
+   * Whether the coordinator could make a run's decision at this moment, by the rules its own acts are refused by. A
+   * plan: not while its run is paused, its workstream is hidden or it couldn't be created as it is written. Turns: not
+   * while only a paused run has any to give. Nothing while everything is paused. Each of these may pass.
    */
   private decidable(reason: CoordinationWakeReason, run: string): boolean {
     const at = this.clock();
@@ -204,7 +204,7 @@ export class CoordinatorWakes {
     if (reason === "coordination-asked") return this.deps.coordination.askable(r.project, r.workstream, at)?.now === true;
     if (reason === "coordination-turns") return r.state === "running" && this.deps.coordination.couldFund(run, at) === "may";
     const plan = this.waitingPlan(run);
-    return !!plan && this.deps.coordination.decidesPlan(run, plan.proposal, at) === "may";
+    return !!plan && this.deps.coordination.decidesPlan(run, plan, at) === "may";
   }
 
   /**

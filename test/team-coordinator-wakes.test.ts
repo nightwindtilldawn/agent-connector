@@ -315,6 +315,13 @@ const KEPT: Array<[string, WakeReason, (g: Ground) => unknown, (g: Ground) => vo
     (g) => void g.s.teamRuns.pause(g.b.run),
     (g) => void g.s.teamRuns.resume(g.b.run),
   ],
+  [
+    "a plan that names a session at work in another run",
+    "coordination-plan",
+    (g) => g.s.propose(g.a.run, [task("one", { agent: MOBILE })]),
+    () => {},
+    (g) => void g.s.teamRuns.stop(g.b.run),
+  ],
   ["a request while everything is paused", "coordination-asked", (g) => g.ask("a"), (g) => void g.s.teamRuns.pauseAll(), (g) => void g.s.teamRuns.resumeAll()],
 ];
 for (const [what, reason, arises, keeps, frees] of KEPT)
@@ -337,6 +344,34 @@ for (const [what, reason, arises, keeps, frees] of KEPT)
         [[reason]],
       );
     });
+
+for (const [what, named] of [
+  ["whose worker leads another run", { agent: MOBILE }],
+  ["whose worker would review its own task", { agent: WORKER, reviewer: WORKER }],
+] as const)
+  test(`a plan ${what} can't be approved as it is written, so no turn is paid for it`, async (t) => {
+    const g = await ground(t);
+    g.allow(g.a.run, 3);
+    await g.s.propose(g.a.run, [task("one", named)]);
+    const before = g.used(g.a.run);
+    for (let i = 0; i < 3; i++) await g.pass();
+    assert.deepEqual([g.left().length, g.used(g.a.run)], [0, before]);
+    // What the coordinator reads and what it may do say the same, and name nobody.
+    await g.s.turn(COORD, async () => {
+      const [plan] = (await g.reading()).plans;
+      assert.deepEqual([plan.mayDecide, "tasks" in plan], [false, false]);
+      assert.doesNotMatch(JSON.stringify(plan), new RegExp(`${MOBILE}|${WORKER}`));
+      const refused = await g.act("approve-plan", { plan: plan.plan, seen: { plan: plan.revision } });
+      assert.deepEqual([refused.code, refused.refused], ["plan-conflict", plan.why]);
+    });
+    // Its leader proposes one that can be: that is a decision.
+    await g.s.propose(g.a.run, [task("one")]);
+    for (let i = 0; i < 2; i++) await g.pass();
+    assert.deepEqual(
+      g.left().map((w) => w.causes.map((c) => c.reason)),
+      [["coordination-plan"]],
+    );
+  });
 
 test("a plan in a workstream the owner hid wakes nobody until it can be read", async (t) => {
   const g = await ground(t);

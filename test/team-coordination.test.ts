@@ -1092,6 +1092,25 @@ test("who approved a workstream's plan is given no role for it afterwards, also 
   );
 });
 
+test("a later plan that names who approved one for the workstream is known to conflict, by the owner's card and by the next coordinator", async () => {
+  const { w, a } = await three();
+  await w.propose("alpha:l1", a.run, a.scope);
+  const first = w.waiting(a.run.id);
+  assert.equal((await w.act("approve-plan", { plan: first.id, seen: { plan: first.revision } })).ok, true);
+  w.runs.stop(a.run.id);
+  const run = w.begin(a.scope, 5);
+  await w.propose("alpha:l1", run, a.scope, [planTask("again", { agent: "alpha:coord" })]);
+  const plan = w.waiting(run.id);
+  const card = await w.plans.card(plan.id);
+  assert.deepEqual([card!.approvable, card!.conflicts.map((c) => [c.code, c.key])], [false, [["apart", "again"]]]);
+  assert.equal(w.plans.approvable(plan.id), false);
+  assert.throws(
+    () => w.plans.approve(plan.id, plan.revision),
+    (error: Error) => error instanceof ClaimError && error.code === "plan-conflict",
+  );
+  assert.equal(w.plans.plan(plan.id)!.state, "proposed");
+});
+
 test("who has or had a role for a workstream can't approve its plan, also before any run of it was led", async () => {
   const w = world();
   const a = await w.workstream("Auth", "alpha:l1", 10);

@@ -282,7 +282,7 @@ and covers the run's workstream:
 | Reason | Arises when | Gone when |
 | --- | --- | --- |
 | `coordination-asked` | The run's leader records a request with `ask-coordinator` | It was answered, taken back or lapsed |
-| `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced. It waits while the run is paused or the workstream is hidden from agents |
+| `coordination-plan` | An agent proposed a plan, and this coordinator may approve it (`plans`, and it has had no part in the workstream) | The plan was decided or replaced. It waits while the run is paused, the workstream is hidden from agents, or the plan couldn't be created as it is written |
 | `coordination-turns` | The run has one or two turns left and unfinished work, the authority has `turns`, and another run in scope has a turn to give. Not for a run at 1,000 turns, the most a run may have | The limit changed, the work is done, or nobody has a turn to give |
 
 A plan the owner wrote or edited is the owner's to decide: it wakes nobody, and the coordinator neither reads nor
@@ -299,14 +299,16 @@ has arisen.
 isn't sent a second prompt: `list_tasks` and `team_coordinate` show what waits, in the same turn, also beside each
 act's answer. What was shown there is settled in every run of the project and costs nothing. What the coordinator
 couldn't decide at that moment isn't settled by being named: it is told once it can be decided. That is so for a
-plan of a paused run or a hidden workstream, for turns only a paused run could give, and for everything while
-everything is paused. Only what it never saw is sent after the turn. Nothing is steered into a turn that is already running.
+plan of a paused run or a hidden workstream, for one that couldn't be created as it is written (it names a session at
+work in another run, say), for turns only a paused run could give, and for everything while everything is paused. Only what it never saw is sent after the turn. Nothing is steered into a turn that is already running.
 
 **Little to read.** The wake-up is a fixed sentence that names `team_coordinate`, whose reading has what the
 coordinator decides by: the ids, the numbers, what leaders ask, and the tasks of a plan it may approve, with nobody in
 them named. Plans share 12,000 characters of one reading. The tasks of one that doesn't fit are read by calling the
 tool with its id as `plan` and no act. What may be read and what may be approved is one rule, asked at that moment: no
-plan is shown, and none approved, under an authority that was withdrawn, has expired or is stopped for now. The wake-up doesn't send the session through the project's whole task list. A
+plan is shown, and none approved, under an authority that was withdrawn, has expired or is stopped for now. What
+stands in the way of creating a plan is asked of the module that approves it, as the owner's page asks it. The
+coordinator is told that something does, and the owner's page says what. The wake-up doesn't send the session through the project's whole task list. A
 session whose client doesn't offer that tool isn't woken: the wake-up waits as `not-ready`.
 
 **What stops it.** The reason, the authority at its revision, the coordinator's designation and the run's policy are

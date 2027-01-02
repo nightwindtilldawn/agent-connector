@@ -864,6 +864,17 @@ export class TeamPlans {
     return row ? planOf(row) : null;
   }
 
+  /**
+   * Whether approving the revision that waits would create it as things stand: what its card calls approvable, by the
+   * check approval itself makes. For whoever decides beside the owner (src/team-coordination.ts), which is told that
+   * something stands in the way and never what. It may pass, as when a session it names is free again.
+   */
+  approvable(plan: string): boolean {
+    const row = this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", plan);
+    const run = row && this.deps.runs.run(row.run);
+    return !!run && this.takes(planOf(row), run, this.conflictsOf(row, run, this.deps.review()));
+  }
+
   /** A run's revisions, newest first. */
   list(run: string): TeamPlan[] {
     return this.all<PlanRow>("SELECT * FROM team_plans WHERE run = ? ORDER BY revision DESC", run).map(planOf);
@@ -1154,7 +1165,7 @@ export class TeamPlans {
         cannotTell,
       };
     });
-    const conflicts = row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, proposal, stored.folder, review) : [];
+    const conflicts = this.conflictsOf(stored, run, review);
     return {
       plan: row,
       run,
@@ -1166,13 +1177,22 @@ export class TeamPlans {
       sessions: facts,
       notes,
       conflicts,
-      approvable:
-        row.state === "proposed" && run.state !== "ended" && conflicts.length === 0 && (row.author === "owner" || run.leader === authorDesignation(row)),
+      approvable: this.takes(row, run, conflicts),
       notKnown: PLAN_CARD_NOT_KNOWN,
     };
   }
 
   // ---- helpers ----
+
+  /** What stands in the way of a revision that waits. One that is decided, or whose run ended, has nothing to conflict with. */
+  private conflictsOf(row: PlanRow, run: TeamRun, review: PlanReviewReadings): PlanConflict[] {
+    return row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, JSON.parse(row.proposal) as PlanProposal, row.folder, review) : [];
+  }
+
+  /** Whether a revision can be approved: it waits, nothing stands in its way, and an agent's was proposed by who leads the run now. */
+  private takes(plan: TeamPlan, run: TeamRun, conflicts: readonly PlanConflict[]): boolean {
+    return plan.state === "proposed" && run.state !== "ended" && conflicts.length === 0 && (plan.author === "owner" || run.leader === authorDesignation(plan));
+  }
 
   /**
    * What stands in the way of creating a plan as it is written, read from the ledger as it stands: the workstream it
@@ -1196,6 +1216,14 @@ export class TeamPlans {
       }
     }
     const scope = this.scopeOf(run.id);
+    // Who approved a plan of this workstream as its coordinator takes no part in it: storage refuses the task that names it.
+    for (const t of proposal.tasks)
+      if ([t.agent, t.reviewer].some((session) => session && this.approvedFor(run.project, scope, session)))
+        found.push({
+          code: "apart",
+          key: t.key,
+          message: "A session it names approved a plan of this workstream as the project's coordinator, so it takes no part in it. Choose another.",
+        });
     if ("existing" in proposal.workstream) {
       const w = this.one<StreamRow>(`${STREAMS} WHERE w.id = ?`, proposal.workstream.existing);
       if (!w || w.project !== run.project) found.push({ code: "workstream-unknown", message: "The plan names a workstream that isn't one of this project's." });
@@ -1270,6 +1298,11 @@ export class TeamPlans {
   /** The part of its project a run was started for: '' is the whole project, otherwise a workstream's id. */
   private scopeOf(run: string): string {
     return this.one<{ leader_scope: string }>("SELECT leader_scope FROM team_runs WHERE id = ?", run)?.leader_scope ?? "";
+  }
+
+  /** Whether a session approved a plan of the workstream under the project coordinator's authority (src/team-coordination-schema.ts). */
+  private approvedFor(project: string, workstream: string, session: string): boolean {
+    return !!this.one("SELECT 1 FROM team_coordination_approvals WHERE project = ? AND workstream = ? AND session = ?", project, workstream, session);
   }
 
   private approved(run: string): boolean {

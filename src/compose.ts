@@ -272,7 +272,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   const coordinatorWakes = new CoordinatorWakes(db, {
     coordination: {
       askable: (project, workstream, at) => teamCoordination.askable(project, workstream, at),
-      decidesPlan: (run, proposal, at) => teamCoordination.decidesPlan(run, proposal, at),
+      decidesPlan: (run, plan, at) => teamCoordination.decidesPlan(run, plan, at),
       couldFund: (run, at) => teamCoordination.couldFund(run, at),
     },
     wakes: teamWakes,
