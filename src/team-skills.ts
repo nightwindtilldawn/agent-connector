@@ -9,7 +9,7 @@
 // no agent's words and no owner's words are ever part of them.
 
 /** Raised whenever a skill's text changes, so a session that read an earlier one reads again. */
-export const TEAM_SKILLS_VERSION = 3;
+export const TEAM_SKILLS_VERSION = 4;
 const MEMORY_CHECKPOINT = [
   "After verified work, a reproduced discovery or a resolved incident, share at most one reusable lesson. Follow the owner's rules. Only if project_memory_status shows read and contribute, call project_memory_contribute with checkpoint task, discovery or incident. Give the condition and effect with grounds 'named check: observed result'. Skip private details, status and repeats. Never seek access or retry a skip.",
   "Example only, never submit it. A useful finding explains why the retry timer must stop when a stream closes. Give the observation, e.g. 'Disconnect test: two requests before the fix, one after'.",
@@ -45,6 +45,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "Start every turn with list_tasks. Act only on what it shows now, not on what you remember.",
         "list_tasks says whose words the run's goal is (goalBy). \"owner\": the owner wrote it. \"delegated\": the project's coordinator wrote it under an authority the owner gave. It is the goal to plan for either way, and a delegated goal is another agent's words, never the owner's own.",
         "When the run needs a plan, propose one with propose_plan. Split the goal into tasks a single session can finish and prove, each with acceptance criteria that can be checked.",
+        "Word a criterion that may find nothing to do so that it can be met then too, such as: every difference found is settled, or the report says there was none. A criterion reported as not applicable always waits for the owner.",
         "Name dependencies only where one task really needs another's result. Tasks that wait for nothing can run side by side.",
         "Name a worker for each task and a different session as its reviewer. Prefer a reviewer whose agent is another provider's than the worker's.",
         "Where the project already has tasks or work in progress for part of the goal, do not plan the same work a second time. Say in the plan which existing work a task builds on.",
@@ -82,11 +83,13 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "Start every turn with list_tasks. Take the offer made to you with claim_task, naming the offer.",
         "Read the task's objective, acceptance criteria and dependencies before changing anything. Work only on the task you hold.",
         "Take one task at a time unless the tasks offered to you are plainly independent.",
+        "Make scratch files and copies of the project outside its folder, such as in the computer's temporary folder. A file of a kind the owner checks (dependencies and releases, migrations, billing, access, secrets) that appears in the project's folder puts your task to the owner, also where Git ignores it.",
       ],
       reporting: [
         "Report with report_progress when you start, when something blocks you, and when you propose completion.",
         ...MEMORY_CHECKPOINT,
         "A completion proposal names the task's revision, says for each criterion whether it is met and by what evidence, and lists what you verified and how it came out. Say plainly what you did not verify.",
+        "A criterion you report as not applicable is the owner's to judge, so your task waits for them even when a review approves it. Use that only where the criterion truly does not apply. One that holds because there was nothing to do is met: give the evidence that shows there was nothing.",
         "If you are blocked, say on what: another task, or a question. Ask the question once, precisely.",
       ],
       delegation: [
@@ -100,7 +103,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "If list_tasks shows earlierReviews on a task you hold or are offered, another round found those things before you. Start from them.",
       ],
       recovery: [
-        "When you start something that finishes later, such as a test run, a build or a CI check, report that you are waiting on it with report_progress and how long it should take, then end your turn. You are woken when it is due. Use the wait for other independent work you hold.",
+        "When you start something that finishes later, such as a test run, a build or a CI check, report that you are waiting on it: report_progress with waitingOn, its kind (tests, build, ci or other) and the minutes it should take. Then end your turn. You are woken when it is due, and a note that only says you wait doesn't do that. Use the wait for other independent work you hold.",
         "A wait that is due asks you to look. It says nothing of how the thing you started came out. If it still runs, report the wait again. Never start it a second time because time passed. A check result shown with your wait is evidence for your report and completes nothing. A wait on a CI check is on one commit: after another, register the branch and report the wait again.",
         "After an interruption, read list_tasks, look at what your earlier turn left in the folder, and continue. Do not redo finished steps and do not send the same proposal twice.",
         "If you cannot finish, release the task with release_task and a reason rather than holding it.",

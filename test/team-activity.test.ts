@@ -646,7 +646,7 @@ test("a run started from the goal gives nobody work until its plan is approved, 
 
   await world.call("auth", "report_progress", { claim: taken.claim, note: "Halfway through the page." });
   data = await page();
-  assert.equal(by(data, "Read the page").state, "Working");
+  assert.equal(by(data, "Read the page").state, "May be working", "its client runs, and nothing it logged says that a turn is on");
 
   await world.call("auth", "report_progress", { claim: taken.claim, progress: "blocked", blocker: "I need the sample data to go on." });
   data = await page();

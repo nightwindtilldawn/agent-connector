@@ -12,12 +12,14 @@ import type { ConversationItem } from "./api.ts";
 import type { TeamPageData, TeamSession, TeamTask } from "./team-contract.ts";
 import { matchSent, type SentMessage, sameText, sentNote, undelivered } from "./team-room.ts";
 import {
+  askedFirst,
   clock,
   heldAs,
   heldFor,
   leaderState,
   messagingOff,
   type Need,
+  needSession,
   needs,
   runOpen,
   runProgress,
@@ -307,7 +309,14 @@ export interface Assignments {
   /** Why the run doesn't go on, where the engine reports it. */
   why: string | null;
   /** The decision that waits for the owner and comes first, in a few words, or null. */
-  decision: { text: string; of: number; plan: boolean; need: Need } | null;
+  decision: {
+    text: string;
+    of: number;
+    plan: boolean;
+    need: Need;
+    /** The session it is about, which is often not the leader it is shown beside. */
+    session: string | null;
+  } | null;
   /** The open run's tasks that aren't finished, those that need somebody first. */
   open: Assignment[];
 }
@@ -333,7 +342,10 @@ export function needAs(data: TeamPageData, need: Need): string {
   const task = tasks.find((t) => t.id === need.task);
   if (!task) return "A task waits for you";
   if (need.earlier) return `“${task.title}” waits for you, from an earlier run`;
-  return need.kind === "asks" ? `A claim or an offer of “${task.title}” waits for you` : `“${task.title}”: ${taskState(data, task).label.toLowerCase()}`;
+  if (need.kind === "asks") return `A claim or an offer of “${task.title}” waits for you`;
+  // Said beside the leader's name: a worker that is blocked is the leader's to answer first.
+  const first = need.kind === "blocker" && askedFirst(data, task) ? ", and its leader is asked first" : "";
+  return `“${task.title}”: ${taskState(data, task).label.toLowerCase()}${first}`;
 }
 
 /** Tasks in the order the owner asks about them: what stands still, then what moves, then what hasn't begun. */
@@ -366,7 +378,7 @@ export function assignments(data: TeamPageData, sent: readonly SentMessage[]): A
   const wrote = last !== undefined && last.at > (data.run?.endedAt ?? 0);
   const first = needs(data, null);
   const [need] = first;
-  const decision = need ? { text: needAs(data, need), of: first.length, plan: need.kind === "plan", need } : null;
+  const decision = need ? { text: needAs(data, need), of: first.length, plan: need.kind === "plan", need, session: needSession(data, need) } : null;
   const none = { why: null, decision, open: [] };
   if (!runOpen(data)) return { ...none, run: "No Team run", says: `No Team assignments${wrote ? " for this message" : ""}` };
   const run = data.pausedAll ? "Team run, everything paused" : data.run?.state === "paused" ? "Team run, paused" : "Team run";
@@ -384,12 +396,16 @@ export function assignments(data: TeamPageData, sent: readonly SentMessage[]): A
   const open = progress.open.sort((a, b) => ORDER.indexOf(a.column) - ORDER.indexOf(b.column)).map((t) => assignmentOf(data, t));
   const counts = new Map<string, number>();
   for (const a of open) counts.set(a.state, (counts.get(a.state) ?? 0) + 1);
-  const parts = [...counts].map(([state, n]) => `${n} ${state[0].toLowerCase()}${state.slice(1)}`);
+  const parts = [...counts].map(([state, n]) => `${n} ${countedAs(state)}`);
   if (progress.aside) parts.push(`${progress.aside} set aside`);
   if (progress.changedDone) parts.push(`${progress.changedDone} done but changed after approval`);
   if (progress.done) parts.push(`${progress.done} complete`);
   return { run, says: parts.join(", "), why: data.card ? "Another plan waits for your approval. Its tasks aren't assigned before it" : null, decision, open };
 }
+
+/** A state after the number of tasks that are in it. One that is a sentence about a task's session isn't a word to count by. */
+const countedAs = (state: string) =>
+  state === "Tasks wait for each other" ? "in a circle of waiting tasks" : `${state[0].toLowerCase()}${state.slice(1)}`.replace(/^its /, "whose ");
 
 function assignmentOf(data: TeamPageData, t: TeamTask): Assignment {
   const { label, tone } = taskState(data, t);

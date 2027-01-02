@@ -573,6 +573,18 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
   return rows.sort((a, b) => b.at - a.at);
 }
 
+/**
+ * What the Workbench shows of its tasks. Once they were read they are never taken away for a read that failed: they
+ * stay, marked as not updated ("stale"), and are read again by themselves. `grouped`: the grouping was read, or has
+ * had its time.
+ */
+export function boardShown(now: { loaded: boolean; failed: boolean; disconnected: boolean; unsupported: boolean; grouped: boolean }) {
+  const unread = now.failed || now.disconnected;
+  if (!now.loaded) return unread ? "unavailable" : "loading";
+  if (now.unsupported) return "unsupported";
+  return !now.grouped ? "loading" : unread ? "stale" : "current";
+}
+
 const retiredBoard = (view: string | null) => view === "board" || view === "board-legacy";
 
 export function boardRedirect(href: string) {

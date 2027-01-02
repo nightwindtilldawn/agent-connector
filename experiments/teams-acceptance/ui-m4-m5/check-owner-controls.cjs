@@ -357,15 +357,14 @@ app
     await field("title", "Typed before the failure");
     await fake({ board: "failing" });
     await poke();
-    await wait(pageSays, "the board can't be read", "Workspace unavailable");
-    check((await c(pageSays, "Your unfinished task form is kept")) && (await c(pageSays, "Synthetic run 11111111")), "the form is kept, and operations are still shown");
+    await wait(pageSays, "the tasks stay, marked as not updated", "Tasks not updated");
+    check((await c(value, "title")) === "Typed before the failure", "the form stays open, with what was typed");
     await capture("board-failing");
     await fake({ board: null });
-    await poke();
-    await wait(() => !!document.querySelector("[data-task-form]"), "the form is offered again");
-    await click("[data-task-form] button", "Continue");
-    check((await c(value, "title")) === "Typed before the failure", "with what was typed");
+    // Nothing tells the page that the board can be read again: it asks by itself.
+    await wait(() => !document.querySelector(".workspaceRoot")?.innerText.includes("Tasks not updated"), "the tasks are read again by themselves");
     await close();
+    await wait(() => !!document.querySelector("[data-task-form]"), "the unfinished form is offered again");
     await click("[data-task-form] button", "Discard");
     check(!(await c(() => !!document.querySelector("[data-task-form]"))), "until it is discarded");
 

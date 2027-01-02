@@ -100,17 +100,22 @@ export function repositoryOf(dir: string): string | null {
   return attempt(() => standing(dir))?.repository ?? null;
 }
 
+/** The folder that holds HEAD, and git's record of it, for a checkout's root: a linked worktree has one of its own. Null for any other folder. */
+export function headFolderOf(dir: string): string | null {
+  return attempt(() => standing(dir))?.head ?? null;
+}
+
 /** A folder that is itself a repository's Git folder (a HEAD, objects and refs), or null. */
 export function repositoryAt(dir: string): string | null {
   return attempt(() => repositoryFolder(dir)) === true ? dir : null;
 }
 
-/** A folder as a checkout's root (`checkoutRoot`): its repository's Git folder, and whether it is a linked worktree of it. Null for any other folder. */
-function standing(dir: string): { linked: boolean; repository: string } | null {
+/** A folder as a checkout's root (`checkoutRoot`): its repository's Git folder, whether it is a linked worktree of it, and the folder of its own HEAD. Null for any other folder. */
+function standing(dir: string): { linked: boolean; repository: string; head: string } | null {
   const git = join(dir, ".git");
   const here = entry(git);
   if (here === null) return null;
-  if (here) return repositoryFolder(git) ? { linked: false, repository: git } : null;
+  if (here) return repositoryFolder(git) ? { linked: false, repository: git, head: git } : null;
   const named = oneLine(git, "gitdir: ");
   if (named === null) return null;
   const at = resolve(dir, named);
@@ -120,11 +125,11 @@ function standing(dir: string): { linked: boolean; repository: string } | null {
     const [back, common] = [oneLine(join(at, "gitdir"), ""), oneLine(join(at, "commondir"), "")];
     if (back === null || common === null) return null;
     const repository = resolve(at, common);
-    return headNames(join(at, "HEAD")) && sameFile(resolve(at, back), git) && repositoryFolder(repository) ? { linked: true, repository } : null;
+    return headNames(join(at, "HEAD")) && sameFile(resolve(at, back), git) && repositoryFolder(repository) ? { linked: true, repository, head: at } : null;
   }
   // A repository kept elsewhere: it is one, and its work tree is this folder.
   const tree = repositoryFolder(at) ? workTree(join(at, "config")) : null;
-  return tree !== null && sameFile(resolve(at, tree), dir) ? { linked: false, repository: at } : null;
+  return tree !== null && sameFile(resolve(at, tree), dir) ? { linked: false, repository: at, head: at } : null;
 }
 
 /**

@@ -1167,6 +1167,32 @@ test("a leader that answers before it was told of a blocker is told of it when i
     assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
   }));
 
+// An answer is to what its session had reported when it was written. So where the worker says the same again before its
+// client starts on the leader's message, the message answers neither report. It still begins a turn of the worker's, and
+// that is all that comes of it by itself: the worker isn't woken for the task and the leader isn't told a second time.
+for (const goesOn of [true, false])
+  test(`a worker that says it is blocked on the same thing after its leader's message was written and before its client starts on it ${goesOn ? "goes on once it reads the message" : "and then says nothing is the owner's to see, until somebody answers what it said last"}`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.turn(LEAD, s.read);
+      const id = await queued(s, () => s.say(LEAD, WORKER, "Go on without it."));
+      await blocked(s, claim, A);
+      await s.restart();
+      assert.deepEqual([asked(s, run), listed(s, run), told(s).length], [[], [["one", "worker-blocked", "unanswered"]], 1]);
+      s.starts(id);
+      await s.turn(WORKER, async (session) => {
+        await s.read(session);
+        if (goesOn) await s.call(session, "report_progress", { claim, progress: "in_progress" });
+      });
+      assert.equal(s.messenger.journal.get(id)!.state, "observed");
+      if (goesOn) return assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+      const ran = await s.play({});
+      assert.deepEqual([ran, asked(s, run), listed(s, run), told(s).length], [[], [], [["one", "worker-blocked", "unanswered"]], 1]);
+      await s.say(LEAD, WORKER, "Go on without it.");
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    }));
+
 test("a blocker that comes back though the task it named is done is something new: its leader is told of it again", () =>
   within(async (s) => {
     const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);

@@ -12,7 +12,8 @@ import { createServer as httpServer, request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { answers, appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
+import { pathToFileURL } from "node:url";
+import { answers, appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, startsAgain, stopEngine } from "../app/engine.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { needsBillingUpgrade, openDb } from "../src/db.ts";
 import { MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
@@ -322,6 +323,113 @@ test("a different port cannot take over the same data directory, and a crash rel
   const restarted = await startEngine({ projectDir, node, env: other });
   started.push(restarted);
   assert.equal(await stopEngine({ child: restarted.child, dataDir, exit: restarted.exit }), "clean");
+});
+
+/** Waits until it is so, for as long as a slow computer may take. */
+async function until(so: () => boolean | Promise<boolean>, what: string) {
+  for (const end = Date.now() + 30_000; !(await so()); await new Promise((r) => setTimeout(r, 50))) assert.ok(Date.now() < end, what);
+}
+
+// What fails on one of the engine's timers used to end its process, and with it the work of every session overnight.
+test("an engine whose ledger is out of reach for a while runs on, says once what fails, and works again after it", async () => {
+  const dataDir = join(root, "out-of-reach");
+  const marker = join(root, "disk-is-full");
+  const env = {
+    ...envFor(dataDir, await freePort()),
+    NODE_OPTIONS: `--import=${pathToFileURL(join(projectDir, "test/fixtures/ledger-out-of-reach.mjs"))}`,
+    LEDGER_OUT_OF_REACH: marker,
+    AGENT_CONNECTOR_LOG: "1",
+  };
+  const engine = await startEngine({ projectDir, node, env });
+  started.push(engine);
+  const log = () => readFileSync(join(dataDir, "engine.log"), "utf8");
+  const failed = (what: string) => log().split(`${what} failed: database or disk is full`).length - 1;
+  writeFileSync(marker, "");
+  const parts = [
+    "[engine] reading the sessions' logs",
+    "[messages] settling what was sent",
+    "[engine] looking for new logs",
+    "[usage] reading Grok Build's files",
+  ];
+  await until(() => parts.every((p) => failed(p) > 0), "every timer has met it");
+  // Each of them has come round again by now, and said nothing more.
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.deepEqual([engine.child.exitCode, parts.map(failed)], [null, parts.map(() => 1)]);
+  rmSync(marker);
+  await until(() => log().includes("[messages] settling what was sent: it works again"), "it works again");
+  assert.equal(await answers(engine.info), true);
+  assert.equal(await stopEngine({ child: engine.child, dataDir, exit: engine.exit }), "clean");
+});
+
+test("an engine that ended by itself is started again on the same data, and a clean end stays one", async () => {
+  const dataDir = join(root, "again");
+  const env = envFor(dataDir, await freePort());
+  const said: string[] = [];
+  const engines: Array<Awaited<ReturnType<typeof startEngine>>> = [];
+  const again = startsAgain({
+    delays: [10, 10],
+    say: (what) => said.push(what),
+    start: async () => {
+      const engine = await startEngine({ projectDir, node, env });
+      started.push(engine);
+      engines.push(engine);
+      void engine.exit.then(again.ended);
+    },
+  });
+  again.ended(1); // the one before these
+  await until(() => engines.length === 1, "the first start");
+  engines[0]!.child.kill("SIGKILL");
+  await until(() => engines.length === 2, "the second start");
+  assert.equal((await runningEngine(dataDir))?.pid, engines[1]!.child.pid);
+  assert.equal(await stopEngine({ child: engines[1]!.child, dataDir, exit: engines[1]!.exit }), "clean");
+  assert.deepEqual([engines.length, said], [2, ["starting it again in 0.01 s", "starting it again in 0.01 s"]]);
+});
+
+test("an engine is started again a few times an hour, a start that fails counts, and then a person has to", async () => {
+  let now = 1_000_000;
+  let [starts, wanted, fails] = [0, true, false];
+  const said: string[] = [];
+  const again = startsAgain({
+    delays: [1, 2, 3],
+    clock: () => now,
+    wanted: () => wanted,
+    say: (what) => said.push(what),
+    start: async () => {
+      starts++;
+      if (fails) throw new Error("the port is taken");
+    },
+  });
+  const settled = () => new Promise((r) => setTimeout(r, 60));
+  again.ended(0);
+  await settled();
+  assert.deepEqual([starts, said], [0, []], "told to end");
+  again.ended(1);
+  await settled();
+  again.ended(null as unknown as number); // ended by a signal
+  await settled();
+  assert.equal(starts, 2);
+  // The third start fails. That was the last within this hour.
+  fails = true;
+  again.ended(1);
+  await settled();
+  assert.deepEqual(
+    [starts, said.at(-2), said.at(-1)],
+    [3, "couldn't start it again: the port is taken", "it ended 4 times within an hour, and isn't started again by itself"],
+  );
+  now += 60 * 60_000 + 1;
+  fails = false;
+  again.ended(1);
+  await settled();
+  assert.equal(starts, 4, "an hour later it is tried again");
+  // Somebody closed the app, or started one meanwhile.
+  wanted = false;
+  again.ended(1);
+  await settled();
+  wanted = true;
+  again.ended(1);
+  again.cancel();
+  await settled();
+  assert.equal(starts, 4);
 });
 
 test("a port another program holds: the engine's own message, and nothing deleted", async () => {

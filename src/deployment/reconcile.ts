@@ -46,11 +46,21 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   // was the leader's to manage was decided with the verdict, under the policy as it stood then, and is kept by the
   // verdict's id, which is never given again: for a verdict the earlier ledger doesn't have, it says nothing.
   [/^team_(review_rounds|review_holds|arbitrations)$/, "stays"],
+  // A handoff a run's leader made ended a claim and named another session: it counts against what the owner allowed
+  // that revision of the policy, which stays, and it is the receipt the same request sent again is answered by.
+  [/^team_handoffs$/, "stays"],
   [/^team_priorities$/, "as then"],
   // How often somebody called in the last minute.
   [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],
+  // That tasks waited for each other goes with what their workers said they were blocked on, and with what their leader
+  // was told of that: all of it is about claims and reports, and those since are gone.
+  // So does that a turn was quiet: no turn since is in an earlier ledger, and the event that listed it is gone.
+  [/^team_(blockers(_facts|_written|_written_as)?|circles|quiet_turns)$/, "as now"],
   // What a workstream is for. Whether it is hidden from agents is a bar, and is taken over (HIDDEN).
   [/^team_workstream_notes$/, "as then"],
+  // The reset that a session's last stop is waited for goes with the turn it names. The numbers of turns since are given
+  // again, and a reset kept beside them would be another stop's.
+  [/^team_provider_resets$/, "as then"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];

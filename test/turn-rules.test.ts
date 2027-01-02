@@ -59,7 +59,7 @@ const { claude } = await import("../src/agents/claude.ts");
 const { codex } = await import("../src/agents/codex.ts");
 const { grok } = await import("../src/agents/grok.ts");
 const { deepseek } = await import("../src/agents/deepseek.ts");
-const { TurnChanges } = await import("../src/turn-changes.ts");
+const { TOGETHER_NOTE, TurnChanges } = await import("../src/turn-changes.ts");
 const { WorkspaceSnapshots } = await import("../src/workspace-snapshots.ts");
 const { heardTo, readLongLine } = await import("../src/turn-marks.ts");
 const { TurnRecords, followTurns, readThrough, tidyTurns } = await import("../src/turn-records.ts");
@@ -416,6 +416,8 @@ function plainlyOpen(log: Line[], turn: Turn, names: Format["names"], doubts: bo
 
 /** The snapshots under way, each done when it is let be; and of each one done, its folder and moment. */
 const taking: Array<{ asked: Moment; done: () => void }> = [];
+/** How many turns were found measured together with the one before them. */
+let together = 0;
 const taken = new Map<string, { cwd: string; asked: Moment; at: Moment }>();
 let world = new World();
 
@@ -656,7 +658,7 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
     ((db.prepare("SELECT MAX(before_at) AS at FROM session_files WHERE session = ?").get(key) as { at: number | null }).at ?? Number.NEGATIVE_INFINITY) - T;
   const waiting = () => (db.prepare("SELECT COUNT(*) AS n FROM turn_marks WHERE waiting = 1").get() as { n: number }).n;
   const rows = () => db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY id").all(key) as any[];
-  const measurements = () => db.prepare("SELECT id, turn_at, end_at, files FROM turn_changes WHERE session = ? ORDER BY id").all(key) as any[];
+  const measurements = () => db.prepare("SELECT id, turn_at, end_at, note, files FROM turn_changes WHERE session = ? ORDER BY id").all(key) as any[];
   /** The turns the log tells of, in its order, as far as it was read. */
   const told = () => (old ? [] : turns.filter((t) => t.start?.readIn !== undefined));
   /** The turn of each record: one record per turn the log tells of, in the order they began, but those let go by now. */
@@ -735,10 +737,18 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
       if (x.changes === "recorded" && x.ended_at >= world.now() - TURN_CHANGES_KEEP_MS) {
         const row = changes.get(x.changes_id);
         assert.deepEqual([row?.turn_at, row?.end_at], [x.started_at, x.ended_at], `${which}: its row`);
-        const [from, to] = JSON.parse(row.files)[0]
-          .path.split(" ")
-          .map((shot: string) => taken.get(shot)!);
-        assert.ok(from.at.order > t.began.order, `${which}: its first snapshot was taken once it had begun`);
+        const [[first, last], [again] = []] = JSON.parse(row.files).map((f: any) => f.path.split(" ")) as string[][];
+        const [from, to] = [taken.get(first!)!, taken.get(last!)!];
+        // One that was over before its folder was read is measured together with the turn right before it: from where that
+        // one's measurement begins, and by itself from where that ends.
+        if (row.note === TOGETHER_NOTE) {
+          // (That one's row can be gone by now, or couldn't be written.)
+          const before = changes.get(those[n - 1]?.x.changes_id);
+          if (before || !(features.has("weeks") || features.has("unwritable")))
+            assert.equal(before && JSON.parse(before.files)[0].path, `${first} ${again}`, `${which}: measured together with the one before it`);
+          assert.ok(from.at.order < t.began.order, `${which}: nothing it changed is missing`);
+          together++;
+        } else assert.ok(from.at.order > t.began.order, `${which}: its first snapshot was taken once it had begun`);
         // (Where the session had gone on in a file that nobody had found, all that could be read said that it still ran.
         // What was measured by then stays with its record, whatever its ending becomes once that file is found.)
         if (!early.has(t)) assert.ok(from.at.order < t.ended!.order, `${which}: its first snapshot was taken while it ran`);
@@ -1347,6 +1357,7 @@ test("what is recorded and measured of a session's turns is what happened, or sa
   );
   if (only) return;
   const { read, unread } = all;
+  assert.ok(together > 0, "some turns were measured together with the one before them");
   assert.ok(lived >= 600 && read.turns + unread.turns >= 1500, `${lived} histories, ${read.turns + unread.turns} turns`);
   assert.equal(compared, lived, "each is read whole and in parts");
   context.diagnostic(`Compared ${compared} histories with seed ${SEED} and a ${CHUNK}-byte chunk.`);

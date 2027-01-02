@@ -6,7 +6,7 @@ import { developmentTool } from "../src/development/tool.ts";
 import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
 import type { EngineSender } from "../src/messaging/messenger.ts";
 import { ending, lines, Repo } from "./development-repo.ts";
-import { development, engineOn } from "./development-world.ts";
+import { development, engineOn, journaled } from "./development-world.ts";
 import { tempDir } from "./temp-dir.ts";
 
 const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
@@ -196,6 +196,108 @@ test("what waits for a session is told only while it still concerns it, whicheve
   assert.deepEqual([await heard(DELTA), await heard(GAMMA)], [["ci-failed"], []]);
 });
 
+test("a branch that is registered for a task can be taken over by the session that holds that task now, and by no other", async (t) => {
+  const { w, call } = tools(t);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  const at = w.repo.head("one");
+  w.holds("task-1", ALPHA);
+  w.holds("task-2", BETA);
+  assert.equal((await call(ALPHA, { action: "register", branch: "one", task: "task-1" })).ok, true);
+  await w.look();
+  const register = async (who: string, task?: string) => {
+    const said = await call(who, { action: "register", branch: "one", ...(task && { task }) });
+    return said.ok ? [said.branch.session, said.branch.task] : said.reason;
+  };
+  const theirs = "Another session works on that branch.";
+  const unheld = "This session doesn't hold that task.";
+  // Its session holds the task: nothing is taken from it, whatever is named.
+  assert.deepEqual([await register(BETA), await register(BETA, "task-1"), await register(BETA, "task-2")], [theirs, unheld, theirs]);
+  assert.deepEqual([w.development.asks(w.caller(BETA))!.toTakeOver, w.development.asks(w.caller(ALPHA))!.yourBranches], [undefined, ["one"]]);
+
+  // The task passes to BETA. The branch is that one's to take over, and ALPHA has no say in it from then on.
+  w.holds("task-1", BETA, "revoked");
+  w.holds("task-3", ALPHA);
+  const passed = "Its task has passed to another session, and the branch with it.";
+  const acts = async (who: string) => [
+    await register(who),
+    await register(who, "task-3"),
+    (await call(who, { action: "complete", branch: "one", commit: at })).reason,
+    (await call(who, { action: "reopen", branch: "one" })).reason,
+    (await call(who, { action: "release", branch: "one" })).reason,
+  ];
+  assert.deepEqual(await acts(ALPHA), Array(5).fill(passed));
+  assert.equal((await call(ALPHA, { action: "integrate", branches: ["one"] })).code, "refused");
+  assert.deepEqual([w.development.asks(w.caller(ALPHA))!.yourBranches, (await call(ALPHA, { action: "status" })).branches], [[], []]);
+  assert.deepEqual(w.development.asks(w.caller(BETA))!.toTakeOver, [{ branch: "one", task: "task-1" }]);
+  const seen = await call(BETA, { action: "status" });
+  assert.deepEqual([seen.toTakeOver, seen.branches[0].session, seen.branches[0].passedTo], [[{ branch: "one", task: "task-1" }], ALPHA, BETA]);
+  const name = "Its task passed to you. While you hold that task, name it to take the branch over from the session that registered it.";
+  assert.deepEqual([await register(BETA), await register(BETA, "task-2"), await register(GAMMA)], [name, name, theirs]);
+  assert.match((await call(BETA, { action: "complete", branch: "one", commit: at })).reason, /Register the branch first/);
+
+  assert.deepEqual(await register(BETA, "task-1"), [BETA, "task-1"]);
+  w.restart();
+  await w.look();
+  const noted = w.db.prepare("SELECT actor, reason FROM audit_log WHERE action = 'development-take-over'").all();
+  assert.deepEqual(
+    noted.map((r) => [JSON.parse(String(r.actor)).sessionId, r.reason]),
+    [["beta", `one, from ${ALPHA}`]],
+  );
+  assert.deepEqual([w.development.asks(w.caller(BETA))!.yourBranches, w.development.asks(w.caller(BETA))!.toTakeOver], [["one"], undefined]);
+  // What ALPHA sends late is refused, and changes nothing.
+  const late = await acts(ALPHA);
+  assert.deepEqual(late, [theirs, theirs, "Register the branch first.", "Register the branch first.", "This session didn't register that branch."]);
+  const row = w.branches.row(w.repo.path, "one")!;
+  assert.deepEqual([row.session, row.task, row.state], [BETA, "task-1", "active"]);
+  // Nobody holds it once it is done. It stays BETA's, and nobody takes it.
+  w.holds("task-1", null, "completed");
+  assert.equal(await register(ALPHA, "task-3"), theirs);
+  assert.equal((await call(BETA, { action: "complete", branch: "one", commit: at })).branch.state, "complete");
+});
+
+test("a branch whose task has passed on stays so once nobody holds the task any more, however its last holder left it", async (t) => {
+  const { w, call } = tools(t);
+  const passed = "Its task has passed to another session, and the branch with it.";
+  for (const how of ["completed", "released", "lapsed"] as const) {
+    const [ref, task] = [`work-${how}`, `task-${how}`];
+    w.repo.branch(ref, { [`${how}.txt`]: "1\n" });
+    const act = async (who: string, action: string, more = {}) => {
+      const { ok, reason } = await call(who, { action, branch: ref, ...more });
+      return ok ? "done" : reason;
+    };
+    w.holds(task, ALPHA);
+    assert.equal(await act(ALPHA, "register", { task }), "done");
+    // BETA has the task, never registers the branch, and is through with it.
+    w.later(1000);
+    w.holds(task, BETA, "revoked");
+    w.later(1000);
+    w.holds(task, null, how);
+    w.restart();
+    await w.look();
+    const commit = w.repo.head(ref);
+    const late = [await act(ALPHA, "release"), await act(ALPHA, "complete", { commit }), await act(ALPHA, "reopen"), await act(ALPHA, "register")];
+    assert.deepEqual(late, Array(4).fill(passed), how);
+    assert.equal((await call(ALPHA, { action: "integrate", branches: [ref] })).code, "refused");
+    assert.ok(!w.development.asks(w.caller(ALPHA))!.yourBranches.includes(ref));
+    const row = w.branches.row(w.repo.path, ref)!;
+    assert.deepEqual([row.session, row.task], [ALPHA, task]);
+    // Nobody takes it without the task, BETA neither. Whoever claims that next does.
+    assert.equal(w.development.asks(w.caller(BETA))!.toTakeOver, undefined);
+    assert.notEqual(await act(BETA, "register", { task }), "done");
+    w.holds(task, GAMMA);
+    assert.equal(await act(GAMMA, "register", { task }), "done");
+    assert.equal(await act(ALPHA, "release"), "This session didn't register that branch.");
+  }
+  // One that finished the task itself keeps its branch, and so does one that gave the task back while nobody else has it.
+  for (const how of ["completed", "released"] as const) {
+    w.repo.branch(`own-${how}`, { [`own-${how}.txt`]: "1\n" });
+    w.holds(`own-${how}`, ALPHA);
+    await call(ALPHA, { action: "register", branch: `own-${how}`, task: `own-${how}` });
+    w.holds(`own-${how}`, null, how);
+    assert.equal((await call(ALPHA, { action: "release", branch: `own-${how}` })).ok, true);
+  }
+});
+
 test("whoever leads a part of the project is told of what waits only while it is in that part", async (t) => {
   let task = "its-task";
   const { w, call } = tools(t, {}, (designation, of) => designation === `leads-${LEAD}` && of === task);
@@ -295,6 +397,61 @@ test("once the owner turns waking off nobody else is woken, at whichever moment 
     [BETA, "handed over"],
   ]);
   assert.deepEqual((await call(BETA, { action: "status" })).news.length, 1);
+});
+
+test("news whose arrival is uncertain isn't sent to its session again: after an hour those who lead are told of it once, and with nobody to tell, the owner", async (t) => {
+  const arrives: Record<string, "observed" | "uncertain"> = {};
+  const { sent, on, send } = journaled((who) => arrives[who] ?? "observed");
+  const { w, call } = tools(t, { wake: true }, undefined, send);
+  on.ledger = w.db;
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  let engine = w.development;
+  /** So many minutes with a pass in each ten, and whom a message went to. */
+  const passes = async (minutes: number) => {
+    sent.length = 0;
+    for (let i = 0; i < minutes / 10; i++) {
+      await engine.pass();
+      w.later(10 * 60_000);
+    }
+    return sent.slice();
+  };
+  const unheard = () => engine.view(w.repo.path).unheard.map((u) => [u.kind, u.session, u.branches.slice().sort()]);
+  arrives[ALPHA] = "uncertain";
+  assert.deepEqual((await passes(50)).sort(), [ALPHA, BETA].sort());
+  assert.deepEqual(unheard(), [], "it may still be read");
+
+  // Nobody leads: it is the owner's to see. BETA hasn't read its own either, which did arrive.
+  assert.deepEqual(await passes(60), []);
+  assert.deepEqual(unheard(), [["conflict", ALPHA, ["one", "two"]]]);
+  engine = w.restart().development;
+  assert.deepEqual([await passes(60), unheard().length], [[], 1]);
+
+  // Somebody leads now. That one hears of the conflict itself, and that ALPHA may not know of it.
+  w.leads(LEAD);
+  arrives[LEAD] = "uncertain";
+  assert.deepEqual(await passes(50), [LEAD]);
+  assert.deepEqual(unheard(), [], "the leader may still read it");
+  await passes(120);
+  assert.deepEqual(
+    unheard()
+      .map(([, who]) => who)
+      .sort(),
+    [ALPHA, LEAD],
+    "the leader may not know of it either",
+  );
+  w.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = 2 WHERE id = ?").run(`leads-${LEAD}`);
+  w.leads(GAMMA);
+  assert.deepEqual(await passes(50), [GAMMA]);
+  const { news } = await call(GAMMA, { action: "status" });
+  const [own, other] = [news.find((n: any) => !n.notHeardBy), news.find((n: any) => n.notHeardBy)];
+  assert.deepEqual([news.length, other.kind, other.notHeardBy, other.facts], [2, own.kind, ALPHA, own.facts]);
+  assert.match(other.next, /isn't sent there again/);
+  assert.deepEqual([await passes(120), unheard()], [[], []], "once");
+
+  assert.equal((await call(ALPHA, { action: "status" })).news.length, 1, "and it still waits there to be read");
 });
 
 test("a session that works in another project by now isn't woken for what it can't read there, and is once it is back", async (t) => {

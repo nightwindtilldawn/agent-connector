@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
-import { openDb } from "../src/db.ts";
+import { type Db, openDb } from "../src/db.ts";
 import { NARROWER } from "../src/deployment/allowed.ts";
 import { copyLedger, inspect, KEPT, LEDGER, schemaOf, tablesOf } from "../src/deployment/checkpoint.ts";
 import { bringBack } from "../src/deployment/kept.ts";
@@ -16,6 +16,7 @@ import { fingerprint, kindOf, lostBetween, NOTED, reconcile, rewritten, type Rul
 import { ProjectTrust } from "../src/knowledge/project-trust.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Operations } from "../src/operations.ts";
+import { keepReset, providerStop } from "../src/team-provider-stops.ts";
 import { ending } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
 
@@ -35,7 +36,7 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     knowledge_access_epochs knowledge_context_attempts knowledge_context_offers knowledge_context_slots knowledge_read_debits
     knowledge_trust_events knowledge_trust_exclusions message_purge_cleanup operation_requests operation_steps owner_reply_receipts session_access
     team_arbitrations team_autonomy team_autonomy_acts team_coordination team_coordination_acts team_coordination_approvals team_coordination_parts
-    team_coordination_requests team_escalations team_membership team_plan_calls team_review_holds team_review_rounds team_run_ends team_run_events
+    team_coordination_requests team_escalations team_handoffs team_membership team_plan_calls team_review_holds team_review_rounds team_run_ends team_run_events
     team_target_events team_turn_revisions team_waits team_worker_grants team_worker_history team_worker_requests work_agent_requests work_agent_writes
     work_delegations work_designation_ids work_events work_offer_ids work_policy_decisions work_review_ids work_scope_endings work_scope_serial
     work_task_history`,
@@ -44,9 +45,9 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     initiative_intake initiative_proposals initiative_publications initiative_roots knowledge_candidate_requests
     knowledge_candidates knowledge_enrollments knowledge_read_items knowledge_read_units knowledge_revisions
     knowledge_session_records knowledge_session_scopes team_autonomy_standbys team_blockers team_blockers_facts
-    team_blockers_written team_blockers_written_as team_delivery_bindings team_delivery_resolutions team_folder_looks
+    team_blockers_written team_blockers_written_as team_circles team_delivery_bindings team_delivery_resolutions team_folder_looks
     team_hold_folders team_hold_gaps team_hold_marks team_offer_attempts team_pause team_plan_asks team_plan_texts team_plans
-    team_prompt_handoffs team_review_levels team_run_tasks team_sightings team_stalls team_task_strays team_task_work
+    team_prompt_handoffs team_quiet_turns team_review_levels team_run_tasks team_sightings team_stalls team_task_strays team_task_work
     team_turn_checks team_turns team_unbound_places team_wake_attempts team_wake_causes team_wake_clock team_wakes
     work_claim_notes work_claim_requests work_claims
     work_designations work_guidelines work_offers work_proposals work_reviews work_roles work_tasks`,
@@ -54,7 +55,7 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     knowledge_read_settings knowledge_trust knowledge_trust_rules native_startup team_execution team_runs
     work_project_settings work_task_scopes`,
   "as then": `events files organize_revision organized_workstreams plan_reports registry_head registry_observation
-    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions team_priorities turn_changes turn_marks
+    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions team_priorities team_provider_resets turn_changes turn_marks
     turn_record_claims turn_records workstream_batches workstream_bindings workstream_import_entries workstream_import_groups
     workstream_imports workstream_initiative_members workstream_initiative_names workstream_revision workstream_session_choices
     workstream_session_matches workstream_sightings workstream_task_placements workstreams team_workstream_notes`,
@@ -417,6 +418,42 @@ const DEVELOPMENT = `
     VALUES ('df-1', 'p', 'db-1', 'github', 'CI / tests', 'c', 'c', '7', 1, 'regression', 'w', 2, 'correcting', 1, 1);
   INSERT INTO development_notices (id, project, session, kind, about, key, branches, facts, state, at, settled_at)
     VALUES ('dn-1', 'p', 'claude:1', 'ci-failed', 'df-1', 'k', '["one"]', '{}', 'seen', 1, 1);`;
+
+// Found by the second independent review of 2 January 2027: the resets of now stayed with the turns of then. A new turn got
+// the number of one that was gone, and was waited for until that one's reset, for less than no time.
+test("the reset a stopped session waits for goes back with its turn, and is no other's that gets a number again", async (t) => {
+  const at = tempDir(ending(t), "ac-records-resets-");
+  const file = (name: string) => join(at, name);
+  const began = 1_800_000_000_000;
+  const stopped = (db: Db, n: number, reset: number | null) => {
+    const ended = began + n * 60_000;
+    const { lastInsertRowid } = db
+      .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, late) VALUES ('claude:1', ?, ?, 'usage-limit', 'log', 0)")
+      .run(ended - 1000, ended);
+    if (reset !== null) keepReset(db, "claude:1", ended, () => reset);
+    return Number(lastInsertRowid);
+  };
+  const kept = (db: Db) => list(db, "SELECT session, turn, reset_at FROM team_provider_resets");
+  const then = openDb(file("then.db"));
+  assert.equal(stopped(then, 1, began + 90_000), 1);
+  then.close();
+  await copyLedger(file("then.db"), file("now.db"));
+  const now = openDb(file("now.db"));
+  assert.equal(stopped(now, 2, began + 150_000), 2);
+  assert.deepEqual(kept(now), [`claude:1 2 ${began + 150_000}`]);
+  now.close();
+  mkdirSync(file("work"));
+  await restoredLedger(file("then.db"), file("now.db"), file("work"), at);
+  const back = openDb(join(file("work"), LEDGER));
+  assert.deepEqual(kept(back), [`claude:1 1 ${began + 90_000}`]);
+  // The next stop has the number of the one that is gone, and an account whose reset is an hour away.
+  assert.equal(stopped(back, 10, null), 2);
+  const ended = began + 600_000;
+  const reset = ended + 3_600_000;
+  const stop = providerStop(back, "claude:1", ended + 1, () => reset)!;
+  assert.deepEqual([stop.turn, stop.reset, stop.wait], [2, reset, 3_660_000]);
+  back.close();
+});
 
 // Reported by the second independent review: a retry that was made could be made again after going back to a version
 // without the table for it, and forward again.

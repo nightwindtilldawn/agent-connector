@@ -54,6 +54,28 @@ function promptWords(v: any): string | undefined {
   return (own.length ? own : texts).join("\n") || undefined;
 }
 
+/** Claude Code's own commands and their output, kept as lines of the user: no prompt, and nothing the model is given to go on with. */
+const localCommand = (v: any) => /^<(command-name|local-command-)/.test(firstText(v.message?.content) ?? "");
+
+/**
+ * The model's final answer, while nothing in the log follows it. Only Claude Code in a terminal writes how long a turn
+ * took (turn_duration), and so that it is over. Its desktop app and `claude -p` don't (2.1.358): there the answer is the
+ * last word of the turn. It is none once the turn goes on after it: with a call, a call's result, or words the client
+ * itself gives the model, such as what a stop hook asks for.
+ */
+interface Answered {
+  sessionId: string;
+  at: number;
+}
+function lastWord(v: any, state: Record<string, any>, sessionId: string, at: number | undefined) {
+  if (v.type === "assistant") {
+    // (A reply of the client's own, which no model gave, says nothing of the turn. A failed request ends it below.)
+    if (v.message?.model === "<synthetic>" && v.isApiErrorMessage !== true) return;
+    if (v.message?.stop_reason === "end_turn" && v.isApiErrorMessage !== true && at !== undefined) state.answered = { sessionId, at } satisfies Answered;
+    else delete state.answered;
+  } else if ((v.type === "user" && !v.isCompactSummary && !localCommand(v)) || (v.type === "system" && v.subtype === "turn_duration")) delete state.answered;
+}
+
 function isSubagentFile(path: string) {
   return path.includes(`${sep}subagents${sep}`) || path.includes("/subagents/");
 }
@@ -196,6 +218,9 @@ export const claude: Agent = {
       const notice = interrupted(v);
       if (notice && typeof v.interruptedMessageId === "string") sink.turn?.({ sessionId, phase: "end", at, ended: "stopped" });
       else if (!notice) {
+        // The turn before it, whose end the client never wrote: it was over with its answer.
+        const last: Answered | undefined = line.state.answered;
+        if (last?.sessionId === sessionId && at !== undefined && last.at <= at) sink.turn?.({ sessionId, phase: "end", at: last.at, ended: "finished" });
         sink.turn?.({ sessionId, phase: "start", at });
         const words = claudePrompt(v) ? promptWords(v) : undefined;
         const title = words && titleFrom(words);
@@ -209,6 +234,7 @@ export const claude: Agent = {
     if (!sub && v.type === "system" && v.subtype === "turn_duration") sink.turn?.({ sessionId, phase: "end", at, ended: "finished" });
     else if (!sub && v.type === "assistant" && v.isApiErrorMessage === true)
       sink.turn?.({ sessionId, phase: "end", at, ended: v.error === "rate_limit" ? "usage-limit" : "error" });
+    if (!sub) lastWord(v, line.state, sessionId, at);
 
     if (v.type !== "assistant") return;
     const message = v.message ?? {};
@@ -232,6 +258,8 @@ export const claude: Agent = {
     if (event.input + event.output + event.cacheRead + event.cacheWrite === 0) return;
     sink.event(event, "max");
   },
+
+  lastAnswer: (state) => state.answered,
 
   items(v, offset) {
     if (requestCopy(v) || !v.message || typeof v.message !== "object") return [];

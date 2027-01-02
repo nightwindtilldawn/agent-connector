@@ -20,6 +20,8 @@ const policy = z.strictObject({
   minutes: z.number().int().min(1).max(WORKER_MINUTES.window),
   simultaneous: z.number().int().min(1).max(4),
   total: z.number().int().min(1).max(12),
+  // The owner's word that whoever the run's own policy makes its leader may go on with it (docs/team-workers.md, "When the leader changes").
+  continues: z.literal(true).optional(),
 });
 const owner = z.discriminatedUnion("action", [
   policy,
@@ -48,6 +50,28 @@ export const command = z.strictObject({
   reason: z.string().trim().min(1).max(240).optional(),
 });
 export type WorkerAction = z.infer<typeof command>;
+/**
+ * What a request for a headless session adds to a worker action (docs/team-headless-sessions.md). It is no part of
+ * `team_workers`' own input: a leader asks through `team_run` (src/team-headless.ts), and the request goes the way of
+ * every worker action, under the same grant, bounds and receipts. `headless`: the creation is a headless session, or
+ * the retirement ends one. `resumes`: no new session, the same one taken up again, named by its creation.
+ */
+export type SessionAction = WorkerAction & { headless?: true; resumes?: string };
+/**
+ * What came of asking for a reviewer's headless session to be taken up again for another round. `off`: the task never
+ * had a delegation in this run, so nothing here applies and nothing is recorded. `changed`: what was read is no
+ * longer so, and nothing was done. `not-resumed`: one fixed word for why, as the run's history has it.
+ */
+export type ReviewerRound = { outcome: "off" | "changed" | "resumed" } | { outcome: "not-resumed"; reason: string };
+/**
+ * What a handoff of a run under its own policy asks of its worker delegations (TeamAutonomy.failover), both inside the
+ * transaction that hands the run on. TeamWorkers is it. `passing`: before the leader changes, under that revision of
+ * the policy. `passed`: once the run is led under `designation` and the act that says so is written.
+ */
+export interface PassingDelegations {
+  passing(run: string, revision: number): void;
+  passed(run: string, designation: string): void;
+}
 export type WorkerPolicy = z.infer<typeof policy>;
 export type WorkerOwner = z.infer<typeof owner>;
 export function ownerCommand(input: unknown): WorkerOwner | undefined {
@@ -73,6 +97,8 @@ export interface WorkerView {
     retired: { id: string; model: string; reason: string }[];
     /** Choices of this grant the owner ticked an unconfirmed model for. That stands and ends with this grant, whatever is accepted for the run. */
     ticked: { id: string; model: string }[];
+    /** Whether the owner let it go on with the leader the run's own policy names. */
+    continues: boolean;
   }[];
   /** What each created worker's records named as its model, for choices whose model is confirmed after a first turn. */
   models: { creation: string; id: string; model: string; ran: string; same: boolean }[];
@@ -88,6 +114,14 @@ export interface WorkerView {
     offer: string | null;
     updated: number;
     reason?: string;
+    /** A creation that is a headless session (docs/team-headless-sessions.md). */
+    headless?: true;
+    /**
+     * A row that made nothing: it took a session up again. `resumes`: the creation it was asked for by the run's leader,
+     * or, by the engine for a reviewer's round, that reviewer's session. It is listed as the start it was.
+     */
+    resumes?: string;
+    by?: "run-leader" | "engine";
   }[];
   tasks: {
     run: string;

@@ -46,7 +46,9 @@ export interface CoordinatorDeps {
  *
  * - who does and who reviews each task, and which session has a part in several runs;
  * - what an act recorded (`detail`): it names the worker a claim was ended for, the one named instead, the reviewer;
- * - a worker's note on what it waits for: its own words, and nothing a coordinator acts on.
+ * - a worker's note on what it waits for: its own words, and nothing a coordinator acts on;
+ * - what else stops a run now (`stops`) and what its sessions used (`tokens`): the owner's. An agent's report is put
+ *   together without either, and its text says that the first is the owner's own report's to say.
  *
  * The report it is given was put together for an agent (ReportFor.agents), so it has no run of a hidden workstream.
  *
@@ -101,10 +103,12 @@ function fieldsForCoordinator(report: TeamReport): Record<string, unknown> {
         completed: t.completed,
         needsOwner: t.needsOwner,
         listed: t.listed,
+        ...(t.findings && { findings: t.findings }),
         ...(t.background && { background: { kind: t.background.kind, until: t.background.until } }),
       })),
       acts: r.acts.map((a) => ({ kind: a.kind, task: a.task, reason: a.reason, at: a.at })),
       stalls: r.stalls,
+      ...(r.unfinished && { unfinished: r.unfinished }),
     })),
     moreRuns: report.moreRuns,
     totals: report.totals,

@@ -167,3 +167,30 @@ test("going back to a ledger of the version before: the starts made since are on
   assert.deepEqual(all(db, requests), started);
   db.close();
 });
+
+test("a delegation from before one could go on with a successor stands after that upgrade as it was, without the owner's tick, and nothing ticks or marks it afterwards", () => {
+  const step = MIGRATIONS.find((m) => m.description.startsWith("Team: a worker delegation may go on with"))!.version;
+  const upTo = MIGRATIONS.filter((m) => m.version < step);
+  const db = openDb(":memory:", upTo);
+  const grants = () =>
+    db
+      .prepare("SELECT * FROM team_worker_grants ORDER BY id")
+      .all()
+      .map((row) => ({ ...row }));
+  const grant = db.prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,reuse,choices,simultaneous,total,created,expires,revoked)
+    VALUES (?,'r',?,1,'d','b','["sample:existing"]','[]',1,1,1,?,?)`);
+  grant.run("over", "t", 9, 5);
+  grant.run("stands", "u", Date.now() + 3_600_000, null);
+  const had = grants();
+  assert.deepEqual(migrate(db, [...upTo, MIGRATIONS.find((m) => m.version === step)!]), [step]);
+  assert.deepEqual(
+    grants(),
+    had.map((row) => ({ ...row, continues: 0, passing: null })),
+  );
+  for (const change of ["continues=1", "passing=1", "leader='another', binding='another'"])
+    assert.throws(() => db.prepare(`UPDATE team_worker_grants SET ${change} WHERE id='stands'`).run(), /delegation|constraint/i, change);
+  // What ended it before ends it still.
+  db.prepare("UPDATE team_worker_grants SET revoked=7 WHERE id='stands'").run();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM team_worker_grants WHERE revoked IS NULL").get()?.n, 0);
+  db.close();
+});

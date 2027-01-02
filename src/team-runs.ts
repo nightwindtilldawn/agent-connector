@@ -12,6 +12,7 @@
 // where Team and agent claims are on and under a live designation, an ended run that stays ended, a turn counted
 // only for a running run while nothing is paused and never past the limit.
 import { randomUUID } from "node:crypto";
+import { statfsSync } from "node:fs";
 import { freemem } from "node:os";
 import {
   type AgentWriteMode,
@@ -67,6 +68,17 @@ export interface Allowed {
    * `reason` one of the engine's fixed sentences still: the coordinator's own words stay with its act.
    */
   coordination?: string;
+}
+
+/**
+ * The leader a task is adopted for under its run's policy (src/team-adoption.ts): what allowed it, the session that
+ * asked under which designation, and its request, by which the same request sent again is known.
+ */
+export interface AdoptedBy extends Allowed {
+  session: string;
+  designation: string;
+  request: string;
+  hash: string;
 }
 
 /** What the owner reviewed when changing a limit: the limit it was, and the project's turns revision the page showed. */
@@ -978,12 +990,17 @@ export class TeamRuns {
    * - The owner adopts what they read: `shown` names the task's revision and the claim on it (null for none) as the
    *   page showed them. What changed since is refused, after claims, requests and offers that are due were settled.
    * - Nothing else may be open on it: an offer or a request to hold it is answered first.
+   *
+   * `by`: the run's leader adopts it under the run's policy (src/team-adoption.ts, which decides whether it may). The
+   * same act with the same checks, recorded as the engine's with the revision that allowed it and who asked, never as
+   * the owner's: so its completion stays the owner's to confirm (TeamWork.planLeaves reads the owner's adoption only).
    */
   adoptTask(
     run: unknown,
     task: unknown,
     shown: { revision?: unknown; claim?: unknown },
     as: { key?: unknown; agent?: unknown; reviewer?: unknown } = {},
+    by?: AdoptedBy,
   ): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
@@ -1059,13 +1076,13 @@ export class TeamRuns {
       const revision = Number(found.revision);
       const written = this.db
         .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision, claim) VALUES (?, 'adopt-task', 'adopted', ?, ?, ?, ?)")
-        .run(at, JSON.stringify({ kind: "owner" }), task, revision, held?.id ?? null);
+        .run(at, JSON.stringify(by ? AUTONOMY : { kind: "owner" }), task, revision, held?.id ?? null);
       const cutoff = Number(written.lastInsertRowid);
       this.recordTask(r.id, { task, key, revision, agent, reviewer });
       this.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = ?").run(cutoff, task);
-      this.event(r.id, "adopt-task", "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff }, at);
+      this.event(r.id, "adopt-task", by ? "engine" : "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff, ...by }, at);
       // As when the owner names a reviewer: a review of the task another session had taken up ends here.
-      this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff });
+      this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff, ...(by && { delegated: true }) });
       this.deps.acted?.(r.id);
       // Those two settle what is due once more, each at its own later reading of the clock. A claim that ran out
       // between the first settlement and theirs is no longer the one the owner adopted the task with: then nothing
@@ -1075,6 +1092,15 @@ export class TeamRuns {
         throw new ClaimError("stale", "The claim on the task ended while it was being adopted. Nothing changed. Read it again.");
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as unknown as RunTaskRow);
     });
+  }
+
+  /**
+   * A task the run's leader asked to adopt and the engine left where it was, for the owner (src/team-adoption.ts):
+   * one line of the run's history, written in that request's transaction. It changes nothing about the task.
+   */
+  recordLeft(run: string, detail: AdoptedBy & { task: string; revision: number; claim: string | null; reasons: readonly string[] }, at: number): void {
+    if (!this.db.isTransaction) throw new Error("recordLeft is called inside the request's transaction.");
+    this.event(run, "adopt-left", "engine", { ...detail }, at);
   }
 
   /** A run's task the owner may rename a session for (its run not ended, still in the run's project), and the name. */
@@ -1539,10 +1565,10 @@ export class TeamRuns {
     if (open.some((r) => !placed.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
     const scoped = placed.some((r) => executionMode(this.db, r.project) === "workstreams");
     if (scoped && (where.projects.length !== 1 || where.project !== where.projects[0])) return refused(TEAM_REFUSALS.unplaced);
-    // A wake-up of the project's coordinator is the one delivery a run pays for outside itself: every check below is
-    // that run's, as for a delivery to one of its own (src/team-delivery.ts).
+    // A wake-up of the project's coordinator, or of an arbiter, is the one delivery a run pays for outside itself: every
+    // check below is that run's, as for a delivery to one of its own (src/team-delivery.ts).
     const payer = binding.run ?? binding.attend_run;
-    const its = scoped ? placed.filter((r) => r.id === payer) : placed;
+    const its = scoped || binding.attend_run ? placed.filter((r) => r.id === payer) : placed;
     if (binding.sender_run && open.some((r) => r.id === binding.sender_run && r.state === "paused"))
       return refused("The sender's Team run is paused. Wait for the owner to resume it.");
     // An approved project pair may include a single-mode recipient. A scoped sender still requires one
@@ -1694,15 +1720,35 @@ export interface WakeReadings {
   /** Sessions in the middle of a turn now. */
   workingSessions: number;
   freeMemoryMb: number;
+  /** The least that is free on a drive a turn needs. Left out where no drive was read. */
+  freeDiskMb?: number;
 }
 
 export interface WakeLimits {
   workingSessions: number;
   freeMemoryMb: number;
+  /** Left out, TEAM_DEFAULTS. */
+  freeDiskMb?: number;
 }
 
 /** Free memory now, in megabytes, as the operating system reports it. */
 export const freeMemoryMb = () => Math.floor(freemem() / (1024 * 1024));
+
+/**
+ * The least that is free on the drives of these folders now, in megabytes, or undefined where none can be read: a drive
+ * that is away says nothing of space, and what needs the folder finds that out by itself.
+ */
+export function freeDiskMb(folders: readonly string[]): number | undefined {
+  const free = folders.flatMap((folder) => {
+    try {
+      const drive = statfsSync(folder);
+      return [Math.floor((drive.bavail * drive.bsize) / (1024 * 1024))];
+    } catch {
+      return [];
+    }
+  });
+  return free.length ? Math.min(...free) : undefined;
+}
 
 /** Whose sessions a reader isn't told of, and how one is known for a session where a look alone can't tell. */
 export interface SessionsUntold {
@@ -1925,15 +1971,16 @@ export const sessionInLedger = (db: Db) => (key: string) =>
     .get(key) !== undefined;
 
 /**
- * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory is below
- * the limit. Too many sessions is said first. A reading that isn't a number holds the wake-up: the engine doesn't
- * start a turn on a guess.
+ * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory or free disk
+ * space is below its limit. Too many sessions is said first. A reading that isn't a number holds the wake-up: the
+ * engine doesn't start a turn on a guess. Disk space that wasn't read at all holds nothing (freeDiskMb).
  */
 export function wakeHold(
   readings: WakeReadings,
   limits: WakeLimits = { workingSessions: TEAM_DEFAULTS.workingSessions, freeMemoryMb: TEAM_DEFAULTS.freeMemoryMb },
-): "sessions-working" | "low-memory" | null {
+): "sessions-working" | "low-memory" | "low-disk" | null {
   if (!Number.isFinite(readings.workingSessions) || readings.workingSessions >= limits.workingSessions) return "sessions-working";
   if (!Number.isFinite(readings.freeMemoryMb) || readings.freeMemoryMb < limits.freeMemoryMb) return "low-memory";
+  if (readings.freeDiskMb !== undefined && !(readings.freeDiskMb >= (limits.freeDiskMb ?? TEAM_DEFAULTS.freeDiskMb))) return "low-disk";
   return null;
 }

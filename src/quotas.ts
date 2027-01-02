@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BalanceBook } from "./balances.ts";
 import { writeJsonFile } from "./json-file.ts";
+import type { UsageWindow } from "./team-provider-stops.ts";
 
 export interface QuotaWindow {
   /** Stable within the agent: "session", "weekly", "weekly-opus", "codex:primary"… */
@@ -112,6 +113,11 @@ export class Quotas extends EventEmitter {
       .map((r) => this.readings.get(r.agent))
       .filter((r): r is QuotaReading => !!r)
       .map((r) => this.balances.decorate(r));
+  }
+
+  /** An agent's usage windows as they were last read, for what waits on them (src/team-provider-stops.ts). Nothing is fetched. */
+  windowsOf(agent: string): UsageWindow[] {
+    return (this.readings.get(agent)?.windows ?? []).map((w) => ({ label: w.short, usedPercent: w.usedPercent, resetAt: w.resetAt }));
   }
 
   /** Reads every agent whose pace allows it; `force` reads any not read in the last minute. */

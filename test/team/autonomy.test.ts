@@ -9,7 +9,7 @@ import { agentsLeftBehind, sessionInLedger } from "../../src/team-runs.ts";
 import { askBefore } from "../../src/transaction.ts";
 import type { Script, ToolAnswer } from "./agents.ts";
 import { deciders, SECOND, verdicts, VERDICTS, whenAsked } from "./checks.ts";
-import { type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
+import { browserPage, type Harness, rehearse, ROUTED, STEADY } from "./harness.ts";
 import { leader, reviewer, type TurnsSeen, worker } from "./scripts.ts";
 import { approvePlan, finish, GOAL, problems, setUpTeam, shown, type Team, teamPlan } from "./team.ts";
 
@@ -159,9 +159,13 @@ test("Team autonomy: with no policy the engine does nothing by itself, and the l
     h.agents.close(team.worker);
     await approveNow(h, run);
     await wait(h, 30);
-    const { work } = await shown(h, team);
+    const { work, run: listed } = await shown(h, team);
     assert.deepEqual([work("a").reservedFor, work("a").listed?.reason], [team.worker, "unassignable"]);
-    assert.deepEqual(await h.owner.autonomy(run.id), { run: run.id, policy: null, stands: false, why: "none", actsUsed: 0, acts: [] });
+    // It says who leads and that this session is there, and names nobody the run would pass to.
+    const { leads, ...rest } = await h.owner.autonomy(run.id);
+    assert.deepEqual(rest, { run: run.id, policy: null, stands: false, why: "none", actsUsed: 0, acts: [] });
+    assert.deepEqual([leads?.session, leads?.presence], [team.leader, "here"]);
+    assert.equal(listed.autonomy, null, "the list of runs says that nothing was ever allowed");
     assert.equal(h.parts.tools.get("team_run"), undefined);
     assert.equal(Number((h.parts.db.prepare("SELECT count(*) AS n FROM work_claims WHERE session = ?").get(spare) as { n: number }).n), 0);
   }));
@@ -177,6 +181,9 @@ test("Team autonomy: a worker that is gone is replaced from the owner's list, an
     h.agents.close(team.worker);
     await approveNow(h, run);
     assert.deepEqual([(await shown(h, team)).work("a").listed?.reason, (await h.owner.autonomy(run.id)).acts.length], ["unassignable", 0]);
+    // The list of runs says how it stands in the policy's own numbers, and names no session.
+    const { policy } = await h.owner.autonomy(run.id);
+    assert.deepEqual((await shown(h, team)).run.autonomy, { why: null, revision: 1, until: policy?.until, actsUsed: 0, actsMax: policy?.actsMax });
     await wait(h, 1);
     assert.equal((await h.owner.autonomy(run.id)).acts.length, 0, "not before the owner's grace period is over");
     await wait(h, 40);
@@ -238,13 +245,48 @@ test("Team autonomy: where the owner allowed it, the claim of a worker that is g
     assert.deepEqual(verdicts(h), VERDICTS);
     const view = await h.owner.autonomy(run.id);
     assert.deepEqual(kinds(view.acts), ["end-claim:a", "replace-worker:a", "replace-worker:b", "replace-worker:c"]);
+    // It had its grace time before its claim was ended, and isn't waited for once more. Seen in a run of real sessions:
+    // meanwhile the leader asked the coordinator for another worker, and the coordinator the owner.
+    const [ended, given] = view.acts.map((a) => a.at);
+    assert.ok(given! - ended! < 2 * 60_000, `${(given! - ended!) / 1000} seconds later`);
     // The history of the claim names the engine and why. The owner ended nothing.
-    const ended = h.parts.db
+    const revoked = h.parts.db
       .prepare("SELECT json_extract(actor, '$.component') AS by, outcome, reason FROM work_events WHERE action = 'claim-end' AND outcome = 'revoked'")
       .all()
       .map((r) => ({ ...r }));
-    assert.deepEqual(ended, [{ by: "team-autonomy", outcome: "revoked", reason: "worker-gone" }]);
+    assert.deepEqual(revoked, [{ by: "team-autonomy", outcome: "revoked", reason: "worker-gone" }]);
     assert.equal(h.owner.runActions.filter((a) => a !== "start-run" && a !== "approve-plan").length, 0);
+  }));
+
+// Found by the fourth independent review: the claim the engine had ended once stood for a grace time that a later absence never had.
+test("Team autonomy: a worker that was seen again after its claim was ended has a whole grace time when it goes once more", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 3, endGoneClaims: true });
+    await h.settle();
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      for (const task of view.tasks) if (task.offer && task.id.endsWith("-a")) await turn.call("claim_task", { task: task.id, offer: task.offer.id });
+      h.agents.close(team.worker);
+    });
+    // Nobody can take its place for now.
+    h.agents.close(spare);
+    await approveNow(h, run);
+    const acts = async () => kinds((await h.owner.autonomy(run.id)).acts).filter((k) => k.endsWith(":a"));
+    for (let i = 0; i < 20 && !(await acts()).length; i++) await wait(h, 1);
+    assert.deepEqual(await acts(), ["end-claim:a"]);
+    await wait(h, 6);
+    // It is there again for a moment, takes up nothing, and goes. Now somebody could take its place.
+    h.agents.script(team.worker, async () => {});
+    h.agents.reopen(team.worker);
+    await wait(h, 1);
+    h.agents.close(team.worker);
+    h.agents.reopen(spare);
+    await wait(h, 2);
+    assert.deepEqual(await acts(), ["end-claim:a"], "not before it was gone for the whole time again");
+    await wait(h, 4);
+    assert.deepEqual(await acts(), ["end-claim:a", "replace-worker:a"]);
   }));
 
 test("Team autonomy: a worker that started its tests and went keeps its claim while they run, and loses it only once they were due", () =>
@@ -714,7 +756,7 @@ test("Team autonomy: a leader that also reviews keeps its run when only a review
     h.agents.close(team.leader);
     const autonomy = h.parts.teamAutonomy as unknown as { deps: { wakes: { list(filter: unknown): Array<Record<string, unknown>> } } };
     const real = autonomy.deps.wakes;
-    const held = (reason: string) => ({ recipient: team.leader, state: "waiting", hold: "closed", causes: [{ reason, task: "t" }] });
+    const held = (reason: string) => ({ run: run.id, recipient: team.leader, state: "waiting", hold: "closed", causes: [{ reason, task: "t" }] });
     let reason = "review-ready";
     autonomy.deps.wakes = { list: (filter) => [...real.list(filter).filter((w) => w.recipient !== team.leader), held(reason)] };
     await wait(h, 5);
@@ -733,28 +775,6 @@ function presenceAs(h: Harness, answer: (session: string) => Presence | undefine
   const deps = (h.parts.teamAutonomy as unknown as { deps: { presence: (session: string) => Promise<Presence> } }).deps;
   const real = deps.presence;
   deps.presence = async (session) => (await answer(session)) ?? real(session);
-}
-
-/** A browser page signed in through the app's own pairing: an owner's page, and not the desktop app. */
-async function page(h: Harness) {
-  const bind = "b".repeat(64);
-  const { body: link } = await h.workbench("POST", "/api/v1/workbench/pair-codes");
-  const paired = await fetch(`${h.url}/api/v1/workbench/pair`, {
-    method: "POST",
-    headers: { origin: h.url, "content-type": "application/json" },
-    body: JSON.stringify({ code: link.code, bind }),
-  });
-  assert.equal(paired.status, 200);
-  const cookie = String(paired.headers.get("set-cookie")).split(";")[0];
-  const ask = async (method: "GET" | "POST", path: string, body?: unknown) => {
-    const res = await fetch(`${h.url}${path}`, {
-      method,
-      headers: { cookie, "x-workbench-bind": bind, origin: h.url, "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    return { status: res.status, body: (await res.json()) as Record<string, any> };
-  };
-  return ask;
 }
 
 test("Team autonomy: a form opened before a withdrawal, or before the time ran out, puts nothing back", () =>
@@ -847,7 +867,7 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
     const path = "/api/v1/working-state/autonomy";
 
     // A browser page reads the policy and can withdraw it. It can't write one, and can't start a run with one.
-    const browser = await page(h);
+    const browser = await browserPage(h);
     assert.equal((await browser("GET", `${path}?run=${run.id}`)).body.policy.revision, 1);
     assert.equal((await browser("POST", path, { action: "set", run: run.id, standing: true, revision: 1, ...policy, actsMax: 200 })).status, 403);
     assert.equal((await h.owner.autonomy(run.id)).policy?.actsMax, 40);
@@ -891,7 +911,7 @@ test("Team autonomy: a policy is the desktop owner's to write, for the revision 
       }
       assert.deepEqual(
         [...new Set(named)].sort(),
-        ["board", "organization", "plans", "report", "wakes"],
+        ["autonomy", "board", "organization", "plans", "report", "wakes"],
         "which of these answers name the leader changed: check each is still read here",
       );
       // An action's answer: the owner sets the run's limit to what it is, and is answered the run with its leader.

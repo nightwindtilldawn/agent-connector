@@ -23,6 +23,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   CLEARABLE_REASONS,
+  type HeldWith,
   type LeaderItem,
   type LeaderUntold,
   NEEDS_OWNER_REASONS,
@@ -42,22 +43,27 @@ import {
 import { type BesideKnows, type BesideWhen, type Judged, judgedBeside, type Others, othersBeside } from "./team-beside.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
+import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, leaderCould, sameBlocker } from "./team-blockers.ts";
+import { type Circle, circleNamed, circleSubject, followCircle, isCircle, type Leaders, leadersCircle, policyStands, toldByCircle } from "./team-circles.ts";
+import { lateWrites } from "./team-handoffs.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
+import type { ProviderStop } from "./team-provider-stops.ts";
+import { quietTurns } from "./team-quiet-turns.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
+import { REVIEWER_ROUND } from "./team-review-history.ts";
 import {
+  arbitrationOf,
   dismissedWhole,
   type LeaderRounds,
   lastHeldReview,
   leadersRound,
-  openArbitration,
   progressOf,
   roundOf,
   standingHold,
   withoutProgress,
 } from "./team-review-rounds.ts";
-import { runTaskOf } from "./team-runs.ts";
+import { type Allowed, runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
 import { latestWords } from "./team-updates.ts";
 import { callsName } from "./turn-changes.ts";
@@ -94,6 +100,8 @@ export interface TeamCauses {
   left?(session: string, now?: number): { turn: number; at: number } | null;
   /** Whether a session is in a turn, or may be in one that no record tells of. */
   inTurn?(session: string, now: number): boolean;
+  /** What the session's provider stopped its last turns at, or null (`TeamWakes.providerStop`). Without it no turn counts as stopped by one. */
+  providerStop?(session: string, now: number): ProviderStop | null;
 }
 
 /** A session that is in no turn has this long, from when it was told of something, to show any sign of a turn. */
@@ -147,6 +155,8 @@ export interface ToldCause {
   at: number;
   /** The last turn of the session that raised it, by its record, or null if none did. */
   turn: number | null;
+  /** Whether a turn raised it that its provider didn't stop: the session was asked before, and could have answered. */
+  askedBefore: boolean;
   /**
    * How far the ledger had got then. A turn after `turn` was under way when it was told, or came later. An event or a
    * plan after the others is no older than what raised it last, or than the wake-up that told it.
@@ -290,6 +300,8 @@ export interface TeamWorkHost {
    * (TeamAutonomy.leaderRounds). Without it no leader manages any.
    */
   leaderRounds?: (run: string, now: number) => LeaderRounds;
+  /** Whether a policy of the owner's stands for a run now, so that nobody need be there (TeamAutonomy.standing). Without it none does. */
+  unattended?: (run: string, now: number) => boolean;
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
@@ -305,6 +317,11 @@ export interface TeamWorkHost {
    * null, nothing was seen and a wait is due when its time has come.
    */
   checks?: (wait: Wait) => ChecksSeen | null;
+  /**
+   * Notes that a claim's holder waits for the checks of its branch, where they still run: as its own report of such a
+   * wait would (NOTED_WAIT, src/team-waits.ts). False where none runs, or that can't be told. Inside the caller's transaction.
+   */
+  waitsOnChecks?: (claim: string, at: number) => boolean;
   causes?: TeamCauses;
 }
 
@@ -397,7 +414,7 @@ export const ownersStep = (t: Pick<TeamTask, "needsOwner">): boolean => t.needsO
  * again before it is sent. After two counting change requests in a row the engine sends nothing more of the task, but
  * that it is done.
  */
-const tellsOf = (t: TeamTask): boolean => t.approved && !t.needsOwner.includes("disagreement");
+export const tellsOf = (t: TeamTask): boolean => t.approved && !t.needsOwner.includes("disagreement");
 
 /** Something a session left undone turn after turn, as src/team-owed.ts recorded it. */
 export interface Stall {
@@ -438,20 +455,36 @@ interface Trouble extends Pick<LeaderItem, "item" | "reason"> {
   subject: string;
   session: string | null;
   at: number;
+  /** When it arose: a worker that says the same again is blocked since the first time. */
+  since: number;
+  /** For a blocker that is part of a circle: its tasks, this one among them. */
+  circle?: string[];
 }
+
+/** The circle a task's blocker is part of that its leader is to break first, or null (src/team-circles.ts). */
+const circleOfBlocker = (db: Db, task: string, blocker: Pick<Blocker, "on">): Circle | null => {
+  const circle = blocker.on === null ? null : leadersCircle(db, task);
+  return circle?.tasks.includes(blocker.on as string) ? circle : null;
+};
+/** Whether an answer of the leader's to one of a circle's workers is written and comes by itself: then it is broken in a moment. */
+const circleAnswered = (db: Db, circle: Circle): boolean => circle.tasks.some((task) => answerWaits(db, task));
 
 /**
  * What is wrong with a run's task now that whoever leads the run is told of. The one place that says so: a wake-up for
  * it stands while it is here (teamStands), and list_tasks names it to the leader by the same subject (needsAttention),
  * which is how a read settles it (teamShows).
  */
-function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] {
+export function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] {
   const found: Trouble[] = [];
   // What the worker waits for now, as long as that is the leader's to act on.
   const blocker = blockerOf(db, t);
-  if (blocker?.to === "run-leader" && !answerWaits(db, t.task)) {
+  const circle = blocker?.to === "run-leader" ? circleOfBlocker(db, t.task, blocker) : null;
+  if (blocker?.to === "run-leader" && !(circle ? circleAnswered(db, circle) : answerWaits(db, t.task))) {
     const holder = db.prepare("SELECT session FROM work_claims WHERE task = ? AND state = 'active'").get(t.task) as { session: string } | undefined;
-    found.push({ cause: "task-blocked", subject: blocker.subject, item: "blocker", reason: "blocked", session: holder?.session ?? null, at: blocker.at });
+    const said = { cause: "task-blocked", item: "blocker", session: holder?.session ?? null } as const;
+    // One that waits for a task that waits for it is told of with the others, by one name for all of them.
+    if (circle) found.push({ ...said, subject: circleSubject(circle), reason: "waits-in-circle", at: circle.at, since: circle.at, circle: circle.tasks });
+    else found.push({ ...said, subject: blocker.subject, reason: "blocked", at: blocker.at, since: blocker.since });
   }
   // What a session left undone, while it is still that session's to do. What the session that leads by now left undone
   // itself is no news to it: that is only the owner's to hear.
@@ -461,7 +494,19 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
   const own = stalls.filter((s) => s.session === leader?.session);
   const standing = stalls.filter((s) => !own.includes(s) && stallStands(owes, s));
   for (const s of standing)
-    found.push({ cause: "task-stalled", subject: `held:${Number(s.held)}`, item: items[s.reason], reason: "stalled", session: s.session, at: Number(s.at) });
+    found.push({
+      cause: "task-stalled",
+      subject: `held:${Number(s.held)}`,
+      item: items[s.reason],
+      reason: "stalled",
+      session: s.session,
+      at: Number(s.at),
+      since: Number(s.at),
+    });
+  // What waits for a session whose turn may be stuck (src/team-quiet-turns.ts).
+  for (const q of quietTurns(db, t.task, owes(t.run, t.task)))
+    if (q.session !== leader?.session)
+      found.push({ cause: "task-stalled", subject: `held:${q.held}`, item: items[q.reason], reason: "turn-quiet", session: q.session, at: q.at, since: q.at });
   // Listed for the owner by the engine's record of the task, the last time it was. One that nobody was on isn't any
   // more once somebody offered it to a session: it is that session's, or the owner's, to answer.
   const listing = db
@@ -473,7 +518,7 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
   // until it handed the task to the owner.
   const hold = standingHold(db, t.task);
   if (hold?.state === "held")
-    found.push({ cause: "task-stalled", subject: `held:${hold.held}`, item: "review", reason: "no-progress", session: null, at: hold.at });
+    found.push({ cause: "task-stalled", subject: `held:${hold.held}`, item: "review", reason: "no-progress", session: null, at: hold.at, since: hold.at });
   const offered = () => db.prepare("SELECT 1 FROM work_offers WHERE task = ? AND state IN ('held', 'pending')").get(t.task) !== undefined;
   if (listing.seq !== null && ![...own, ...standing].some((s) => Number(s.held) === Number(listing.seq)) && !(listing.listed === "stalled" && offered()))
     found.push({
@@ -483,6 +528,7 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
       reason: listing.listed,
       session: null,
       at: Number(listing.listed_at),
+      since: Number(listing.listed_at),
     });
   return found;
 }
@@ -492,9 +538,15 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
  * (src/team-wakes.ts). Each reads the ledger as it is when it is asked. A cause that asks a session for something
  * stands while that is something it owes the run (src/team-owes.ts) and its call would be let through now. The others
  * are news for the leader. Each stands for the one event its subject names: once the same has happened again to the
- * same record, that is another cause, and this one is over.
+ * same record, that is another cause, and this one is over. `clock`: for whether the owner's policy stands for a run
+ * right now, which a circle of its tasks is told of under.
  */
-export function teamStands(db: Db, owes: TeamWorkHost["owes"], blind: TeamWorkHost["leaderBlind"]): Record<WorkWakeReason, StandsNow> {
+export function teamStands(
+  db: Db,
+  owes: TeamWorkHost["owes"],
+  blind: TeamWorkHost["leaderBlind"],
+  clock: () => number = Date.now,
+): Record<WorkWakeReason, StandsNow> {
   const asks: StandsNow = (cause, recipient, run) => {
     const o = stillOwed(owes(run.id, cause.task), { ...cause, session: recipient });
     return o ? (o.stop ? null : true) : false;
@@ -509,13 +561,19 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"], blind: TeamWorkHo
     if (!led(run.id) || !t?.approved || !troublesOf(db, owes, t).some((x) => x.cause === cause.reason && x.subject === cause.subject)) return false;
     return tellsOf(t) && !(cause.reason === "task-stalled" && blind(run.id, t.task)) ? true : null;
   };
+  // A circle is no one task's: it stands while its tasks wait for each other. Only the leader's view names it.
+  const circle: StandsNow = (cause, _recipient, run) => {
+    const c = circleNamed(db, cause.subject);
+    if (!led(run.id) || c?.run !== run.id || !policyStands(db, run.id, clock()) || circleAnswered(db, c)) return false;
+    return c.tasks.some((task) => blind(run.id, task)) ? null : true;
+  };
   return {
     "plan-requested": asks,
     "task-offered": asks,
     "review-ready": asks,
     "changes-requested": asks,
     "work-open": asks,
-    "task-blocked": trouble,
+    "task-blocked": (cause, recipient, run) => (isCircle(cause.subject) ? circle : trouble)(cause, recipient, run),
     "task-stalled": trouble,
     // It finished, whatever the owner edits in it since: only a task that is no longer done, was opened again since,
     // or is no longer the run's, has nothing left to tell of that time.
@@ -589,8 +647,9 @@ export function teamShows(db: Db): Record<WorkWakeReason, ShowsIt> {
       const claim = taskOf(cause, answer)?.claim;
       return waitDue(cause, answer) && !!claim && "id" in claim && claim.id === recordOf(cause);
     },
-    // This very blocker: the task may be shown as blocked on another by now.
+    // This very blocker: the task may be shown as blocked on another by now. A circle is named on each task blocked in it.
     "task-blocked": (cause, _recipient, _run, answer) => {
+      if (isCircle(cause.subject)) return !!(answer as Answer).tasks?.some((t) => t.overseen?.needsAttention?.some((x) => x.id === cause.subject));
       const seen = taskOf(cause, answer)?.overseen;
       const blocker = seen?.progress === "blocked" ? seen.agentReported?.blocker : undefined;
       if (!seen || blocker === undefined) return false;
@@ -792,13 +851,14 @@ export class TeamWork {
   needsAttention(task: string, hideHolder: boolean, may: { message(session: string): boolean; offer: boolean }): LeaderItem[] {
     const t = this.host.automatic ? teamTask(this.db, task) : null;
     if (!t || !tellsOf(t)) return [];
-    return troublesOf(this.db, this.host.owes, t).map(({ subject, item, reason, session, at }) => {
+    return troublesOf(this.db, this.host.owes, t).map(({ subject, item, reason, session, at, circle }) => {
       const named = session !== null && (item === "review" || !hideHolder);
       return {
         id: subject,
         item,
         reason,
         ...(named && { session }),
+        ...(circle && { circle }),
         since: new Date(at).toISOString(),
         // A task its plan names a session for is offered only by the plan (WorkOffers, `reservedByPlan`).
         next:
@@ -943,14 +1003,34 @@ export class TeamWork {
     const tasks = this.db
       .prepare("SELECT DISTINCT b.task FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task WHERE b.state = 'current'")
       .all() as Array<{ task: string }>;
-    for (const { task } of tasks) followCircle(this.db, task, this.underReview);
+    for (const { task } of tasks) this.followCircle(task);
   }
+
+  /** Whether a task waits in a circle now, and whose that is, is taken in for every task of it (src/team-circles.ts). */
+  private followCircle(task: string) {
+    followCircle(this.db, task, this.underReview, this.leaders, this.host.clock());
+  }
+
+  /**
+   * A circle is its run's leader's to break first while the owner's policy stands for the run, all of it is the run's at
+   * the revisions the owner approved, and the leader could act on each blocker in it if the tasks didn't wait for each
+   * other: none of them is the owner's, or held by the leader itself.
+   */
+  private readonly leaders: Leaders = (tasks) => {
+    const found = tasks.map((task) => teamTask(this.db, task));
+    const run = found[0]?.run;
+    if (!run || !policyStands(this.db, run, this.host.clock())) return null;
+    const all = found.flatMap((t) => (t?.run === run && tellsOf(t) ? [t] : []));
+    const could = all.map((t) => leaderCould(this.db, t));
+    if (all.length < tasks.length || could.includes(false) || !could.includes(true)) return null;
+    return { run, revisions: all.map((t) => t.revision), told: () => all.every((t) => this.host.leaderBlind(run, t.task) === null) };
+  };
 
   /** What became of a task's blockers is written before anything is asked, told or listed by them (src/team-blockers.ts). */
   private follow(t: TeamTask) {
     if (!this.host.automatic) return;
     followBlockers(this.db, t, this.activeClaim(t.task) ?? null);
-    followCircle(this.db, t.task, this.underReview);
+    this.followCircle(t.task);
   }
 
   /** By the verdict everything else goes by (WorkReviews.deciding): the counting one, of the reviewer the task names now. */
@@ -968,7 +1048,21 @@ export class TeamWork {
    */
   private tellBlocker(t: TeamTask, at: number) {
     const blocker = blockerOf(this.db, t);
-    if (blocker?.to === "run-leader" && !answerWaits(this.db, t.task)) this.tell(t, "task-blocked", blocker.subject, at);
+    if (blocker?.to !== "run-leader") return;
+    const circle = circleOfBlocker(this.db, t.task, blocker);
+    if (circle) {
+      if (!circleAnswered(this.db, circle)) this.tell(t, "task-blocked", circleSubject(circle), at);
+      return;
+    }
+    if (answerWaits(this.db, t.task)) return;
+    // It was told of this one with its circle. That is broken, and what this task waited for goes on.
+    if (this.goesOn(t, blocker) && toldByCircle(this.db, t.task)) return;
+    this.tell(t, "task-blocked", blocker.subject, at);
+  }
+
+  /** Whether a blocker names an open task of the same run: it is settled once that is done. */
+  private goesOn(t: TeamTask, blocker: Blocker): boolean {
+    return blocker.on !== null && teamTask(this.db, blocker.on)?.run === t.run && this.host.task(blocker.on)?.status === "open";
   }
 
   // ---- before a transaction ----
@@ -1131,7 +1225,7 @@ export class TeamWork {
     const tasks = teamTasks(this.db);
     for (const t of tasks) this.follow(t);
     // Once more, now that all is written that each of them can wait for.
-    if (this.host.automatic) for (const t of tasks) followCircle(this.db, t.task, this.underReview);
+    if (this.host.automatic) for (const t of tasks) this.followCircle(t.task);
     for (const t of tasks) {
       const task = this.host.task(t.task);
       if (!task) continue;
@@ -1346,9 +1440,10 @@ export class TeamWork {
   /**
    * The owner offers a reserved task again: the engine's one offer was spent, and this makes it once more, by the same
    * rule. `held` names what the page showed (`listed.id`): the offer or claim that ended, and no later one, so the
-   * same request sent twice never makes a second offer the owner didn't ask for.
+   * same request sent twice never makes a second offer the owner didn't ask for. `allowed`: the engine does it, by the
+   * run's policy that says so (TeamAutonomy).
    */
-  offerAgain(task: unknown, held: unknown, at: number): { task: string; offer: string | null; phase: Phase } {
+  offerAgain(task: unknown, held: unknown, at: number, allowed?: Allowed): { task: string; offer: string | null; phase: Phase } {
     const t = typeof task === "string" ? teamTask(this.db, task) : null;
     if (!t) throw new ClaimError("unknown", "That task isn't one of a run's tasks now.");
     if (!t.agent) throw new ClaimError("not-reserved", "This task names no session. Name one for it first.");
@@ -1359,7 +1454,12 @@ export class TeamWork {
       throw new ClaimError("listing-changed", "What happened to this task changed since the page showed it. Look again.");
     this.unmark(t, ["unassignable"], at);
     this.keep({ ...this.work(t), phase: "waiting", offer: null, claim: null, listed: null, listed_at: null, last: "offer-again" }, at);
-    this.host.event(OWNER, { action: "team-offer-again", outcome: "waiting", task: t.task, revision: this.host.task(t.task)?.revision ?? null }, at);
+    const { revision } = this.host.task(t.task) ?? { revision: null };
+    this.host.event(
+      allowed ? ENGINE : OWNER,
+      { action: "team-offer-again", outcome: "waiting", task: t.task, revision, ...(allowed && { reason: allowed.reason }) },
+      at,
+    );
     this.advance(at);
     const w = this.work(t);
     return { task: t.task, offer: w.phase === "offered" ? w.offer : null, phase: w.phase };
@@ -1713,6 +1813,12 @@ export class TeamWork {
       .map((r) => ({ r, seq: this.host.reviews.verdictEvent(r.id) ?? 0 }))
       .sort((a, b) => a.seq - b.seq)
       .map(({ r }) => r);
+  }
+
+  /** The task's counting verdicts, as they were given and in that order, for what the report counts of them. */
+  verdicts(task: string): Array<{ id: string; review: string | null }> {
+    const project = this.host.task(task)?.project;
+    return project ? this.counting(task, this.host.settings(project)).map(({ id, review }) => ({ id, review })) : [];
   }
 
   /**
@@ -2158,6 +2264,11 @@ export class TeamWork {
       if (missing) missing.key += `|${untold}`;
       else find(`untold:${session}|${untold}`, "unassessed", "no-record", session);
     }
+    // A session a handoff took the task from that changed the task's files after it (src/team-handoffs.ts): nobody
+    // holds those changes. None for a task no handoff moved.
+    const late = lateWrites(this.db, task);
+    for (const w of late.waits) waitFor(w.what, w.session);
+    for (const w of late.writes) find(w.key, "unassessed", "shared-folder", w.session, w.files);
     // A log is named before a folder that wasn't looked at: with one unread, no look is the last word anyway.
     const wait = waits.has("folder") && waits.has("history") ? "history" : ([...waits.keys()][0] ?? null);
     return { wait, waits, findings: [...findings.values()], holds: windows, turns: [...turns] };
@@ -2226,7 +2337,11 @@ export class TeamWork {
         : (this.db
             .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
             .get(turn.changesId, turn.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
-    const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
+    const all =
+      measured &&
+      parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean; before?: boolean }> | null>(measured.files, null);
+    // (A file that left the folder with its branch is as it was: no change of anybody's.)
+    const list = Array.isArray(all) ? all.filter((f) => !f.branch) : all;
     const others = this.besides(turn, when, judged);
     // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
     const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
@@ -2263,9 +2378,14 @@ export class TeamWork {
     }
     // Its paths are from the folder the turn ran in. Where nothing says which that was, it is each its session worked in.
     // With another session at work elsewhere in the checkout too, only what this turn's own calls named is its own.
+    // (One that stood so before the turn began, as far as anybody can tell, isn't shown to be the turn's.)
     for (const f of its)
       for (const file of (typeof check?.place === "string" ? [check.place] : places()).map((place) => changedFile(f, place)))
-        if (file.concern) (others.may(file.path) && !named(f) ? anyones : sensitive).set(`${file.status} ${file.path}`, file);
+        if (file.concern)
+          ((others.may(file.path) && !named(f)) || (f.before && anyones.has(`${file.status} ${file.path}`)) ? anyones : sensitive).set(
+            `${file.status} ${file.path}`,
+            file,
+          );
     return decided();
   }
 
@@ -2499,10 +2619,23 @@ export class TeamWork {
    * unless its client has it in one all the same (TeamCauses.inTurn). One that names an open task of the run waits for that: it goes on by itself, or is itself what the owner is shown.
    */
   private unanswered(t: TeamTask, blocker: Blocker): "unanswered" | null {
+    return this.goesOn(t, blocker) || answerWaits(this.db, t.task) ? null : this.ignored(t, blocker.subject);
+  }
+
+  /**
+   * The same of a circle the leader was to break: it stands, and nobody but the owner will act on it now. None of its
+   * tasks goes on by itself, so that each names another says nothing. `circular`: its leader can't be told of it now.
+   */
+  private unbroken(t: TeamTask, circle: Circle): "unanswered" | "circular" | null {
+    if (circleAnswered(this.db, circle)) return null;
+    return this.host.leaderBlind(t.run, t.task) ? "circular" : this.ignored(t, circleSubject(circle));
+  }
+
+  /** Whether the leader was told of this, and its turns since ended without anything that settled it. */
+  private ignored(t: TeamTask, subject: string): "unanswered" | null {
     const leader = this.db.prepare("SELECT session FROM work_designations WHERE id = ?").get(t.leader) as { session: string } | undefined;
-    if (!leader || (blocker.on !== null && teamTask(this.db, blocker.on)?.run === t.run && this.host.task(blocker.on)?.status === "open")) return null;
-    const told = this.host.causes?.told?.({ reason: "task-blocked", record: blocker.subject }, leader.session, t.run);
-    if (told?.state !== "told" || answerWaits(this.db, t.task)) return null;
+    const told = leader && this.host.causes?.told?.({ reason: "task-blocked", record: subject }, leader.session, t.run);
+    if (!leader || told?.state !== "told") return null;
     const now = this.host.clock();
     const left = this.host.causes?.left?.(leader.session, now) ?? null;
     const turns = this.db
@@ -2514,7 +2647,7 @@ export class TeamWork {
       .prepare(
         "SELECT 1 FROM team_wake_causes c JOIN team_wakes w ON w.id = c.wake AND w.state = 'unanswered' WHERE c.run = ? AND c.reason = 'task-blocked' AND c.subject = ? AND c.state = 'sent'",
       )
-      .get(t.run, blocker.subject);
+      .get(t.run, subject);
     if (Number(turns.open) > 0) return null;
     if (ignored || Number(turns.ended ?? 0) >= told.at) return "unanswered";
     return silentSince(this.db, leader.session, told.at, now) !== null && !this.host.causes?.inTurn?.(leader.session, now) ? "unanswered" : null;
@@ -2550,7 +2683,10 @@ export class TeamWork {
           place: string | null;
         }
       | undefined;
-    const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(row?.files ?? null, null);
+    const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean; before?: boolean }> | null>(
+      row?.files ?? null,
+      null,
+    );
     const beside = parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(row?.beside ?? null, null);
     const files = new Map<string, { path: string; status: string; concern?: string; around?: true }>();
     const add = ({ path, status, concern }: TeamFinding["files"][number], its: boolean) => {
@@ -2561,13 +2697,20 @@ export class TeamWork {
     const others = row && this.besides(row, "later");
     for (const f of beside ?? []) add(f, !f.early && (!others?.may(f.path) || others.named(f)));
     for (const f of own ?? []) {
+      if (f.branch) continue;
       const file = changedFile(f, row?.place ?? "");
-      add(file, (shared || f.attributed !== false) && (!others?.may(file.path) || (shared ? f.attributed === true : others.named(f))));
+      // One that stood so when the turn before was measured isn't known to be this one's.
+      add(file, !f.before && (shared || f.attributed !== false) && (!others?.may(file.path) || (shared ? f.attributed === true : others.named(f))));
     }
     const whole = own !== null && beside !== null && (row?.status === "complete" || shared);
     if (own === null && !files.size) return { files: null };
     const all = [...files.values()];
     return { files: [...all.filter((f) => f.concern), ...all.filter((f) => !f.concern)], ...(!whole && { partly: true }) };
+  }
+
+  /** Whether a turn is known to have changed a file itself (src/team-owed.ts). */
+  changed(turn: number): boolean {
+    return this.changedIn(turn).files?.some((f) => !f.around) ?? false;
   }
 
   /** The session a claim is or was held by. */
@@ -2579,6 +2722,42 @@ export class TeamWork {
   private sentBack(task: string, settings: ProjectWorkSettings): number {
     const rows = this.db.prepare("SELECT * FROM work_reviews WHERE task = ? AND state = 'changes-requested'").all(task) as unknown as ReviewRow[];
     return rows.filter((r) => this.host.reviews.countsByRule(r, settings)).length;
+  }
+
+  /**
+   * A task's review history round by round (TeamTaskView.reviewRounds): each verdict with whether its reviewer was the
+   * session of the round before, there or taken up again, or another. Read from the verdicts themselves and from what
+   * the run's history says became of a reviewer between two rounds (REVIEWER_ROUND). It decides nothing.
+   */
+  private reviewRounds(run: string, task: string): NonNullable<TeamTaskView["reviewRounds"]> {
+    // A verdict's own number counts within its proposal only. Across a task's proposals the order is the ledger's, as
+    // the review history has it (src/team-review-history.ts): a clock can be set back, a sequence can't.
+    const given = this.db
+      .prepare(
+        `SELECT r.id, r.proposal, r.session, r.state, r.verdict_at,
+                (SELECT max(e.seq) FROM work_events e WHERE e.review = r.id AND e.action = 'review-verdict' AND e.outcome <> 'refused') AS given
+           FROM work_reviews r
+          WHERE r.task = ? AND r.verdict_seq IS NOT NULL AND r.state IN ('approved', 'changes-requested') ORDER BY given, r.verdict_at, r.id`,
+      )
+      .all(task) as Array<{ id: string; proposal: string; session: string; state: string; verdict_at: number | null }>;
+    if (!given.length) return [];
+    const noted = (
+      this.db
+        .prepare(`SELECT detail FROM team_run_events WHERE run = ? AND action = '${REVIEWER_ROUND}' AND json_extract(detail, '$.task') = ? ORDER BY seq`)
+        .all(run, task) as Array<{ detail: string }>
+    ).map((e) => JSON.parse(e.detail) as { proposal?: string; session?: string; outcome?: string; reason?: string });
+    return given.map((v, i) => {
+      const round = { review: v.id, reviewer: v.session, verdict: v.state, at: Number(v.verdict_at ?? 0) };
+      const before = given[i - 1];
+      if (!before) return { ...round, continuity: "first" as const };
+      if (before.session === v.session) {
+        const resumed = noted.some((n) => n.outcome === "resumed" && n.proposal === v.proposal && n.session === v.session);
+        return { ...round, continuity: resumed ? ("resumed" as const) : ("same" as const) };
+      }
+      // Why the reviewer of the round before wasn't taken up again for this proposal, where the engine tried to.
+      const reason = noted.findLast((n) => n.outcome === "not-resumed" && n.proposal === v.proposal && n.session === before.session)?.reason;
+      return { ...round, continuity: "replaced" as const, ...(typeof reason === "string" && { reason }) };
+    });
   }
 
   /** Each task of a run as the owner's page shows it: where it stands, why the owner is shown it, and what the owner can do. */
@@ -2667,6 +2846,16 @@ export class TeamWork {
           ? task.dependencies.find((d) => (this.host.task(d)?.status ?? "cancelled") === "cancelled")
           : undefined;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
+      const arbitration = arbitrationOf(this.db, row.task, this.host.clock());
+      const hold = running && t?.approved && task.status === "open" ? standingHold(this.db, row.task) : null;
+      // With no policy that lets the leader manage rounds (withdrawn, past its time, its steps used) nobody but the
+      // owner can end the hold, from that moment: the engine marks the task when it next looks at it.
+      const heldWith: HeldWith =
+        needsOwner.includes("disagreement") || (hold && this.leaderRounds(hold.run) === null)
+          ? "with-owner"
+          : arbitration?.state === "open" && arbitration.current
+            ? "with-arbiter"
+            : "with-leader";
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
         // Whatever it was listed for, and also once it is edited: until its part is there again, no session can do anything with it.
@@ -2678,27 +2867,25 @@ export class TeamWork {
         if (adrift) return now("scope-unavailable", task.updatedAt);
         if (edited) return now("task-edited", task.updatedAt);
         // Held after review rounds without progress (src/team-review-rounds.ts). `last`: whose it is to end now.
-        const hold = standingHold(this.db, row.task);
-        if (hold)
-          return {
-            id: `held:${hold.held}`,
-            reason: "no-progress",
-            at: hold.at,
-            last: needsOwner.includes("disagreement") ? "with-owner" : openArbitration(this.db, row.task) ? "with-arbiter" : "with-leader",
-          };
+        if (hold) return { id: `held:${hold.held}`, reason: "no-progress", at: hold.at, last: heldWith };
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
+        // The session it waits for has been in one turn for long without a sign of work (src/team-quiet-turns.ts).
+        const quiet = quietTurns(this.db, row.task, owed)[0];
+        if (quiet) return { id: `held:${quiet.held}`, reason: "turn-quiet", at: quiet.at, last: quiet.reason };
         if (worker) return now("worker-cannot-report", Number(claim?.acquired_at), worker);
         // Its offer waits for a session that couldn't accept it, so nobody asks it to. One past its time ends by itself.
         if (offer && taker && taker !== "no-offer") return now("worker-cannot-claim", Number(offer.created_at), taker);
         // Its worker waits for somebody else, and nobody but the owner will act now. `last` is why. While a proposal
         // of it waits for a review that isn't against it, that goes on.
         const blocker = owed.some((o) => o.reason === "review-ready") ? null : blockerOf(this.db, t);
-        const why = blocker && (blocker.why ?? this.unanswered(t, blocker));
+        const inside = blocker && circleOfBlocker(this.db, row.task, blocker);
+        const why = blocker && (blocker.why ?? (inside ? this.unbroken(t, inside) : this.unanswered(t, blocker)));
         if (blocker && why) return now("worker-blocked", blocker.at, why);
-        // It waits for a task that waits for it: neither is done until the owner breaks that.
-        if (circle) return now("waits-in-circle", circle.at);
+        // It waits for a task that waits for it: neither is done until the owner breaks that, or its leader, who is asked first.
+        const leads = circle && leadersCircle(this.db, row.task);
+        if (circle && (!leads || this.unbroken(t, leads))) return now("waits-in-circle", circle.at);
         if (lost !== undefined) return now("dependency-cancelled", this.host.task(lost)?.updatedAt ?? task.updatedAt);
         if (!pending || !settings || task.status !== "open") return null;
         if (stop) return now("reviewer-cannot-review", Number(pending.at), stop);
@@ -2769,6 +2956,12 @@ export class TeamWork {
           ...(background && { background: { kind: background.kind, note: background.note, until: background.until } }),
           folder: waited === "folder-unread" || shown?.reason === "folder-unread" ? this.folderBlock(row.agent) : null,
           listed: shown,
+          // The leader's only while it is there to be told: with none, or one that isn't told, nobody but the owner acts.
+          ...(hold &&
+            shown?.reason === "no-progress" && {
+              hold: { at: hold.at, rounds: hold.rounds, with: heldWith === "with-leader" && (!t?.leader || shown.leaderUntold) ? "with-owner" : heldWith },
+            }),
+          ...(arbitration && { arbitration }),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal
@@ -2811,6 +3004,7 @@ export class TeamWork {
             beforeSetting: trusted(v) && this.host.reviews.adviceThen(v),
             at: Number(v.verdict_at ?? 0),
           })),
+          reviewRounds: this.reviewRounds(row.run, row.task),
           sentBack: settings ? this.sentBack(row.task, settings) : 0,
           completed: completedBy ? { by: completedBy, at: this.doneAt(task) } : null,
           late: this.lateOf(w),

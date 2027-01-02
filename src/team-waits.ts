@@ -160,6 +160,19 @@ export function beginWait(
 }
 
 /**
+ * The open waits of a run's tasks, oldest first, each with whether its time has come. One whose time has come and
+ * that is still open is overdue: its holder was asked for the task when it was due and hasn't reported on its claim
+ * since. A plain read, for the readiness check (src/team-overnight.ts).
+ */
+export function runWaits(db: Db, run: string, now: number): Array<Wait & { overdue: boolean }> {
+  if (!keeps(db)) return [];
+  const rows = db
+    .prepare("SELECT w.* FROM team_waits w JOIN team_run_tasks t ON t.task = w.task AND t.run = ? WHERE w.ended IS NULL ORDER BY w.id")
+    .all(run) as Array<Record<string, unknown>>;
+  return rows.map(waitOf).map((wait) => ({ ...wait, overdue: now >= wait.until }));
+}
+
+/**
  * Whether a session waits now on something that may run in its own folder: an open wait of its own that isn't a CI
  * check's and whose time hasn't come. What it would do there meanwhile could disturb that, and nothing here can see
  * what it touches. So the engine offers it nothing further until then (TeamWork.place, src/team-work.ts).
@@ -189,6 +202,8 @@ export interface ChecksSeen {
   excused: number;
   /** When the monitor found the last of them as it is. */
   at: number;
+  /** Failed checks that are the branch's to correct, and development coordination tells the holder nothing more of them. */
+  untold?: true;
 }
 
 /** What Team reads of development coordination (src/development/), and nothing more. Each is a read of what the last look left. */
@@ -219,6 +234,8 @@ export interface ChecksSource {
     unattributed: boolean;
     checks: { state: string; passed: number; failed: number; pending: number; excused: number; at: number; endedAt: number | null } | null;
   };
+  /** Whether failed checks of that branch's commit are ones the session isn't told of after `since` (CiMonitor.untold). */
+  untold?(project: string, commit: string, branch: string, session: string, since: number): boolean;
 }
 
 /**
@@ -274,6 +291,36 @@ export function followed(source: ChecksSource, claim: { session: string; project
 }
 
 /**
+ * The checks that still run for the branch a claim's session registered for its task, at the commit it is at, or null:
+ * none does, or that can't be told by what is on record (`followed`, `lookedAt`).
+ */
+export function stillRunning(source: ChecksSource, claim: { session: string; project: string; task: string }): (Followed & { running: number }) | null {
+  const on = followed(source, claim);
+  const found = on && source.found(claim.project, on.head, on.branch);
+  return found?.read && !found.unattributed && found.checks && found.checks.pending > 0 ? { ...on!, running: found.checks.pending } : null;
+}
+
+/** Whether a claim's holder ever reported a wait on it, or had one noted for it. */
+export const hasWaited = (db: Db, claim: string) => db.prepare("SELECT 1 FROM team_waits WHERE claim = ? LIMIT 1").get(claim) !== undefined;
+
+/**
+ * What a holder is told with a report that names no wait, until it has reported one on that claim. A session keeps the
+ * description of a tool as it was when the session began, so one that is older than its project's Team never reads there
+ * that it can wait. It then says so in a note, is asked again a minute later, and its task is listed as stalled.
+ */
+export const IF_YOU_WAIT =
+  'If you started something that finishes by itself (tests, a build, a long run) and have nothing else to do for this task until then, call report_progress again with waitingOn {"kind": "tests", "minutes": 20, "note": "what is running"} and end your turn. kind is tests, build, ci or other, and minutes is about how long it still takes. You are woken when that time has come. A note alone is no wait: you are asked again soon.';
+/** What a holder is told with a report that names no wait while its branch's checks still run. */
+export const CHECKS_RUNNING =
+  'Checks of your branch still run at this commit. If the task leaves you nothing else to do until they end, call report_progress with waitingOn {"kind": "ci", "minutes": 30} and end your turn: you are woken when they end. There is no need to look at them meanwhile.';
+
+/**
+ * The wait that the engine notes for a holder whose turn had nothing to show while its branch's checks still run
+ * (TeamOwed.raise): as if it had reported one. It is the time until it is asked all the same, should they never end.
+ */
+export const NOTED_WAIT = { kind: "ci", minutes: 60, note: "Noted by Agent Connector: the checks of its branch were still running." } as const;
+
+/**
  * What the checks a wait is on came to (`seen`), or why that isn't known (`unknown`). Neither for a wait that isn't on a
  * CI check, or whose claim has ended. A result only for a wait that says which branch and commit it is on (`followed`),
  * where the owner lets findings wake sessions in the claim's project, and only while all of this is so:
@@ -312,7 +359,8 @@ export function lookedAt(db: Db, source: ChecksSource | undefined, wait: Wait): 
   if (checks.endedAt === null || checks.endedAt <= wait.began || checks.at <= wait.began) return not("not-new");
   const state = checks.state === "passed" || checks.state === "failed" ? checks.state : "no-result";
   const counts = { passed: checks.passed, failed: checks.failed, excused: checks.excused, at: checks.at };
-  return { seen: { branch: wait.on.branch, commit: wait.on.head, state, ...counts }, unknown: null };
+  const untold = counts.failed > counts.excused && !!source.untold?.(claim.project, wait.on.head, wait.on.branch, claim.session, wait.began);
+  return { seen: { branch: wait.on.branch, commit: wait.on.head, state, ...counts, ...(untold && { untold }) }, unknown: null };
 }
 
 /** What the checks a wait is on came to, or null while that isn't known (`lookedAt`). */
@@ -326,11 +374,12 @@ export function seenChecks(db: Db, source: ChecksSource, wait: Wait): ChecksSeen
  *
  * A failed check that is the branch's to correct doesn't make it due: development coordination tells the branch's
  * session of it itself, in the pass that finds it (src/development/ci.ts), and a wake-up for the wait as well would be
- * a second turn for one result. The time it gave still comes.
+ * a second turn for one result. The time it gave still comes. Where it tells the session nothing more of it (`untold`:
+ * the same commit failed again, or its corrections are used up), the wait is all that can.
  */
 export function dueBy(wait: Wait, now: number, seen: ChecksSeen | null): "time" | "result" | null {
   if (now >= wait.until) return "time";
-  return seen && seen.failed === seen.excused ? "result" : null;
+  return seen && (seen.failed === seen.excused || seen.untold) ? "result" : null;
 }
 
 export const RESULT_NOTED = "team-wait-result";

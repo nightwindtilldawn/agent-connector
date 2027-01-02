@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
-import type { NeedsOwnerReason, TeamPlan, TeamRun, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
+import type { NeedsOwnerReason, TeamPlan, TeamRun, TeamRunRecord, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
 import type { DeploymentsPage } from "../../src/deployment/page.ts";
 import { Billing } from "../../src/billing.ts";
 import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
@@ -30,6 +30,7 @@ import { ledgerOwners } from "../../src/session-hierarchy.ts";
 import type { PlanCard } from "../../src/team-plans.ts";
 import { ensureWorkbenchKey } from "../../src/workbench-auth.ts";
 import { TestAgents, type TestAgentSpec } from "./agents.ts";
+import { measuredEnd } from "./scenarios-evidence.ts";
 
 /** The two test agents every rehearsal has: one the engine can corroborate, as Claude Code, and one it can only route, as Codex. */
 export const STEADY: TestAgentSpec = { id: "test-steady", name: "Steady", identity: "corroborated" };
@@ -55,7 +56,13 @@ export interface EngineParts extends ComposedParts {
 }
 
 /** A run as the owner's page is given it. */
-export type ShownRun = TeamRun & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[]; planStalled: { session: string; at: number } | null };
+export type ShownRun = TeamRun &
+  Pick<TeamRunRecord, "autonomy" | "handoff"> & {
+    tasks: TeamRunTask[];
+    work: TeamTaskView[];
+    leaderLacks: string[];
+    planStalled: { session: string; at: number } | null;
+  };
 
 export interface OwnerAction {
   phase: "setup" | "run";
@@ -82,6 +89,13 @@ export interface HarnessOptions {
   development?: NonNullable<Parameters<typeof composeEngine>[0]["development"]>;
   /** The installation whose deployments the page shows. */
   deployments?: DeploymentsPage;
+  /** Test agents beside the two every rehearsal has, such as one with headless sessions (TestAgentSpec.headless). */
+  agents?: readonly TestAgentSpec[];
+  /**
+   * Behaviour that is built and off in every engine an owner starts (ComposeOptions.qualified): a rehearsal that tests
+   * it says so here, and no other harness carries it.
+   */
+  qualified?: NonNullable<Parameters<typeof composeEngine>[0]["qualified"]>;
 }
 
 /** How long a test agent works on a file. */
@@ -106,6 +120,8 @@ export class Harness {
   private readonly instance: string;
   private readonly workbenchKey: string;
   private current: EngineParts | null = null;
+  /** How many engines this rehearsal has started, for the record of a scenario (test/team/scenarios-evidence.ts). */
+  private engines = 0;
   /**
    * Every request any engine of this rehearsal's was sent that isn't an agent's own (its relay's, under
    * /api/v1/agent/), by path, counted at the server itself. Each is a page's or the owner's: a stretch in which
@@ -143,6 +159,7 @@ export class Harness {
       logged: () => this.read(),
     });
     this.agents.agent(STEADY).agent(ROUTED);
+    for (const spec of options.agents ?? []) this.agents.agent(spec);
     this.owner = new Owner(this);
   }
 
@@ -228,6 +245,7 @@ export class Harness {
   async start() {
     if (this.current) throw new Error("The rehearsal's engine is already running.");
     this.current = await this.compose();
+    this.engines++;
     // A new engine knows nothing of what the agents' relays reported to the last one: each reports again.
     await this.agents.heartbeat(true);
     await this.read();
@@ -255,6 +273,7 @@ export class Harness {
    * test runs inside a turn, is thrown: the turn it was in ended as an agent's own error does, and the run went on.
    */
   async close() {
+    measuredEnd(this.current?.db ?? null, this.engines, this.owner.runActions);
     await this.stop();
     this.releaseClock();
     // The folder of a harness someone named is theirs to keep: only this engine's own server file goes.
@@ -359,9 +378,11 @@ export class Harness {
         for (const integration of this.agents.integrations()) integrations.register(integration);
         return integrations;
       },
-      // A wake-up waits while this computer is short of memory: a rehearsal's never is.
+      // A wake-up waits while this computer is short of memory or disk space: a rehearsal's never is.
       freeMemoryMb: () => 64_000,
+      freeDiskMb: () => 64_000,
       ...(this.options.development && { development: this.options.development }),
+      ...(this.options.qualified && { qualified: this.options.qualified }),
     });
     const port = this.options.port ?? (await freePort());
     const server = startServer({
@@ -578,6 +599,27 @@ export class Owner {
   say(session: string, text: string) {
     return this.act("message", "POST", `/api/sessions/${encodeURIComponent(session)}/reply`, { text });
   }
+}
+
+/** A browser page signed in through the app's own pairing: an owner's page, and not the desktop app. */
+export async function browserPage(h: Harness) {
+  const bind = "b".repeat(64);
+  const { body: link } = await h.workbench("POST", "/api/v1/workbench/pair-codes");
+  const paired = await fetch(`${h.url}/api/v1/workbench/pair`, {
+    method: "POST",
+    headers: { origin: h.url, "content-type": "application/json" },
+    body: JSON.stringify({ code: link.code, bind }),
+  });
+  if (paired.status !== 200) throw new Error(`The browser wasn't signed in: ${paired.status}`);
+  const cookie = String(paired.headers.get("set-cookie")).split(";")[0];
+  return async (method: "GET" | "POST", path: string, body?: unknown) => {
+    const res = await fetch(`${h.url}${path}`, {
+      method,
+      headers: { cookie, "x-workbench-bind": bind, origin: h.url, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
 }
 
 /** The engine's own log lines are not this test's output. */

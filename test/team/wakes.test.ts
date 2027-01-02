@@ -31,7 +31,7 @@ test("Team rehearsal: a worker whose process ends mid-turn goes on once it is op
     assert.deepEqual(problems(await finish(h, team.project)), []);
   }));
 
-test("Team rehearsal: a worker whose process ends before the engine saw it at work goes on all the same, and the owner decides on its task", () =>
+test("Team rehearsal: a worker whose process ends before the engine saw it at work goes on all the same, at no step for the owner", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h);
     const { card } = await goalToPlan(h, team);
@@ -40,22 +40,17 @@ test("Team rehearsal: a worker whose process ends before the engine saw it at wo
     });
     await approvePlan(h, card);
     assert.equal(ended(), true);
-    // Nothing says the turn was still open when its first snapshot had been taken: what it changed isn't known.
+    // Nothing says the turn was still open when its own first snapshot had been taken. But its folder was looked at right
+    // before the wake-up left, with nobody else at work there, so what the turn changed is measured from that look.
     const cut = h.parts.db.prepare("SELECT ended, changes FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(team.worker);
-    assert.deepEqual({ ...cut }, { ended: "interrupted", changes: "none" });
+    assert.deepEqual({ ...cut }, { ended: "interrupted", changes: "recorded" });
     assert.equal((await shown(h, team)).work("b").claim?.state, "active");
     h.agents.reopen(team.worker);
     await h.settle();
     assert.equal((await wakes(h, team, team.worker))[2], "work-open answered");
-    // Its next turn finishes the task and the reviewer approves it. The engine completes nothing by itself.
-    const { run, work } = await shown(h, team);
-    const b = work("b");
-    assert.deepEqual([run.state, b.status, b.reviews.at(-1)?.verdict, b.needsOwner], ["running", "open", "approved", ["unassessed"]]);
-    assert.deepEqual(b.found, [{ reason: "unassessed", why: "not-measured", session: team.worker, files: [] }]);
-    assert.deepEqual([work("a").completed?.by, work("c").phase], ["rule", "waiting"]);
-    await h.owner.confirm(b.proposal!.id, b.proposal!.shown);
-    await h.settle();
-    assert.deepEqual(deciders(await finish(h, team.project)), ["a:engine", "b:owner", "c:engine"]);
+    assert.deepEqual((await shown(h, team)).work("b").found, []);
+    const end = await finish(h, team.project);
+    assert.deepEqual([problems(end), deciders(end)], [[], ["a:engine", "b:engine", "c:engine"]]);
   }));
 
 for (const [name, arrived, dismissed] of [

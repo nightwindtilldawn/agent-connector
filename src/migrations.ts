@@ -7,13 +7,18 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
-import { teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
+import { teamArbiterWakesSchema } from "./team-arbiter-wakes-schema.ts";
+import { teamAdoptionSchema, teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
+import { teamCirclesSchema } from "./team-circles-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
+import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
+import { teamProviderResetsSchema, teamProviderStopsSchema } from "./team-provider-stops-schema.ts";
+import { teamQuietTurnsSchema } from "./team-quiet-turns-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
-import { teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
+import { teamWorkerPassingSchema, teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
 import { developmentRunBranchSchema, developmentSchema } from "./development/schema.ts";
@@ -3552,6 +3557,62 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 61,
     description: "Team: a run may pay for waking the project's coordinator, and what such a wake-up is for and bound to",
     up: (db) => teamCoordinatorWakesSchema(db, redefine),
+  },
+  {
+    // It makes no table: a column of a run's policy, the trigger that holds a revision fixed with every column added
+    // since, and what holds a leader's adoption in the run's own history to that policy and to one request.
+    version: 62,
+    description:
+      "Team: whether a run's leader may adopt a task that is already under way, and its adoptions and what it left to the owner in the run's history",
+    up: teamAdoptionSchema,
+  },
+  {
+    // One column of a run's policy, the trigger that holds a revision fixed with every column added since, and one
+    // table. The behaviour is off: no engine an owner starts writes the column above 0 or a row of the table
+    // (docs/team-reassignment.md).
+    version: 63,
+    description: "Team: how many tasks a run's leader may hand to another session where the owner's policy says so, and each handoff made",
+    makes: ["team_handoffs"],
+    up: teamHandoffsSchema,
+  },
+  {
+    version: 64,
+    description:
+      "Team: a wake-up that waits because its session's provider stopped it or the disk is nearly full, and a policy that may replace such a session",
+    up: (db) => teamProviderStopsSchema(db, redefine),
+  },
+  {
+    version: 65,
+    description: "Team: tasks that wait for each other and are their run's leader's to break first, and turns that may be stuck",
+    makes: ["team_circles", "team_quiet_turns"],
+    up(db) {
+      teamCirclesSchema(db);
+      teamQuietTurnsSchema(db);
+    },
+  },
+  {
+    // It makes no table: a column of a run's policy, two reasons a wake-up can have, a column of a delivery's binding,
+    // and the debit's rule with it.
+    version: 66,
+    description: "Team: a run may pay for waking an arbiter its leader asked, and what such a wake-up is for and bound to",
+    up: (db) => teamArbiterWakesSchema(db, redefine),
+  },
+  {
+    // Two columns of a worker grant, the rule that ends a grant with its leader, and what storage holds of both.
+    version: 67,
+    description: "Team: a worker delegation may go on with the leader the run's own policy names, where the owner ticked it",
+    up: teamWorkerPassingSchema,
+  },
+  {
+    version: 68,
+    description:
+      "Team: with the last look at each folder, where git's record of its checkout's branches stood, with a turn's check, what the next engine goes on with, and the reset a session stopped by a usage limit waits for",
+    up: (db) => {
+      db.exec("ALTER TABLE team_folder_looks ADD COLUMN head TEXT");
+      // What a check has so far, written with each look (GoesOn, src/team-baselines.ts). Null: it can't be gone on with.
+      db.exec("ALTER TABLE team_turn_checks ADD COLUMN goes_on TEXT");
+      teamProviderResetsSchema(db);
+    },
   },
 ];
 

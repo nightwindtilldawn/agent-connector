@@ -1,6 +1,6 @@
 # Review rounds a leader manages, and arbitration
 
-**Status: in development on `claude/team-review-arbitration`. Not merged, not deployed. Off for every run until its
+**Status: on `main` since 1 January 2027 (PR #341), deployed the same night. Off for every run until its
 owner turns it on. Run with test agents only: no real agent has used it.**
 
 This is decision 4 of the owner's Team autonomy decisions
@@ -88,7 +88,7 @@ stands:
 - `review_task` refuses to take a review of the task (`review-held`);
 - the leader is told by the wake-up for a task nobody goes on with (`task-stalled`), and `list_tasks` shows it under
   `needsAttention` with `reason: "no-progress"` and `next: "review-rounds"`;
-- the Team page lists the task as "Held: no progress".
+- the Team page says that the task is held, and whose step it is ("On the Team page" below).
 
 A hold stops standing when the leader ends it (below), when the claim ends, when the owner names another reviewer,
 when the owner lets the round go on, or when the run ends. Nothing has to be undone for any of these.
@@ -169,8 +169,9 @@ What a ruling never does:
 - It can't clear a verdict that names no blocking finding. There is nothing to rule on, so such a hold can't be
   sent to an arbiter at all (`nothing-to-rule`).
 
-A request the arbiter doesn't answer lapses after the time a review may stay open (24 hours by default). It also
-ends when its hold stops standing or the leader hands the task to the owner. The hold itself stays.
+A request the arbiter doesn't answer lapses after the time a review may stay open (24 hours by default). The engine's
+own pass writes that, also when nobody calls and after a restart. It also ends when its hold stops standing or the
+leader hands the task to the owner. The hold itself stays.
 
 ### Approval apart from judgment
 
@@ -193,15 +194,23 @@ Who is or was an arbiter of a run is one read: `SELECT DISTINCT session FROM tea
 - The autonomy form has "Let the leader manage review rounds" and, with it on, "Hold a task after … rounds".
 - What a policy allows says either that the leader manages review rounds, with the number, or that two change
   requests in a row wait for the owner.
-- A held task is listed as "Held: no progress".
+- A held task says whose step it is: "Held for its leader", "Held for an arbiter", or "Held: no progress" once it is the
+  owner's. Only the last is under "Needs you" and counts as waiting for the owner in the morning report and in "Before
+  you leave". It is the owner's from the start where the run has no leader or its leader isn't told of the task.
+- The task's row says how its latest arbitration stands: who asked whom and until when, how many findings were upheld
+  and dismissed, or why it ended without a ruling. The arbiter's own summary is shown as said by it.
+
+The engine says both on the task (`hold` and `arbitration` in `TeamTaskView`). An arbitration whose time has passed is
+said as `lapsed` from that moment, also before the engine has written its end.
 
 The page decides nothing. It shows what the engine says.
 
 ## Limits
 
-- **Nothing wakes the arbiter.** It sees what it is asked when it next has a turn and calls `team_run`. A message
-  from the owner or the leader gives it one. A wake-up of its own would be a new kind of wake-up spent from the
-  run's turns, which is the owner's to decide.
+- **The arbiter is woken only where the run's policy says so** ([Waking an arbiter](team-autonomy.md#waking-an-arbiter)),
+  on one of the run's turns. Otherwise it sees what it is asked when it next has a turn and calls `team_run`.
+- **A woken arbiter isn't asked twice.** One that takes its turn and doesn't rule is not woken again for that request.
+  The request lapses at its time, and the leader is told.
 - **The engine can't judge evidence.** "Answered" means new evidence was given for the finding, not that it is good
   evidence. That is why each finding counts once: a worker that relabels its evidence defers a hold by one round
   for each open finding, and no more.

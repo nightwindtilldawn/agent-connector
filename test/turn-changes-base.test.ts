@@ -28,7 +28,7 @@ const { claude } = await import("../src/agents/claude.ts");
 const { codex } = await import("../src/agents/codex.ts");
 const { grok } = await import("../src/agents/grok.ts");
 const { deepseek } = await import("../src/agents/deepseek.ts");
-const { TurnChanges } = await import("../src/turn-changes.ts");
+const { TOGETHER_NOTE, TurnChanges } = await import("../src/turn-changes.ts");
 const { WorkspaceSnapshots } = await import("../src/workspace-snapshots.ts");
 const { TurnRecords, followTurns } = await import("../src/turn-records.ts");
 type TurnEvent = import("../src/engine.ts").TurnEvent;
@@ -612,6 +612,15 @@ test("each agent's reader gives the turn marks main's reader gave, but for the f
 test("main's marks give main's file-change rows, with turn records kept and without, with times, without and mixed", async (context) => {
   stubSnapshots(context);
   let compared = 0;
+  // By its record a turn is known to have been over before its folder was read. Then it is measured together with the one
+  // right before it, which the tracker alone doesn't do: the same turn, and what it says of it is its own.
+  let together = 0;
+  const rows = (one: any[], other: any[]) =>
+    one.map((r, n) => {
+      if (![r, other[n]].some((x) => x?.note === TOGETHER_NOTE)) return r;
+      together++;
+      return { ...r, note: TOGETHER_NOTE, files: "" };
+    });
   let linked = 0;
   for (const way of Object.keys(WAYS) as Way[]) {
     const all: Given[] = [];
@@ -623,7 +632,8 @@ test("main's marks give main's file-change rows, with turn records kept and with
       const { base, mine } = await feed(marks);
       assert.deepEqual(base.spans(key), main.spans[way], `${log.agent.name}, ${way}: the tracker alone`);
       const once: number | undefined = way === MEASURED_ONCE ? main.spans["as logged"].length : undefined;
-      assert.deepEqual(mine.stored(), base.stored().slice(0, once), `${log.agent.name}, ${way}: with turn records beside it`);
+      const [got, its]: any[][] = [mine.stored(), base.stored().slice(0, once)];
+      assert.deepEqual(rows(got!, its!), rows(its!, got!), `${log.agent.name}, ${way}: with turn records beside it`);
       linked += linksAreExact(mine.db);
       compared += main.spans[way].length;
       if (way === "as logged") assert.ok((mine.db.prepare("SELECT COUNT(*) AS n FROM turn_records").get() as any).n >= 3, "the records were kept all along");
@@ -633,10 +643,12 @@ test("main's marks give main's file-change rows, with turn records kept and with
     for (const log of LOGS) assert.deepEqual(base.spans(`${log.id}:${log.session}`), MAIN[log.id].spans[way], `four sessions, ${way}: ${log.agent.name}`);
     // (Of the marks read twice, all of the first reading come before any of the second.)
     const once: number | undefined = way === MEASURED_ONCE ? LOGS.reduce((n, log) => n + MAIN[log.id].spans["as logged"].length, 0) : undefined;
-    assert.deepEqual(mine.stored(), base.stored().slice(0, once), `four sessions, ${way}`);
+    const [got, its]: any[][] = [mine.stored(), base.stored().slice(0, once)];
+    assert.deepEqual(rows(got!, its!), rows(its!, got!), `four sessions, ${way}`);
     linked += linksAreExact(mine.db);
   }
   assert.ok(compared > 100, `${compared} rows compared`);
+  assert.ok(together > 0 && together < compared / 4, `${together} of them measured together with the one before`);
   assert.ok(linked > 40, `${linked} records name their own turn's row`);
 });
 

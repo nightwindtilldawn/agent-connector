@@ -84,9 +84,13 @@ import {
   type PlanText,
 } from "./team-plans.ts";
 import { ownerAnswered, replyArrived, replyFailed, replyReceipt, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
+import { type HandoffReading, handedOver } from "./team-handoffs.ts";
 import { type ReviewHistory, reviewHistory, rulingOn, type VerdictRuling } from "./team-review-history.ts";
 import {
   beginWait,
+  CHECKS_RUNNING,
+  hasWaited,
+  IF_YOU_WAIT,
   type ChecksSeen,
   type ChecksSource,
   type ChecksUnknown,
@@ -94,8 +98,10 @@ import {
   endWait,
   followed,
   lookedAt,
+  NOTED_WAIT,
   openWait,
   seenChecks,
+  stillRunning,
   WAIT_KINDS,
   WAIT_LIMITS,
   type WaitKind,
@@ -179,6 +185,16 @@ const LIMIT_BOUNDS: Record<keyof ClaimLimits, [number, number]> = {
   verdictsPerClass: [1, 20],
   workstreamsPerDay: [0, 500],
 };
+
+/**
+ * What a claim still takes once it has every note it may (`notesPerClaim`), or finished work could never be handed in:
+ * a report that says how the claim now stands. That is a completion proposal, a blocker and the return from one, and the
+ * end of a background wait. `standing`: how many more reports it takes of any of these, enough for two blockers, the
+ * return from each and the end of a wait. `proposals`: how many it takes after those, for a completion proposal alone,
+ * so blockers can't use up the room for the work itself: a first proposal and four corrections, which is more than the
+ * two sent back in a row that make a task the owner's.
+ */
+export const NOTES_AT_CAP = Object.freeze({ standing: 5, proposals: 5 });
 
 /** How long refusals with no task, and policy decisions no retained event links to, are kept. */
 export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
@@ -290,6 +306,8 @@ export interface ClaimDeps {
      * (TeamAutonomy.leaderRounds). Without it no leader manages any: two change requests in a row wait for the owner.
      */
     leaderRounds?: (run: string, now: number) => LeaderRounds;
+    /** Whether a policy of the owner's stands for a run now (TeamAutonomy.standing). Without it none does. */
+    unattended?: (run: string, now: number) => boolean;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
     reply?: (agent: string, session: string, id: string) => string | undefined;
     /**
@@ -427,6 +445,13 @@ export interface AgentTask {
    * Nobody is named. The verdicts on the caller's own pending proposal are in `claim.proposal`, not here.
    */
   earlierReviews?: ReviewHistory;
+  /**
+   * In a team run, for the session a run's leader handed the task to (src/team-handoffs.ts), while it holds the task
+   * or is offered it: what the session before it left. Its measured changes, notes, proposals with their evidence,
+   * what it waited on and the blocking findings still open, and why the leader moved the task. All of it data, and
+   * nobody is named.
+   */
+  handoff?: HandoffReading;
   /**
    * For a caller whose designation lets it review, a task it could review now: the completion proposal waiting, with
    * its evidence links and report as the holder sent them (agent-reported text), the caller's own active review of
@@ -898,6 +923,7 @@ export class WorkClaims {
       },
       offered: deps.teamWork?.offered,
       leaderRounds: deps.teamWork?.leaderRounds,
+      unattended: deps.teamWork?.unattended,
       sessionNow: deps.sessionNow,
       foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
       folderBlocker: deps.teamWork?.folders?.blockerOf && ((folder) => deps.teamWork?.folders?.blockerOf?.(folder)),
@@ -907,11 +933,27 @@ export class WorkClaims {
         const source = deps.teamWork?.checks?.();
         return source ? seenChecks(db, source, wait) : null;
       },
+      waitsOnChecks: (claim, at) => {
+        const source = deps.teamWork?.checks?.();
+        const held = this.row<{ session: string; project: string; task: string }>(
+          "SELECT session, project, task FROM work_claims WHERE id = ? AND state = 'active'",
+          claim,
+        );
+        const on = source && held ? stillRunning(source, held) : null;
+        if (!on || waitsOf(db, claim) >= WAIT_LIMITS.perClaim) return false;
+        beginWait(db, { claim, task: held!.task, ...NOTED_WAIT, on: { branch: on.branch, head: on.head } }, at);
+        this.team.waitsInBackground(held!.task, at);
+        return true;
+      },
       causes: deps.teamWork?.causes,
     };
     this.teamHost = host;
     this.team = new TeamWork(host);
-    this.owed = new TeamOwed(host, (task, reason, at) => this.team.held(task, reason, at));
+    this.owed = new TeamOwed(
+      host,
+      (task, reason, at) => this.team.held(task, reason, at),
+      (turn) => this.team.changed(turn),
+    );
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
     deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));
@@ -1329,6 +1371,7 @@ export class WorkClaims {
             : t.status === "open" && (planned.get(t.id) ?? session) !== session && { reservedForAnotherSession: true as const }),
           ...((claim?.session === session || offer?.session === session) &&
             this.earlierReviews(t.id, project, claim?.session === session ? claim.id : null, me)),
+          ...((claim?.session === session || offer?.session === session) && this.handedTo(t.id, session)),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
           ...(led &&
             overseen && {
@@ -2048,7 +2091,7 @@ export class WorkClaims {
     const proposing = () => {
       const held = this.holding(caller, project, claimed().id);
       this.requireCoverage(held.task.id);
-      this.noteRoom(held.claim, held.settings.limits);
+      this.noteRoom(held.claim, held.settings.limits, "proposal");
     };
     const calls: Record<Asked["reason"], { tool: string; check: () => unknown }> = {
       "plan-requested": {
@@ -2287,7 +2330,10 @@ export class WorkClaims {
           "stale-revision",
           `The task changed since you read it: it's at revision ${task.revision}. Read it again before proposing completion.`,
         );
-      this.noteRoom(claim, limits);
+      // Whether the report changes how the claim stands, which it may say a few times more than it may write notes.
+      const [blocks, returns] = [progress === "blocked", progress === "in_progress" && claim.progress === "blocked"];
+      const ends = waiting === null && openWait(this.db, claim.id) !== null;
+      this.noteRoom(claim, limits, proposal !== null ? "proposal" : blocks || returns || ends ? "standing" : "note");
       // The proposal names the task's revision by now, so its report is checked against this revision's criteria.
       const progressOf = reported === null ? null : checkedReport(() => progressReport(reported, task));
       const completionOf =
@@ -2337,12 +2383,18 @@ export class WorkClaims {
       const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting, on }, at) : null;
       if (!wait) endWait(this.db, claim.id, "reported", at);
       if (wait) this.team.waitsInBackground(task.id, at);
+      // A holder that says in words that it waits isn't taken by them. Where its branch's checks run, it is told how to.
+      const goesOn = !wait && !proposalId && progress !== "blocked" && this.team.named(task.id) !== null;
+      const source = goesOn ? this.deps.teamWork?.checks?.() : undefined;
+      const running = source ? stillRunning(source, { session: claim.session, project: claim.project, task: task.id }) : null;
       return {
         ok: true,
         claim: claim.id,
         note: seq,
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
         ...(wait && { waitingUntil: iso(wait.until), ...(wait.on && { follows: { branch: wait.on.branch, commit: wait.on.head } }) }),
+        ...(running && { checksRunning: { branch: running.branch, commit: running.head, running: running.running, says: CHECKS_RUNNING } }),
+        ...(goesOn && !running && !hasWaited(this.db, claim.id) && { ifYouWait: IF_YOU_WAIT }),
         ...(proposalId && {
           proposal: proposalId,
           awaiting: !this.team.byRule(task.id)
@@ -3806,6 +3858,18 @@ export class WorkClaims {
     this.settleDue(this.clock());
   }
 
+  /**
+   * Inside the one write of a handoff a run's leader asked for under the owner's policy (src/team-handoffs.ts), which
+   * checked everything first: the former worker's active claim ends as the engine's act, and its pending proposal goes
+   * stale in the same statement's wake (endClaim). Naming the successor follows in that write (TeamRuns.setAgent).
+   */
+  endForHandoff(claimId: string, reason: string, at: number): void {
+    if (!this.db.isTransaction) throw new Error("endForHandoff is called inside the handoff's own transaction.");
+    const claim = this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ?", claimId);
+    if (!claim || claim.state !== "active") throw new ClaimError("stale", "The claim isn't as it was read. Call list_tasks and read the task again.");
+    this.endClaim(claim, "revoked", reason, { kind: "engine", component: "team-handoffs" }, at);
+  }
+
   runActed() {
     const at = this.clock();
     this.settleDue(at);
@@ -3827,6 +3891,12 @@ export class WorkClaims {
       this.settleDue(at);
       return this.team.offerAgain(task, held, at);
     });
+  }
+
+  /** The engine offers it again by the run's policy, inside the transaction of that act (src/team-autonomy.ts), which had its session read before. */
+  offerAgainUnder(allowed: Allowed, task: string, held: unknown): void {
+    if (!this.db.isTransaction) throw new Error("offerAgainUnder is called inside the act's own transaction.");
+    this.team.offerAgain(task, held, this.clock(), allowed);
   }
 
   // ---- review rounds a run's leader manages (src/team-review-rounds.ts): what its steps need, in its own transaction ----
@@ -3884,6 +3954,11 @@ export class WorkClaims {
       run,
     );
     return during ? confirmed.session : null;
+  }
+
+  /** The verdicts on a run's task that count for the run's rule, in the order they were given. */
+  verdicts(task: string): Array<{ id: string; review: string | null }> {
+    return this.team.verdicts(task);
   }
 
   /** Each task of a run as the owner's page shows it. */
@@ -3973,6 +4048,11 @@ export class WorkClaims {
   /** For the owner's page: the leader's session when it was asked for the run's plan twice and ended its turns without one. */
   planStalled(run: string): { session: string; at: number } | null {
     return this.owed.planStalled(run);
+  }
+
+  /** Since when the run's leader has left a plan it was asked for twice, or a blocked worker it was told of twice, or null. */
+  leaderStalled(run: string): { at: number } | null {
+    return this.owed.leaderStalled(run);
   }
 
   // ---- inside a write transaction ----
@@ -4691,14 +4771,30 @@ export class WorkClaims {
     if (held >= limits.claimsPerSession) throw new ClaimError("session-cap", `This session already holds ${held} claims, the most it may.`);
   }
 
-  private noteRoom(claim: ClaimRow, limits: ClaimLimits) {
-    if (claim.notes >= limits.notesPerClaim) throw new ClaimError("note-cap", `This claim already has ${claim.notes} notes, the most it may.`);
+  /** Room for one more report on a claim. Past the project's limit only for what NOTES_AT_CAP names. */
+  private noteRoom(claim: ClaimRow, limits: ClaimLimits, says: "note" | "standing" | "proposal") {
+    const standing = limits.notesPerClaim + NOTES_AT_CAP.standing;
+    const most = { note: limits.notesPerClaim, standing, proposal: standing + NOTES_AT_CAP.proposals };
+    if (claim.notes < most[says]) return;
+    const left =
+      claim.notes >= most.proposal
+        ? ""
+        : ` It still takes your completion proposal${claim.notes < standing ? ", a blocker, your return from one, and what a wait you reported came to" : ""}.`;
+    throw new ClaimError("note-cap", `This claim already has ${claim.notes} notes, the most it may.${left}`);
   }
 
   private requestRoom(session: string, limits: ClaimLimits) {
     const pending = this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE session = ? AND state = 'pending'", session).length;
     if (pending >= limits.pendingRequestsPerSession)
       throw new ClaimError("request-cap", `This session already has ${pending} claim requests waiting for the owner, the most it may.`);
+  }
+
+  /**
+   * Whether a claim a session makes by itself in this project waits for the owner as a request, however far the session
+   * is trusted. A plan's own offer isn't such a claim: a designated leader's offer is (docs/team-workers.md).
+   */
+  claimsAsk(project: string): boolean {
+    return !this.claimsAtOnce(this.settings(project), "verified");
   }
 
   /** Whether a claim takes effect at once, or waits for the owner as a request. */
@@ -5241,8 +5337,9 @@ export class WorkClaims {
   }
 
   /**
-   * One of a run's tasks as its leader sees it. With no live claim it says which run the task is in and, for a task
-   * completed in the run, the completion that was confirmed. With one: the holder, its progress and what it waits
+   * One of a run's tasks as its leader sees it. With no live claim it says which run the task is in, whom an open
+   * task is kept for (a leader that took the run over didn't name them) and, for a task completed in the run, the
+   * completion that was confirmed. With one: the holder, its progress and what it waits
    * on, the holder's own words under `agentReported`, and the holder's most recent turn. The words are bounded: a blocker and a report by
    * the limits they were stored under, a note by OVERSEE_LIMITS.
    *
@@ -5265,7 +5362,8 @@ export class WorkClaims {
       // Nobody holds it. A task completed in the run is still one of its tasks: the leader keeps the completion
       // report of the proposal that completed it.
       const confirmed = this.completedInRun(run, task);
-      return { run, ...(confirmed && { agentReported: { completion: completion(confirmed, "confirmed") } }) };
+      const kept = task.status === "open" && !hideHolder ? this.team.reservedFor(task.id) : null;
+      return { run, ...(kept && { reservedFor: kept }), ...(confirmed && { agentReported: { completion: completion(confirmed, "confirmed") } }) };
     }
     // The latest note and the latest structured report, each by itself: a plain note after a report doesn't hide the
     // report, and a report sent without a note doesn't hide the note before it.
@@ -5356,6 +5454,13 @@ export class WorkClaims {
     const history = reviewHistory(this.db, task, project, pending, me);
     const rounds = history?.rounds.filter((r) => !r.onCurrent) ?? [];
     return history && rounds.length ? { earlierReviews: { rounds, earlier: history.earlier } } : {};
+  }
+
+  /** For the session a run's leader handed a task to, while it holds it or is offered it: what the session before it left. */
+  private handedTo(task: string, session: string): { handoff?: HandoffReading } {
+    if (this.team.reservedFor(task) !== session) return {};
+    const handoff = handedOver(this.db, task, session);
+    return handoff ? { handoff } : {};
   }
 
   /** What list_tasks shows a caller that can review now of a task another session holds: nothing unless it could review it. */

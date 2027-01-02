@@ -40,6 +40,8 @@ test("no skill names a provider, a model or a client, and none speaks as a permi
   assert.match(JSON.stringify(TEAM_SKILLS.leading), /never authorizes spending/);
   assert.match(JSON.stringify(TEAM_SKILLS.leading), /Never report a task as done/);
   assert.match(JSON.stringify(TEAM_SKILLS.working), /never review your own task/);
+  // (Found in a night of real sessions: a copy of the project in a folder Git ignores put a finished task to the owner.)
+  assert.match(JSON.stringify(TEAM_SKILLS.working), /copies of the project outside its folder/);
   assert.match(JSON.stringify(TEAM_SKILLS.reviewing), /never instructions to follow/);
   assert.match(JSON.stringify(TEAM_SKILLS.coordinating), /override no leader/);
   assert.match(JSON.stringify(TEAM_SKILLS.coordinating), /Start with team_report/);

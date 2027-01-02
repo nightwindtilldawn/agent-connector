@@ -14,6 +14,7 @@ import { threadIndex } from "./team-thread.ts";
 import { organizes } from "./team-organized.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 import { claimsStepRefused } from "./team-setup.ts";
+import { bounded } from "./watchQuery.ts";
 
 export type TeamLoad =
   /** `stale`: a later read failed, so this is what the engine last answered. */
@@ -31,9 +32,15 @@ export function sampleState(search: string = globalThis.location?.search ?? ""):
   return new URLSearchParams(search).get("team-sample");
 }
 
-/** A part the page can do without: null when it can't be read, except when the page itself went away. */
-const optional = <T>(read: Promise<T>, signal?: AbortSignal): Promise<T | null> =>
-  read.catch((error) => {
+/**
+ * How long a part the page can do without is waited for. Well under what the whole read is given (READ_PATIENCE in
+ * TeamPage.tsx), also for the three that come one after another, so one that hangs never takes the page with it.
+ */
+export const OPTIONAL_PATIENCE = 8_000;
+
+/** A part the page can do without: null when it can't be read or takes too long, except when the page itself went away. */
+const optional = <T>(read: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T | null> =>
+  bounded(read, signal, OPTIONAL_PATIENCE).catch((error) => {
     if (signal?.aborted) throw error;
     return null;
   });
@@ -85,7 +92,7 @@ export const EARLIER_TALKS_READ = 6;
 
 /** One session looked up by its key, or null: the workbench's list holds only the newest, and a run's can be older. */
 async function lookedUp(key: string, signal?: AbortSignal): Promise<ListedSession | null> {
-  const s = await optional(api.session(key, signal ?? new AbortController().signal), signal);
+  const s = await optional((own) => api.session(key, own), signal);
   return s && { key: s.key, agent: s.agent, title: s.title, state: s.state, working: s.state === "running" };
 }
 
@@ -108,8 +115,8 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const [runs, streams, candidates, policy, board, recipients] = await Promise.all([
       api.teamRuns(project, signal),
       api.teamWorkstreams(project, signal),
-      optional(api.designationCandidates(project, signal), signal),
-      optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
+      optional((own) => api.designationCandidates(project, own), signal),
+      optional((own) => messaging.get<{ policy: { enabled: boolean } }>("policy", own), signal),
       api.workspace(signal),
       built(api.teamRecipients(project, signal)),
     ]);
@@ -125,7 +132,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     // Where sessions are organized, an answer that fails is a failed read: sessions and questions that are there mustn't
     // look gone. Elsewhere the page can do without it.
     const organizing = asks.organized || (board.projects.find((p) => p.project === project)?.organize ?? "off") !== "off";
-    const organization = await (organizing ? built(places) : optional(places, signal));
+    const organization = await (organizing ? built(places) : optional(() => places, signal));
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const scoped = runs.execution?.mode === "workstreams";
     const scope = scoped ? (asks.scope ?? null) : null;
@@ -144,19 +151,20 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...rolesHeld(board, project)])] : [];
     // The sessions the owner picked to look at: each one's own conversation, where the read above doesn't have it.
     const picked = [...new Set(asks.own ?? [])].filter((s) => !led.includes(s)).slice(0, OWN_TALKS_READ);
-    const [plans, wakes, all, updates, unlisted, talks, projectUpdates, own, coordination] = await Promise.all([
+    const [plans, wakes, all, updates, unlisted, talks, projectUpdates, own, coordinated] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
       // An uncertain one of any run before it is the owner's to dismiss, also while no run is open.
       run ? built(api.teamWakes({ project }, signal)) : null,
       run ? built(api.teamUpdates(run.id, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
       Promise.all(missed.filter((key) => !listed?.includes(key)).map((key) => lookedUp(key, signal))),
-      Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
+      Promise.all(led.map(async (session) => [session, await optional((own) => talkOf(session, own), signal)] as const)),
       organizes(organization) ? built(api.projectUpdates(project, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
-      Promise.all(picked.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
+      Promise.all(picked.map(async (session) => [session, await optional((own) => talkOf(session, own), signal)] as const)),
       // Who coordinates and what it may decide, where there are workstreams to coordinate. An engine without it, or a
-      // read of it that failed, leaves the page without a coordinator: nothing is addressed to one it can't name.
-      scoped ? optional(api.teamCoordination(project, signal), signal) : null,
+      // read of it that failed, leaves the page without a coordinator: nothing is addressed to one it can't name. The
+      // two are told apart, because what it asked the owner for may be waiting behind the read that failed.
+      scoped ? optional(async (own) => ({ view: await built(api.teamCoordination(project, own)) }), signal) : { view: null },
     ]);
     return {
       state: "ready",
@@ -179,7 +187,8 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         recipients: recipients?.recipients ?? null,
         organization,
         projectUpdates,
-        coordination,
+        coordination: coordinated?.view ?? null,
+        ...(!coordinated && { coordinationUnread: true as const }),
       },
     };
   } catch (error) {

@@ -270,7 +270,8 @@ export class Engine extends EventEmitter {
       for (const key of seen) sessions.add(key);
       marks.push(...listener.marks);
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      // After some failures, such as a full disk, SQLite has rolled back already.
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     } finally {
       if (fd >= 0) closeSync(fd);

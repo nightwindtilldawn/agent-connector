@@ -16,7 +16,7 @@ import { classify, follows, type Known, type Log, type Outcome, readLog } from "
 import { sideBySide } from "./git.ts";
 import type { Notices } from "./notices.ts";
 import type { DevelopmentProjects } from "./settings.ts";
-import type { CiClass, CiSummary, FailureView } from "./types.ts";
+import type { CiClass, CiSummary, FailureView, SilentView } from "./types.ts";
 
 export interface CiRun {
   run: string;
@@ -73,6 +73,10 @@ const LOG_TRIES = 3;
 const TOLD = 12;
 /** A run that was asked for again, by the engine or by anybody, is waited for this long. Then its failure is told as it is. */
 export const AGAIN_MS = 15 * 60_000;
+/** Finished work waits this long for a check to say something of it, or for its checks to be readable. Then those who lead are told. */
+export const SILENT_MS = 60 * 60_000;
+/** What the audit log has of a source that can't be read, and that it can be again. */
+const READ = "development-ci-read";
 /** After an error a source is left alone for a while, twice as long each time. */
 const REST_MS = 60_000;
 const MOST_REST_MS = 30 * 60_000;
@@ -117,6 +121,7 @@ interface FailureRow {
   at: number;
 }
 type Again = { source: string; run: string; attempt: number; failure: string };
+type Whose = ReturnType<Branches["worker"]> & { leaders: readonly string[] };
 
 const outcome = (r: RunRow): Outcome => ({
   ...{ name: r.name, commit: r.commit_id, conclusion: r.conclusion, step: r.step, machine: r.machine },
@@ -140,7 +145,11 @@ export class CiMonitor {
   private readonly clock: () => number;
   private readonly passing = new Map<string, Promise<void>>();
   private readonly unread = new Map<string, number>();
-  private readonly rests = new Map<string, { until: number; ms: number; why: string }>();
+  private readonly rests = new Map<string, { until: number; ms: number; why: string; since: number }>();
+  /** Each source's outage that is on record, by its project. Null: none. Unset: nobody has looked yet. */
+  private readonly outages = new Map<string, { since: number; why: string } | null>();
+  /** What was silent when it was last asked: whoever shows it is told when that changes. */
+  private readonly quiet = new Map<string, string>();
 
   constructor(db: Db, deps: CiDeps) {
     this.db = db;
@@ -255,11 +264,34 @@ export class CiMonitor {
         });
       }
       this.rests.delete(name);
+      if (this.outage(name)) this.note(name, null);
     } catch (error) {
       if (error instanceof TurnedOff) return;
       const ms = Math.min(MOST_REST_MS, rest ? rest.ms * 2 : REST_MS);
-      this.rests.set(name, { until: this.clock() + ms, ms, why: (error as Error).message });
+      const [now, why] = [this.clock(), (error as Error).message];
+      const since = this.outage(name)?.since ?? rest?.since ?? now;
+      this.rests.set(name, { until: now + ms, ms, why, since });
+      // From the second failure in a row on, with the time of the first: one lost request isn't worth a line.
+      if (rest && !this.outage(name)) this.note(name, { since, why });
     }
+  }
+
+  /**
+   * Since when a source can't be read. It is asked of the audit log once: an engine that starts while it lasts goes on
+   * from there, so nobody waits another hour for the word, or is told twice.
+   */
+  private outage(name: string): { since: number; why: string } | null {
+    const known = this.outages.get(name);
+    if (known !== undefined) return known;
+    const last = this.db.prepare("SELECT at, outcome, reason FROM audit_log WHERE action = ? AND subject = ? ORDER BY id DESC LIMIT 1").get(READ, name);
+    const found = last?.outcome === "failing" ? { since: Number(last.at), why: String(last.reason) } : null;
+    this.outages.set(name, found);
+    return found;
+  }
+  private note(name: string, outage: { since: number; why: string } | null): void {
+    const outcome = outage ? "failing" : "read";
+    new AuditLog(this.db).record({ kind: "system", component: "development" }, READ, name, outcome, outage?.why ?? null, outage?.since ?? this.clock());
+    this.outages.set(name, outage);
   }
 
   /** Records runs. One that is finished keeps what it said: only a pending one changes. */
@@ -272,7 +304,15 @@ export class CiMonitor {
          url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at, branch = coalesce(excluded.branch, branch),
          at = CASE WHEN state IS excluded.state THEN at ELSE excluded.at END WHERE state = 'pending'`, // since when it is what it is
     );
+    // That a run goes on as a whole, with none of its jobs open, is a row of its own, and says nothing once it isn't so.
+    const whole = this.db.prepare(
+      "SELECT attempt, name FROM development_runs WHERE project = ? AND source = ? AND run = ? AND job IS NULL AND state = 'pending'",
+    );
+    const drop = this.db.prepare("DELETE FROM development_runs WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ?");
     writeTransaction(this.db, () => {
+      for (const run of new Set(runs.map((r) => r.run)))
+        for (const { attempt, name } of whole.all(project, source, run) as Array<{ attempt: number; name: string }>)
+          if (!runs.some((r) => r.run === run && r.attempt === Number(attempt) && r.name === name)) drop.run(project, source, run, attempt, name);
       for (const r of runs) {
         const times = [r.startedAt, r.endedAt, now] as const;
         put.run(...([project, source, r.run, r.attempt, r.name, r.commit, r.job, r.state, r.conclusion, r.step, r.url, ...times, r.branch ?? null] as const));
@@ -348,6 +388,7 @@ export class CiMonitor {
       }
       for (const branch of this.open(project)) {
         const leaders = this.deps.branches.leaders(project, [branch.task]);
+        const whose = { ...this.deps.branches.worker(project, branch, leaders), leaders };
         const latest = new Map([...this.latest(project, branch.commit_id)].map(([name, run]) => [name, this.standing(project, run, now)] as const));
         const failures = new Map(this.failures(project, branch.id).map((f) => [`${f.source}\0${f.name}`, f]));
         for (const [name, f] of failures) {
@@ -358,7 +399,7 @@ export class CiMonitor {
             const flaky = same && run.run === f.run && f.class !== "infrastructure";
             const why = flaky ? "The same run passed when it was tried again." : `Commit ${branch.commit_id.slice(0, 8)} passes it${same ? " now" : ""}.`;
             this.close(f, same ? "excused" : "verified", why, flaky ? "flaky" : f.class);
-            this.tell(project, [branch.session], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky });
+            this.tell(project, branch.session ? whose.sessions : [], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky });
             changed = true;
           } else if (run?.state !== "failed" && f.commit_id !== branch.commit_id && f.state === "open") {
             this.db.prepare("UPDATE development_failures SET state = 'correcting', at = ? WHERE id = ?").run(now, f.id);
@@ -367,6 +408,8 @@ export class CiMonitor {
           }
         }
         for (const [name, run] of latest) {
+          // At a commit of the target's, with none of its own: what failed there is nobody's to correct on this branch.
+          if (branch.base === branch.commit_id) break;
           if (run.state !== "failed" || this.only(latest, run)) continue;
           // Its log is read first: what it names decides most of it.
           if (run.evidence === null && run.source !== LOCAL && !this.resting(project, run.source)) continue;
@@ -376,12 +419,81 @@ export class CiMonitor {
             f = this.failed(project, branch, run, before, target);
             changed ||= f !== undefined;
           }
-          if (f) again.push(...this.follow(project, branch, f, settings, leaders, now));
+          if (f) again.push(...this.follow(project, branch, f, settings, whose, now));
         }
       }
+      changed = this.tellSilent(project) || changed;
     });
     if (changed) this.deps.onChange?.();
     return again;
+  }
+
+  // ---- checks that say nothing ----
+
+  /**
+   * Finished work that has waited an hour for its checks: nothing was ever said of its commit, or (`why`) a service can't
+   * be read for so long. Only where a service is read at all. It is asked each time, so it ends by itself.
+   */
+  silent(project: string): SilentView[] {
+    if (!this.deps.projects.asksGithub(project)) return [];
+    const now = this.clock();
+    const failing = this.deps.sources.flatMap((s) => this.outage(`${s.id} ${project}`) ?? this.rests.get(`${s.id} ${project}`) ?? []);
+    const outage = failing.sort((a, b) => a.since - b.since)[0];
+    const runs = this.db.prepare(
+      "SELECT coalesce(sum(state = 'pending'), 0) AS running, coalesce(sum(state <> 'pending'), 0) AS ended FROM development_runs WHERE project = ? AND commit_id = ? AND source <> ?",
+    );
+    return this.open(project).flatMap((b): SilentView[] => {
+      const at = b.base === b.commit_id ? null : this.proposedAt(b);
+      if (at === null) return [];
+      const { running, ended } = runs.get(project, b.commit_id, LOCAL) as { running: number; ended: number };
+      const about = { branch: b.id, ref: b.ref, commit: b.commit_id, task: b.task, running: Number(running) };
+      // While a service can't be read, what it said until then is all there is.
+      if (!ended && (outage?.since ?? now) - at >= SILENT_MS) return [{ ...about, since: at, why: null }];
+      if (outage && now - outage.since >= SILENT_MS && (running || !ended)) return [{ ...about, since: outage.since, why: outage.why }];
+      return [];
+    });
+  }
+
+  /** Since when the work on a branch is proposed at the commit it is at: reported finished there, or its task handed in. Null: it isn't. */
+  private proposedAt(b: BranchRow): number | null {
+    const changed = Number(b.changed_at);
+    const said = this.db.prepare("SELECT min(at) AS at FROM audit_log WHERE at >= ? AND action = 'development-complete' AND subject = ? AND reason = ?");
+    const finished = b.state === "complete" ? (said.get(changed, b.project, `${b.ref}@${b.commit_id}`)?.at ?? changed) : null;
+    // One of an earlier claim says nothing once another session is at the task again.
+    const handed = this.db
+      .prepare(
+        `SELECT p.at FROM work_proposals p WHERE p.task = ? AND p.state IN ('pending', 'confirmed')
+           AND NOT EXISTS (SELECT 1 FROM work_claims c WHERE c.task = p.task AND c.state = 'active' AND c.id <> p.claim) ORDER BY p.at DESC LIMIT 1`,
+      )
+      .get(b.task)?.at;
+    const times = [finished, handed ?? null].filter((at) => at !== null).map(Number);
+    return times.length ? Math.max(changed, Math.min(...times)) : null;
+  }
+
+  /** Each is told once to those who lead: of a commit that nothing was said of, and of a service for as long as it can't be read. */
+  private tellSilent(project: string): boolean {
+    const { branches, notices } = this.deps;
+    const silent = this.silent(project);
+    if (this.deps.projects.of(project).mode === "coordinate") {
+      const about = new Set<string>();
+      const unread = new Map<string, SilentView[]>();
+      for (const s of silent) {
+        const { branch, ref, commit, task, since, running, why } = s;
+        const leaders = branches.leaders(project, [task]);
+        about.add(why === null ? branch : `ci-unread:${since}`);
+        if (why === null)
+          notices.tell(project, leaders, "ci-silent", branch, `ci-silent:${branch}:${commit}`, [ref], { branch: ref, commit, task, since, running });
+        else for (const leader of leaders) unread.set(leader, [...(unread.get(leader) ?? []), s]);
+      }
+      for (const [leader, its] of unread) {
+        const [id, refs] = [`ci-unread:${its[0]!.since}`, its.map((s) => s.ref)];
+        notices.tell(project, [leader], "ci-silent", id, id, refs, { branches: refs, since: its[0]!.since, why: its[0]!.why });
+      }
+      notices.only(project, "ci-silent", [...about]);
+    }
+    const [before, now] = [this.quiet.get(project) ?? "", silent.map((s) => `${s.branch} ${s.commit} ${s.since}`).join()];
+    this.quiet.set(project, now);
+    return before !== now;
   }
 
   /** Whether it failed only because others of the same run did. */
@@ -417,13 +529,18 @@ export class CiMonitor {
       run.url,
     ] as const;
     if (before) {
-      const corrected = before.commit_id !== run.commit_id;
+      const machines = before.class === "infrastructure";
+      // What a machine ended says nothing of a correction. And where only machines had ended it, its worker was told of
+      // nothing to correct.
+      const counts = before.commit_id !== run.commit_id && verdict.class !== "infrastructure" && (!machines || this.toldWorker(before));
+      // It was escalated as nothing that a change of the branch corrects. Now it is: what follows is decided anew.
+      const anew = machines && verdict.class !== "infrastructure";
       this.db
         .prepare(
           `UPDATE development_failures SET commit_id = ?, run = ?, attempt = ?, class = ?, why = ?, step = ?, evidence = ?, url = ?,
-             corrections = corrections + ?, state = CASE WHEN state = 'escalated' THEN state ELSE 'open' END, at = ? WHERE id = ?`,
+             corrections = corrections + ?, state = CASE WHEN state = 'escalated' AND ? = 0 THEN state ELSE 'open' END, at = ? WHERE id = ?`,
         )
-        .run(...values, Number(corrected), now, id);
+        .run(...values, Number(counts), Number(anew), now, id);
       if (excused) this.close(this.failure(id)!, "excused", verdict.why, verdict.class);
     } else
       this.db
@@ -441,11 +558,15 @@ export class CiMonitor {
   /**
    * The corrections a check that fails anew begins with: those before it, and one more where its worker was told of the
    * last failure or corrected it. Whether that passed in the end, or was only flaky, a word each time has to end too.
+   * One that only machines had ended was nobody's to correct.
    */
   private countedOn(prior: FailureRow | undefined): number {
     if (!prior) return 0;
-    const told = this.db.prepare("SELECT 1 FROM development_notices WHERE about = ? AND kind = 'ci-failed'").get(prior.id);
-    return Number(prior.corrections) + Number(prior.state === "verified" || !!told);
+    return Number(prior.corrections) + Number((prior.state === "verified" && prior.class !== "infrastructure") || this.toldWorker(prior));
+  }
+  /** Whether somebody was told to correct this failure. */
+  private toldWorker(f: FailureRow): boolean {
+    return !!this.db.prepare("SELECT 1 FROM development_notices WHERE about = ? AND kind = 'ci-failed'").get(f.id);
   }
 
   /** What a failed run means. Where a machine ended it, an earlier attempt of the same run may have said more. */
@@ -477,27 +598,22 @@ export class CiMonitor {
     };
   }
 
-  /** What follows from an open failure: another run, a word to its worker, or an escalation. Each happens once. */
-  private follow(
-    project: string,
-    branch: BranchRow,
-    f: FailureRow,
-    settings: ReturnType<DevelopmentProjects["of"]>,
-    leaders: readonly string[],
-    now: number,
-  ): Again[] {
-    if (f.state === "escalated") return [];
-    if (f.corrections >= settings.corrections) {
-      this.escalate(project, branch, f, leaders, now, `It failed again after its worker was told ${f.corrections} times.`);
-      return [];
+  /**
+   * What follows from an open failure: another run, a word to its worker, or an escalation. Each happens once. Said at
+   * every pass, and heard once: whoever holds the branch's task, or leads, since the last one is told now.
+   */
+  private follow(project: string, branch: BranchRow, f: FailureRow, settings: ReturnType<DevelopmentProjects["of"]>, whose: Whose, now: number): Again[] {
+    const machines = f.class === "infrastructure";
+    if (f.state !== "escalated" && (machines || f.corrections < settings.corrections)) {
+      const again = this.again(project, f, settings, now);
+      if (again === "wait") return [];
+      if (again) return [again];
     }
-    const again = this.again(project, f, settings, now);
-    if (again === "wait") return [];
-    if (again) return [again];
-    if (f.class === "infrastructure") this.escalate(project, branch, f, leaders, now, "No change of the branch corrects this.");
+    if (f.state === "escalated" || machines || f.corrections >= settings.corrections) this.escalate(project, branch, f, whose, now);
     else {
-      const whose = branch.session ? [branch.session] : leaders;
-      this.tell(project, whose, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, { corrections: f.corrections, allowed: settings.corrections });
+      // That nobody has to correct it isn't so any more.
+      this.deps.notices.withdraw(f.id, ["ci-escalated"]);
+      this.tell(project, whose.sessions, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, { corrections: f.corrections, allowed: settings.corrections });
     }
     return [];
   }
@@ -525,17 +641,36 @@ export class CiMonitor {
     return { source: f.source, run: f.run, attempt, failure: f.id };
   }
 
-  private escalate(project: string, branch: BranchRow, f: FailureRow, leaders: readonly string[], now: number, why: string) {
-    this.db.prepare("UPDATE development_failures SET state = 'escalated', at = ? WHERE id = ?").run(now, f.id);
+  /**
+   * That the corrections are used up is told once for a check of a branch, also when it passes for a while and is escalated
+   * again: a word each time would start the very loop this ends. That a machine caused it is told once, and once more for
+   * each word its worker had to correct it since: those are bounded, so this is.
+   */
+  private escalate(project: string, branch: BranchRow, f: FailureRow, { sessions, leaders }: Whose, now: number) {
+    const machines = f.class === "infrastructure";
+    const why = machines ? "No change of the branch corrects this." : `It failed again after its worker was told ${f.corrections} times.`;
+    const as = machines ? `infrastructure:${Number(f.corrections) + Number(this.toldWorker(f))}` : "escalated";
+    const check = `ci:${branch.id}:${f.source}:${f.name}:`;
     this.deps.notices.withdraw(f.id, ["ci-failed"]);
-    // Once for a check of a branch, also when it passes for a while and is escalated again: a word each time would start
-    // the very loop this ends.
-    this.tell(project, [branch.session, ...leaders], "ci-escalated", f, `ci:${branch.id}:${f.source}:${f.name}:escalated`, branch, {
-      corrections: f.corrections,
-      escalated: why,
-    });
+    // While it stays escalated nothing new is to be said, whatever the next commits come to. This is for whoever came since.
+    const heard = f.state === "escalated" ? this.toldOf(f) : new Set<string>();
+    const whom = [...sessions, ...leaders].filter((session) => !heard.has(session));
+    this.tell(project, whom, "ci-escalated", f, `${check}${as}`, branch, { corrections: f.corrections, escalated: why });
+    if (f.state === "escalated") return;
+    this.db.prepare("UPDATE development_failures SET state = 'escalated', at = ? WHERE id = ?").run(now, f.id);
     new AuditLog(this.db).record({ kind: "system", component: "development" }, "development-escalate", project, "escalated", `${f.name}: ${why}`, now);
     this.deps.onChange?.();
+  }
+
+  /** Who was told of an escalation of this very check of a branch, in any failure of it. One that was withdrawn before it was read told nobody. */
+  private toldOf({ branch, source, name }: FailureRow): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT n.session FROM development_notices n JOIN development_failures f ON f.id = n.about
+          WHERE n.kind = 'ci-escalated' AND n.state <> 'void' AND f.branch = ? AND f.source = ? AND f.name = ?`,
+      )
+      .all(branch, source, name);
+    return new Set(rows.map((r) => String(r.session)));
   }
 
   private close(f: FailureRow, state: "verified" | "superseded" | "excused", why: string, as: CiClass = f.class) {
@@ -581,6 +716,74 @@ export class CiMonitor {
   /** What the checks say of one exact commit. Null: nothing yet. */
   summary(project: string, commit: string): CiSummary | null {
     return this.summed(project, commit, this.latest(project, commit));
+  }
+
+  /**
+   * The checks a service ran for this very branch at one commit, by name (`found`), or null with none. One that ran
+   * twice and ended differently is named in both. A failed one that only failed because another did has no failure of its
+   * own to correct (`follows`), and is among them. `unattributed`: others ran of the commit, and nobody says for which branch.
+   */
+  named(
+    project: string,
+    commit: string,
+    branch: string,
+  ): { state: CiSummary["state"]; unattributed: boolean; passed: string[]; pending: string[]; failed: string[]; excused: number } | null {
+    const all = this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ? AND source <> ?").all(project, commit, LOCAL);
+    const rows = all as unknown as RunRow[];
+    const latest = this.latestOf(
+      rows.filter((r) => r.branch === branch),
+      true,
+    );
+    const summary = this.summed(project, commit, latest);
+    const unattributed = rows.some((r) => r.branch === null);
+    if (!summary && !unattributed) return null;
+    const of = (state: CiRun["state"]) => [...new Set([...latest.values()].filter((r) => r.state === state).map((r) => r.name))].sort();
+    return {
+      ...{ state: summary?.state ?? "none", unattributed, excused: summary?.excused ?? 0 },
+      ...{ passed: of("passed"), pending: of("pending"), failed: of("failed") },
+    };
+  }
+
+  /**
+   * Whether the failed checks of a branch at one commit are ones this session is told nothing more of: each is decided on,
+   * and its last word of it is from `since` or before. That is so where the same commit is run again and fails as before,
+   * and after its failures were escalated: a word each time would start a loop. What waits for the checks has to say it
+   * then (src/team-waits.ts). One that isn't decided on yet, or is to be run again, is told of in a moment, or passes.
+   */
+  untold(project: string, commit: string, branch: string, session: string, since: number): boolean {
+    const row = this.deps.branches.row(project, branch);
+    if (!row || row.commit_id !== commit) return false;
+    const latest = this.latest(project, commit);
+    const failed = [...latest.values()].filter((r) => r.source !== LOCAL && r.state === "failed" && !this.only(latest, r));
+    const found = failed.map(
+      (r) =>
+        this.db
+          .prepare("SELECT * FROM development_failures WHERE branch = ? AND source = ? AND name = ? AND commit_id = ? AND run = ? AND attempt = ?")
+          .get(row.id, r.source, r.name, commit, r.run, r.attempt) as FailureRow | undefined,
+    );
+    const word = this.db.prepare(
+      `SELECT max(at) AS at FROM development_notices WHERE about = ? AND session = ? AND kind IN ('ci-failed', 'ci-escalated') AND state <> 'void'
+         AND json_extract(facts, '$.commit') = ?`,
+    );
+    let untold = false;
+    for (const f of found) {
+      if (f?.state === "excused") continue;
+      const at = f && word.get(f.id, session, commit)?.at;
+      if (!f || (at ? Number(at) > since : f.state !== "escalated")) return false;
+      untold = true;
+    }
+    return untold;
+  }
+
+  /** Whether a failure is of a check that a service ran for this very branch, and not one of the owner's own. */
+  hosted(failure: string, branch: string): boolean {
+    const f = this.failure(failure);
+    if (!f || f.source === LOCAL) return false;
+    return (
+      this.db
+        .prepare("SELECT 1 FROM development_runs WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ? AND commit_id = ? AND branch = ?")
+        .get(f.project, f.source, f.run, f.attempt, f.name, f.commit_id, branch) !== undefined
+    );
   }
 
   /** What these runs of a commit say together. */

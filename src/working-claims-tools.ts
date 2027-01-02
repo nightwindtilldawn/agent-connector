@@ -16,6 +16,7 @@ import type { Organizer } from "./organize.ts";
 import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import { SKILLS_ARE_OFFERED, TEAM_SKILLS_VERSION, teamRolesOf } from "./team-skills.ts";
 import { WAIT_KINDS, WAIT_LIMITS } from "./team-waits.ts";
+import { HANDOFF_NOTE } from "./team-handoffs.ts";
 import { REVIEW_HISTORY_NOTE } from "./team-review-history.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
@@ -52,6 +53,13 @@ const ORGANIZED_IS_DATA =
 
 const ATTENTION_IS_ENGINES =
   "needsAttention, on a task you oversee, is Agent Connector's own word on what a wake-up told you of and still stands. item: an offer nobody accepted, the work on a claimed task, the changes a review asked for, the review of a proposal, the blocker under agentReported, or the task itself, which nobody goes on with. session is whose it is to do. next is what you may do. message-session: send that session a message; the owner may be asked first. offer-task: offer the task to a session with assign_task. owner-decides: nothing you can call moves it on now, and the owner is shown it. review-rounds: its review rounds stopped making progress and nobody is asked for another; call team_run with action rounds, which says what you may do about it.";
+
+/** Said after the note above, and only where an item names a circle (src/team-circles.ts): what the leader of any other run reads is as it was. */
+const CIRCLE_IS_YOURS =
+  " waits-in-circle: the tasks under circle wait for each other, so none of them goes on by itself. Tell one of their workers which task goes first and what to do without the other. You are told of a circle once: what your answer doesn't settle is the owner's.";
+/** The same where an item is of a turn that may be stuck (src/team-quiet-turns.ts). */
+const QUIET_MAY_WORK =
+  " turn-quiet: that session has been in one turn for an hour or more without a sign of work. It may be stuck, or still working, so nothing was ended and the task is still its own.";
 
 /**
  * What the note above doesn't cover: a proposal's evidence and report, which nobody has confirmed, and a reviewer's
@@ -304,6 +312,8 @@ export function workingStateTools(
   development?: Pick<Development, "asks">,
   /** What waits for this caller between a run and the project's coordinator (src/team-coordinator-wakes.ts), or null. */
   coordination?: (caller: AgentCaller, project: string, leads: { id: string; designation: string } | null) => object | null,
+  /** The same between a run and an arbiter its leader asked (src/team-arbiter-wakes.ts). */
+  arbitration?: (caller: AgentCaller, project: string, leads: { id: string; designation: string } | null) => object | null,
 ): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
@@ -344,6 +354,8 @@ export function workingStateTools(
           : [];
         const branches = view.project ? development?.asks(callerOf(call)) : null;
         const decisions = view.project ? coordination?.(callerOf(call), view.project, view.run ?? null) : null;
+        const attention = view.tasks.flatMap((t) => t.overseen?.needsAttention ?? []);
+        const rulings = view.project ? arbitration?.(callerOf(call), view.project, view.run ?? null) : null;
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -360,7 +372,12 @@ export function workingStateTools(
           ...(view.run && { run: view.run }),
           // For the session that leads a run, and only when it is shown something: every other caller's answer is as it was.
           ...(view.tasks.some((t) => t.overseen) && { overseeNote: OVERSEEN_IS_DATA }),
-          ...(view.tasks.some((t) => t.overseen?.needsAttention) && { attentionNote: ATTENTION_IS_ENGINES }),
+          ...(attention.length && {
+            attentionNote:
+              ATTENTION_IS_ENGINES +
+              (attention.some((x) => x.circle) ? CIRCLE_IS_YOURS : "") +
+              (attention.some((x) => x.reason === "turn-quiet") ? QUIET_MAY_WORK : ""),
+          }),
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
           // And when earlier review rounds of a task are shown, to its reviewer or to the session that holds or is offered it.
@@ -368,6 +385,8 @@ export function workingStateTools(
           ...(view.tasks.some(
             (t) => t.earlierReviews || t.review?.history || (t.claim && "proposal" in t.claim && t.claim.proposal?.verdicts.some((v) => v.ruling)),
           ) && { historyNote: REVIEW_HISTORY_NOTE }),
+          // And when a task came to the caller from another session by its run's leader's handoff.
+          ...(view.tasks.some((t) => t.handoff) && { handoffNote: HANDOFF_NOTE }),
           ...(roles.length > 0 && { teamSkills: { version: TEAM_SKILLS_VERSION, roles }, skillsNote: SKILLS_ARE_OFFERED }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
           ...(view.waitingLoopsMore && { waitingLoopsMore: true }),
@@ -379,6 +398,8 @@ export function workingStateTools(
           ...(branches && { development: branches }),
           // For the project's coordinator and a run's leader, and only while a decision or an answer waits for it.
           ...(decisions && { coordination: decisions }),
+          // For an arbiter and the leader that asked it, where the run pays for waking them, and only while something waits.
+          ...(rulings && { arbitration: rulings }),
         };
       },
     },

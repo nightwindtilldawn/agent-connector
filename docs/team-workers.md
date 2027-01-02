@@ -97,6 +97,19 @@ A worker that was created before the restart and still waits is offered work onl
 
 What is written down to compare with (`team_worker_grants.pins`) is given to no agent and no page. It approves nothing: only a choice the grant itself names is compared.
 
+### When the leader changes
+
+A delegation is the leader's it was given to. It ends in the statement that changes the run's leader: a start that waits is held for the owner, and the next leader asks for a delegation of its own.
+
+The owner can tick one exception in the delegation itself, off by default: **Whoever this run's own policy makes its leader may go on with this delegation.** It applies only when the engine hands the run on under a [Team autonomy](team-autonomy.md#when-the-leader-is-gone) policy that stands, because the leader is gone.
+
+- **The same delegation goes on**, in the transaction that hands the run on: its id, task, choices, listed sessions, bounds, starts used and end are as they were. Nothing is added, and no client is asked. The run's history says so once (`worker-grant-passed`).
+- **Nothing is held for the successor.** At its first `team_workers` call each choice is compared with what the owner reviewed, as after a restart. One that reads differently is retired.
+- **Anybody else gets nothing.** With the tick or without, the delegation ends where the owner or the project's coordinator names the next leader, where the owner removes the leader or ends its access, and where the run ends. The ledger itself refuses to change a delegation's leader without the engine's own act for that change, under the policy that stood.
+- **It ends there where it couldn't be used at that moment**: it ran out, the run has no turn left, its task changed or left the workstream, or the successor is a worker a delegation started.
+- **The former leader is refused** when it returns, under the designation it had and under the new one. The run goes back to it with the delegation only by another handoff of the engine's.
+- A worker that waits can be offered the task by the successor. An offer the former leader made that nobody took ends with its role, and the worker keeps its place until the successor retires it or the owner releases it. A start that was on its way to its client is held for the owner.
+
 ### After going back to a checkpoint
 
 Putting an earlier ledger back ([development coordination](development-coordination.md)) is no restart. A delegation was given for the ledger as it was, and that ledger isn't there any more.
@@ -116,6 +129,12 @@ Some adapters can't confirm the model a new session runs before its first turn, 
 - **The read.** Once a created worker's records name a model (what the engine already indexes of its transcript), the first model named is compared with the approved one by the adapter itself (`sameModel`: for Claude Code, the picker's alias or full id against the full id that ran). What was approved, what ran and whether they are the same are written once for each creation into the run's history. It is read on the leader's next `team_workers` call for a task with a grant and when the owner opens Worker delegation, and again after everything such a call waits for: a record that arrives while a client is being asked counts in the very step that follows, and is written down whether or not that step is then refused. A model the session is changed to later isn't followed.
 - **A difference.** From then on, in that run, no worker is created on that choice, a worker that waits on it is offered nothing, no grant is given for it, and the owner's acceptance of it counts for nothing and can't be given again (`model-differs`). Storage refuses the same for any statement that would open such a creation. Other choices and other runs go on. The worker that ran the other model keeps the work it holds, and an offer that was already made to another worker on that choice stays: ending either is the owner's.
 - **Limits.** A comparison the adapter can't make reads as a difference: for Claude Code, an alias that names no family in the id that ran. Not qualified against a real Claude Code: the comparison and the read both need a live run with the owner's own authorization.
+
+## Headless sessions
+
+A leader can also ask, through `team_run`, for a headless session on a choice whose adapter declares them, take the same session up again and end it. The engine takes a named reviewer's headless session up again for another review round. Both go through this delegation and nothing else: the same grant, bounds, reviewed choices, receipts and rules after a restart, and a resume counts as a start. `list` marks such a choice and such a creation with `headless`. See [Headless sessions a leader manages](team-headless-sessions.md).
+
+A session's client is reached for one resume at a time. While a resume of a created session is on its way to its client, `retire` and `end-session` are refused for that creation (`session-resuming`), and the owner's release of the creation is refused until the resume has answered, also where that resume was cancelled or its delegation ended while its client was still being reached. While a resume of it is held as uncertain, `retire` and `end-session` are refused (`session-held`) until the owner has released that attempt in Worker delegation. A creation that was never resumed is retired and released as before. `cancel` is unchanged.
 
 ## Verification
 

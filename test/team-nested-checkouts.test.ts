@@ -707,7 +707,8 @@ test("between two looks, a folder that is made a checkout hides nothing that was
   const made = TeamBaselines.prototype as unknown as {
     between(folder: string, from: unknown, to: unknown): Promise<Array<{ path: string; status: string; concern: string }>>;
   };
-  const fake = { placeIn: () => "", deps: { snapshots: { changed: async () => [], paths: async () => [] } } };
+  const leftBehind = async () => ({ went: new Set(), committed: [] });
+  const fake = { placeIn: () => "", deps: { snapshots: { changed: async () => [], paths: async () => [], leftBehind } } };
   const between = async (from: Left, to: Left) =>
     (await made.between.call(fake as never, "F", { tree: "a", left: new Map(Object.entries(from)) }, { tree: "b", left: new Map(Object.entries(to)) })).map(
       (f) => `${f.status} ${f.path} ${f.concern}`,

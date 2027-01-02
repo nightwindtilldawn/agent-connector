@@ -47,12 +47,13 @@ async function world(t: TestContext, settings: Partial<DevelopmentSettings> = {}
   const at = w.repo.branch("feature", { "one.txt": "1\n" });
   const registers = (session = WORKER, branch = "feature", task = TASK) => w.branches.register(w.caller(session), { branch, task });
   await registers();
-  // What the engine gives Team of development coordination (src/compose.ts): four reads.
+  // What the engine gives Team of development coordination (src/compose.ts): five reads.
   const source: ChecksSource = {
     wakes: (p) => w.projects.wakes(p),
     retargeted: (p) => w.branches.retargeted(p),
     branches: (p) => w.branches.rows(p),
     found: (p, commit, branch) => w.ci.found(p, commit, branch),
+    untold: (p, commit, branch, session, since) => w.ci.untold(p, commit, branch, session, since),
   };
   /** GitHub runs the commit a branch is at, and says the run was for that branch, or for the one named. */
   const runs = (ref: string, jobs: Job[], branch = ref) => github.run(w.repo.head(ref), jobs, branch);
@@ -400,6 +401,56 @@ test("a failed check that is the branch's to correct doesn't end the wait early:
   );
   w.later(60 * MINUTE);
   assert.equal(w.due(wait), "time", "and the time it gave still comes");
+});
+
+test("a failed check its holder is told nothing more of ends the wait: the same commit run again, and one after the corrections are used up", async (t) => {
+  const w = await world(t, { corrections: 1 });
+  w.runs("main", [passes()]);
+  const { run } = await w.push([fails("tests", "adds two numbers")]);
+  await w.pass();
+  assert.equal(w.told(WORKER).length, 1);
+  // It takes that for chance, has the job run again itself, and waits for it. A word for each such try would never end.
+  w.github.again(run, [{ name: "tests" }]);
+  w.later(11 * MINUTE);
+  const again = w.waits(240);
+  await w.pass();
+  assert.deepEqual([w.due(again), w.unknown(again)], [null, "running"]);
+  w.ends(run, [fails("tests", "adds two numbers")]);
+  await w.pass();
+  assert.deepEqual([w.told(WORKER), w.seen(again)?.state, w.seen(again)?.untold, w.due(again)], [[], "failed", true, "result"]);
+  endWait(w.db, w.claim, "reported", w.clock());
+
+  // The next one is the last: that is told, and no other after it.
+  for (const told of [1, 0]) {
+    await w.push([{ name: "tests" }]);
+    const wait = w.waits(240);
+    w.later(MINUTE);
+    w.ends(w.github.runs.at(-1)!, [fails("tests", "adds two numbers")]);
+    await w.pass();
+    assert.deepEqual([w.told(WORKER).length, w.due(wait)], [told, told ? null : "result"]);
+    endWait(w.db, w.claim, "reported", w.clock());
+  }
+});
+
+test("a workflow run that goes on holds the wait also while none of its jobs is open", async (t) => {
+  const w = await world(t);
+  // One waits for its turn and has no job yet. The other's second job needs the first, and isn't listed before that is over.
+  for (const jobs of [[], [passes("build")]]) {
+    const { run } = await w.push([passes("lint")]);
+    const held = w.runs("feature", []);
+    w.github.goes(held, "pending");
+    const wait = w.waits(120);
+    w.later(MINUTE);
+    w.ends(run, [passes("lint")]);
+    w.ends(held, jobs);
+    await w.pass();
+    assert.deepEqual([w.due(wait), w.unknown(wait)], [null, "running"]);
+    w.github.goes(held, null);
+    w.ends(held, [...jobs, passes("tests")]);
+    await w.pass();
+    assert.deepEqual([w.seen(wait)?.passed, w.seen(wait)?.failed, w.due(wait)], [2 + jobs.length, 0, "result"]);
+    endWait(w.db, w.claim, "reported", w.clock());
+  }
 });
 
 test("a failure that isn't the branch's to correct ends the wait: nobody else would tell its holder", async (t) => {

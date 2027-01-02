@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { TeamRun, TeamRunRecord, TeamTaskView } from "../src/api-types.ts";
+import type { OvernightLine, OvernightReadiness, TeamRun, TeamRunRecord, TeamTaskView } from "../src/api-types.ts";
 import { forCoordinator } from "../src/team-coordinator.ts";
-import { REPORT_RUNS, type ReportDeps, teamReport } from "../src/team-report.ts";
+import { NOT_ADOPTED, REPORT_RUNS, type ReportDeps, stopsNow, teamReport } from "../src/team-report.ts";
+import { findingsOf } from "../src/team-review-history.ts";
+import { tokensBetween, unfinishedCounts } from "../src/turn-records.ts";
 
 const HOUR = 3_600_000;
 const NOW = 100 * HOUR;
@@ -81,7 +83,12 @@ test("the report lists what waits for the owner: a paused run, a run with its tu
     ],
     {
       A: [task("r-a", { needsOwner: ["disagreement"] }), task("r-b", { status: "done", needsOwner: ["plan"], completed: { by: "owner", at: 1 } })],
-      B: [task("r-x", { listed: { reason: "unassignable", at: 5 } })],
+      B: [
+        task("r-x", { listed: { reason: "unassignable", at: 5 } }),
+        task("r-y", { listed: { reason: "rule-cannot-complete", at: 6, last: "criterion-not-met" } }),
+        // What a worker said last, and no more: no agent's words, and nothing the engine names as the cause.
+        task("r-w", { listed: { reason: "claim-released", at: 7, last: "claimed" } }),
+      ],
       C: [task("r-z", { status: "done", completed: { by: "rule", at: 2 } })],
     },
   );
@@ -96,15 +103,55 @@ test("the report lists what waits for the owner: a paused run, a run with its tu
     [
       ["A", "a", ["disagreement"]],
       ["B", "x", ["unassignable"]],
+      ["B", "y", ["rule-cannot-complete (criterion-not-met)"]],
+      ["B", "w", ["claim-released"]],
     ],
   );
-  assert.deepEqual(report.totals, { runs: 3, ended: 1, tasks: 4, done: 2, sentBack: 0, turnsUsed: 64, acts: 0, stalls: 0 });
+  const listed = report.runs.find((r) => r.run === "B")!.tasks.map((t) => (t as { listed: unknown }).listed);
+  assert.deepEqual(listed, [
+    { reason: "unassignable", at: 5 },
+    { reason: "rule-cannot-complete", at: 6, why: "criterion-not-met" },
+    { reason: "claim-released", at: 7 },
+  ]);
+  assert.match(report.text, /listed: rule-cannot-complete \(criterion-not-met\)/);
+  assert.deepEqual(report.totals, { runs: 3, ended: 1, tasks: 6, done: 2, sentBack: 0, turnsUsed: 64, acts: 0, stalls: 0 });
   assert.match(
     report.text,
     /## Waits for you\n\n- Workstream "Search": paused\. It goes on when you resume it\.\n- Workstream "Billing": every turn of its limit is used \(30 of 30\)/,
   );
   assert.match(report.text, /## Project run: ended \(completed\)/);
   assert.doesNotMatch(report.text, /## Between runs/);
+});
+
+test("a task the run's leader asked to adopt and the engine left where it is waits for the owner in the report, and an agent's report says nothing of it", () => {
+  const adoption = (outcome: "adopted" | "left", id: string, waits: boolean, reasons: string[] = []) => ({
+    ...{ outcome, task: id, title: `Task ${id}`, session: "x:lead-A", revision: 2, at: NOW - HOUR, reasons, waits },
+  });
+  const deps = world(
+    [run("A"), run("B")],
+    { A: [task("r-a")] },
+    {
+      autonomy: (id) =>
+        ({
+          adoptions:
+            id === "A"
+              ? [
+                  adoption("adopted", "t-in", false),
+                  adoption("left", "t-out", true, ["changes-requested", "holder-outside"]),
+                  adoption("left", "t-over", false, ["held"]),
+                ]
+              : [],
+        }) as unknown as ReturnType<NonNullable<ReportDeps["autonomy"]>>,
+      acts: () => [],
+    },
+  );
+  const report = teamReport(ledger(), deps, "p", 12);
+  // Only what still waits: not what was adopted, and not a question that ended by itself.
+  assert.deepEqual(report.forOwner, [{ run: "A", task: "t-out", key: NOT_ADOPTED, title: "Task t-out", reasons: ["changes-requested", "holder-outside"] }]);
+  assert.match(report.text, /## Waits for you\n\n- not adopted "Task t-out": changes requested, holder outside\n/);
+  const agents = teamReport(ledger(), deps, "p", 12, { agents: true });
+  assert.deepEqual(agents.forOwner, []);
+  assert.doesNotMatch(agents.text, /not adopted/);
 });
 
 test("a goal the project's coordinator wrote is told as the coordinator's words, in the fields and in the text, and never as the owner's", () => {
@@ -582,4 +629,198 @@ test("the report covers the runs that were open in its stretch, the newest first
     false,
   );
   assert.match(report.text, /3 older runs not listed\./);
+});
+
+// ---- what else stops a run now ----
+
+const stop = (id: string, says: string, more: Partial<OvernightLine> = {}): OvernightLine => ({
+  id,
+  part: "run",
+  when: "now",
+  says,
+  can: "Look.",
+  leader: false,
+  ...more,
+});
+
+test("what stops a run now waits for the owner in the unattended check's own words, and nothing is only said where the check found nothing", () => {
+  const runs = [run("A"), run("B"), run("C"), run("D", { state: "ended", endedAt: NOW - HOUR })];
+  const lines: Record<string, OvernightLine[] | null> = {
+    A: [
+      stop("everything-paused", "You paused everything."),
+      stop("plan-waits", "A plan waits."),
+      stop("prompt-waits", "This session's own client waits for your answer to a prompt.", { part: "sessions", session: "x:lead-A" }),
+      // Said by the report's own lists and by the run's policy line: not said twice.
+      stop("run-paused", "paused-again"),
+      stop("turn-limit", "limit-again", { part: "turns" }),
+      stop("task-waits", "task-again", { part: "tasks", keys: ["a"] }),
+      stop("policy-none", "policy-again", { part: "policy" }),
+    ],
+    B: [
+      stop("everything-paused", "You paused everything."),
+      stop("wake-uncertain", "It may not have arrived.", { part: "sessions", keys: ["x", "y"], session: "x:b" }),
+    ],
+    C: null,
+  };
+  const report = teamReport(ledger(), world(runs, {}, { stops: (id) => lines[id] ?? null }), "p", 12);
+  assert.deepEqual([report.held, report.forOwner], [[], []], "no task and no pause of a run: what waits is all in the check");
+  assert.deepEqual(
+    report.stops!.map((s) => [s.run, s.lines?.map((l) => l.id) ?? null]),
+    [
+      ["A", ["everything-paused", "plan-waits", "prompt-waits"]],
+      ["B", ["everything-paused", "wake-uncertain"]],
+      ["C", null],
+    ],
+  );
+  const section = report.text.slice(report.text.indexOf("## Waits for you"), report.text.indexOf("\n## Workstream"));
+  assert.equal(
+    section.trim(),
+    [
+      "## Waits for you",
+      "",
+      '- Workstream "Search", Workstream "Billing": You paused everything. Look.',
+      '- Workstream "Search": A plan waits. Look.',
+      '- Workstream "Search", x:lead-A: This session\'s own client waits for your answer to a prompt. Look.',
+      '- Workstream "Billing", x, y, x:b: It may not have arrived. Look.',
+      "- Project run: whether something else stops it now couldn't be read.",
+    ].join("\n"),
+  );
+  assert.doesNotMatch(report.text, /again/);
+  // The check read, and nothing found: that is when nothing waits.
+  const clear = teamReport(ledger(), world([run("A")], {}, { stops: () => [] }), "p", 12);
+  assert.match(clear.text, /## Waits for you\n\nNothing\.\n/);
+  // An agent is told of none of it, and not that nothing waits either.
+  const agents = teamReport(ledger(), world(runs, {}, { stops: (id) => lines[id] ?? null }), "p", 12, { agents: true });
+  assert.equal(agents.stops, null);
+  assert.match(
+    agents.text,
+    /## Waits for you\n\nNo run that is paused or out of turns, and no task\. What else stops a run now is in the owner's own report only\.\n/,
+  );
+  assert.doesNotMatch(JSON.stringify(agents), /A plan waits|You paused everything/);
+  assert.doesNotMatch(agents.text, /Nothing\./);
+});
+
+test("the check is asked for each open run, and one that fails or never answers is not read as nothing", async () => {
+  const check = (lines: OvernightLine[]) => ({ lines }) as unknown as OvernightReadiness;
+  const asked: string[] = [];
+  const stops = await stopsNow(
+    [run("A"), run("B", { state: "paused" }), run("C"), run("D"), run("E", { state: "ended" })],
+    (id) => {
+      asked.push(id);
+      if (id === "A") return Promise.resolve(check([stop("plan-waits", "A plan waits."), stop("policy-ends", "Later.", { when: "at" })]));
+      if (id === "B") return Promise.resolve(check([]));
+      if (id === "C") return Promise.reject(new Error("unread"));
+      return new Promise(() => {});
+    },
+    1,
+  );
+  assert.deepEqual(asked, ["A", "B", "C", "D"]);
+  assert.deepEqual(
+    [...stops].map(([id, lines]) => [id, lines?.map((l) => l.id) ?? null]),
+    [
+      ["A", ["plan-waits"]],
+      ["B", []],
+      ["C", null],
+      ["D", null],
+    ],
+  );
+});
+
+// ---- what the night cost and turned up ----
+
+test("the report says which turns didn't finish, what its sessions reported to have used, and what became of each review's findings", () => {
+  const sessions = { now: ["x:lead-A", "y:b"], earlier: ["z:c"] };
+  const asked: unknown[] = [];
+  const more: Partial<ReportDeps> = {
+    record: () =>
+      ({
+        leaderScope: "ws-a",
+        leaders: [{ session: "x:lead-A", from: 1, until: null }],
+        turns: [],
+        unfinished: { turns: [], more: 0 },
+        sessions,
+      }) as unknown as TeamRunRecord,
+    findings: (id) => (id === "r-a" ? { raised: 5, closed: 3, dismissed: 1 } : null),
+    unfinished: (...args) => {
+      asked.push(args);
+      return { error: 2, "usage-limit": 1 };
+    },
+    tokens: (...args) => {
+      asked.push(args);
+      return [
+        { agent: "x", sessions: 2, unmeasured: 1, input: 1_200_000, cached: 30, output: 4 },
+        { agent: "y", sessions: 1, unmeasured: 1, input: 0, cached: 0, output: 0 },
+      ];
+    },
+  };
+  // The run began inside the stretch and ended before its end: what its sessions did outside that time isn't its own.
+  const deps = world([run("A", { state: "ended", reason: "completed", endedAt: NOW - HOUR })], { A: [task("r-a", { sentBack: 2 }), task("r-b")] }, more);
+  const report = teamReport(ledger(), deps, "p", 12);
+  assert.deepEqual(asked, [
+    [["x:lead-A", "y:b", "z:c"], NOW - 2 * HOUR, NOW - HOUR],
+    [["x:lead-A", "y:b", "z:c"], NOW - 2 * HOUR, NOW - HOUR],
+  ]);
+  assert.match(report.text, /\nTurns of its sessions that didn't finish: 2 ended with an error, 1 stopped at a usage limit\.\n/);
+  assert.match(
+    report.text,
+    /\nTokens its sessions reported, all their work in this time counted: x 1,200,000 input, 30 cached input and 4 output, and not known for 1 more session; y not known\.\n/,
+  );
+  assert.match(report.text, /- a "Task r-a": open, sent back 2 times, 5 blocking findings raised, 3 closed, 1 dismissed by an arbiter, 1 open\n/);
+  assert.match(report.text, /- b "Task r-b": open\n/);
+  // What work cost is the owner's to know. A coordinator is told of the turns and the findings.
+  const agents = teamReport(ledger(), deps, "p", 12, { agents: true });
+  assert.equal(agents.runs[0]!.tokens, undefined);
+  assert.doesNotMatch(agents.text, /Tokens/);
+  const told = forCoordinator(agents) as { runs: Array<{ unfinished: unknown; tasks: Array<{ findings?: unknown }> }> };
+  assert.deepEqual(
+    [told.runs[0]!.unfinished, told.runs[0]!.tasks[0]!.findings],
+    [
+      { error: 2, "usage-limit": 1 },
+      { raised: 5, closed: 3, dismissed: 1 },
+    ],
+  );
+});
+
+test("findings are followed through a task's verdicts by what they name, and one raised again is neither new nor closed", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE team_arbitrations(task TEXT, review TEXT, state TEXT, ruling TEXT, summary TEXT, asked_at INTEGER, ended_at INTEGER)");
+  const verdict = (id: string, found: Array<[criterion: number | undefined, blocking?: boolean]> | null) => ({
+    id,
+    review: JSON.stringify({
+      schema: "review/1",
+      verdict: found ? "changes-requested" : "approved",
+      findings: (found ?? []).map(([criterion, blocking = true]) => ({ blocking, text: "t", ...(criterion !== undefined && { criterion }) })),
+    }),
+  });
+  assert.equal(findingsOf(db, "t", []), null);
+  assert.equal(findingsOf(db, "t", [verdict("v1", [[0, false]]), verdict("v2", null)]), null, "a remark blocks nothing and isn't counted");
+  // Three raised. The next verdict has one of them still, and a new one: a change request that names none says nothing.
+  const rounds = [verdict("v1", [[0], [0], [undefined]]), verdict("v2", [[0], [2], [1, false]]), verdict("v3", [])];
+  assert.deepEqual(findingsOf(db, "t", rounds), { raised: 4, closed: 2, dismissed: 0 });
+  // An arbiter dismisses one of the two that are open, by its place in the verdict.
+  db.prepare("INSERT INTO team_arbitrations VALUES ('t', 'v2', 'ruled', ?, NULL, 1, 2)").run(
+    JSON.stringify([
+      { finding: 0, ruling: "upheld", evidence: null },
+      { finding: 1, ruling: "dismissed", evidence: "e" },
+    ]),
+  );
+  assert.deepEqual(findingsOf(db, "t", rounds), { raised: 4, closed: 2, dismissed: 1 });
+  // An approval closes what is left.
+  assert.deepEqual(findingsOf(db, "t", [...rounds, verdict("v4", null)]), { raised: 4, closed: 3, dismissed: 1 });
+});
+
+test("turns that didn't finish are all counted, and an agent whose sessions reported nothing is not known, never zero", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE turn_records(session TEXT, started_at INTEGER, ended_at INTEGER, ended TEXT);
+           CREATE TABLE events(session TEXT, at INTEGER, input INTEGER, cache_write INTEGER, cache_read INTEGER, output INTEGER);
+           INSERT INTO turn_records VALUES ('x:a', 10, 20, 'error'), ('x:a', 30, 40, 'error'), ('x:a', 41, 45, 'finished'), ('x:b', 30, 35, 'usage-limit'),
+             ('x:b', 1, 5, 'error'), ('y:c', 30, NULL, NULL), ('x:other', 30, 35, 'error');
+           INSERT INTO events VALUES ('x:a', 15, 100, 5, 1000, 10), ('x:a', 35, 1, 0, 0, 1), ('x:a', 99, 7, 7, 7, 7), ('x:other', 30, 9, 9, 9, 9)`);
+  const sessions = ["x:a", "x:b", "y:c", "y:idle"];
+  assert.deepEqual(unfinishedCounts(db, sessions, 10, 50), { error: 2, "usage-limit": 1 });
+  assert.deepEqual(tokensBetween(db, sessions, 10, 50), [
+    { agent: "x", sessions: 2, unmeasured: 1, input: 106, cached: 1000, output: 11 },
+    { agent: "y", sessions: 1, unmeasured: 1, input: 0, cached: 0, output: 0 },
+  ]);
+  assert.deepEqual(tokensBetween(db, ["y:idle"], 10, 50), []);
 });

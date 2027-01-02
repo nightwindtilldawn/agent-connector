@@ -82,6 +82,15 @@ const notedIn = (state: string | null | undefined): Noted => JSON.parse(state ||
  */
 export const passedOver = (state: string | null | undefined): { after: number | null } | undefined => notedIn(state).passed;
 
+/**
+ * What the agent's parser keeps of a file as far as it was listened to, by the state stored with the file, and the
+ * turns open in it there, by session.
+ */
+export function parsedTo(state: string | null | undefined): { parser: Record<string, any>; open: Record<string, Starts> } {
+  const { [TURNS]: noted = {}, ...parser } = JSON.parse(state || "{}") as Record<string, any> & { [TURNS]?: Noted };
+  return { parser: noted.heard?.state ?? parser, open: noted.open ?? {} };
+}
+
 /** How far a file was listened to, by its row. */
 export const heardTo = (row: { offset: number; state: string | null }): number => notedIn(row.state).heard?.to ?? row.offset;
 

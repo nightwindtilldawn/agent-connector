@@ -4,6 +4,7 @@ import type {
   NeedsOwnerReason,
   PlanProposal,
   ProjectWorkSettings,
+  HeldWith,
   ProposalView,
   TeamFinding,
   TeamFolderBlocker,
@@ -17,7 +18,7 @@ import type {
   WakeHold,
   WakeReason,
 } from "../../src/api-types.ts";
-import { DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
+import { DESKTOP_ONLY_SESSION, WAKE_LOOK_AFTER_MS } from "../../src/api-types.ts";
 import { confirmationNeed } from "./confirmation.ts";
 import { completionReportView, progressReportView } from "./report-view.ts";
 import { shortIds } from "./short-ids.ts";
@@ -431,12 +432,33 @@ export function turnsCounted(data: TeamPageData): string {
   return `Each message an agent sends to a session in this project counts as one turn${wakes}. Yours aren't counted, nor is a reply that waits to be read. At ${data.run?.turnLimit}, no more are delivered.`;
 }
 
-const ENDED: Record<string, string> = {
+/** Whether a session is in a turn now: by what its agent says of it, or by the recorded turns where nothing lists it. */
+export function inTurn(data: Pick<TeamPageData, "sessions" | "turns">, session: string): boolean {
+  const s = sessionOf(data, session);
+  if (s && s.open !== null) return s.working || s.state === "running";
+  return data.turns?.some((t) => t.session === session && t.endedAt === null) ?? false;
+}
+/** Whether its agent says that it is in a turn and nothing was heard of that turn for a while: it may be over. */
+export const quietTurn = (data: Pick<TeamPageData, "sessions">, session: string): boolean => {
+  const s = sessionOf(data, session);
+  return s?.state === "running" && !s.working;
+};
+/** Whether the last turn of a session ended at its agent's usage limit. One that is in a turn again is past it. */
+export const atUsageLimit = (data: Pick<TeamPageData, "sessions" | "turns">, session: string): boolean =>
+  !inTurn(data, session) && (data.turns?.some((t) => t.session === session && t.ended === "usage-limit") ?? false);
+
+/** Why a run ended, by the engine's code for it. */
+export const ENDED: Record<string, string> = {
   completed: "Every task of the plan is done.",
   stopped: "You stopped it.",
   "team-off": "Team was turned off for this project.",
   "project-off": "Agents were turned Off for this project.",
 };
+/** What an ended run left undone, in a sentence, or "" where every task of it is done or was set aside. */
+export function workLeft(data: Pick<TeamPageData, "run" | "tasks">): string {
+  const { open, total } = runProgress(data.run, data.tasks);
+  return open.length ? `${open.length} of its ${counted(total, "task")} ${open.length === 1 ? "isn't" : "aren't"} done.` : "";
+}
 
 export type PageState = "no-run" | "ended" | "paused-all" | "paused" | "limit" | "nothing" | "running";
 
@@ -447,7 +469,10 @@ export interface PageNotice {
   text: string;
 }
 
-/** The one word for where the run stands. Pause all comes first: it holds every project, this run included. */
+/**
+ * Whether the run goes on. Pause all comes first: it holds every project, this run included. What a run that goes on
+ * does or waits for now is `standing`'s to say (web/src/team-standing.ts).
+ */
 export function pageState(data: TeamPageData): PageState {
   const run = data.run;
   if (!run) return "no-run";
@@ -460,7 +485,8 @@ export function pageState(data: TeamPageData): PageState {
     data.leader &&
     !needs(data, null).length &&
     !(data.wakes ?? []).some((w) => w.state === "waiting" || w.state === "sending" || w.state === "sent") &&
-    !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready") &&
+    // One that waits for a task outside the run begins by itself once that is done.
+    !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready" || t.column === "waiting") &&
     !data.sessions.some((s) => s.working)
   )
     return "nothing";
@@ -501,7 +527,13 @@ export function notices(data: TeamPageData): PageNotice[] {
       title: "The turn limit is reached",
       text: `This run used ${data.run?.turnsUsed} of ${data.run?.turnLimit} turns, so no more agents' messages are delivered to this project's sessions. Raise the limit to go on, or stop the run.`,
     });
-  if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
+  if (state === "ended")
+    out.push({
+      id: "ended",
+      tone: "neutral",
+      title: "This run has ended",
+      text: [ENDED[data.run?.reason ?? ""] ?? "It ended.", workLeft(data)].filter(Boolean).join(" "),
+    });
   if (state === "nothing")
     // Where sessions are organized, the page also has what others work on and ask: this is said of the run alone.
     out.push({
@@ -607,6 +639,10 @@ const LISTED: Record<string, { label: string; says: string }> = {
   "folder-unread": {
     label: "Its folder can't be looked at",
     says: "For some time no look at its session's folders could be made, so the task isn't offered to it: what changed there before would be taken for its work. It is offered by itself once the folder can be read. You can also name another session.",
+  },
+  "turn-quiet": {
+    label: "Its turn may be stuck",
+    says: "The session it waits for has been in one turn for an hour or more without a sign of work. It may still be working, so nothing was ended and nobody was named in its place. Look in its conversation: it may be waiting there for an answer or a permission.",
   },
   "waits-in-circle": {
     label: "Tasks wait for each other",
@@ -748,11 +784,38 @@ export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: str
   };
 }
 
+/** The engine's own line on a wait, word for word (NOTED_WAIT, src/team-waits.ts). Any other line is its holder's. */
+export const NOTED = "Noted by Agent Connector: the checks of its branch were still running.";
+/** What a holder says it started that finishes by itself, by the kind it gave (src/team-waits.ts). */
+const STARTED: Record<string, string> = { tests: "its tests", build: "a build", ci: "a CI check" };
+type Background = TeamTaskView["background"];
+/** The same in a badge. */
+export const backgroundLabel = (wait: Background): string =>
+  ({ tests: "Waits for its tests", build: "Waits for a build", ci: "Waits for CI" })[wait?.kind ?? ""] ?? "Waits for background work";
+/** The same inside a sentence, with until about when. */
+export const startedAs = (wait: Background): string =>
+  `${(wait && STARTED[wait.kind]) ?? "something its holder started"}${wait ? `, until about ${clock(wait.until)}` : ""}`;
+/**
+ * A holder's wait on something it started (docs/team-recovery.md), in a sentence: what, until about when, and that
+ * nothing is asked of it before then. Its one line about it is its own words, and is said as that. Where the engine
+ * noted the wait (src/team-waits.ts, NOTED_WAIT), that line says so itself.
+ */
+function backgroundAs(wait: { kind: string; note: string; until: number } | undefined): string {
+  const until = wait ? ` until about ${clock(wait.until)}` : "";
+  const noted = wait?.note === NOTED;
+  const said = wait?.note ? (noted ? ` ${wait.note}` : ` In its own words: “${wait.note}”`) : "";
+  const began = noted
+    ? "Its branch's checks run, and it waits for them"
+    : `Its holder started ${(wait && STARTED[wait.kind]) ?? "something that finishes by itself"} and waits for it`;
+  return `${began}${until}. It is asked for nothing meanwhile, and is woken for the task by then.${said}`;
+}
+
 /** What a task waits for that needs nobody, in a sentence, or null: nothing, or something the owner is shown it for. */
 export function waitsAs(data: RunData, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (!work?.waits || work.listed || !runOpen(data)) return null;
   if (work.waits === "completion") return "It completes by itself in a moment.";
+  if (work.waits === "background") return backgroundAs(work.background);
   // Said with what was found: the owner needn't wait ten minutes to learn that the folder is the wrong one.
   if (work.waits === "folder-unread" && work.folder) {
     const block = folderBlockAs(work.folder);
@@ -773,13 +836,19 @@ const BLOCKED: Record<string, string> = {
 };
 /** Whether a blocked worker is the owner's alone to answer now. */
 export const blockedForOwner = (data: RunData, task: TeamTask): boolean => workOf(data, task)?.listed?.reason === "worker-blocked";
+/** Whether a blocked worker's leader is asked first: the owner can answer it too, and needn't yet. */
+export function blockedForLeader(data: TeamPageData, task: TeamTask): boolean {
+  const work = workOf(data, task);
+  return runOpen(data) && !!work?.applies && !work.listed && !!data.leader && data.leader.session !== task.holder;
+}
 /** Whose a blocked worker is to answer, with what settles it. */
 export function blockedAs(data: TeamPageData, task: TeamTask): string {
   const work = workOf(data, task);
   if (work?.listed && blockedForOwner(data, task))
     return `${BLOCKED[work.listed.last ?? ""] ?? "Nobody else will act on it now."} Answer it in its worker's conversation, change the task in Plan, or end its claim.`;
-  const leaders = runOpen(data) && !!work?.applies && !work.listed && !!data.leader && data.leader.session !== task.holder;
-  return leaders ? "Its leader is asked first. You can answer it too, in its worker's conversation." : "You can answer it in its worker's conversation.";
+  return blockedForLeader(data, task)
+    ? "Its leader is asked first. You can answer it too, in its worker's conversation."
+    : "You can answer it in its worker's conversation.";
 }
 
 /** Why the session that holds a task can't hand in its work, by the engine's code for it. */
@@ -920,6 +989,51 @@ export interface Stopped {
   talk: string | null;
 }
 
+/** Whether a task is held after review rounds without progress while its run's leader or an arbiter is asked, not the owner. */
+export function heldByOthers(data: RunData, task: TeamTask): boolean {
+  const held = workOf(data, task)?.hold?.with;
+  return held === "with-leader" || held === "with-arbiter";
+}
+
+/** Why a held task is held and whose step it waits for, by the engine's own word for that, or null where it says none. */
+export function heldTaskAs(data: RunData, task: TeamTask): { label: string; says: string } | null {
+  const work = workOf(data, task);
+  if (!work?.hold) return null;
+  const why = "Its review rounds stopped making progress, so nobody is asked for another.";
+  if (work.hold.with === "with-arbiter")
+    return { label: "Held for an arbiter", says: `${why} An arbiter is asked to rule on what is disputed. You can name another reviewer or worker instead.` };
+  if (work.hold.with === "with-leader")
+    return {
+      label: "Held for its leader",
+      says: `${why} Its leader is asked to look into it: it can ask an arbiter or hand it to you. You can name another reviewer or worker instead.`,
+    };
+  return { label: "Held: no progress", says: `${why} It waits for you now. Settle it with them, or name another reviewer or worker.` };
+}
+
+/**
+ * How the latest arbitration of a task stands, in the page's words, or null where none was asked for. The arbiter's
+ * own summary isn't in it: that is an agent's text, and is shown as said by it.
+ */
+export function arbitrationAs(data: RunData & Pick<TeamPageData, "sessions">, task: TeamTask): string | null {
+  const work = workOf(data, task);
+  const a = work?.arbitration;
+  if (!a) return null;
+  const arbiter = sessionName(data, a.arbiter);
+  // Still open, and the hold is the owner's: what let the leader manage it has ended, so no ruling would be taken.
+  if (a.state === "open" && a.current && work.hold?.with === "with-owner")
+    return `${arbiter} was asked to rule on it, and can't: nothing lets this run's leader manage its review rounds now.`;
+  if (a.state === "open") return `${sessionName(data, a.askedBy)} asked ${arbiter} to rule on it at ${moment(a.askedAt)}. It has until ${moment(a.lapsesAt)}.`;
+  if (a.state === "ruled")
+    return `${arbiter} ruled${a.endedAt === null ? "" : ` at ${moment(a.endedAt)}`}: ${a.upheld} upheld, ${a.dismissed} dismissed. A ruling approves nothing.`;
+  const why = {
+    lapsed: `${arbiter} didn't rule in time.`,
+    escalated: "Its leader handed the task to you before there was a ruling.",
+    apart: `${arbiter} approved this workstream's plan, so it can't rule here.`,
+    "hold-ended": "What it was about was over before there was a ruling.",
+  };
+  return `An arbitration ended. ${a.ended ? why[a.ended] : "There was no ruling."}`;
+}
+
 /**
  * Why a task waits for the owner because nobody is acting on it, or null: its offer or claim ended, nobody took it, or
  * the session it waits for stopped. A mark, an edit or a late change has its own words.
@@ -935,6 +1049,8 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
     return { label: "Can't hand in its work", says: cannotReport(sessionName(data, task.holder), listed.last), settles: ["end-claim"], talk: null };
   if (listed.reason === "worker-cannot-claim")
     return { label: "Can't be taken", says: cannotClaim(sessionName(data, workOf(data, task)?.offer?.to ?? task.agent), listed.last), settles: [], talk: null };
+  if (listed.reason === "turn-quiet")
+    return { ...listedAs(listed.reason), settles: [], talk: STALLED[listed.last ?? ""]?.reviews ? task.reviewer : (task.holder ?? task.agent) };
   const block = listed.reason === "folder-unread" ? workOf(data, task)?.folder : null;
   if (block) {
     const { label, found, recovery } = folderBlockAs(block);
@@ -945,7 +1061,8 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
       talk: null,
     };
   }
-  if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
+  if (listed.reason !== "stalled")
+    return { ...(heldTaskAs(data, task) ?? listedAs(listed.reason)), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
   if (by) {
     const says =
@@ -1316,6 +1433,8 @@ const WAKE_REASON: Record<WakeReason, string> = {
   "coordination-plan": "about a plan the coordinator may approve",
   "coordination-turns": "about a run that is nearly out of turns",
   "coordination-answered": "about the coordinator's answer",
+  "arbitration-asked": "about a review an arbiter is asked to rule on",
+  "arbitration-answered": "about what an arbiter was asked, now ruled on or out of time",
 };
 const wakeReason = (reason: string): string => (WAKE_REASON as Record<string, string>)[reason] ?? "about something this page has no words for";
 
@@ -1328,16 +1447,17 @@ export const WAKE_HOLD: Record<WakeHold, string> = {
   "folder-busy": "Another session is in a turn in the same folder",
   closed: "Its session is closed",
   "not-ready": "Its session hasn't loaded the task tools yet",
+  "usage-limit": "Its session reached a usage limit",
+  "provider-error": "Its session's provider had an error",
   "sessions-working": "Too many sessions are working",
   "low-memory": "Free memory is low",
+  "low-disk": "Free disk space is low",
   billing: "Billing would refuse it",
   "not-permitted": "Can't be done now",
 };
 export const wakeHold = (hold: string): string => (WAKE_HOLD as Record<string, string>)[hold] ?? "Waits, for a reason this page has no words for";
 /** Holds the owner may have to lift: `not-permitted` may pass by itself too. The others do, or are the owner's own pause or limit. */
 const YOURS_TO_LIFT = new Set<string>(["closed", "not-ready", "billing", "not-permitted"]);
-/** How long a wake-up that can't be sent, for a reason that may pass by itself, waits before the owner is asked to look: as long as an offer that can't be made does. */
-const LOOK_AFTER_MS = 10 * 60_000;
 /** Whether a waiting wake-up is only about what its leader can't be told now: the tasks' own cards say so, and why. */
 const untold = (data: TeamPageData, w: Pick<TeamWake, "causes">): boolean =>
   w.causes.length > 0 && w.causes.every((c) => c.reason === "task-stalled" && c.task !== null && leaderUntold(data, { id: c.task }) !== null);
@@ -1345,7 +1465,7 @@ const untold = (data: TeamPageData, w: Pick<TeamWake, "causes">): boolean =>
 const forOwner = (data: TeamPageData, w: TeamWake): boolean =>
   w.state === "waiting" &&
   !untold(data, w) &&
-  (w.hold === "closed" || w.hold === "not-ready" || (w.hold === "not-permitted" && !messagingOff(data) && data.at - w.createdAt >= LOOK_AFTER_MS));
+  (w.hold === "closed" || w.hold === "not-ready" || (w.hold === "not-permitted" && !messagingOff(data) && data.at - w.createdAt >= WAKE_LOOK_AFTER_MS));
 const LOAD_TOOLS = "Start that session again in its agent, so that its client loads them.";
 
 /** Why a wake-up waits for the owner to do something about its session, with what else would let the run go on. */
@@ -1378,6 +1498,8 @@ export function heldAs(data: TeamPageData, w: TeamWake): string {
   if (untold(data, w)) return "Its leader can't be told now";
   if (!w.hold) return "Goes out next";
   if (w.hold === "not-permitted" && messagingOff(data)) return "Agent messaging is off";
+  // Its provider stopped it: when it is asked again is the one thing the owner can go by here.
+  if (w.askAgainAt) return `${wakeHold(w.hold)}. Asked again after ${clock(w.askAgainAt)}`;
   return w.hold === "folder-busy" && w.heldBy ? `${sessionName(data, w.heldBy)} is in a turn in the same folder` : wakeHold(w.hold);
 }
 /** The engine has one word for several things here, and doesn't say which: all of them are named, and none is claimed. */
@@ -1521,7 +1643,8 @@ export function taskNeeds(data: RunData & Pick<TeamPageData, "tasks">, t: TeamTa
   if (t.column === "blocked" && (live || t.holder)) out.push("blocker");
   if (toApprove(data, t)) out.push("changed");
   if (open && marksOf(data, t).includes("unassignable")) out.push("unassignable");
-  if (open && live && stoppedAs(data, t)) out.push("stopped");
+  // One that is held while its leader or an arbiter is at it has stopped too, and it isn't the owner's step yet.
+  if (open && live && stoppedAs(data, t) && !heldByOthers(data, t)) out.push("stopped");
   if (open && t.disagreement) out.push("disagreement");
   // Before its work is proposed there is nothing to confirm.
   else if (open && whyYours(data, t).length) out.push("confirm");
@@ -1529,6 +1652,27 @@ export function taskNeeds(data: RunData & Pick<TeamPageData, "tasks">, t: TeamTa
   if (t.needsOwner.includes("late-change")) out.push("late");
   return out;
 }
+/**
+ * Who is asked about a task before the owner is, or null: its leader about a blocked worker, and its leader or an
+ * arbiter about one that is held. The owner can act on it all the same, and nothing is lost by waiting: the engine
+ * lists it for the owner once nobody else will act.
+ */
+export function askedFirst(data: TeamPageData, t: TeamTask): Exclude<HeldWith, "with-owner"> | null {
+  if (heldByOthers(data, t)) return workOf(data, t)?.hold?.with === "with-arbiter" ? "with-arbiter" : "with-leader";
+  return t.column === "blocked" && t.holder && blockedForLeader(data, t) ? "with-leader" : null;
+}
+/** The session an item of "Needs you" is about, or null where it is about the run or no one session. */
+export function needSession(data: TeamPageData, need: Need): string | null {
+  if (need.kind === "plan-stalled") return need.session;
+  if (need.kind === "leading" || need.kind === "hidden") return data.leader?.session ?? null;
+  if (need.kind === "permission") return data.permissions.find((p) => p.id === need.permission)?.session ?? null;
+  if (need.kind === "session" || need.kind === "wake") return [...(data.wakes ?? []), ...data.earlierWakes].find((w) => w.id === need.wake)?.recipient ?? null;
+  if (!("task" in need)) return null;
+  const tasks = need.earlier ? data.earlier.filter((e) => e.run.id === need.earlier).flatMap((e) => e.tasks) : data.tasks;
+  const task = tasks.find((t) => t.id === need.task);
+  return task?.holder ?? task?.agent ?? null;
+}
+
 /** In the order to deal with them. */
 const FIRST: readonly TaskNeed[] = ["blocker"];
 const THEN: ReadonlyArray<readonly TaskNeed[]> = [["aside"], ["changed"], ["unassignable"], ["stopped"], ["disagreement", "confirm"], ["asks"], ["late"]];
@@ -1685,7 +1829,16 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
     if (task.proposal) return { label: "In review", tone: "info" };
     if (task.column === "ready" && work?.phase === "offered") return { label: "Offered", tone: "info" };
     if (task.column === "ready" && work?.queued) return { label: "Waits for its session", tone: "neutral" };
+    if (task.column === "in_progress" && work?.waits === "background") return { label: backgroundLabel(work.background), tone: "info" };
     if (task.column === "in_progress" && !hasReported(data, task)) return { label: "Claimed", tone: "info" };
+    // Claimed and reported on, and nobody is at it now: "Working" is for a session in a turn, or one nothing is known of.
+    if (task.column === "in_progress" && task.holder && quietTurn(data, task.holder)) return { label: "May be working", tone: "info" };
+    if (task.column === "in_progress" && task.holder && !inTurn(data, task.holder)) {
+      const open = sessionOf(data, task.holder)?.open;
+      if (open === false) return { label: "Its session is closed", tone: "warning" };
+      if (atUsageLimit(data, task.holder)) return { label: "At its usage limit", tone: "warning" };
+      if (open) return { label: "Between turns", tone: "neutral" };
+    }
   }
   const [label, tone] = COLUMN[task.column];
   return { label, tone };
@@ -1740,6 +1893,69 @@ export function earlierVerdicts(data: TeamPageData, task: TeamTask): string | nu
   if (verdict === "approved") return `${sent}, then approved.`;
   if (task.proposal && verdict === undefined) return `${sent}, then proposed again.`;
   return n > 1 && !task.disagreement ? `${sent}.` : null;
+}
+
+/**
+ * Why a round's earlier reviewer session wasn't taken up again, as the engine recorded it (REVIEWER_ROUND,
+ * docs/team-headless-sessions.md), in words that follow "because". One the page doesn't know is left out: the round
+ * still says that the reviewer was replaced.
+ */
+const NOT_RESUMED: Record<string, string> = {
+  gone: "its client no longer had that conversation",
+  "no-capability": "its agent can't take a session up again",
+  "choice-unavailable": "your worker delegation had no usable choice for its agent",
+  "grant-ended": "your worker delegation for the task had ended",
+  "grant-inactive": "your worker delegation hadn't been compared again since a restart",
+  "run-not-ready": "the run couldn't start anything then",
+  "worker-limit": "your worker delegation's limits were reached",
+  "resource-limit": "the computer was starting as many sessions as it may at once",
+  "start-refused": "its client refused to start",
+  "start-cancelled": "a restart cancelled the attempt",
+  "start-uncertain": "an earlier attempt may not have finished",
+  "already-resumed": "it had been taken up once for that round already",
+  "model-differs": "its choice ran another model than you approved",
+  "model-not-accepted": "its choice's model wasn't accepted yet",
+};
+
+/** One round of a task's review history as the page lists it: who reviewed, and how that reviewer came to the round. */
+export interface ReviewerRoundLine {
+  id: string;
+  tone: "neutral" | "success" | "warning";
+  /** "Round 2 · <the reviewer>". */
+  label: string;
+  /** The verdict and the one fact: the first review, the same session, the same session resumed, or a replacement. */
+  value: string;
+  /** For a replacement the engine tried to avoid: why the earlier session wasn't resumed. */
+  note?: string;
+}
+
+/**
+ * A task's review rounds, oldest first, each with whether its reviewer was the same session as the round before
+ * (there, or resumed by the engine) or a replacement. Empty until a task has had two rounds: one round has nothing
+ * to compare, and an engine from before it told this lists none.
+ */
+export function reviewerRounds(data: TeamPageData, task: TeamTask): ReviewerRoundLine[] {
+  const rounds = workOf(data, task)?.reviewRounds ?? [];
+  if (rounds.length < 2) return [];
+  return rounds.map((r, i) => {
+    const verdict = r.verdict === "approved" ? "Approved" : "Asked for changes";
+    const why = r.continuity === "replaced" && r.reason ? NOT_RESUMED[r.reason] : undefined;
+    const how =
+      r.continuity === "first"
+        ? "first review"
+        : r.continuity === "same"
+          ? "same reviewer session"
+          : r.continuity === "resumed"
+            ? "same reviewer session, resumed"
+            : "reviewer replaced";
+    return {
+      id: r.review,
+      tone: r.continuity === "resumed" ? "success" : r.continuity === "replaced" ? "warning" : "neutral",
+      label: `Round ${i + 1} · ${sessionName(data, r.reviewer)}`,
+      value: `${verdict} · ${how}`,
+      ...(why && { note: `The earlier session wasn't resumed because ${why}.` }),
+    };
+  });
 }
 
 /**

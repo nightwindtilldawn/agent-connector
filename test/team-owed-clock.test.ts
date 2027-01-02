@@ -164,7 +164,7 @@ test("a turn that counted as over by its silence, and is read later, raises and 
     assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_stalls").get()!.n, 1);
   }));
 
-test("a session that is at work, or whose log still grows, isn't silent, however long that takes", () =>
+test("a session that is at work, or whose log still grows, isn't silent, however long that takes: it is asked again once its turn ends", () =>
   within(async (s) => {
     const { run } = await s.planned([task("one")]);
     const [offered] = SILENT;
@@ -177,13 +177,20 @@ test("a session that is at work, or whose log still grows, isn't silent, however
     assert.deepEqual([wakesFor(s, offered!).length, shown(s, run)], [1, false]);
     await s.begin(WORKER);
     s.says.set(WORKER, "busy");
-    for (let i = 0; i < 4; i++) await pass(s, 20);
+    for (let i = 0; i < 2; i++) await pass(s, 20);
     assert.deepEqual([wakesFor(s, offered!).length, shown(s, run)], [1, false]);
+    // After an hour without a sign of work its turn may be stuck (src/team-quiet-turns.ts). That is shown, and no more.
+    for (let i = 0; i < 2; i++) await pass(s, 20);
+    assert.deepEqual(
+      [wakesFor(s, offered!).length, listed(s, run), s.db.prepare("SELECT count(*) AS n FROM team_stalls").get()!.n],
+      [1, ["turn-quiet", "task-offered"], 0],
+    );
     // Its turn ends as any does, and then it is asked.
     s.says.delete(WORKER);
     await s.end(WORKER);
     await pass(s, 3);
-    assert.equal(wakesFor(s, offered!).length, 2);
+    // It was, and only read: that is a stall like any other, and nothing of the quiet turn is left.
+    assert.deepEqual([wakesFor(s, offered!).length, listed(s, run)], [2, ["stalled", "task-offered"]]);
   }));
 
 // ---- the clock set back anywhere ----

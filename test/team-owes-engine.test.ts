@@ -489,18 +489,76 @@ test("an offer whose session has no room any more waits for room: neither sent n
     assert.deepEqual(sent(s, WORKER).at(-1), ["task-offered"]);
   }));
 
-test("a worker whose claim has every note it may can't propose: it isn't woken, and the owner is shown the task", () =>
+test("a worker whose claim has every note it may is still asked for its work, and hands it in: only ordinary notes are refused", () =>
   within(async (s) => {
     s.workClaims.setSettings(s.project, { mode: "ask", team: "ask", limits: { notesPerClaim: 2 } });
     const { run, ids } = await s.planned([task("one")]);
     await s.quiet();
-    const before = s.dispatched.length;
+    let claim = "";
     await s.turn(WORKER, async () => {
-      const claim = await s.accept(ids.one!);
+      claim = await s.accept(ids.one!);
       for (const note of ["Half of it.", "Most of it."]) await s.call(WORKER, "report_progress", { claim, note });
+      // What says nothing new of how the claim stands is an ordinary note, in whichever shape.
+      const { revision } = s.workingState.task(ids.one!)!;
+      const ordinary = [{ note: "Nearly." }, { progress: "in_progress" }, { report: { revision, summary: "Nearly." } }];
+      for (const more of ordinary) assert.equal((await s.ask(WORKER, "report_progress", { claim, ...more })).code, "note-cap", JSON.stringify(more));
+      // A wait begins something, and doesn't end anything.
+      const wait = { claim, note: "Started CI.", waitingOn: { kind: "ci", minutes: 60 } };
+      assert.equal((await s.ask(WORKER, "report_progress", wait)).code, "note-cap");
     });
-    const ran = await s.play({});
-    assert.deepEqual([ran.filter((r) => r === WORKER), s.dispatched.slice(before).filter((d) => d.to === WORKER)], [[], []]);
+    const before = s.dispatched.length;
+    await s.restart();
+    const ran = await s.play({
+      async [WORKER]() {
+        await s.complete(ids.one!, claim);
+      },
+    });
+    // It was asked once for what it hadn't finished, and that turn finished it.
+    assert.deepEqual(
+      ran.filter((r) => r === WORKER),
+      [WORKER],
+    );
+    assert.deepEqual([s.dispatched.slice(before).filter((d) => d.to === WORKER).length, sent(s, WORKER).at(-1)], [1, ["work-open"]]);
+    assert.equal(s.workClaims.runTasks(run)[0]!.proposal?.state, "pending");
+    assert.equal(
+      listed(s, run).some(([, reason]) => reason === "worker-cannot-report"),
+      false,
+    );
+  }));
+
+test("at its note cap a claim still takes what blocks it, its return to work and the end of a wait, a few of them, and its completion after those", () =>
+  within(async (s) => {
+    s.workClaims.setSettings(s.project, { mode: "ask", team: "ask", limits: { notesPerClaim: 2 } });
+    const { run, ids } = await s.planned([task("one")]);
+    await s.quiet();
+    const says = async (claim: string, more: Record<string, unknown>) => {
+      s.pass(60_000);
+      const answer = await s.ask(WORKER, "report_progress", { claim, ...more });
+      return answer.ok === false ? answer.code : answer.note;
+    };
+    await s.begin(WORKER);
+    const claim = await s.accept(ids.one!);
+    assert.equal(await says(claim, { note: "Half of it." }), 1);
+    assert.equal(await says(claim, { note: "Started CI.", waitingOn: { kind: "ci", minutes: 60 } }), 2);
+    // The wait ends with the next report, and once it has, the same words are an ordinary note.
+    assert.equal(await says(claim, { note: "CI is over." }), 3);
+    assert.equal(await says(claim, { note: "CI is over." }), "note-cap");
+    assert.equal(await says(claim, { progress: "blocked", blocker: "No access." }), 4);
+    assert.equal(await says(claim, { progress: "in_progress" }), 5);
+    assert.equal(await says(claim, { progress: "in_progress" }), "note-cap");
+    // Blocked again and again, it gets no more than a few.
+    const answers = [];
+    for (let i = 0; i < 6; i++) answers.push(await says(claim, { progress: "blocked", blocker: `Reason ${i}.` }));
+    assert.deepEqual(answers, [6, 7, "note-cap", "note-cap", "note-cap", "note-cap"]);
+    // What is left is for its completion alone, a few rounds of it, and then the owner is shown why it can't go on.
+    const { revision } = s.workingState.task(ids.one!)!;
+    const proposal = { revision, evidence: [{ label: "check", ref: "ran it" }] };
+    const rounds = [];
+    for (let i = 0; i < 6; i++) rounds.push(await says(claim, { progress: "in_progress", proposal }));
+    assert.deepEqual(rounds, [8, 9, 10, 11, 12, "note-cap"]);
+    await s.end(WORKER);
+    assert.deepEqual([s.workClaims.runTasks(run)[0]!.proposal?.state, s.workClaims.runTasks(run)[0]!.listed], ["pending", null]);
+    await s.askForChanges(await s.take(s.workClaims.runTasks(run)[0]!.proposal!.id));
     assert.deepEqual(listed(s, run), [["one", "worker-cannot-report", "note-cap"]]);
     assert.equal(s.workClaims.runTasks(run)[0]!.can.includes("end-claim"), true);
   }));
@@ -519,8 +577,8 @@ test("a worker that used its last note to say it waits on its tests is waiting, 
     });
     const ran = await s.play({});
     assert.deepEqual([ran.filter((r) => r === WORKER), s.dispatched.slice(before).filter((d) => d.to === WORKER)], [[], []]);
-    // Every note is used, so its tool would refuse the next one. Nothing is asked of it until the wait runs out, so that
-    // is no question yet: the task is shown as waiting, the owner is asked nothing, and what it owes says the wait.
+    // Every note is used, so its tool would refuse the next ordinary one. Nothing is asked of it until the wait runs out,
+    // so the task is shown as waiting, the owner is asked nothing, and what it owes says the wait.
     const shown = s.workClaims.runTasks(run)[0]!;
     assert.deepEqual([shown.waits, shown.listed, shown.background?.kind], ["background", null, "ci"]);
     assert.deepEqual(

@@ -24,6 +24,8 @@ import {
   planSays,
   quietSays,
   settingsProblem,
+  silentSays,
+  unheardSays,
   upgradeLines,
   wholeChecks,
   whose,
@@ -149,10 +151,27 @@ test("where two branches meet, whose they are and what to do is said, and an unk
     ),
     ["Longer queue", "Longer queue, by its folder", "Several sessions work in its folder", "No session known"],
   );
+  assert.equal(whose(branch("a", { passedTo: "codex:2" }), named), "codex:2 got it with its task, Longer queue registered it");
+  assert.equal(unheardSays({ kind: "ci-failed", branches: ["a"] }), "Failed check: a");
+  assert.equal(unheardSays({ kind: "conflict", branches: ["a", "b"] }), "Conflict: a and b");
+  assert.deepEqual(
+    [
+      silentSays({ ref: "a", running: 0, why: null }, "2 h ago"),
+      silentSays({ ref: "a", running: 2, why: null }, "2 h ago"),
+      silentSays({ ref: "a", running: 1, why: "gh: not signed in" }, "2 h ago"),
+    ],
+    ["a: finished 2 h ago, and no check has run.", "a: finished 2 h ago, and 2 checks still running.", "a: nobody could read its checks. That began 2 h ago."],
+  );
   assert.match(correction({ state: "correcting", corrections: 1 } as FailureView, 3), /Correction 2 of 3/);
   assert.match(correction({ state: "escalated", corrections: 1 } as FailureView, 1), /told 1 time, and it still fails/);
+  assert.match(correction({ state: "escalated", corrections: 0, class: "infrastructure" } as FailureView, 1), /^No change of the branch corrects this\./);
   assert.match(causeSays({ check: "c", cause: "together", refs: ["a", "b"] }, "main"), /^a and b pass alone and fail together\.$/);
-  assert.equal(inputSays({ outcome: "conflict", against: null } as never).label, "Left out: conflicts with several of them together");
+  assert.equal(inputSays({ outcome: "conflict", against: null } as never, true).label, "Left out: conflicts with several of them together");
+  // What a cut-short integration never came to isn't next: nothing goes on to it.
+  assert.deepEqual(
+    [true, false].map((going) => inputSays({ outcome: null } as never, going).label),
+    ["Next", "Not reached"],
+  );
 });
 
 const at = (commit: string | null, schema = 50): Version => ({ commit, tree: null, branch: null, schema });

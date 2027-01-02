@@ -13,6 +13,7 @@
 // whole workspaces that are a drive, a home folder or one of its top folders,
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
+import { type Changed, contentId, type LeftBehind, leftBehind } from "./branch-files.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -105,6 +106,8 @@ export interface FileChange {
   old?: string;
   /** Added, Modified, Deleted, Renamed (git's letters). */
   status: "A" | "M" | "D" | "R";
+  /** It wasn't deleted or changed: the checkout moved to another branch, and the one it was on still has it as it was. */
+  branch?: true;
   /** Exact line counts; undefined for a binary file. */
   added?: number;
   removed?: number;
@@ -554,6 +557,54 @@ export class WorkspaceSnapshots {
   /** The path of every file in a snapshot. */
   paths(cwd: string, tree: string): Promise<string[]> {
     return this.serial(cwd, async () => (await run(["ls-tree", "-r", "-z", "--name-only", tree], this.store(cwd).env)).split("\0").filter(Boolean));
+  }
+
+  /**
+   * Of the files that differ between two snapshots of a workspace, those that went or came back with a branch it left and
+   * weren't deleted or changed, and what was committed meanwhile that the folder doesn't show (src/branch-files.ts).
+   * `marks`: where its HEAD stood right before the first, `tree`, and right after the second, `now`. `changed`: what
+   * differs between the two. `since`: when the work began that this is asked for: what a branch had by then, others
+   * did. `beside`: the files that were there at the first and that it left out. Each counts as held then with no id,
+   * since nothing tells what it said: one that is taken out later was not missing already.
+   */
+  leftBehind(
+    cwd: string,
+    tree: string,
+    marks: { from: string | null; to: string | null },
+    changed: readonly Changed[],
+    now: string,
+    { since, beside }: { since?: number; beside?: { has(path: string): boolean } } = {},
+  ): Promise<LeftBehind> {
+    const ids = async (paths: readonly string[], look?: "second") => {
+      if (look === "second") return this.heldIds(cwd, now, paths);
+      const held = new Map(await this.heldIds(cwd, tree, paths));
+      for (const path of paths) if (!held.has(path) && beside?.has(path)) held.set(path, []);
+      return held;
+    };
+    return leftBehind(cwd, marks, changed, ids, { since });
+  }
+
+  /** For each of these files a snapshot holds, the ids git would give it: as it is there, and with the line endings a repository may keep. None for a link. */
+  private heldIds(cwd: string, tree: string, paths: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    return this.serial(cwd, async () => {
+      const { env } = this.store(cwd);
+      const wanted = new Set(paths);
+      const ids = new Map<string, string>();
+      const held = new Map<string, readonly string[]>();
+      for (const entry of (await run(["ls-tree", "-r", "-z", tree], env)).split("\0")) {
+        const at = entry.indexOf("\t");
+        const [mode, , id] = entry.slice(0, at).split(" ");
+        if (!wanted.has(entry.slice(at + 1))) continue;
+        if (mode.startsWith("100")) ids.set(entry.slice(at + 1), id);
+        else held.set(entry.slice(at + 1), []);
+      }
+      for (const [path, id] of ids) {
+        // A repository can keep a text with other line endings than its checkout has.
+        const text = await run(["cat-file", "blob", id], env).catch(() => null);
+        held.set(path, text?.includes("\r\n") ? [id, contentId(Buffer.from(text.replaceAll("\r\n", "\n")))] : [id]);
+      }
+      return held;
+    });
   }
 
   /** The earlier states of a workspace that are still compared with, in place of those named before: tidy leaves them. */

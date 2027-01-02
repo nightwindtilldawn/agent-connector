@@ -59,8 +59,10 @@ test("what a ledger held of wake-ups, deliveries and policies is there after the
   const tables = ["team_wakes", "team_wake_causes", "team_delivery_bindings", "team_turns", "team_autonomy"];
   const had = tables.map((t) => rows(db, `SELECT * FROM ${t}`));
   const ruled = rules(db);
-  assert.deepEqual(migrate(db).slice(0, 1), [WAKES]);
-  assert.deepEqual(migrate(db), [], "applied once");
+  // This step alone: what a later one adds to the same tables is that step's own to hold.
+  const upgrade = MIGRATIONS.filter((m) => m.version <= WAKES);
+  assert.deepEqual(migrate(db, upgrade), [WAKES]);
+  assert.deepEqual(migrate(db, upgrade), [], "applied once");
   assert.deepEqual(
     tables.map((t) => rows(db, `SELECT * FROM ${t}`)),
     [

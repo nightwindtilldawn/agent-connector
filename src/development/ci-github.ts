@@ -152,12 +152,15 @@ export class GithubActions implements CiSource {
           startedAt: time(job.started_at),
           endedAt: time(job.completed_at),
         });
-      // A workflow GitHub couldn't start has no job to show for it.
-      if (!jobs.length && run.status === "completed")
+      // A workflow GitHub couldn't start has no job to show for it. One that goes on may have none that is open: it waits
+      // for its turn, or for a job that needs others, which GitHub lists only once those are over. Until the run itself
+      // has ended, its checks haven't. Then its jobs say what came of it.
+      const over = run.status === "completed";
+      if (over ? !jobs.length : !jobs.some((job) => job.run_attempt === run.run_attempt && job.status !== "completed"))
         taken.runs.push({
           ...about,
           ...{ attempt: run.run_attempt, name: workflow, job: null, state: stateOf(run.status, run.conclusion), conclusion: run.conclusion, step: null },
-          ...{ url: run.html_url, startedAt: time(run.run_started_at), endedAt: time(run.updated_at) },
+          ...{ url: run.html_url, startedAt: time(run.run_started_at), endedAt: over ? time(run.updated_at) : null },
         });
       taken.seen.set(String(run.id), version);
     }

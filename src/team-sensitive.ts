@@ -64,9 +64,14 @@ export function sensitiveConcern(path: string): SensitiveConcern | null {
   return SENSITIVE_PATHS.find((p) => p.pattern.test(normal))?.concern ?? null;
 }
 
-/** A file that changed, named from the repository's root, with why it needs the owner, if it does: its path, the one it had before, or that it is gone. */
-export function changedFile(file: { path: string; old?: string; status: string }, place: string) {
+/**
+ * A file that changed, named from the repository's root, with why it needs the owner, if it does: its path, the one it
+ * had before, or that it is gone. One that only went or came back with a branch (`branch`, src/branch-files.ts) didn't
+ * change.
+ */
+export function changedFile(file: { path: string; old?: string; status: string; branch?: boolean }, place: string) {
   const from = (path: string) => (place ? `${place}/${path}` : path);
+  if (file.branch) return { path: from(file.path), status: file.status, concern: null };
   const concern = file.status === "D" ? "deleted" : (sensitiveConcern(from(file.path)) ?? (file.old ? sensitiveConcern(from(file.old)) : null));
   return { path: from(file.path), status: file.status, concern };
 }

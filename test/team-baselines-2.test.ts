@@ -164,7 +164,7 @@ test("with a look before each turn, and nothing that needs the owner, the rule c
   await s.stop();
 });
 
-test("an engine that stopped during a turn compared nothing: the check it left is given up, and the owner decides", async (t) => {
+test("a deletion while the engine was stopped during a turn is told with that turn, and the owner decides", async (t) => {
   const s = await setup(folder(t, "ac-team-restart-"));
   await s.baseline();
   s.log(WORKER, "start");
@@ -182,10 +182,11 @@ test("an engine that stopped during a turn compared nothing: the check it left i
   await s.turns.reconcile();
   assert.deepEqual(
     s.checks().map((c) => c.state),
-    ["failed"],
+    ["complete"],
   );
   assert.equal(await s.finish(claim), "open");
-  assert.ok(found(s).some(([reason, why]) => reason === "unassessed" && why === "not-measured"));
+  assert.ok(found(s).some(([reason, why]) => reason === "sensitive-change" && why === "files"));
+  assert.ok(!found(s).some(([reason]) => reason === "unassessed"));
   await s.stop();
 });
 

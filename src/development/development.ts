@@ -10,7 +10,7 @@ import { CiMonitor, type CiSource } from "./ci.ts";
 import { GithubActions } from "./ci-github.ts";
 import { type Runner, runCommand } from "./command.ts";
 import { GitRepository, type SourceControl } from "./git.ts";
-import { IntegrationManager } from "./integration.ts";
+import { ENGINE_ENDS, IntegrationManager } from "./integration.ts";
 import { Notices, type NoticesDeps } from "./notices.ts";
 import type { AgentCaller } from "../working-claims.ts";
 import { DevelopmentError, DevelopmentProjects } from "./settings.ts";
@@ -24,6 +24,8 @@ const CI_EVERY_MS = 60_000;
 /** Said in list_tasks, which agents read already: the instructions at a session's start have no room for it. */
 const ASKS =
   "This project coordinates its branches. Register the branch you work on with the development tool, read its status when news isn't 0, and report the branch complete there at its last commit.";
+/** Said only to a session that holds a task whose branch another one registered. */
+export const TAKE_OVER = "You hold the task of each branch in toTakeOver now. Register that branch with its task to go on with it.";
 
 export interface DevelopmentDeps {
   dataDir: string;
@@ -70,7 +72,22 @@ export class Development {
     const projectOf = (workspace: string | null) => deps.projectOf(workspace);
     this.notices = new Notices(db, {
       ...{ projectOf, clock },
-      concerns: (project, session) => this.branches.concerns(project, session),
+      concerns: (project, session) => {
+        const [audience, its] = [this.branches.audience(project), this.branches.concerns(project, session)];
+        return (refs, kind) => audience(kind, refs)?.includes(session) ?? its(refs);
+      },
+      // Whether anybody has the task is said as it is when a failure is read, and isn't written down with it.
+      facts: (project, kind, facts) => {
+        const row = kind === "ci-failed" ? this.branches.row(project, String(facts.branch)) : undefined;
+        return row && this.branches.worker(project, row, []).heldBy === null ? { ...facts, task: row.task, heldBy: null } : facts;
+      },
+      leaders: (project, refs) => {
+        const tasks = new Map(this.branches.rows(project).map((r) => [r.ref, r.task]));
+        return this.branches.leaders(
+          project,
+          refs.map((ref) => tasks.get(ref) ?? null),
+        );
+      },
       current: (project, notice) => this.current(project, notice),
     });
     const { projects, notices, folder } = this;
@@ -135,6 +152,7 @@ export class Development {
         this.troubles.set(project, said);
       }
     }
+    for (const project of on) if (this.projects.of(project).mode === "coordinate") this.notices.passOn(project);
     const may = (project: string) => this.projects.wakes(project);
     const waking = on.filter(may);
     if (this.deps.send && waking.length) await this.notices.wake(waking, this.deps.send, may);
@@ -147,17 +165,27 @@ export class Development {
   private current(project: string, { kind, about, facts }: Parameters<NoticesDeps["current"]>[1]): boolean {
     if (this.branches.retargeted(project)) return false;
     if (kind === "integration-failed") return this.integrations.view(about)?.stale === null;
-    if (kind === "ci-failed") return this.branches.rows(project).some((r) => r.ref === facts.branch && r.commit_id === facts.commit);
+    if (kind === "integration-interrupted") return this.integrations.unanswered(about);
+    if (kind === "ci-silent" && !this.projects.asksGithub(project)) return false;
+    if (kind === "ci-failed" || (kind === "ci-silent" && facts.commit))
+      return this.branches.rows(project).some((r) => r.ref === facts.branch && r.commit_id === facts.commit);
     return true;
   }
 
   /** What list_tasks says to a session in a project that coordinates its branches. Null: this one takes no part. */
-  asks(caller: AgentCaller): { note: string; yourBranches: string[]; news: number } | null {
+  asks(caller: AgentCaller): { note: string; yourBranches: string[]; toTakeOver?: Array<{ branch: string; task: string }>; news: number } | null {
     if (!this.projects.agentsAnywhere()) return null;
     try {
       const { project, session } = this.branches.admitted(caller);
-      const yourBranches = this.branches.rows(project).flatMap((r) => (r.session === session && r.source === "registered" ? [r.ref] : []));
-      return { note: ASKS, yourBranches, news: this.notices.waiting(project, session) };
+      const passed = this.branches.passed(project);
+      const its = this.branches.rows(project).filter((r) => r.session === session && r.source === "registered" && !passed(r));
+      const toTakeOver = this.branches.toTakeOver(project, session);
+      return {
+        note: toTakeOver.length ? `${ASKS} ${TAKE_OVER}` : ASKS,
+        yourBranches: its.map((r) => r.ref),
+        ...(toTakeOver.length && { toTakeOver }),
+        news: this.notices.waiting(project, session),
+      };
     } catch (error) {
       if (error instanceof DevelopmentError) return null;
       throw error;
@@ -188,15 +216,17 @@ export class Development {
       ...branches,
       trouble: branches.trouble ?? this.troubles.get(project) ?? this.ci.trouble(project),
       failures: this.ci.view(project),
+      silent: this.ci.silent(project),
       integrations: this.integrations.list(project),
       resolutions: this.integrations.resolutions(project),
+      unheard: this.projects.of(project).mode === "coordinate" ? this.notices.unheard(project) : [],
     };
   }
 
-  /** Ends what runs, before the engine does. What was running is recorded as interrupted. */
+  /** Ends what runs, before the engine does. What was running is recorded as interrupted, and told to the session that asked for it. */
   async close(): Promise<void> {
     for (const project of this.integrations.busy()) {
-      this.integrations.stop(project);
+      this.integrations.stop(project, ENGINE_ENDS);
       await this.integrations.settled(project);
     }
   }

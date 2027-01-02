@@ -89,6 +89,47 @@ export function teamWorkerRecoverySchema(db: Db) {
   `);
 }
 
+/**
+ * A delegation the owner let go on with the leader the run's own policy names (docs/team-workers.md, "When the leader
+ * changes"). `continues` is that word of the owner's, written with the grant and never changed. Any change of leader
+ * still ends every grant of the run, in the statement that changes it, except one marked for that very change:
+ * `passing` holds the revision of the policy the engine hands the run on under, and is set and taken back inside that
+ * one transaction (TeamAutonomy.failover). So whatever else changes a leader, the owner, a coordinator or a role that
+ * ends, finds nothing marked and ends the grant as before. Storage lets only a ticked grant be marked, under the
+ * revision that stands, while the run is still led by the grant's leader. And it changes whose a grant is only where
+ * the engine's act under that revision names both, with everything else of the grant as the owner wrote it.
+ */
+export function teamWorkerPassingSchema(db: Db) {
+  const fixed = ["id", "run", "task", "revision", "replacement", "reuse", "choices", "pins", "simultaneous", "total", "created", "expires", "for_policy"];
+  db.exec(`
+    ALTER TABLE team_worker_grants ADD COLUMN continues INTEGER NOT NULL DEFAULT 0 CHECK (continues IN (0, 1));
+    ALTER TABLE team_worker_grants ADD COLUMN passing INTEGER;
+    DROP TRIGGER team_worker_leader;
+    CREATE TRIGGER team_worker_leader AFTER UPDATE OF leader, state ON team_runs WHEN OLD.leader IS NOT NEW.leader OR NEW.state = 'ended' BEGIN
+      UPDATE team_worker_grants SET revoked = unixepoch() * 1000, passing = NULL
+        WHERE run = NEW.id AND revoked IS NULL AND (passing IS NULL OR NEW.state = 'ended');
+    END;
+    CREATE TRIGGER team_worker_passing_new BEFORE INSERT ON team_worker_grants WHEN NEW.passing IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'A delegation is handed on only by the engine.'); END;
+    CREATE TRIGGER team_worker_continues_fixed BEFORE UPDATE OF continues ON team_worker_grants WHEN NEW.continues IS NOT OLD.continues
+      BEGIN SELECT RAISE(ABORT, 'Whether a delegation goes on is said when it is given.'); END;
+    CREATE TRIGGER team_worker_passing_held BEFORE UPDATE OF passing ON team_worker_grants
+      WHEN NEW.passing IS NOT NULL AND NEW.passing IS NOT OLD.passing AND NOT (
+        OLD.continues = 1 AND OLD.revoked IS NULL AND NEW.revoked IS NULL
+        AND EXISTS (SELECT 1 FROM team_runs r JOIN team_autonomy p ON p.run = r.id AND p.revision = NEW.passing AND p.withdrawn_at IS NULL
+                     WHERE r.id = OLD.run AND r.state = 'running' AND r.leader IS OLD.leader))
+      BEGIN SELECT RAISE(ABORT, 'A delegation is handed on only where the owner allowed it.'); END;
+    CREATE TRIGGER team_worker_passed BEFORE UPDATE OF leader, binding ON team_worker_grants
+      WHEN (NEW.leader IS NOT OLD.leader OR NEW.binding IS NOT OLD.binding) AND NOT (
+        OLD.passing IS NOT NULL AND NEW.passing IS NULL AND OLD.revoked IS NULL AND NEW.revoked IS NULL
+        AND ${fixed.map((c) => `NEW.${c} IS OLD.${c}`).join(" AND ")}
+        AND EXISTS (SELECT 1 FROM team_autonomy_acts a JOIN team_runs r ON r.id = a.run AND r.leader IS NEW.leader
+                     WHERE a.run = OLD.run AND a.revision = OLD.passing AND a.kind = 'failover'
+                       AND json_extract(a.detail, '$.fromDesignation') IS OLD.leader AND json_extract(a.detail, '$.toDesignation') IS NEW.leader))
+      BEGIN SELECT RAISE(ABORT, 'A delegation is handed on only with the act that names its next leader.'); END;
+  `);
+}
+
 /** A missing acknowledgement may still be an in-flight start. Never count an idle blank native session as a turn. */
 export function openingWorkers(db: Db, except = "") {
   const row = db

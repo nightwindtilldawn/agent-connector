@@ -410,6 +410,41 @@ test("what a turn left is raised a minute after it ended, so a worker that had u
     assert.deepEqual([turns, finished(s, run)], [2, ["ended", "completed"]]);
   }));
 
+// Seen with real sessions on 2 January 2027: a worker started a run of 20 minutes and said so in a note, since its
+// session was older than its project's Team and knew of no field for a wait. Its task was listed as stalled.
+test("a worker that says in a note that something runs is told how to report a wait, and then isn't asked before its time", () =>
+  within({}, async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    const roles = rolesOf(s);
+    const says: Array<string | undefined> = [];
+    const turns: number[] = [];
+    const report = async (session: string, args: Record<string, unknown>) => void says.push((await s.call(session, "report_progress", args)).ifYouWait);
+    const turnsDo = {
+      ...allOf(roles),
+      async [WORKER](session: string) {
+        turns.push(Date.now());
+        if (turns.length > 1) {
+          // It looks once it is woken. It knows by now how to wait, and isn't told again.
+          const { tasks } = await s.read(session);
+          const { id: claim } = tasks.find((t: any) => t.claim?.id).claim;
+          if (turns.length === 2) return report(session, { claim, note: "It is over." });
+          return s.complete(ids.one!, claim, session);
+        }
+        const claim = await s.accept(ids.one!, session);
+        await report(session, { claim, note: "A run of 20 minutes is going." });
+        await report(session, { claim, waitingOn: { kind: "tests", minutes: 20 } });
+      },
+    };
+    await s.play(turnsDo);
+    assert.equal(turns.length, 1, "nobody asks it meanwhile");
+    s.pass(15 * 60_000);
+    await s.play(turnsDo);
+    assert.match(says[0]!, /waitingOn \{"kind": "tests"/);
+    assert.deepEqual([says.length, says[1], says[2]], [3, undefined, undefined]);
+    assert.ok(turns[1]! - turns[0]! >= 20 * 60_000, `asked after ${(turns[1]! - turns[0]!) / 60_000} minutes`);
+    assert.deepEqual([s.causes("task-stalled"), finished(s, run)], [[], ["ended", "completed"]]);
+  }));
+
 test("a new event goes at its usual time and takes what is owed with it", () =>
   within({}, async (s) => {
     const { ids } = await s.planned([task("mine"), task("first", { agent: OTHER }), task("next", { dependencies: ["first"] })]);
@@ -543,9 +578,9 @@ test("a task the plan leaves to the owner is still its worker's to do and its re
         [["review-ready"], ["review-ready"]],
       ],
     );
-    // The turn that was cut off held the task, so what it changed can't be known in full either.
+    // The turn that was cut off held the task too. It is compared over the restart, so only the plan keeps it for the owner.
     const [view] = s.workClaims.runTasks(run);
-    assert.deepEqual([view!.needsOwner, view!.reviews.at(-1)?.verdict, view!.listed], [["plan", "unassessed"], "approved", null]);
+    assert.deepEqual([view!.needsOwner, view!.reviews.at(-1)?.verdict, view!.listed], [["plan"], "approved", null]);
     assert.deepEqual([s.teamRuns.run(run)!.state, s.causes("task-stalled")], ["running", []]);
     assert.deepEqual(await s.play(allOf(roles)), [], "nobody owes it anything: it waits for the owner");
     await s.confirm(view!.proposal!.id);

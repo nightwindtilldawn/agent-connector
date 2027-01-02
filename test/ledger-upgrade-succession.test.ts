@@ -56,13 +56,15 @@ test("a policy written before the upgrade allows the listed sessions alone, as i
 
   assert.ok(migrate(db).includes(SUCCESSION));
   assert.deepEqual(migrate(db), [], "applied once");
+  // The columns a policy had, and the two this step adds. What a later step adds is that step's own to hold.
+  const known = new Set([...Object.keys(had[0]), "succession", "scoped_handoff"]);
   assert.deepEqual(
     db
       .prepare("SELECT * FROM team_autonomy ORDER BY revision")
       .all()
-      .map((r) => ({ ...r })),
-    had.map((r) => ({ ...r, succession: "listed", scoped_handoff: null, coordinator_wakes: 0 })),
-    "every policy is what it was: it passes a run to nobody the owner didn't list, says nothing of handing a workstream's run on, and wakes no coordinator",
+      .map((r) => Object.fromEntries(Object.entries(r).filter(([column]) => known.has(column)))),
+    had.map((r) => ({ ...r, succession: "listed", scoped_handoff: null })),
+    "every policy is what it was: it passes a run to nobody the owner didn't list, and says nothing of handing a workstream's run on",
   );
 
   // What a revision says is fixed, the new term included: it is withdrawn once, and nothing else of it changes.

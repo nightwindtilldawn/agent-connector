@@ -20,7 +20,7 @@ import { ReportView } from "./ReportView.tsx";
 import { completionReportView, reportTarget, verdictBody } from "./report-view.ts";
 import { guidelineProjects, type GuidelinesListState } from "./guidelines-view.ts";
 import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
-import { watchQuery } from "./watchQuery.ts";
+import { bounded, watchKept, watchQuery } from "./watchQuery.ts";
 import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
 import { ReviewInspector } from "./ReviewInspector.tsx";
@@ -37,7 +37,7 @@ import { teamShown } from "./team-view.ts";
 import { rememberTeamProject, TeamRoom } from "./TeamRoom.tsx";
 import { teamProjects } from "./team-setup.ts";
 import { integrationForSource } from "./usage-sources.ts";
-import { Actions, Button, Dialog, Disclosure, Select, TextField, InfoHelp, TeamIcon, Menu, GearIcon } from "./ui/index.ts";
+import { Actions, Button, Dialog, Disclosure, Notice, Select, TextField, InfoHelp, TeamIcon, Menu, GearIcon } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -58,6 +58,7 @@ import { importTaskFile, TaskForms, type TaskFormKind, type TaskFormsState, unfi
 import { FORM_TITLES, TaskActions, TaskFormBody } from "./TaskForms.tsx";
 import {
   workspace,
+  boardShown,
   activityOf,
   inspectorObjective,
   current,
@@ -170,7 +171,7 @@ export function Workbench(props: Props) {
     () =>
       watchQuery(
         props.changes,
-        (signal) => org.refresh(signal),
+        (signal) => bounded((own) => org.refresh(own), signal),
         () => {},
       ),
     [props.changes, org],
@@ -186,7 +187,7 @@ export function Workbench(props: Props) {
   const [error, fail] = useState(false);
   useEffect(
     () =>
-      watchQuery(
+      watchKept(
         props.changes,
         (signal) => api.workspace(signal),
         (result) => {
@@ -200,11 +201,12 @@ export function Workbench(props: Props) {
   );
   useEffect(
     () =>
-      watchQuery(
+      // A failed read leaves the projects as they were last read: none of them went for it.
+      watchKept(
         props.changes,
         (signal) => messaging.get<{ registered: { root: string; display: string }[] }>("projects", signal),
         (data) => register(data.registered),
-        () => register([]),
+        () => {},
       ),
     [props.changes],
   );
@@ -218,14 +220,21 @@ export function Workbench(props: Props) {
     if (nothing !== null) landing?.(nothing);
   }, [nothing, landing]);
   const unsupported = !!board?.tasks.some((t) => !t.context);
-  if (!board || error || props.disconnected || unsupported || (!state.snapshot && !state.problem && !waited))
+  const shown = boardShown({
+    loaded: !!board,
+    failed: error,
+    disconnected: props.disconnected,
+    unsupported,
+    grouped: !!state.snapshot || !!state.problem || waited,
+  });
+  if (!board || (shown !== "current" && shown !== "stale"))
     return (
       <main className="workspaceRoot pad">
         {props.inbox}
         <p role="status">
-          {error || props.disconnected
-            ? "Workspace unavailable. Check the engine connection and try again."
-            : unsupported
+          {shown === "unavailable"
+            ? "Workspace unavailable. Check the engine connection. It is read again by itself."
+            : shown === "unsupported"
               ? "This engine does not provide task context. Restart Agent Connector to load the current engine."
               : "Loading workspace…"}
         </p>
@@ -241,6 +250,7 @@ export function Workbench(props: Props) {
     <Workspace
       {...props}
       board={board}
+      stale={shown === "stale"}
       registered={registered}
       guidelines={guidelines}
       guided={guided}
@@ -354,6 +364,7 @@ type Place = {
 };
 export function Workspace({
   board,
+  stale,
   registered,
   guidelines,
   guided,
@@ -382,6 +393,8 @@ export function Workspace({
   operations,
 }: Props & {
   board: Board;
+  /** The last read of the tasks failed: what is shown is from the one before. */
+  stale?: boolean;
   registered: { root: string; display: string }[];
   guidelines: GuidelinesListState;
   /** The projects that have guidelines, or an unsaved text of them, whatever else is known of them. */
@@ -2937,6 +2950,11 @@ export function Workspace({
       <span className="sr-only" role="status">
         {archiveNotice}
       </span>
+      {stale && (
+        <Notice tone="warning" title="Tasks not updated">
+          Agent Connector didn't answer. What is shown was read before, and is read again by itself.
+        </Notice>
+      )}
       {notice && (
         <div className="pad" role="status">
           {notice}

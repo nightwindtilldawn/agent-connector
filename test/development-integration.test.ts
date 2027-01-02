@@ -216,6 +216,13 @@ test("a result and what it says of each commit are recorded together or not at a
   w.db.exec("CREATE TRIGGER fails BEFORE UPDATE ON development_integrations WHEN NEW.state = 'passed' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
   const v = await w.integrate();
   assert.deepEqual([v.state, w.ci.summary(w.repo.path, w.repo.head("one"))], ["interrupted", null]);
+  // A session that asked for it has no answer either, and hears that.
+  const { id } = await w.integrations.startAs(w.caller("claude:one"), ["one"]);
+  await w.integrations.settled(w.repo.path);
+  assert.deepEqual(
+    w.told("claude:one").map((n) => [n.kind, n.about]),
+    [["integration-interrupted", id]],
+  );
 });
 
 test("nobody's authority outlasts its withdrawal: not while a start is prepared, and not between two commands", async (t) => {
@@ -923,6 +930,33 @@ test("a check that is running ends as soon as its integration may not go on, wha
   }
 });
 
+test("once a branch's task is another session's, its earlier one goes on with no check of it, and what doesn't merge is the new one's", async (t) => {
+  let meanwhile = () => {};
+  let ran = 0;
+  const w = await world(t, { checks: [check("one", "one"), check("two", "two")] }, async () => {
+    ran++;
+    meanwhile();
+    return { passed: true, exit: 0, ms: 1, tail: "" };
+  });
+  w.holds("task-1", ALPHA);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  await w.branches.register(w.caller(ALPHA), { branch: "one", task: "task-1" });
+  await w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"));
+  // The task passes on while the first of two checks runs.
+  meanwhile = () => w.holds("task-1", "codex:next", "revoked");
+  const { id } = await w.integrations.startAs(w.caller(ALPHA), ["one"]);
+  await w.integrations.settled(w.repo.path);
+  assert.deepEqual([ran, w.integrations.view(id)!.state], [1, "interrupted"]);
+  meanwhile = () => {};
+  await assert.rejects(w.integrations.startAs(w.caller(ALPHA), ["one"]), /Report your own branch/);
+
+  await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  await w.look();
+  await w.integrate();
+  const heard = (who: string) => w.told(who).map((n) => n.kind);
+  assert.deepEqual([heard(ALPHA), heard("codex:next"), heard(BETA)], [[], ["conflict", "integration-failed"], ["conflict", "integration-failed"]]);
+});
+
 test("an engine that stops in the middle leaves it interrupted, and the next one goes on from what had passed", async (t) => {
   let stops = true;
   const ran: string[] = [];
@@ -952,6 +986,91 @@ test("an engine that stops in the middle leaves it interrupted, and the next one
       ],
     ],
   );
+});
+
+test("what an integration found goes to whoever has a branch's task now, and a branch named like a check is told of beside it", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.holds("task-1", ALPHA);
+  // "test" is the check's id too. It conflicts with "one", and "one" fails together with "two".
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }), "a.flag": "x\n" });
+  await w.branches.register(w.caller(ALPHA), { branch: "one", task: "task-1" });
+  await w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"));
+  await w.finished("two", { "b.flag": "x\n" }, BETA);
+  await w.finished("test", { "src/a.txt": lines({ 5: "test" }), "more.txt": "x\n" }, "codex:test", { needs: ["two"] });
+  const v = await w.integrate();
+  assert.deepEqual([v.state, v.failures.map((f) => [f.check, f.cause])], ["failed", [["test", "together"]]]);
+  assert.equal(v.inputs.find((i) => i.ref === "test")?.outcome, "conflict");
+  const news = (who: string) =>
+    w
+      .told(who)
+      .filter((n) => n.kind === "integration-failed")
+      .map((n) => n.facts.check ?? n.facts.ref)
+      .sort();
+  assert.deepEqual(news(LEAD), ["test", "test"], "the conflict, and the check");
+  // ALPHA loses its task before it reads that. Whoever has it next is told, and ALPHA again once it has it back.
+  const holds = async (who: string | null) => {
+    w.holds("task-1", who, "revoked");
+    w.later(1000);
+    await w.look();
+    return [news(ALPHA), news("codex:next"), news(LEAD)];
+  };
+  assert.deepEqual(await holds(null), [[], [], []]);
+  assert.deepEqual(await holds("codex:next"), [[], ["test", "test"], []]);
+  assert.deepEqual(await holds(ALPHA), [["test", "test"], [], []]);
+  assert.deepEqual(await holds(ALPHA), [[], [], []], "once");
+});
+
+test("an integration that the engine's end cut short is told once to the session that asked for it, and to nobody otherwise", async (t) => {
+  let began = 0;
+  const w = await world(t, {}, (_, { signal }) => {
+    began++;
+    return new Promise((done) => signal?.addEventListener("abort", () => done({ passed: false, exit: null, ms: 1, tail: "" })));
+  });
+  await w.finished("one", { "one.txt": "1\n" }, ALPHA);
+  w.leads(LEAD);
+  const news = () => [ALPHA, LEAD].map((who) => w.told(who).map((n) => [n.kind, n.facts.integration]));
+  const nothing = [[], []];
+  let engine = w.restart();
+  /** One runs its check, and `ends` says how that goes on. Then the next engine starts, twice. */
+  const cut = async (start: (by: typeof engine) => Promise<IntegrationView>, ends: (by: typeof engine) => unknown) => {
+    const before = began;
+    w.later(1000);
+    const { id } = await start(engine);
+    while (began === before) await new Promise((r) => setTimeout(r, 20));
+    await ends(engine);
+    for (let i = 0; i < 2; i++) {
+      engine = w.restart();
+      await engine.integrations.recover();
+      await engine.look();
+    }
+    assert.equal(engine.integrations.view(id)!.state, "interrupted");
+    return id;
+  };
+  const its = (by: typeof engine) => by.integrations.startAs(w.caller(ALPHA), ["one"]);
+  // Without a goodbye, and with one.
+  const died = await cut(its, () => {});
+  assert.deepEqual(news(), [[["integration-interrupted", died]], []]);
+  const closed = await cut(its, (by) => by.development.close());
+  // The target has moved by then. It still has no answer.
+  w.repo.commit({ "main.txt": "x\n" }, "Main moves on");
+  await engine.look();
+  assert.deepEqual([news(), news()], [[[["integration-interrupted", closed]], []], nothing]);
+
+  // The owner asked for it, or ended it: no session waits for an answer.
+  await cut(
+    (by) => by.integrations.start(w.repo.path, ["one"]),
+    () => {},
+  );
+  await cut(its, async (by) => {
+    by.integrations.stop(w.repo.path);
+    await by.integrations.settled(w.repo.path);
+  });
+  assert.deepEqual(news(), nothing);
+  // It has started another since: that one's answer is what it waits for.
+  await cut(its, (by) => by.development.close());
+  const next = await cut(its, (by) => by.development.close());
+  assert.deepEqual(news(), [[["integration-interrupted", next]], []]);
 });
 
 test("only one runs at a time, and it stops when its branch moves", async (t) => {

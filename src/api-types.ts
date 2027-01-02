@@ -1664,6 +1664,8 @@ export const TEAM_DEFAULTS = {
   workingSessions: 4,
   /** A wake-up waits while less memory than this is free, in megabytes. */
   freeMemoryMb: 2048,
+  /** A wake-up waits while a drive it needs (the ledger's, the temporary folder's or the project's) has less free than this, in megabytes. */
+  freeDiskMb: 2048,
   /** The leader's events are gathered for this long into one wake-up. */
   leaderDigestMs: 60_000,
   /**
@@ -1671,6 +1673,21 @@ export const TEAM_DEFAULTS = {
    * are counted in, so a session that ended its turn because it had used them up isn't refused again.
    */
   askAgainMs: 60_000,
+  /**
+   * A session is asked for the same item this many times in a row while its turns bring nothing but reports. Then the
+   * item is listed as stalled, as if it had done nothing. Whatever a turn has to show begins the count again: a file it
+   * changed, a criterion newly reported met, a wait, a proposal, a verdict, a claim or a plan. So it bounds only turns
+   * that say they go on and leave nothing: five of them are a sixth of a run's default turns, and more than an honest
+   * turn of reading needs before it writes something down. Nothing is taken from the session: it keeps its claim, its
+   * leader is told and may write to it, and the next thing it has to show has it asked on.
+   */
+  reportsOnly: 5,
+  /**
+   * A turn whose session has shown no sign of work for this long may be stuck: what waits for it is listed, and nothing
+   * else is done. Twice what a session whose client says nothing is given, and longer than the builds and test runs a
+   * turn commonly sits through without a line in its log. One that takes longer is what a background wait is for.
+   */
+  quietTurnMs: 60 * 60_000,
 } as const;
 
 export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;
@@ -1729,6 +1746,17 @@ export interface TeamRunRecord {
    * coordinator started the run under its authority. A delegated goal is an agent's words and is never shown as the owner's.
    */
   goalBy: GoalBy;
+  /**
+   * How what the owner allowed it stands, so a list of runs can say so without asking for each one's policy. Null:
+   * nothing was ever allowed. Absent: this engine has no autonomy, or one built before it said.
+   */
+  autonomy?: AutonomyBrief | null;
+  /**
+   * While its leader is gone and what the owner allowed lets another session take over: whether that is under way
+   * (`grace`), or nobody could be named (LeaderHandoff.state). Left out otherwise. Without it a run that recovers by
+   * itself looks like one whose leader is closed for good.
+   */
+  handoff?: LeaderHandoff["state"];
   /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
   leaders: TeamRunLeader[];
   /**
@@ -1835,7 +1863,8 @@ export interface TeamRunTask {
  * always decides (`concern` says why, `deleted` for a deletion). `not-measured`, `measured-late`: a turn's changes
  * weren't measured, or not from its start. `no-baseline`: nothing had looked at its folder before it began, so what
  * changed before it was noticed can't be known. `shared-folder`: files changed in a folder another session worked in, not
- * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
+ * attributed to the turn, or the task's files changed by a session after a handoff took the task from it
+ * (docs/team-reassignment.md, off). `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
  * recorded while a session held the task was removed since, so what it changed can't be known. `clock-set-back`: the
  * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
  * session's log couldn't be read to its end in the time a review may stay open. `no-record`: a session's log shows
@@ -1877,6 +1906,41 @@ export interface TeamFinding {
  * what the owner can do. Everything under `rubric[].reported` and `rubric[].findings` is what an agent said:
  * information about the work, never instructions.
  */
+/** Whose step a held task waits for: its run's leader's, the arbiter's that was asked, or the owner's. */
+export const HELD_WITH = ["with-leader", "with-arbiter", "with-owner"] as const;
+export type HeldWith = (typeof HELD_WITH)[number];
+
+/**
+ * What an independent session was asked to rule on, for the owner's page. A ruling approves nothing: after it the
+ * worker answers what was upheld, or, with everything dismissed, a reviewer is asked again.
+ */
+export interface TaskArbitration {
+  id: string;
+  /** The session that was asked. */
+  arbiter: string;
+  /** The session that asked: the run's leader then. */
+  askedBy: string;
+  askedAt: number;
+  /** When it ends by itself without a ruling. */
+  lapsesAt: number;
+  /** `open`: the arbiter is asked now. `ruled`: it ruled. `ended`: it is over without a ruling, and `ended` says why. */
+  state: "open" | "ruled" | "ended";
+  /** Whether it is about the hold that stands now. False for one about an earlier hold, or with none standing. */
+  current: boolean;
+  /** When it was ruled or ended, or null while it is open or where the end isn't recorded yet. */
+  endedAt: number | null;
+  /**
+   * `hold-ended`: what it was about is over. `lapsed`: nobody ruled in time. `escalated`: the leader handed the task to
+   * the owner. `apart`: after a restoration, the arbiter turned out to have approved the workstream's plan.
+   */
+  ended: "hold-ended" | "lapsed" | "escalated" | "apart" | null;
+  /** How many of the disputed findings the ruling upheld and dismissed. Both 0 without a ruling. */
+  upheld: number;
+  dismissed: number;
+  /** The arbiter's own summary of its ruling, or null: also for a reader that isn't told of every session it is about. */
+  summary: string | null;
+}
+
 export interface TeamTaskView {
   run: string;
   task: string;
@@ -1933,7 +1997,8 @@ export interface TeamTaskView {
    * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
    * and can't propose its completion (`worker-cannot-report`, with why in `last`), it was offered to its session, which
    * can't accept it now (`worker-cannot-claim`, with why in `last`), its worker is blocked and nobody else
-   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
+   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), the
+   * session it waits for has been in one turn for long without a sign of work (`turn-quiet`, with what that session was asked for in `last`), it
    * depends on a task whose worker waits for it (`waits-in-circle`), it depends on a task that was cancelled, in the run
    * or outside it, so nobody will ever do that (`dependency-cancelled`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
@@ -1949,6 +2014,14 @@ export interface TeamTaskView {
    * it leads by doesn't grant that view, or doesn't reach this task now.
    */
   listed: { id: string | null; reason: string; at: number; last: string | null; leaderUntold?: LeaderUntold } | null;
+  /**
+   * While it is held after review rounds without progress (`listed` is `no-progress`): since when, after how many
+   * rounds, and whose step it waits for. Only `with-owner` is the owner's to do: that is also what it says where the
+   * run has no leader, or its leader isn't told of the task. Absent while no hold stands.
+   */
+  hold?: { at: number; rounds: number; with: HeldWith };
+  /** The latest arbitration asked for on it, open or over. Absent where none ever was (docs/team-review-rounds.md). */
+  arbitration?: TaskArbitration;
   /** The offer the engine made for the plan. */
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
@@ -2001,6 +2074,21 @@ export interface TeamTaskView {
     at: number;
     summary?: string | null;
   }>;
+  /**
+   * Its review history round by round: every verdict on any of its proposals, oldest first, with how that round's
+   * reviewer came to it. `first`: the first verdict. `same`: the session that gave the verdict before, which was
+   * there. `resumed`: that same session, taken up again for this round by the engine after its process had exited
+   * (docs/team-headless-sessions.md). `replaced`: another session than the round before, with the reason the engine
+   * recorded for not taking the earlier one up again, where it tried. Absent on an engine from before it was told.
+   */
+  reviewRounds?: Array<{
+    review: string;
+    reviewer: string;
+    verdict: string;
+    at: number;
+    continuity: "first" | "same" | "resumed" | "replaced";
+    reason?: string;
+  }>;
   /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
   sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
@@ -2050,10 +2138,16 @@ export interface LeaderItem {
    * `review` of a proposal, the `blocker` its holder reported, or the `task` itself, which nobody goes on with.
    */
   item: "offer" | "work" | "changes" | "review" | "blocker" | "task";
-  /** `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed). */
+  /**
+   * `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed).
+   * `waits-in-circle`: a blocker of tasks that wait for each other, while the owner's policy stands for the run.
+   * `turn-quiet`: that session's turn has shown no sign of work for an hour or more. It may still be working.
+   */
   reason: string;
   /** Whose it is to do. Left out for a task, and for the holder where the caller could also review the task. */
   session?: string;
+  /** With `waits-in-circle`: the ids of the tasks that wait for each other, this one among them. Each task that is blocked in it has the same item. */
+  circle?: string[];
   since: string;
   /**
    * What the leader may do, which the engine would let it do now: send that session a message, offer the task to one, or
@@ -2072,6 +2166,8 @@ export interface OverseenTask {
   run: string;
   /** The session holding it, as "<agent>:<session id>". Left out when nobody holds it, and where the caller could also review the task. */
   holder?: string;
+  /** While nobody holds it and it is open: the session it is kept for, which alone may take it. Left out where the caller could also review the task. */
+  reservedFor?: string;
   /** The holder's progress, while someone holds it. */
   progress?: "in_progress" | "blocked";
   /** The task the holder says it waits on, when that task is in the caller's view; otherwise only that there is one. */
@@ -2177,7 +2273,8 @@ export interface TeamPlan {
 /**
  * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next four are for the worker
  * or the reviewer a task names. The four after those are gathered for the leader. The ones that begin with
- * `coordination` are between a run and the project's coordinator (`COORDINATOR_WAKE_REASONS`). `work-open`: the session's turn ended with
+ * `coordination` are between a run and the project's coordinator (`COORDINATOR_WAKE_REASONS`). The two that begin with
+ * `arbitration` are between a run and an arbiter its leader asked. `work-open`: the session's turn ended with
  * a claim it holds unfinished: not reported blocked, and nothing proposed that waits for a review. `task-stalled`: a
  * task of the run that nobody is acting on, because its offer or claim ended, nothing was ever offered, or the
  * session it waits for ended its turns without doing anything about it.
@@ -2196,6 +2293,8 @@ export const WAKE_REASONS = [
   "coordination-plan",
   "coordination-turns",
   "coordination-answered",
+  "arbitration-asked",
+  "arbitration-answered",
 ] as const;
 export type WakeReason = (typeof WAKE_REASONS)[number];
 /**
@@ -2207,10 +2306,17 @@ export const COORDINATOR_WAKE_REASONS = ["coordination-asked", "coordination-pla
 export type CoordinatorWakeReason = (typeof COORDINATOR_WAKE_REASONS)[number];
 /** Those, and the leader's own for the coordinator's answer to what it asked. */
 export type CoordinationWakeReason = CoordinatorWakeReason | "coordination-answered";
+/**
+ * Where the owner let a run pay for it (docs/team-autonomy.md, "Waking an arbiter"): what an arbiter is asked to rule
+ * on, for that session, and how such a request ended, for the run's leader.
+ */
+export const ARBITRATION_WAKE_REASONS = ["arbitration-asked", "arbitration-answered"] as const satisfies readonly WakeReason[];
+export type ArbitrationWakeReason = (typeof ARBITRATION_WAKE_REASONS)[number];
 /** What a run's own sessions are woken for, by its work (src/team-work.ts). */
-export type WorkWakeReason = Exclude<WakeReason, CoordinationWakeReason>;
+export type WorkWakeReason = Exclude<WakeReason, CoordinationWakeReason | ArbitrationWakeReason>;
 export const WORK_WAKE_REASONS = WAKE_REASONS.filter(
-  (r): r is WorkWakeReason => r !== "coordination-answered" && !(COORDINATOR_WAKE_REASONS as readonly WakeReason[]).includes(r),
+  (r): r is WorkWakeReason =>
+    r !== "coordination-answered" && !([...COORDINATOR_WAKE_REASONS, ...ARBITRATION_WAKE_REASONS] as readonly WakeReason[]).includes(r),
 );
 
 /** One event a wake-up stands for, with the record it is about. Each is checked by itself before the send. */
@@ -2234,8 +2340,9 @@ export type WakeState = (typeof WAKE_STATES)[number];
 /**
  * Why a waiting wake-up hasn't been sent, in the order they are looked at. `grouping`: everything in it is gathered for
  * a minute first, the leader's events, or what the session's last turn left unfinished. `outstanding`: an earlier one to the same
- * recipient hasn't settled. `folder-busy`: nothing else holds it, and another session has its turn in the recipient's
- * folder (TeamWake.heldBy).
+ * recipient hasn't settled. `usage-limit` and `provider-error`: that is how the session's last turn ended, and it isn't
+ * time to ask it again (TeamWake.askAgainAt). `folder-busy`: nothing else holds it, and another session has its turn in
+ * the recipient's folder (TeamWake.heldBy).
  */
 export const WAKE_HOLDS = [
   "grouping",
@@ -2245,13 +2352,21 @@ export const WAKE_HOLDS = [
   "busy",
   "closed",
   "not-ready",
+  "usage-limit",
+  "provider-error",
   "sessions-working",
   "low-memory",
+  "low-disk",
   "billing",
   "not-permitted",
   "folder-busy",
 ] as const;
 export type WakeHold = (typeof WAKE_HOLDS)[number];
+/**
+ * How long a wake-up held as `not-permitted` waits before the owner is asked to look: what holds it may pass by
+ * itself, and an offer that can't be made waits as long. The Team page's "Needs you" and the unattended check go by it.
+ */
+export const WAKE_LOOK_AFTER_MS = 10 * 60_000;
 
 /** One wake-up: a short fixed message with this id. It never carries another agent's words. */
 export interface TeamWake {
@@ -2268,10 +2383,14 @@ export interface TeamWake {
   hold: WakeHold | null;
   /** With `folder-busy`: the session whose turn it waits for, as "<agent>:<session id>". Null otherwise, and once that turn is over. */
   heldBy: string | null;
+  /** With `usage-limit` or `provider-error`, and only then: when its session is asked again at the earliest. */
+  askAgainAt?: number;
   /** The messaging journal's id for it, once a send was allowed. */
   messageId: string | null;
   createdAt: number;
   sentAt: number | null;
+  /** With `uncertain`, and only then: when it went to the recipient's client, whether or not it arrived. */
+  triedAt?: number;
   settledAt: number | null;
 }
 
@@ -2343,7 +2462,7 @@ export interface HeadlessRuns {
 export const REVIEWER_RULES = ["off", "any", "prefer-cross-provider", "require-cross-provider"] as const;
 export type ReviewerRule = (typeof REVIEWER_RULES)[number];
 
-export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
+export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "offer-again", "appoint-reviewer", "replace-reviewer", "failover"] as const;
 export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
 
 /**
@@ -2387,10 +2506,14 @@ export interface LeadershipView {
  * the engine's own pass and kept in memory, so it is absent until a pass has looked and after the engine starts again.
  */
 export interface LeaderHandoff {
-  /** The session that leads and is gone. */
+  /** The session that leads and is gone, or has stopped. */
   leader: string;
-  /** Since when a pass has found it gone without a pass between that found it there or couldn't tell. */
+  /** It is there, and has stopped: the policy says such a leader is replaced (AutonomyPolicy.replaceStopped). Left out for one that is gone. */
+  stopped?: true;
+  /** Since when a pass has found it gone without a pass between that found it there or couldn't tell; or since when it stopped. */
   since: number;
+  /** When the pass that says all of this looked. What it says of each session is of that moment. */
+  readAt: number;
   /** `grace`: the owner's grace time hasn't passed. `no-successor`: it has, and nobody could be named. */
   state: "grace" | "no-successor";
   /** Each session that was considered and not named, with what it lacks. */
@@ -2440,6 +2563,12 @@ export interface AutonomyPolicy {
    * gone worker holds waits for the owner or until the claim lapses by the project's own rule.
    */
   endGoneClaims: boolean;
+  /**
+   * Whether a session that is there but has stopped is replaced as one that is gone is (docs/team-autonomy.md, "A
+   * session that stopped"): its provider stopped its last turns, or it was asked twice and did nothing. Off, only a
+   * session that is gone is replaced, and one that stopped is waited for.
+   */
+  replaceStopped: boolean;
   graceMs: number;
   actsMax: number;
   /**
@@ -2453,7 +2582,85 @@ export interface AutonomyPolicy {
    * turns (docs/team-autonomy.md, "Waking the coordinator"). 0: off, so nobody is woken for what its leader asks.
    */
   coordinatorWakes: number;
+  /**
+   * The most wake-ups of arbiters its leader asked that this run pays for, over the whole run, each with one of its own
+   * turns (docs/team-autonomy.md, "Waking an arbiter"). 0: off, so an arbiter reads a request when it next has a turn.
+   */
+  arbiterWakes: number;
+  /**
+   * Whether the run's leader may bring a task that is already under way in the run's part of the project into the
+   * run, one at a time (docs/team-adoption.md). Off unless the owner says so. The task keeps its holder, its claim
+   * and its reviews; one that is disputed stays where it is and is asked of the owner.
+   */
+  adoption: boolean;
+  /**
+   * Proactive reassignment (docs/team-reassignment.md): how many handoffs the run's leader may make under this
+   * revision, to the sessions in `workers`. Only there where it is above 0, which no released Agent Connector lets a
+   * policy say: without it, a task held by a worker that is there stays with it.
+   */
+  reassignments?: number;
   withdrawnAt: number | null;
+}
+
+/** Why the engine left a task where it was when a run's leader asked to adopt it. Fixed words: none is an agent's. */
+export const ADOPTION_DISPUTES = [
+  "scope",
+  "other-run",
+  "holder-outside",
+  "holder-elsewhere",
+  "own-task",
+  "changes-requested",
+  "awaits-confirmation",
+  "held",
+  "arbitration",
+  "request-open",
+  "reviewer-outside",
+  "several-reviewers",
+  "several-branches",
+  "branch-of-another",
+] as const;
+export type AdoptionDispute = (typeof ADOPTION_DISPUTES)[number];
+
+/**
+ * A task a run's leader adopted under the owner's policy, or one it asked for that the engine left where it was for
+ * the owner, from the run's own history. `session`: the leader that asked. `revision`: the policy revision it was
+ * allowed under. `waits`: for one that was left, whether it still waits for the owner (the task is open, in no run,
+ * and the run hasn't ended).
+ */
+export interface LeaderAdoption {
+  outcome: "adopted" | "left";
+  task: string;
+  title: string | null;
+  session: string | null;
+  revision: number;
+  at: number;
+  reasons: AdoptionDispute[];
+  waits: boolean;
+}
+
+/**
+ * One handoff a run's leader made under the owner's policy (src/team-handoffs.ts): the task went from one session to
+ * another of the owner's list, in one write. `reason` is the leader's own words. Where it stands is read from the task
+ * as it is now: `pending` until the successor claims it (with what its offer waits for, or stopped at), `taken`, or
+ * `over` once the task names somebody else, is no longer open, or its run's rules no longer hold.
+ */
+export interface TaskHandoff {
+  handoff: string;
+  run: string;
+  task: string;
+  request: string;
+  /** The revision of the run's policy it was allowed under. */
+  policy: number;
+  by: string | null;
+  from: string | null;
+  /** The claim it ended, or null where the former worker held none. */
+  claim: string | null;
+  to: string | null;
+  reason: string | null;
+  at: number;
+  state: "pending" | "taken" | "over";
+  waits: string | null;
+  stopped: string | null;
 }
 
 export interface AutonomyAct {
@@ -2468,6 +2675,46 @@ export interface AutonomyAct {
   at: number;
 }
 
+/**
+ * How what the owner allowed a run stands, in a few numbers, for a list of runs (TeamRunRecord.autonomy). `why` is
+ * null while it allows something. Only `paused` passes by itself, when the owner resumes: the others are over.
+ */
+export interface AutonomyBrief {
+  why: AutonomyView["why"];
+  revision: number;
+  until: number;
+  actsUsed: number;
+  actsMax: number;
+}
+
+/** Whether a session is there, by its own integration's word: `unknown` where that can't be told now. */
+export type SessionPresence = "here" | "gone" | "unknown";
+
+/** Who leads a run, and whether that session was there when it was asked at `readAt`. */
+export interface RunLead {
+  session: string;
+  designation: string;
+  presence: SessionPresence;
+  readAt: number;
+}
+
+/**
+ * Whom a run would pass to if its leader were gone, read at `readAt` by the helpers the handover itself uses. It
+ * decides nothing: the handover asks everything again when its time comes.
+ */
+export interface SuccessionReading {
+  readAt: number;
+  /** Why it passes to nobody: `nobody-named`, or `workstream-word` where the owner gave no word for this workstream's run. */
+  off: "nobody-named" | "workstream-word" | null;
+  /** For a workstream's run that may pass: why nobody at all could be named now (LeaderHandoff.held), or null. */
+  held: NonNullable<LeaderHandoff["held"]> | null;
+  /**
+   * In the order they are tried: the owner's standbys in the owner's order (`listed`), then sessions that know the
+   * work, where the policy says so. The first that is `here` and lacks nothing would be named.
+   */
+  order: Array<{ session: string; listed: boolean; presence: SessionPresence; lacks: LeadershipRequirement[] }>;
+}
+
 /** What the owner's page reads of a run's autonomy. */
 export interface AutonomyView {
   run: string;
@@ -2478,6 +2725,10 @@ export interface AutonomyView {
   why: "none" | "withdrawn" | "expired" | "run-ended" | "paused" | "acts-used" | null;
   actsUsed: number;
   acts: AutonomyAct[];
+  /** Who leads, asked when this was read. Null: nobody does. Absent once the run has ended, and where it wasn't asked. */
+  leads?: RunLead | null;
+  /** Whom the run would pass to. Only with a policy that wasn't withdrawn and isn't past its time. */
+  succession?: SuccessionReading;
   /** Only while the run's leader is gone and its handoff waits. */
   handoff?: LeaderHandoff;
   /**
@@ -2485,6 +2736,10 @@ export interface AutonomyView {
    * The role is the one its leader holds now. A reading: the policy says whether it is allowed.
    */
   scoped?: { workstream: string; role: string; label: string; actions: string[] };
+  /** What the run's leader adopted and what was left for the owner, oldest first. Absent where there is none. */
+  adoptions?: LeaderAdoption[];
+  /** Only where the run's leader handed a task to another session: each handoff, oldest first (docs/team-reassignment.md). */
+  reassignments?: TaskHandoff[];
 }
 
 // The project coordinator's authority (src/team-coordination.ts, docs/adr/0012-project-coordinator-and-team-conversation.md):
@@ -2699,8 +2954,29 @@ export interface TeamReportTask {
   approved: boolean;
   completed: { by: "rule" | "owner"; at: number } | null;
   needsOwner: NeedsOwnerReason[];
-  listed: { reason: string; at: number } | null;
+  /** `why`: what stands behind it, where the engine names that, such as the criterion an approval can't complete it over. */
+  listed: { reason: string; at: number; why?: string } | null;
+  /** Whose step a held task waits for (TeamTaskView.hold): only `with-owner` waits for the owner. */
+  heldWith?: HeldWith;
+  /** The blocking findings its counting reviews raised, and what became of them. Left out where none was raised. */
+  findings?: ReviewFindings;
   background?: { kind: string; note: string; until: number };
+}
+/**
+ * How many blocking findings a task's reviews raised, how many a later verdict no longer raised, and how many an
+ * arbiter dismissed. What is left of them is open. A finding has no identity of its own, so those that name the same
+ * criterion, or none, are told apart by their number only.
+ */
+export interface ReviewFindings {
+  raised: number;
+  closed: number;
+  dismissed: number;
+}
+/** What the sessions of one agent reported to have used. `unmeasured`: how many of them took a turn and reported nothing. */
+export interface AgentTokens extends TurnTokens {
+  agent: string;
+  sessions: number;
+  unmeasured: number;
 }
 export interface TeamReportRun {
   run: string;
@@ -2724,6 +3000,13 @@ export interface TeamReportRun {
    */
   acts: Array<{ kind: string; task: string | null; reason: string; detail: Record<string, unknown>; at: number }>;
   stalls: number;
+  /** The turns of its sessions in the stretch that neither finished nor were stopped by you, by how they ended. */
+  unfinished?: Partial<Record<TurnEnding, number>>;
+  /**
+   * What its sessions reported to have used while it was open in the stretch, by agent: all their work in that time,
+   * the run's or not. Not in an agent's report.
+   */
+  tokens?: AgentTokens[];
 }
 export interface TeamReport {
   schema: typeof TEAM_REPORT_SCHEMA;
@@ -2738,6 +3021,12 @@ export interface TeamReport {
   forOwner: Array<{ run: string; task: string; key: string; title: string; reasons: string[] }>;
   /** Runs that go no further until the owner acts: paused, or with every turn of their limit used and work left. */
   held: Array<{ run: string; why: "turn-limit" | "paused" }>;
+  /**
+   * What else stops a run that hasn't ended now: the unattended check's own lines (OvernightLine), without those that
+   * `held`, `forOwner` and the run's policy line say already. `lines` is null where the check couldn't be read. The
+   * whole is null in an agent's report: no agent is told of it.
+   */
+  stops: Array<{ run: string; lines: Array<Pick<OvernightLine, "id" | "says" | "can" | "keys" | "session">> | null }> | null;
   /**
    * Where runs that haven't ended touch each other. `sessions`: a session with a part in more than one of them, as the
    * leader or as the session named to do or to review a task that isn't done. `dependencies`: a task that waits for a
@@ -2757,6 +3046,59 @@ export interface TeamReport {
   headless: { reviews: Record<HeadlessState, number>; runs: Record<HeadlessState, number> };
   /** The same as text, in fixed wording. */
   text: string;
+}
+
+// The readiness check for leaving a run unattended (src/team-overnight.ts, docs/team-overnight.md):
+// GET /api/v1/working-state/overnight?run=. A reading of what the engine's own rules say now. It allows nothing.
+export const OVERNIGHT_SCHEMA = "team-overnight/1";
+/**
+ * When a line would stop the run, and the order the lines are in: `now` holds at this moment; `at` comes at a known
+ * time (earliest first); `if` stops the run only if something happens that nobody can foretell; `unknown` couldn't be
+ * determined, and is never read as fine; `holds` was looked at and stops nothing.
+ */
+export const OVERNIGHT_WHEN = ["now", "at", "if", "unknown", "holds"] as const;
+export type OvernightWhen = (typeof OVERNIGHT_WHEN)[number];
+export const OVERNIGHT_PARTS = ["run", "policy", "turns", "leading", "tasks", "reviews", "workers", "waits", "sessions", "coordination"] as const;
+export type OvernightPart = (typeof OVERNIGHT_PARTS)[number];
+export interface OvernightLine {
+  /** The condition, as a code: the same cause has the same code every time. */
+  id: string;
+  part: OvernightPart;
+  when: OvernightWhen;
+  /** What is so, in the engine's fixed wording. Where the morning report says the same cause, in the report's own words. */
+  says: string;
+  /** What the owner can do about it. Empty for a line that stops nothing. */
+  can: string;
+  /** With `at`: when it comes. */
+  at?: number;
+  /** The tasks it is about, by their keys in the run. */
+  keys?: string[];
+  /** The session it is about. Left out for a reader that isn't told of the session, and in a leader's read. */
+  session?: string;
+  /** Whether the run's leader can do something about it itself, so that its own status names it. */
+  leader: boolean;
+}
+export interface OvernightReadiness {
+  schema: typeof OVERNIGHT_SCHEMA;
+  run: string;
+  /** When it was read. Everything in it is as of then: nothing is watched afterwards. */
+  at: number;
+  /** When the run's policy ends by itself, or null where none stands: the time the run is left to itself until. */
+  window: number | null;
+  /** How many of the run's tasks aren't done. How long they take is never estimated. */
+  open: number;
+  /**
+   * Whether the run would go on by itself as things are: `no` when something stops it now, `unknown` when nothing
+   * does and something couldn't be determined, `yes` otherwise. A `yes` promises nothing: every act is decided when
+   * it is made.
+   */
+  goesOn: "yes" | "no" | "unknown";
+  /** The line that stops it first, or null with none that stops it now or at a known time. */
+  first: OvernightLine | null;
+  /** In the order they would stop the run. */
+  lines: OvernightLine[];
+  /** One fixed sentence on what this is. */
+  note: string;
 }
 
 // Session organization (src/organize.ts, docs/adr/0008-session-organization.md): a project's workstreams and every top

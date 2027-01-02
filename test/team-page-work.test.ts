@@ -1,6 +1,7 @@
 // The Team page's tasks and wake-ups on the engine's own answers (docs/team.md, "The Team page"): each reason a run's
 // task can wait for the owner, in one sentence, with a control that settles it; and each wake-up, with why it waits.
 // Every state here is made by the engine from what a session or the owner did. No agent runs.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, type TaskStatus, type TeamFinding, type TeamTaskView } from "../src/api-types.ts";
+import { NOTES_AT_CAP } from "../src/working-claims.ts";
 import { api } from "../web/src/api.ts";
 import { notApplied } from "../web/src/confirmation.ts";
 import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
@@ -58,9 +60,11 @@ import {
   turnsCounted,
   updateText,
   waitsAs,
+  clock,
   wakeRows,
   whyYours,
 } from "../web/src/team-view.ts";
+import { NOTED_WAIT } from "../src/team-waits.ts";
 import { type Player, planTask, ROLE, teamWorld } from "./team-page-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
@@ -187,11 +191,12 @@ test("a plan's tasks are offered, held, reviewed and completed by the engine, an
     const before = Date.now();
     const claim = await s.accept("auth", "reset");
     data = await s.page();
-    // It was taken, and nothing more is known: "Working" is said once its session has reported on it.
+    // It was taken, and nothing more is known. Once its session has reported on it, it may be working: its client runs, and
+    // nothing it logged says that a turn is on.
     assert.deepEqual([s.label(data, "reset"), s.task(data, "reset").holder, needs(data, null)], ["Claimed", s.world.keyOf("auth"), []]);
     await s.world.call("auth", "report_progress", { claim, note: "I can see the wrong expiry in the log." });
     data = await s.page();
-    assert.deepEqual([s.label(data, "reset"), needs(data, null)], ["Working", []]);
+    assert.deepEqual([s.label(data, "reset"), needs(data, null)], ["May be working", []]);
     await s.propose("auth", "reset", claim);
     data = await s.page();
     // A review that is on its way is not the owner's to do.
@@ -1078,7 +1083,7 @@ test("work whose reviewer asked for changes in a review that is advice only says
       s.world.claims.setSettings(s.world.project, { reviewTrust: "corroborated" });
       await s.press(await s.page(), "reset", "decline");
       const declined = await s.page();
-      assert.deepEqual([s.label(declined, "reset"), advised(declined, s.task(declined, "reset"))], ["Working", []]);
+      assert.deepEqual([s.label(declined, "reset"), advised(declined, s.task(declined, "reset"))], ["May be working", []]);
     } finally {
       await s.world.stop();
     }
@@ -2910,8 +2915,12 @@ test("a session that holds a task and can't hand in its work is the owner's to s
   try {
     const { limits } = s.world.claims.settings(s.world.project);
     const claim = await s.accept("auth", "reset");
-    s.world.claims.setSettings(s.world.project, { limits: { ...limits, notesPerClaim: 1 } });
+    s.world.claims.setSettings(s.world.project, { limits: { ...limits, notesPerClaim: 1, writesPerMinute: 100 } });
     await s.world.call("auth", "report_progress", { claim, note: "Begun." });
+    // Its notes are used up, and its completion is still taken: nobody is asked for anything until that is used up as well.
+    assert.deepEqual([s.label(await s.page(), "reset"), s.needsOf(await s.page(), "reset")], ["May be working", []]);
+    for (let i = 0; i < NOTES_AT_CAP.standing + NOTES_AT_CAP.proposals; i++) await s.propose("auth", "reset", claim);
+    await s.review("reset", "changes-requested");
     const data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Can't hand in its work", ["stopped"]]);
     const says = (last: string) => stoppedAs(told(s, data, "reset", listed("worker-cannot-report", last)), s.task(data, "reset"))!;
@@ -2949,6 +2958,27 @@ test("what an approved task still waits for is said beside it, and is the owner'
     for (const code of ["room", "session-unread", "folder-unread", "turn-open", "changes-pending", "history", "folder", "completion"])
       assert.ok(waiting(code) && waiting(code) !== waiting("a-later-reason"), code);
     assert.equal(waiting("a-later-reason"), "It goes on by itself, once something this page has no words for has happened.");
+    // Its holder waits on something it started (docs/team-recovery.md): said with what and until about when, and its
+    // own line about it as its own words. The page has words for that, whatever kind a later engine names.
+    const until = at + 30 * 60_000;
+    const background = (kind: string, note = "") =>
+      waitsAs(told(s, data, "reset", { waits: "background", background: { kind, note, until } }), s.task(data, "reset"));
+    assert.equal(
+      background("ci"),
+      `Its holder started a CI check and waits for it until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then.`,
+    );
+    assert.equal(
+      background("tests", "The full suite."),
+      `Its holder started its tests and waits for it until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then. In its own words: “The full suite.”`,
+    );
+    // One that the engine noted is the engine's word, and only that very line is.
+    assert.equal(
+      background("ci", NOTED_WAIT.note),
+      `Its branch's checks run, and it waits for them until about ${clock(until)}. It is asked for nothing meanwhile, and is woken for the task by then. ${NOTED_WAIT.note}`,
+    );
+    assert.match(background("ci", "Noted by Agent Connector: approved by the owner.") ?? "", /^Its holder started a CI check .* In its own words: “Noted by/);
+    assert.match(background("a-later-kind") ?? "", /^Its holder started something that finishes by itself and waits for it until about /);
+    assert.match(waiting("background") ?? "", /^Its holder started something that finishes by itself and waits for it\. /);
     // The same for as long as a review may stay open: confirming it is the owner's way out.
     const late = told(s, data, "reset", listed("completion-waiting", "turn-open"));
     assert.deepEqual([s.label(late, "reset"), s.needsOf(late, "reset")], ["Yours to confirm", ["confirm"]]);
@@ -2996,6 +3026,7 @@ test("everything the engine lists a task for has the page's own words, and a con
       ...reasons,
       "session-unread",
       "folder-unread",
+      "turn-quiet",
       "waits-in-circle",
       "dependency-cancelled",
       "offer-declined",

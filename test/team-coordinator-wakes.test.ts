@@ -848,6 +848,139 @@ test("progress, notes and finished tasks never wake the coordinator", async (t) 
   );
 });
 
+// Found with real sessions on 2 January 2027: a leader asked the coordinator about its blocked worker, and was replaced for leaving it.
+test("a leader that asks the coordinator about a blocked task left nothing: it is told again, and may be replaced, only once the answer is there and no longer with the owner", async (t) => {
+  const g = await ground(t, { turns: 60 });
+  const { s } = g;
+  g.allow(g.a.run, 9);
+  await s.propose(g.a.run, [task("one", { agent: WORKER, reviewer: REVIEWER })]);
+  await g.pass();
+  await g.comes(async () => {
+    const [plan] = (await g.reading()).plans;
+    await g.act("approve-plan", { plan: plan.plan, seen: { plan: plan.revision } });
+  });
+  await s.workClaims.teamSettled();
+  const { one } = s.idsOf(g.a.run);
+  const claim = await s.accept(one!);
+  await g.settles();
+  /** How often the leader was told of the blocker, after so many passes in which it reads whatever reaches it. */
+  const told = async (passes: number) => {
+    for (let i = 0; i < passes; i++) {
+      await g.pass();
+      for (const w of [...s.waiting]) if (w.to === AUTH) await s.turn(AUTH, s.read);
+    }
+    return s.teamWakes.list().filter((w) => w.recipient === AUTH && w.sentAt !== null && w.causes.some((c) => c.reason === "task-blocked")).length;
+  };
+  const stalled = () => s.workClaims.leaderStalled(g.a.run) !== null;
+  await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "May it drop old clients?" });
+  for (let i = 0; i < 5 && !s.waiting.some((w) => w.to === AUTH); i++) await g.pass();
+  let asked = "";
+  await s.turn(AUTH, async () => {
+    await s.read(AUTH);
+    asked = (await g.ask("a", `Task ${one} is blocked: may it drop old clients?`, "decision")).asked;
+  });
+  // It is the coordinator's now, and the leader isn't told of it again.
+  assert.deepEqual([await told(8), stalled()], [1, false]);
+  // The coordinator can't decide it either: it asks the owner, and says so. Then it is the owner's.
+  // Meanwhile it asks the owner other things too, which have nothing to do with that and stay open: found by the fourth
+  // independent review, where one of another run held this leader's reminder and its replacement for good.
+  let about = "";
+  await g.comes(async () => {
+    await g.act("escalate", { run: g.b.run, limit: 300, words: "Mobile needs more turns." });
+    await g.act("escalate", { words: "May Mobile change its colours?" });
+    // Other tasks, whose ids begin with this one's.
+    await g.act("escalate", { words: `May ${one}-later wait? And ${one}.later, ${one}--later and ${one}_later?` });
+    const { escalation, says } = await g.act("escalate", { words: "May Auth drop old clients?" });
+    about = escalation;
+    assert.match(says, /name this escalation/);
+    await g.act("answer", { asked, words: `I asked the owner (${escalation.slice(0, 8)}).` });
+  });
+  assert.deepEqual([await told(20), stalled()], [1, false]);
+  // The owner decides. From here on the leader has what only it can do: it is told once more, and counts as stopped after that.
+  s.teamCoordination.decide(s.project, { escalation: about, decision: "close" });
+  assert.equal(s.teamCoordination.view(s.project).escalations.filter((e) => e.state === "open").length, 3);
+  s.pass(1000);
+  await s.turn(AUTH, s.read);
+  assert.equal(await told(6), 2);
+  assert.equal(stalled(), true);
+});
+
+test("a question to the coordinator that nobody answers is its leader's again after an hour, and one about another task never was this one's", async (t) => {
+  const g = await ground(t, { turns: 60 });
+  const { s } = g;
+  // The coordinator is never woken here.
+  g.allow(g.a.run, 0);
+  await s.propose(g.a.run, [task("one", { agent: WORKER, reviewer: REVIEWER }), task("two", { agent: WORKER, reviewer: REVIEWER })]);
+  await g.comes(async () => {
+    const [plan] = (await g.reading()).plans;
+    await g.act("approve-plan", { plan: plan.plan, seen: { plan: plan.revision } });
+  });
+  await s.workClaims.teamSettled();
+  const { one, two } = s.idsOf(g.a.run);
+  const claim = await s.accept(one!);
+  await g.settles();
+  await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "May it drop old clients?" });
+  for (let i = 0; i < 5 && !s.waiting.some((w) => w.to === AUTH); i++) await g.pass();
+  const sent = () => s.teamWakes.list().filter((w) => w.recipient === AUTH && w.sentAt !== null && w.causes.some((c) => c.reason === "task-blocked")).length;
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      await g.pass();
+      for (const w of [...s.waiting]) if (w.to === AUTH) await s.turn(AUTH, s.read);
+    }
+    return sent();
+  };
+  const stalled = () => s.workClaims.leaderStalled(g.a.run) !== null;
+  const asks = (words: string) =>
+    s.turn(AUTH, async () => {
+      await s.read(AUTH);
+      await g.ask("a", words, "decision");
+    });
+  await asks(`What about ${two}?`);
+  assert.deepEqual([await minutes(6), stalled()], [2, true]);
+  await asks(`Task ${one} is blocked: may it drop old clients?`);
+  assert.equal(stalled(), false);
+  await minutes(50);
+  await s.turn(AUTH, s.read);
+  await minutes(15);
+  assert.equal(stalled(), false, "an hour is over, and it had no turn since");
+  await s.turn(AUTH, s.read);
+  assert.deepEqual([await minutes(1), stalled()], [2, true]);
+});
+
+for (const how of ["it is reported again", "it is a circle and the question names one task of it"] as const)
+  test(`a question to the coordinator about a blocker stands as long as that does, also when ${how}`, async (t) => {
+    const circle = how.startsWith("it is a circle");
+    const g = await ground(t, { turns: 60 });
+    const { s } = g;
+    g.allow(g.a.run, 0);
+    await s.propose(g.a.run, [task("one", { agent: WORKER, reviewer: REVIEWER }), task("two", { agent: WORKER, reviewer: REVIEWER })]);
+    await g.comes(async () => {
+      const [plan] = (await g.reading()).plans;
+      await g.act("approve-plan", { plan: plan.plan, seen: { plan: plan.revision } });
+    });
+    await s.workClaims.teamSettled();
+    const { one, two } = s.idsOf(g.a.run) as { one: string; two: string };
+    const claims = { [one]: await s.accept(one), [two]: await s.accept(two) };
+    await g.settles();
+    const blocked = (of: string, on?: string) =>
+      s.call(WORKER, "report_progress", { claim: claims[of], progress: "blocked", blocker: "Which comes first?", ...(on && { blockedOn: on }) });
+    await blocked(one, circle ? two : undefined);
+    if (circle) await blocked(two, one);
+    for (let i = 0; i < 5 && !s.waiting.some((w) => w.to === AUTH); i++) await g.pass();
+    await s.turn(AUTH, async () => {
+      await s.read(AUTH);
+      await g.ask("a", `${one} is blocked. Which comes first?`, "decision");
+    });
+    s.pass(1000);
+    if (!circle) await s.turn(WORKER, async () => void (await blocked(one)));
+    for (let i = 0; i < 10; i++) {
+      await g.pass();
+      for (const w of [...s.waiting]) if (w.to !== COORD) await s.turn(w.to, s.read);
+    }
+    const told = s.teamWakes.list().filter((w) => w.recipient === AUTH && w.sentAt !== null && w.causes.some((c) => c.reason === "task-blocked"));
+    assert.deepEqual([told.length, s.workClaims.leaderStalled(g.a.run)], [1, null]);
+  });
+
 /** What the coordinator's own log says a request of it used. */
 const usageOf = (g: Ground) => (key: string, at: number, input: number, cached: number, written: number, output: number) =>
   g.s.db

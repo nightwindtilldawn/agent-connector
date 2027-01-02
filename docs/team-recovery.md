@@ -110,13 +110,17 @@ What counts, and what doesn't:
   attempt's result doesn't count either, and where the service gives no end time nothing counts.
 - While one check of the commit still runs, or runs again, nothing is known yet. Each run counts by itself, by its own
   last attempt. Where the same check was started twice for the branch and commit, as for a push and for its pull
-  request, both must end, and `checks` counts both. The one that began later doesn't stand for the other.
+  request, both must end, and `checks` counts both. The one that began later doesn't stand for the other. A workflow
+  run that hasn't ended counts as running also while none of its jobs is open: it may wait for its turn, and GitHub
+  lists a job that needs others only once those are over.
 - Whatever can't be told this exactly (no `follows`, two branches, a moved branch, a run of unknown branch, an old
   result) leaves the wait at the time its holder gave. It is never reported as a result.
 - **A failed check that is the branch's to correct doesn't end the wait.** Development coordination tells the
   branch's session of it in the same pass, once for each commit, and the leaders after the corrections the owner
   allows. A second wake-up from Team for the same failure would be a second turn for one result. The holder's
-  `list_tasks` still shows the failure in `checks`, and the time it gave still comes.
+  `list_tasks` still shows the failure in `checks`, and the time it gave still comes. **Where it tells the session
+  nothing more of it, the wait ends** (`checks.untold`): the same commit was run again and failed again, or the
+  corrections the owner allows are used up. Otherwise nobody would tell the holder until the time it gave.
 - The result is evidence about a commit. It completes nothing, approves nothing and grants nothing. The task is
   completed as always: by a proposal, a review and the owner or the project's rule.
 
@@ -132,6 +136,24 @@ GitHub Actions**). The two are asked at different moments:
 So a wait that began with **Follow GitHub Actions** off is told a result once the owner turns it on and a new result
 is read. A wait that began with waking off is not. With either off, a wait on CI is the time its holder gave, as it
 was before.
+
+#### A holder that says in words that it waits
+
+A session keeps the description of a tool as it was when the session began. One that is older than its project's Team
+never reads there that it can report `waitingOn`. So the answer to a report that names no wait says how, as
+`ifYouWait`, until the holder has reported one on that claim. Seen with real sessions: a worker started a run of 20
+minutes, said so in a note, was asked again every minute, and its task was listed as stalled.
+
+Some agents don't report `waitingOn`. They write in a note that they wait for the checks, and end the turn. Such a
+session was asked again every minute, until its task was listed as stalled, and then nobody told it of the result. Two
+things prevent that, for the one branch the holder registered for the task, while a check of its commit still runs:
+
+- **The report's answer says how to wait.** It carries `checksRunning` with the branch, the commit, how many checks
+  run and the `waitingOn` to report. That costs no turn.
+- **The engine notes the wait itself** once a turn had nothing to show: the holder was asked for the task, moved
+  nothing and changed no file. It is a wait like any other (`ci`, 60 minutes), and its note begins with "Noted by Agent
+  Connector". The holder is woken when the checks end. A turn that changed a file begins no such wait, and the holder
+  is asked a minute after it as before.
 
 #### When no result is shown
 
@@ -210,6 +232,9 @@ what a job in a session's folder touches:
 Waits are rows in the ledger (`team_waits`). An engine that was down when a wait came due asks for the task once
 after it starts. Nothing is started a second time. The checks' results are rows too (`development_runs`): a result
 that came while the engine was down is read at its next pass and told once, however often it is read again.
+
+A turn that was going on when the engine stopped is compared and measured to its end by the next one, so the task it
+worked on completes as it would have ([docs/team.md](team.md), "A turn over a restart").
 
 ## Limits
 

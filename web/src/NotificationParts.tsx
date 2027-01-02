@@ -14,6 +14,8 @@ export interface DockProps {
   edge?: "top" | "bottom" | "left" | "right";
   names: Map<string, string>;
   model: Notifications;
+  /** The last read failed: `model` is from the one before, and every form of the strip says so. */
+  stale?: boolean;
   prefs: StripPrefs;
   events: Activity[];
   now: number;
@@ -25,6 +27,14 @@ export interface DockProps {
 }
 export const Display = createContext<Pick<DockProps, "prefs" | "stable" | "now" | "names"> | null>(null);
 const name = (agent: string) => AGENTS[agent]?.name ?? agent;
+
+export const NOT_UPDATED = "Not updated";
+/** Says that what the strip shows was read before the engine stopped answering. */
+export const NotUpdated = () => (
+  <p className="notify-empty notify-attention" role="status">
+    {NOT_UPDATED}. Agent Connector didn't answer.
+  </p>
+);
 
 export function Grip() {
   return (

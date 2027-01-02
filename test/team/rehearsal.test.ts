@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { RESTARTED_NOTE } from "../../src/turn-changes.ts";
 import { eventCommits } from "../team-commits.ts";
 import { rehearse } from "./harness.ts";
 import { account, approvePlan, finish, GOAL, goalToPlan, openTeamSessions, problems, setUpTeam, shown } from "./team.ts";
@@ -116,8 +117,9 @@ test("Team rehearsal: an engine stopped and started again after every step loses
     assert.deepEqual(verdicts(h), VERDICTS);
   }));
 
-// The engine can't measure what a turn changed when it wasn't running from that turn's start to its end. So the task
-// the turn worked on needs the owner, who is told why. Nothing else does.
+// What a turn changed is measured over a stop of the engine too: from before the turn, which the earlier engine wrote
+// down, to the first look after it. So nothing waits for the owner (test/team-baselines-restart.test.ts has where that
+// isn't known). It was found with real sessions on 2 January 2027: one restart left five approved tasks to the owner.
 for (const [name, back] of [
   ["is back before the turn's next call", true],
   ["is away until the turn is over", false],
@@ -145,22 +147,27 @@ for (const [name, back] of [
         await h.settle();
         assert.equal((await wakes(h, team, team.worker))[2], "work-open answered");
       }
-      const { run, work } = await shown(h, team);
-      assert.equal(run.state, "running");
-      const b = work("b");
-      assert.deepEqual([b.status, b.reviews.at(-1)?.verdict, b.needsOwner], ["open", "approved", ["unassessed"]]);
-      assert.deepEqual(b.found, [{ reason: "unassessed", why: "not-measured", session: team.worker, files: [] }]);
-      assert.ok(b.can.includes("confirm"));
-      assert.deepEqual([work("a").completed?.by, work("c").phase], ["rule", "waiting"]);
-      // The turn itself is closed from the agent's own log.
-      const records = h.parts.db.prepare("SELECT ended, changes FROM turn_records WHERE session = ? ORDER BY id").all(team.worker);
-      assert.deepEqual({ ...records[1] }, { ended: "finished", changes: "none" });
+      const b = (await shown(h, team)).work("b");
+      assert.deepEqual([b.status, b.reviews.at(-1)?.verdict, b.needsOwner, b.found], ["done", "approved", [], []]);
+      // The turn is closed from the agent's own log. What it changed is on record, all of it its own, and says that the engine was away.
+      const turn = h.parts.db
+        .prepare(
+          `SELECT t.ended, t.changes, c.status, c.note, c.files FROM turn_records t JOIN turn_changes c ON c.id = t.changes_id
+            WHERE t.session = ? ORDER BY t.id LIMIT 1 OFFSET 1`,
+        )
+        .get(team.worker) as Record<string, string>;
+      assert.deepEqual([turn.ended, turn.changes, turn.status, turn.note], ["finished", "recorded", "complete", RESTARTED_NOTE]);
+      const files = (JSON.parse(turn.files!) as Array<{ status: string; path: string; attributed: boolean }>).map((f) => [
+        f.status,
+        /-b\.md$/.test(f.path),
+        f.attributed,
+      ]);
+      assert.deepEqual(files, [["A", true, true]]);
 
-      await h.owner.confirm(b.proposal!.id, b.proposal!.shown);
-      await h.settle();
       const end = await finish(h, team.project);
-      assert.deepEqual(deciders(end), ["a:engine", "b:owner", "c:engine"]);
-      assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "confirm-completion"]);
+      assert.deepEqual(problems(end), []);
+      assert.deepEqual(deciders(end), ["a:engine", "b:engine", "c:engine"]);
+      assert.deepEqual(end.ownerActions, ["start-run", "approve-plan"]);
       assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
     }));
 

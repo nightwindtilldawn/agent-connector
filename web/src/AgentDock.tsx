@@ -3,10 +3,10 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, defaultAgents, importedGrok } from "./api.ts";
 import { labels } from "./message-labels.ts";
 import { FLIGHT_MS, groupActivity, slots, type Notifications } from "./notification-model.ts";
-import { Allowances, Grip, Rows, type DockProps } from "./NotificationParts.tsx";
+import { Allowances, Grip, NOT_UPDATED, NotUpdated, Rows, type DockProps } from "./NotificationParts.tsx";
 import { lastReading, ringPercent, type RingState } from "./ring.ts";
 import { setStripPrefs } from "./stripPrefs.ts";
-import { Actions, Badge, Button, CloseIcon, EmptyState, IconButton, MinusIcon, ProgressRing, tooltipOpen } from "./ui/index.ts";
+import { Actions, Badge, Button, CloseIcon, EmptyState, IconButton, MinusIcon, ProgressRing, tooltipOpen, WarningIcon } from "./ui/index.ts";
 import "./agent-dock.css";
 
 const provider = (key: string) => key.slice(0, key.indexOf(":"));
@@ -186,7 +186,8 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
   const dockWidth = expanded ? (side ? cross + gap + cardWidth : Math.max(vertical ? cross : length, left + cardWidth)) : vertical ? cross : length;
   const railHeight = vertical ? (expanded && !side ? Math.min(length, roomH * 0.42) : length) : cross;
   const reversed = side ? (right ?? edge === "right") : (props.anchor?.corner.startsWith("bottom") ?? edge === "bottom");
-  const bellLabel = "Waiting sessions · " + model.waiting.length;
+  // A bar that isn't updated has the warning sign where its bell was, and the card says what it means.
+  const bellLabel = "Waiting sessions · " + model.waiting.length + (props.stale ? " · " + NOT_UPDATED : "");
   return (
     <section
       aria-label="Agent HUD"
@@ -269,7 +270,7 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
           title={bellLabel}
           onClick={(e) => toggle("", e.currentTarget)}
         >
-          <Bell />
+          {props.stale ? <WarningIcon /> : <Bell />}
         </Button>
       </div>
       {expanded && (
@@ -294,8 +295,9 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
             </Actions>
           </header>
           <div className="hud-body">
+            {props.stale && <NotUpdated />}
             <Rows key={selected} rows={rows} grouped={!!selected} />
-            {!rows.length && <EmptyState>{selected ? "No current activity" : "Nothing waiting"}</EmptyState>}
+            {!rows.length && !props.stale && <EmptyState>{selected ? "No current activity" : "Nothing waiting"}</EmptyState>}
             {selected && prefs.indicators && <Allowances readings={readings} compact />}
             {selected && <Recent routes={links(selected)} names={names} />}
           </div>

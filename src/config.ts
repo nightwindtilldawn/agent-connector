@@ -10,6 +10,7 @@ const home = homedir();
 export interface TeamLimits {
   workingSessions: number;
   freeMemoryMb: number;
+  freeDiskMb: number;
   leaderDigestMs: number;
 }
 
@@ -26,6 +27,7 @@ export function teamLimits(env: Record<string, string | undefined> = process.env
   return {
     workingSessions: whole("AGENT_CONNECTOR_TEAM_WORKING_SESSIONS", TEAM_DEFAULTS.workingSessions, 1, 100),
     freeMemoryMb: whole("AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB", TEAM_DEFAULTS.freeMemoryMb, 0, 1_048_576),
+    freeDiskMb: whole("AGENT_CONNECTOR_TEAM_FREE_DISK_MB", TEAM_DEFAULTS.freeDiskMb, 0, 1_048_576),
     leaderDigestMs: whole("AGENT_CONNECTOR_TEAM_DIGEST_SECONDS", TEAM_DEFAULTS.leaderDigestMs / 1000, 0, 3600) * 1000,
   };
 }

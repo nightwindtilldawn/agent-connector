@@ -79,6 +79,7 @@ The files run side by side, each test with an engine and a folder of its own:
 | `test/team/stops.test.ts` | A stop at each of the ledger's commits, right after each handoff to an agent, and around each call of an agent |
 | `test/team/harness.test.ts` | The test agents, the harness and the baseline |
 | `test/team/homes.test.ts` | That nothing of this computer's real agents is read |
+| `test/team/scenarios-*.test.ts` | What no other file shows of [the 36 scenarios](#the-36-scenarios) |
 
 Without Team:
 
@@ -162,6 +163,33 @@ The baseline's 18 owner actions are: create the tasks, then for each task a mess
 - Each completion has a counting approval as its last counting verdict, from a session that never held the task.
 - The owner completed nothing and started no turn.
 - The run ended as completed, used fewer turns than its limit, and counted every turn a delivery started.
+
+## The 36 scenarios
+
+The owner named 36 failures that unattended execution must survive. `test/team/scenarios.ts` is their register: for each, the initial state, the expected behavior, the recovery action, the final state, and the tests that assert it, in whichever file they are. What is expected and has no test yet is named there as missing, with its gap's number.
+
+```
+npm run team:scenarios
+npm run team:scenarios -- 9 26
+npm run team:scenarios -- --out <new folder> --lanes 2
+```
+
+- It runs exactly the tests the register names, through `test/run.ts`, a few files at a time. With three at a time it took 14 minutes on the computer it was written on.
+- It writes `scenarios.md`, `scenarios.json` and each file's output to `dist/team-scenarios/<time>/`: what was expected, what the tests asserted and measured, and how each ended.
+- **Pass** means that every named test ran and passed, and nothing is missing. A test that isn't there, was skipped or didn't run makes the scenario **not proven**, and so does anything missing, however many of its tests passed. The command then fails.
+- `test/team/scenarios.test.ts` runs with the other tests. It fails when the register names a test that doesn't exist or is skipped.
+- A test can note what it measured with `measured()` (`test/team/scenarios-evidence.ts`). Without the command, notes go nowhere.
+
+To add a proof, read the test's body first, and say in `shows` what it asserts. When a gap is closed, take it out of `missing` and name the test that shows it.
+
+What these tests can't show:
+
+- **Context exhaustion (20).** The engine reads the end of such a turn from the logs of Claude Code, Codex, Grok and DeepSeek Harness, and can't tell it from another error. It never learns of a compaction. For Antigravity and Muse it reads no end of a turn at all. The tests' log lines are made up after each client's format: no real session was driven into its limit. Afterwards `list_tasks` shows the session its claim and progress, and not its own earlier notes.
+- **A turn that hangs (4)** can't be told from one that works in silence. Its task is listed after an hour, and its session is never replaced for that.
+- **Interrupted upgrades (28)** are tried at every ledger step from 55 on.
+- **The page (30)** is tested by its own reading code, with a clock and answers of the test. No browser shows it.
+- **A full disk (31)** is the ledger's: `test/team/scenarios-disk.test.ts` refuses its commits as SQLite does for want of space. What the engine writes to other files isn't tried. That its process goes on meanwhile is `test/app-engine.test.ts`, with a real engine whose every use of the ledger fails for a while.
+- **Real clients.** The agents are test agents here as everywhere on this page.
 
 ## The demo command
 

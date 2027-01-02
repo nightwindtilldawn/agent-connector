@@ -69,6 +69,8 @@ that session gives it with `review_task`, under the same rules as any reviewer.
 - Which task a headless review is about isn't recorded. Its folder, its title and its time are what link it.
 - A listing looks at the newest 2,000 sessions of each headless client. The report's stretch is read whole, by its
   times.
+- Nothing here starts a session. A leader asking for one, and the engine resuming a reviewer's, are in
+  [Headless sessions a leader manages](team-headless-sessions.md).
 
 ## Where it is
 

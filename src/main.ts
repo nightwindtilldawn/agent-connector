@@ -42,7 +42,7 @@ import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { GRANT_SWEEP_MS } from "./messaging/grants.ts";
 import { prunePlanReports } from "./plan-reports.ts";
-import { logOnce } from "./log-once.ts";
+import { logOnce, steady } from "./log-once.ts";
 import { type RecordedRun, recordRun, SEEN_MS } from "./deployment/engine.ts";
 import { closed } from "./deployment/gate.ts";
 import { DeploymentsPage } from "./deployment/page.ts";
@@ -116,6 +116,8 @@ const parts = composeEngine({
   ledger,
   dataDir: config.dataDir,
   teamLimits: config.team,
+  // Read by a wake-up that waits for a session its provider stopped, long after the readers below are there.
+  usage: (agent) => quotas.windowsOf(agent),
   agents: TRANSCRIPT_AGENTS,
   integrations: (db) =>
     workbenchIntegrations(db, {
@@ -277,9 +279,10 @@ function begin() {
   };
   setTimeout(lookAtCheckouts, 3000);
   engine.on("sessions", lookAtCheckouts);
-  setInterval(() => {
-    engine.poll();
-  }, config.pollMs);
+  setInterval(
+    steady("engine:poll", "[engine] reading the sessions' logs", () => engine.poll()),
+    config.pollMs,
+  );
   // The delivery follower: settles messages from the recipients' own evidence; at start it reconciles
   // whatever a previous run left unsettled, never resending (docs/stage-7-design.md §7.6).
   messenger.retryCleanup();
@@ -290,8 +293,9 @@ function begin() {
   const followPulls = () => void messenger.followPulls().catch((error) => logOnce("messages:pull-fallback", "[messages] pull fallback pass failed", error));
   // Team wake-ups: with no team run anywhere a pass is one read and nothing else.
   const wake = () => void teamWakes.tick().catch((error) => logOnce("team:wakes", "[team] a wake-up pass failed", error));
+  const follow = steady("messages:follow", "[messages] settling what was sent", () => messenger.follow());
   setInterval(() => {
-    messenger.follow();
+    follow();
     followPulls();
     wake();
   }, 3000).unref();
@@ -306,7 +310,7 @@ function begin() {
   // Which version runs, and since when: it has the ledger and answers by now.
   void recordRun(config.dataDir, resolve(import.meta.dirname, "..")).then((run) => {
     deployments.run = run;
-    setInterval(run.seen, SEEN_MS).unref();
+    setInterval(steady("deployment:seen", "[deployment] noting that this version runs", run.seen), SEEN_MS).unref();
     process.once("exit", run.stopped);
     engine.emit("change");
   });
@@ -316,7 +320,7 @@ function begin() {
     if (importAntigravityUsage(db, antigravityRead)) engine.emit("change");
   };
   readAntigravity();
-  setInterval(readAntigravity, 10_000).unref();
+  setInterval(steady("usage:antigravity", "[usage] reading Antigravity's files", readAntigravity), 10_000).unref();
   // Host-native Grok Build usage is a whole usage.json document, or a daemon updates.jsonl when that file is absent.
   const nativeBuildRead: NativeReadings = new Map();
   const readNativeBuild = () => {
@@ -326,17 +330,24 @@ function begin() {
     if (written || changed) engine.emit("change");
   };
   readNativeBuild();
-  setInterval(readNativeBuild, 10_000).unref();
-  setInterval(() => {
+  setInterval(steady("usage:grok", "[usage] reading Grok Build's files", readNativeBuild), 10_000).unref();
+  const discover = () => {
     if (engine.discover()) engine.poll();
-  }, config.discoverMs);
+  };
+  setInterval(steady("engine:discover", "[engine] looking for new logs", discover), config.discoverMs);
 
   // DeepSeek Harness's approvals and questions, through its plugin's asks/ folder.
   const deepseekAsks = new DeepSeekAsks(dshChannelDir(), requests);
-  setInterval(() => deepseekAsks.tick(), 500).unref();
+  setInterval(
+    steady("requests:deepseek", "[requests] reading DeepSeek's questions", () => deepseekAsks.tick()),
+    500,
+  ).unref();
   // Codex's questions (request_user_input_async), read from its session logs.
   const codexQuestions = new CodexQuestions(db, requests);
-  setInterval(() => codexQuestions.tick(), 1500).unref();
+  setInterval(
+    steady("requests:codex", "[requests] reading Codex's questions", () => codexQuestions.tick()),
+    1500,
+  ).unref();
   // Each reader keeps its own pace; this only says when to look.
   const readQuotas = () => quotas.refresh().catch((error) => console.error("[quotas]", error));
   setTimeout(readQuotas, 3000);
