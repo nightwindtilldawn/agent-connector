@@ -62,6 +62,48 @@ test("Cursor shows the verified weekly window on both docks and toolbar until ex
   }
 });
 
+test("a page on a pre-368 engine retires Cursor percentages and warnings at 15 minutes", () => {
+  const observedAt = Date.UTC(2026, 11, 31, 16);
+  const cutoff = observedAt + 15 * 60_000;
+  const validUntil = observedAt + 86_400_000;
+  for (const usedPercent of [0, 99]) {
+    // The old engine supplied a hard expiry but no freshUntil or staleNotice.
+    const legacy = {
+      agent: "grok-acp",
+      observedAt,
+      validUntil,
+      source: "Grok Bot cache",
+      windows: [{ id: "weekly", name: "Shared weekly", short: "Week", usedPercent, resetAt: validUntil, windowSeconds: 604800 }],
+    };
+    const [live] = currentQuotas([legacy], false, cutoff - 1);
+    assert.equal(live.freshUntil, cutoff);
+    assert.equal(ringPercent(ringOf(live)), usedPercent === 0 ? "100%" : "1%");
+    for (const now of [cutoff, observedAt + 20 * 60_000]) {
+      const rows = currentQuotas([legacy], false, now);
+      assert.equal(ringPercent(ringOf(rows[0])), "—");
+      assert.equal(worstLevel(rows), "low");
+      assert.equal(rows[0].observedAt, observedAt);
+      assert.equal(rows[0].lastUsedPercent, usedPercent);
+      assert.equal(rows[0].freshUntil, cutoff);
+      assert.match(rows[0].notice!, /Grok Bot/);
+      for (const style of ["hud", "traditional"] as const) {
+        const model = notifications({ quotas: rows, sessions: [], requests: [] }, {}, { ...STRIP_DEFAULTS, style });
+        assert.equal(ringPercent(model.readings[0].state!), "—");
+      }
+    }
+    assert.deepEqual(currentQuotas([legacy], false, validUntil), []);
+    assert.deepEqual(currentQuotas([legacy], true, observedAt), []);
+    assert.deepEqual(currentQuotas([{ ...legacy, validUntil: cutoff - 1 }], false, cutoff - 1), []);
+    assert.deepEqual(currentQuotas([{ ...legacy, observedAt: null }], false, cutoff), []);
+    const reset = { ...legacy, windows: [{ ...legacy.windows[0], resetAt: cutoff - 1 }] };
+    assert.equal(currentQuotas([reset], false, cutoff - 1)[0].lastUsedPercent, usedPercent);
+    assert.equal(currentQuotas([{ ...legacy, freshUntil: cutoff + 1 }], false, cutoff)[0].lastUsedPercent, usedPercent);
+    assert.equal(currentQuotas([{ ...legacy, freshUntil: cutoff - 1 }], false, cutoff - 1)[0].lastUsedPercent, usedPercent);
+    assert.equal(currentQuotas([{ ...legacy, agent: "other" }], false, cutoff)[0].windows.length, 1);
+    assert.equal(legacy.windows.length, 1);
+  }
+});
+
 test("old shared readings disappear from the rings even while idle, and a new account reading restores them", () => {
   const observedAt = 1_800_000_000_000;
   const validUntil = observedAt + 86_400_000;

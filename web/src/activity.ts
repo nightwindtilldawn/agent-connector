@@ -40,6 +40,17 @@ export const MAX_WORKING_ROWS = 3;
 const QUOTA_NAMES: Record<string, string> = { grok: "Grok CLI", "grok-bot": "SuperGrok · Bot", antigravity: "Antigravity" };
 export const quotaName = (agent: string) => QUOTA_NAMES[agent] ?? AGENTS[agent]?.name ?? agent;
 
+/** A CLI failure says nothing about the shared weekly reading. */
+export function otherGrokStatus(readings: QuotaReading[]) {
+  const statuses: string[] = [];
+  for (const q of readings) {
+    const name = q.agent === "grok" ? "CLI" : q.agent === "grok-bot" ? "Bot" : quotaName(q.agent);
+    if (q.error) statuses.push(name + (q.renewalPending ? " renewal pending" : " refresh failed"));
+    else if (q.lastUsedPercent != null) statuses.push(name + " stale");
+  }
+  return statuses.join(" · ");
+}
+
 export type LimitLevel = "low" | "mid" | "high";
 export const limitLevel = (p: number): LimitLevel => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 

@@ -92,6 +92,7 @@ export interface QuotaReading {
   /** Historical only. Never an input to a remaining percentage or alert. */
   lastUsedPercent?: number;
   agent: string;
+  renewalPending?: boolean;
   account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];
   observedAt: number | null;

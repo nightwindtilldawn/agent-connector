@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachePath, component, grokBuildAllowance } from "../src/agents/grok-bot.ts";
+import { cachePath, component, desktopGrokQuotas, grokBuildAllowance } from "../src/agents/grok-bot.ts";
 import type { NativeReleaseView } from "../src/api-types.ts";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
@@ -255,6 +255,46 @@ test("only a current shared personal plan for the reviewed Cursor account can su
   const read = (changes: Partial<NativeReleaseView> = {}) => grokBuildAllowance({ ...view, ...changes }, dir);
   put(slot, 1, account);
   assert.equal(read(), undefined);
+  const cli = { agent: "grok", source: "CLI", error: "sign-in unavailable", windows: [], observedAt: null };
+  const saved = [cli, { ...cli, agent: "grok-bot", source: "cache", error: "previous failure" }];
+  const desktop = (changes: Partial<NativeReleaseView> = {}) => desktopGrokQuotas(saved, { ...view, ...changes }, dir);
+  assert.equal(desktop()[1].windows.length, 0);
+  const old = now - 27 * 3600_000;
+  reading({}, { expiresAtMs: now - 60_000 }, old);
+  const [other, bot, cursor] = desktop();
+  assert.equal(other, cli);
+  for (const row of [bot, cursor]) {
+    assert.equal(row.error, undefined);
+    assert.equal(row.observedAt, old);
+    assert.equal(row.lastUsedPercent, 0);
+    assert.deepEqual(row.windows, []);
+    assert.match(row.notice!, /Open Grok Bot/);
+  }
+  assert.deepEqual(desktop(), [other, bot, cursor]);
+  // A new observation wins immediately, without mutating the paced service or retrying the CLI.
+  reading({ percentUsed: 1 });
+  for (const row of desktop().slice(1)) {
+    assert.equal(row.windows[0].usedPercent, 1);
+    assert.equal(row.observedAt, now - 1000);
+    assert.equal(row.error, undefined);
+    assert.equal(row.lastUsedPercent, undefined);
+  }
+  assert.equal(saved[1].error, "previous failure");
+  assert.equal(desktop({ choices: [] }).length, 2);
+  assert.equal(desktop({ choices: [{ ...choice, qualified: false }] }).length, 2);
+  assert.deepEqual(
+    desktopGrokQuotas([], view, dir).map((q) => q.agent),
+    ["grok-acp"],
+  );
+  put(slot, 1, null);
+  assert.deepEqual(desktop(), [cli]);
+  put(slot, 1, account);
+  for (const percentUsed of [undefined, -1, 101, "0"]) {
+    reading({ percentUsed });
+    assert.equal(desktop().length, 2);
+    assert.deepEqual(desktop()[1].windows, []);
+    assert.equal(desktop()[1].lastUsedPercent, undefined);
+  }
   reading();
   assert.deepEqual(read(), { observedAt: now - 1000, validUntil: choice.expires, historyUntil: choice.expires, resetAt: now + 86400000, usedPercent: 0 });
   const choices = [choice, { ...choice, id: "b", account: "other|example" }];
