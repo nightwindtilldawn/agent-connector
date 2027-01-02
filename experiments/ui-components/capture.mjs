@@ -134,8 +134,9 @@ const { releaseProfile, operations, trialPrompt } = await import("../../src/grok
 // The disposable Bot account matches this desktop catalog. Its cache is
 // deliberately different from the CLI percentage in the same rehearsal.
 const sharedCursor = !!args["agents-only"] && !!process.env.UI_PREVIEW_USAGE;
+const legacyCursor = sharedCursor && process.env.UI_PREVIEW_CURSOR === "legacy";
 let updateCursorReading;
-if (sharedCursor) {
+if (sharedCursor && !legacyCursor) {
   const {cachePath,component,grokBotDir}=await import("../../src/agents/grok-bot.ts");
   const put=(key,schemaVersion,value)=>writeFileSync(cachePath(grokBotDir(),key),JSON.stringify(key)+"\n"+JSON.stringify({schemaVersion,value}));
   put("sand.client.slice.client-meta.account-slot",1,"preview|example");
@@ -335,7 +336,9 @@ const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   everyMs: 60_000,
   read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:exampleCodex}),
     ...(args["agents-only"] && agent==="claude" && {windows:exampleClaude}),
-    ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
+    ...(args["agents-only"] && agent==="grok" && (process.env.UI_PREVIEW_CURSOR==="stale"
+      ? {error:"Grok CLI renews its sign-in the next time it runs; the credits update then.",renewalPending:true,account:undefined,observedAt:null}
+      : {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]})) }),
 });
 const wallet = {
   agent:"deepseek",everyMs:60_000,read:async()=>({agent:"deepseek",source:"Example balances",observedAt:Date.now(),windows:[],balances:[
@@ -347,12 +350,28 @@ const quotas = new Quotas(
     synthetic("claude", { label: "owner@example.com", plan: "Max" }, Date.now() - 4 * 60_000, "Claude Code engine", "extraOff"),
     synthetic("codex", { label: "owner@example.com", plan: "Plus" }, Date.now() - 2 * 86_400_000, "Codex's last session"),
     synthetic("grok", { label: "owner@example.com" }, Date.now() - 60_000, "Grok CLI billing"),
-    ...(process.env.UI_PREVIEW_USAGE ? [synthetic("grok-bot", {}, null, "Grok Bot cache")] : []),
+    ...(process.env.UI_PREVIEW_USAGE ? [process.env.UI_PREVIEW_CURSOR === "stale"
+      ? (await import("../../src/agents/grok-bot.ts")).grokBotQuota()
+      : synthetic("grok-bot", {}, null, "Grok Bot cache")] : []),
   ],
   dir,
 );
 quotas.on("reading", (reading) => observeReading(registry, reading));
 await quotas.refresh();
+if (legacyCursor) {
+  // Model the pre-368 desktop response, including its long hard expiry.
+  // Start the clock on the first read, independently of Electron startup time.
+  const list = quotas.list.bind(quotas);
+  let observedAt;
+  quotas.list = () => {
+    const rows = list();
+    observedAt ??= Date.now() - 15 * 60_000 + 5000;
+    return [...rows, {
+      agent:"grok-acp",source:"Grok Bot cache",observedAt,validUntil:observedAt+86400_000,
+      windows:[{id:"weekly",name:"Shared weekly",short:"Week",usedPercent:99,resetAt:observedAt+86400_000,windowSeconds:604800}],
+    }];
+  };
+}
 // A reported zero in a nonfirst currency has no reference for a ring.
 if(args["agents-only"] && quotas.balances.setToolbarCurrency("deepseek","","CNY"))throw Error("Fixture balance not available");
 const server = startServer({
