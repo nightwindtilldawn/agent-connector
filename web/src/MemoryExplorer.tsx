@@ -109,7 +109,12 @@ function useMemory(changes: EventTarget, query: ViewQuery) {
           return;
         }
         if (page.scope !== "shared" && page.scope !== "graph") focus ??= page.selected;
-        update({ query, page, at });
+        // Keep the settled graph and drag positions across unchanged background reads.
+        update((old) => ({
+          query,
+          page: page.scope === "graph" && old?.query === query && JSON.stringify(old.page) === JSON.stringify(page) ? old.page : page,
+          at,
+        }));
       },
       () => {
         update({ query, at: Date.now() });
@@ -243,6 +248,7 @@ function History({
   );
 }
 function Inspector({
+  graphTopic,
   row,
   links,
   tab,
@@ -252,6 +258,7 @@ function Inspector({
   navigation,
   hasEarlierShare,
 }: {
+  graphTopic?: string;
   hasEarlierShare: boolean;
   navigation: ReactNode;
   row: MemoryRow;
@@ -264,11 +271,18 @@ function Inspector({
   return (
     <aside className="mx-inspect ui-inspector" aria-label="Record inspector">
       <div className="mx-line">
-        <strong className="mx-kicker">Inspector</strong>
+        <strong className="mx-kicker">{graphTopic || "Inspector"}</strong>
         {navigation}
       </div>
       <Mark row={row} />
-      <p className="mx-body">{row.text}</p>
+      {graphTopic && row.text.includes("\n") ? (
+        <div className="mx-stack">
+          <h3>{row.text.split("\n")[0]}</h3>
+          <p className="mx-body">{row.text.slice(row.text.indexOf("\n") + 1)}</p>
+        </div>
+      ) : (
+        <p className="mx-body">{row.text}</p>
+      )}
       <span className="mx-meta">{stamp(row.at)}</span>
       {row.reason && (
         <div className="mx-panel">
@@ -295,8 +309,17 @@ function Inspector({
       )}
       {links.some((l) => l.row) && (
         <div className="mx-stack">
-          <strong>{tab === "graph" ? "Recorded links" : "Related revisions"}</strong>
-          {links.map((l) => (l.row ? <ListRow key={l.name + l.row.key} label={l.name} help={brief(l.text)} onSelect={() => l.row && pick(l.row)} /> : null))}
+          <strong>{tab === "graph" ? "Connections" : "Related revisions"}</strong>
+          {links.map((l) =>
+            l.row ? (
+              <ListRow
+                key={l.name + l.row.key}
+                label={tab === "graph" && l.detail ? "Suggested · " + l.name : l.name}
+                help={l.detail && tab === "graph" ? l.detail + " · " + brief(l.text) : brief(l.text)}
+                onSelect={() => l.row && pick(l.row)}
+              />
+            ) : null,
+          )}
         </div>
       )}
       {links.some((l) => l.citationId) && (
@@ -332,6 +355,8 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   const [sharedKey, selectShared] = useState<string>();
   const universal = tab === "graph";
   const graphQuery = useMemo(() => ({ enrollment, scope: "graph" as const }), [enrollment]);
+  const [topic, filterTopic] = useState("");
+  const [focus, focusOn] = useState("");
   const [graphSelection, selectNode] = useState<{ key: string }>();
   const { result, refresh, pending } = useMemory(changes, universal ? graphQuery : query);
   const { scope } = query,
@@ -345,10 +370,26 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
   const row = !pending && base ? (revision ? versions.find((r) => r.id === revision) : base) : undefined;
   const links = page && row ? connections(page, row, versions) : [];
   const match = term.toLowerCase().trim();
-  const matches = useMemo(
-    () => graph?.nodes.filter((r) => !match || [r.text, r.reason, r.author, r.kind, r.visibility].some((v) => v?.toLowerCase().includes(match))) ?? [],
-    [graph, match],
-  );
+  const topics = useMemo(() => [...new Set(graph?.nodes.map((n) => n.topic))].sort(), [graph]);
+  const focused = graph?.nodes.find((n) => n.key === focus);
+  const currentTopic = topics.includes(topic) ? topic : "";
+  const matches = useMemo(() => {
+    if (!graph) return [];
+    if (focused) {
+      const near = new Set(related(graph.edges, focused).map((l) => l.row));
+      return [focused, ...graph.nodes.filter((n) => near.has(n))];
+    }
+    return graph.nodes.filter(
+      (n) =>
+        (!currentTopic || n.topic === currentTopic) &&
+        (!match || [n.text, n.reason, n.author, n.kind, n.visibility, n.topic].some((v) => v?.toLowerCase().includes(match))),
+    );
+  }, [graph, focused, currentTopic, match]);
+  function filter(name: string, key = "") {
+    search("");
+    filterTopic(name);
+    focusOn(key);
+  }
   const active = matches.find((r) => r.key === graphSelection?.key) ?? matches[0];
   function selectGraph(r: MemoryRow) {
     jump.current = "inspect";
@@ -444,7 +485,10 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
             type="search"
             maxLength={200}
             value={term}
-            onChange={(e) => search(e.target.value)}
+            onChange={(e) => {
+              focusOn("");
+              search(e.target.value);
+            }}
           />
         </div>
         <div
@@ -458,7 +502,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
         <InfoHelp label="About the memory viewer">
           This desktop view refreshes automatically. Press Ctrl+K to search.{" "}
           {universal
-            ? "Only you can see this combined graph. Solid lines indicate citations, versions or a common reporter. They do not prove agreement."
+            ? "Only you can see this combined graph. Topics come from category headings or recurring words. Larger dots have more links. Solid lines show citations and versions. Dashed lines suggest connections from shared sources or words. A reported correction refers to an exact revision and digest. No link verifies a claim."
             : scopeHelp[scope]}
         </InfoHelp>
         <IconButton label="Close memory viewer" icon={<CloseIcon />} onClick={close} />
@@ -488,6 +532,8 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
                     jump.current = null;
                     if (universal !== (id === "graph")) {
                       search("");
+                      filterTopic("");
+                      focusOn("");
                       selectNode(undefined);
                     }
                     show(id);
@@ -575,15 +621,25 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
             </div>
           ) : (
             <>
-              <ProjectGraph network={graph} rows={matches} active={active} select={selectGraph} />
+              <ProjectGraph
+                topics={topics}
+                topic={currentTopic}
+                focused={focused}
+                filter={filter}
+                network={graph}
+                rows={matches}
+                active={active}
+                select={selectGraph}
+              />
               {active && (
                 <Inspector
                   row={active}
+                  graphTopic={active.topic}
                   links={related(graph.edges, active)}
                   tab="graph"
                   show={show}
                   pick={(r) => {
-                    search("");
+                    filter("");
                     selectGraph(r);
                   }}
                   shared={!!active.shared}

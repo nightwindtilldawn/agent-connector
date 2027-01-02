@@ -70,6 +70,54 @@ app.whenReady().then(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,'Unsaved owner draft');
         editor.dispatchEvent(new Event('input',{bubbles:true}));void 0`);
       await click(entry);
+      if (process.env.VIEWER_DENSE) {
+        await mode("Universal graph");
+        await wait("document.querySelectorAll('.mx-star button').length===164");
+        if(size!=="wide") await run("document.querySelector('.mx-work').scrollIntoView({block:'start'})");
+        await shot("topics");
+        await wait("document.querySelectorAll('.mx-sky line[data-tone=correction]').length===1");
+        await wait("document.querySelectorAll('.mx-sky line[data-tone=suggested]').length>0");
+        const collisions = await run(`(() => {
+          const boxes = [...document.querySelectorAll('.mx-star button,.mx-caption,.mx-topic strong')].map(el=>({...el.getBoundingClientRect().toJSON(),tag:el.tagName}));
+          return boxes.flatMap((b,i)=>boxes.slice(i+1).filter(c=>Math.min(b.right,c.right)-Math.max(b.left,c.left)>1 && Math.min(b.bottom,c.bottom)-Math.max(b.top,c.top)>1).map(c=>[b,c])).slice(0,2);
+        })()`);
+        if(collisions.length) throw Error("Overlapping graph controls or captions: "+JSON.stringify(collisions));
+        const choose = value => run(`(()=>{const s=document.querySelector('.mx-network select');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+        await choose("Team");
+        await wait("document.querySelectorAll('.mx-star button').length<40 && document.querySelectorAll('.mx-star button').length>10");
+        const corrected = "document.querySelector('.mx-star button[aria-label*=\"Correction to M2000\"]')";
+        await click(corrected);
+        await wait("document.querySelector('.mx-inspect')?.innerText.includes('Reported correction to')");
+        await action("Neighbors");
+        await wait("document.querySelectorAll('.mx-star button').length===2");
+        if(size==="wide"){
+          await shot("neighbors");
+          await run("("+corrected+").focus();void 0");
+          web.sendInputEvent({type:"keyDown",keyCode:"Right"});
+          web.sendInputEvent({type:"keyUp",keyCode:"Right"});
+          await wait("document.activeElement?.dataset.node && document.activeElement!=="+corrected);
+          web.sendInputEvent({type:"keyDown",keyCode:"Enter"});
+          web.sendInputEvent({type:"char",keyCode:"\r"});
+          web.sendInputEvent({type:"keyUp",keyCode:"Enter"});
+          await wait("document.querySelector('.mx-inspect').innerText.includes('Reported correction from')");
+          const selected=".mx-star button[aria-pressed=true]";
+          const pos=()=>run(`(()=>{const b=document.querySelector('${selected}').getBoundingClientRect();return {x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2)}})()`);
+          const p=await pos();
+          web.sendInputEvent({type:'mouseMove',...p});
+          web.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});
+          web.sendInputEvent({type:'mouseMove',modifiers:['leftButtonDown'],x:p.x+45,y:p.y-40});
+          web.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:p.x+45,y:p.y-40});
+          await sleep(220);
+          if((await pos()).x-p.x<40)throw Error("Node did not move");
+          await action("100%");
+          await sleep(150);
+          if(Math.abs((await pos()).x-p.x)>1)throw Error("Reset did not restore node");
+          await action("Show all");
+          await wait("document.querySelectorAll('.mx-star button').length===164");
+          await shot("correction");
+        }
+        continue;
+      }
       await wait(contains("The shared copy stayed pinned."));
       if(await run(contains("Corrections stay private")+" || "+contains("only the exact revision the owner shared"))) throw Error("Private text on entry");
       await shot("opening");

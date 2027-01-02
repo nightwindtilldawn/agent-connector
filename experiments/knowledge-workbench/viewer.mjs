@@ -41,11 +41,30 @@ export async function rehearse({ db, project, origin, dir, bearer, baseline }) {
   db.prepare("INSERT INTO knowledge_candidates (id,enrollment,collection,audience,item,revision,digest,span_start,span_end,kind,author_unit,proposed_at) VALUES(?,?,?,?,?,?,?,0,?,'observation','Review task',?)")
     .run(randomUUID(), enrollment, randomUUID(), randomUUID(), item, latest.id, latest.digest, latest.body.length, Date.now());
   shared.contribute(enrollment, "Review session", randomUUID(), "The shared copy stayed pinned.", "Compared the two revisions.");
-  const out = resolve("dist/viewer");
+  // A synthetic, single-reporter import with topics, overlapping evidence and a correction.
+  const dense = process.argv.includes("--dense");
+  if (dense) {
+    const topics = ["Team runs", "Billing and balances", "Memory and evidence", "Providers", "Workbench and alerts",
+      "Reviews and decisions", "Sessions and recovery", "Messaging", "Statistics", "Plans and assignments"];
+    const subjects = ["Restore a draft", "Check a receipt", "Retry an interrupted read", "Isolate a late reply", "Confirm cancellation",
+      "Show an owner warning", "Compare weekly totals", "Refresh an expired snapshot", "Pause a second run", "Resume after an update",
+      "Verify an approval", "Recover a missing event", "Preserve an earlier choice", "Count each request once", "Detect a stale revision", "Confirm delivery"];
+    let original;
+    for (let i = 0; i < 155; i++) {
+      const topic = topics[i % topics.length], j = Math.floor(i / topics.length);
+      const result = shared.contribute(enrollment, "Test author", randomUUID(),
+        subjects[j]+" · M"+(2000+i)+"\nSupported at 12abcdef · "+topic+"\nCheck the "+topic.toLowerCase()+" record before continuing.",
+        "Compared src/"+topic.split(" ")[0].toLowerCase()+"-"+Math.floor(j/4)+".ts#L"+(12+i)+" and test/scenario-"+j+".test.ts#L22.");
+      original ??= result;
+    }
+    shared.contribute(enrollment, "Test author", randomUUID(), "Correction to M2000 · Restore a draft\nKeep the previous selection when a team run resumes.",
+      "Supersedes the guidance in M2000, original revision "+original.revision+", digest "+original.digest+".");
+  }
+  const out = resolve(dense ? "dist/dense" : "dist/viewer");
   mkdirSync(out, { recursive: true });
   const child = spawn(electron, ["experiments/knowledge-workbench/viewer.cjs"], {
     stdio: "inherit", windowsHide: true,
-    env: { ...process.env, VIEWER_ORIGIN: origin, VIEWER_APP: bearer, VIEWER_DIR: dir, VIEWER_OUT: out, VIEWER_LABEL: baseline ? "before" : "after" },
+    env: { ...process.env, VIEWER_DENSE: dense ? "yes" : "", VIEWER_ORIGIN: origin, VIEWER_APP: bearer, VIEWER_DIR: dir, VIEWER_OUT: out, VIEWER_LABEL: baseline ? "before" : "after" },
   });
   const timeout = setTimeout(() => child.kill(), 180000);
   const trigger = setInterval(() => {

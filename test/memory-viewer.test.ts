@@ -9,7 +9,8 @@ import { SessionRecords } from "../src/knowledge/session-records.ts";
 import { SessionMemory } from "../src/knowledge/session-memory.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { memorySnapshot, projectMemoryGraph } from "../src/knowledge/viewer.ts";
-import { networkOf, graphLayout, related } from "../web/src/memory-network.ts";
+import { graphLayout } from "../web/src/memory-layout.ts";
+import { networkOf, related } from "../web/src/memory-network.ts";
 import { connections, memoryRows, revisionRow } from "../web/src/memory-model.ts";
 import { serveWorkbench, wb } from "./workbench-client.ts";
 import { tempDir } from "./temp-dir.ts";
@@ -190,7 +191,7 @@ test("universal graph keeps pins distinct from later private corrections, follow
   assert.equal(nodes.find((n) => n.id === id)?.visibility, "Owner only");
   assert.equal(edges.find((e) => e.relation === "Cites")?.to.id, item);
   assert.equal(edges.find((e) => e.relation === "Earlier version of")?.to.id, final);
-  assert.equal(edges.filter((e) => e.relation === "Same reporter").length, 1);
+  assert.equal(edges.filter((e) => e.from.author === "Same session").length, 0);
   assert.equal(related(edges, nodes.find((n) => n.id === item)!).length, 2);
   assert.deepEqual(read("shared"), preview);
   assert.deepEqual(db.prepare("SELECT total_changes() n").get(), before);
