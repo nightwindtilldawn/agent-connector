@@ -1,5 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffectEvent, type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Actions, Button, IconButton, MinusIcon, PlusIcon, Select, Notice, EmptyState, BranchIcon } from "./ui/index.ts";
+import { useGraphView } from "./use-graph-view.ts";
 import { brief } from "./memory-model.ts";
 import { captions, graphLayout, type Point } from "./memory-layout.ts";
 import type { GraphNode, Network } from "./memory-network.ts";
@@ -51,12 +52,10 @@ export function ProjectGraph({ network, rows, active, select, topics, topic, foc
 type Drag = { id: number; key?: string; x: number; y: number; start: Point; moved: boolean };
 
 function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | "network" | "active" | "select" | "topics">) {
-  const [zoom, scale] = useState(1);
   const port = useRef<HTMLDivElement>(null);
   const [size, resize] = useState({ w: 0, h: 0 });
   const [hover, highlight] = useState("");
   const drag = useRef<Drag | null>(null);
-  const locations = useRef(new Map<string, Point>());
   const [offsets, move] = useState(new Map<string, Point>());
   useLayoutEffect(() => {
     const el = port.current!;
@@ -66,41 +65,28 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
     measure();
     return () => observer.disconnect();
   }, []);
-  useLayoutEffect(() => {
-    locations.current = offsets;
-  }, [offsets]);
   const layout = useMemo(() => graphLayout(rows, network.edges, size.w || 600, size.h || 500), [rows, network, size.w, size.h]);
   const { points, boxes, w, h } = layout;
+  const camera = useGraphView(port, size, layout);
+  const overview = camera.zoom < 1;
+  const zoom = Math.max(1, camera.zoom);
   const edges = useMemo(() => network.edges.filter((e) => points.has(e.from.key) && points.has(e.to.key)), [points, network]);
-  useLayoutEffect(() => {
-    move(new Map());
-    highlight("");
-    const el = port.current!;
-    // Dragging the scrollable surface pans it. Keep native keyboard scrolling
-    // and let the shared buttons handle activation and subject checks.
-    function start(e: PointerEvent) {
-      if (!e.isPrimary || e.button !== 0) return;
-      const button = (e.target as HTMLElement).closest("button");
-      const key = button?.dataset.node;
-      const start = key ? (locations.current.get(key) ?? layout.points.get(key)) : { x: el.scrollLeft, y: el.scrollTop };
-      if (!start) return;
-      drag.current = { id: e.pointerId, key, x: e.clientX, y: e.clientY, start, moved: false };
-      (button ?? el).setPointerCapture(e.pointerId);
-    }
-    el.addEventListener("pointerdown", start);
-    drag.current = null;
-    return () => el.removeEventListener("pointerdown", start);
-  }, [layout]);
-  const center = active && points.get(active.key);
-  useLayoutEffect(() => {
-    const el = port.current;
-    if (!el || !center) return;
-    const point = locations.current.get(center.key) ?? center;
-    el.scrollLeft = point.x * zoom - el.clientWidth / 2;
-    el.scrollTop = point.y * zoom - el.clientHeight / 2;
-  }, [center, zoom]);
-
   const at = (key: string) => offsets.get(key) ?? points.get(key)!;
+  const center = active && points.get(active.key);
+  const previous = useRef<typeof layout | null>(null);
+  const follow = useEffectEvent((next: typeof layout, selected?: Point & { key: string }) => {
+    const changed = next !== previous.current;
+    if (changed) {
+      previous.current = next;
+      drag.current = null;
+      move(new Map());
+      highlight("");
+      camera.reset();
+    }
+    if (selected) camera.reveal(changed ? selected : at(selected.key));
+  });
+  useLayoutEffect(() => follow(layout, center), [layout, center]);
+
   const current = hover || active?.key;
   const near = new Set<string>();
   for (const { from, to } of edges) {
@@ -110,6 +96,29 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
   const tint = (name: string) => topics.indexOf(name) % 7;
   const labels = useMemo(() => captions(layout, zoom, offsets), [layout, zoom, offsets]);
   const preview = rows.find((r) => r.key === current);
+  const start = useEffectEvent((e: PointerEvent) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    const button = (e.target as HTMLElement).closest("button");
+    const key = button?.dataset.node;
+    const current = camera.view.current;
+    camera.place(current);
+    drag.current = { id: e.pointerId, key, x: e.clientX, y: e.clientY, start: key ? at(key) : current, moved: false };
+    (button ?? port.current!).setPointerCapture(e.pointerId);
+  });
+  useLayoutEffect(() => {
+    const el = port.current!;
+    el.addEventListener("pointerdown", start);
+    return () => el.removeEventListener("pointerdown", start);
+  }, []);
+  function panByKey(e: KeyboardEvent) {
+    if (!e.shiftKey || !e.key.startsWith("Arrow")) return;
+    e.preventDefault();
+    const { x, y } = camera.view.current;
+    camera.pan({
+      x: x + (e.key === "ArrowRight" ? -60 : e.key === "ArrowLeft" ? 60 : 0),
+      y: y + (e.key === "ArrowDown" ? -60 : e.key === "ArrowUp" ? 60 : 0),
+    });
+  }
   function update(e: ReactPointerEvent<HTMLDivElement>) {
     const d = drag.current;
     if (!d || e.pointerId !== d.id || !e.buttons) return;
@@ -118,7 +127,7 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
     d.moved = true;
     if (!d.key) {
-      port.current!.scrollTo(d.start.x - dx, d.start.y - dy);
+      camera.pan({ x: d.start.x + dx, y: d.start.y + dy });
       return;
     }
     const key = d.key;
@@ -139,7 +148,7 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
           if (drag.current) drag.current.id = -1;
         }}
       >
-        <div className="mx-sky" style={{ width: w * zoom, height: h * zoom }}>
+        <div className="mx-sky" ref={camera.sky} inert={overview} style={{ width: w * zoom, height: h * zoom }}>
           <svg aria-hidden="true" viewBox={"0 0 " + w + " " + h}>
             {edges.map((e) => {
               const a = at(e.from.key),
@@ -200,10 +209,14 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
                   tabIndex={chosen ? 0 : -1}
                   onPointerEnter={() => highlight(r.key)}
                   onPointerLeave={() => highlight("")}
-                  onFocus={() => highlight(r.key)}
+                  onFocus={(e) => {
+                    highlight(r.key);
+                    if (e.currentTarget.matches(":focus-visible")) camera.reveal(p);
+                  }}
                   onBlur={() => highlight("")}
                   onKeyDown={(e) => {
                     const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+                    if (e.shiftKey) return panByKey(e);
                     if (!step) return;
                     e.preventDefault();
                     const next = port.current?.querySelectorAll<HTMLButtonElement>(".mx-star button")[(i + step + rows.length) % rows.length];
@@ -224,11 +237,29 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
             );
           })}
         </div>
+        {overview && (
+          <Button
+            variant="quiet"
+            className="mx-overview"
+            aria-label="Zoom into graph overview"
+            onKeyDown={panByKey}
+            onClick={(e) => {
+              if (e.detail && drag.current?.moved) return;
+              const rect = port.current!.getBoundingClientRect();
+              camera.change(1, e.detail ? { x: e.clientX - rect.left, y: e.clientY - rect.top } : undefined);
+              if (!e.detail) requestAnimationFrame(() => port.current?.querySelector<HTMLButtonElement>("button[aria-pressed=true]")?.focus());
+            }}
+          />
+        )}
       </div>
-      {preview && (
-        <span className="mx-preview mx-meta">
-          <strong>{preview.topic}</strong> · {brief(preview.text.split("\n")[0], 96)}
-        </span>
+      {overview ? (
+        <span className="mx-preview mx-meta">Overview · Click anywhere to zoom in</span>
+      ) : (
+        preview && (
+          <span className="mx-preview mx-meta">
+            <strong>{preview.topic}</strong> · {brief(preview.text.split("\n")[0], 96)}
+          </span>
+        )
       )}
       <div className="mx-line mx-tools">
         <div className="mx-key">
@@ -237,20 +268,34 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
           <span>Reported correction</span>
         </div>
         <Actions>
-          <IconButton label="Zoom out" icon={<MinusIcon />} disabled={zoom <= 1} onClick={() => scale(zoom - 0.25)} />
+          <Button
+            variant="quiet"
+            onClick={() => {
+              camera.place(camera.fit);
+              port.current?.scrollIntoView({ block: "nearest" });
+            }}
+          >
+            Fit graph
+          </Button>
+          <IconButton label="Zoom out" icon={<MinusIcon />} disabled={camera.zoom <= camera.fit.zoom} onClick={() => camera.change(camera.zoom - 0.25)} />
           <Button
             variant="quiet"
             title="Reset zoom and positions"
             aria-label="Reset graph zoom"
             onClick={() => {
-              scale(1);
+              camera.reset();
               move(new Map());
-              port.current?.scrollTo(0, 0);
+              if (center) camera.reveal(center);
             }}
           >
-            {Math.round(zoom * 100)}%
+            {Math.round(camera.zoom * 100)}%
           </Button>
-          <IconButton label="Zoom in" icon={<PlusIcon />} disabled={zoom >= 2.5} onClick={() => scale(zoom + 0.25)} />
+          <IconButton
+            label="Zoom in"
+            icon={<PlusIcon />}
+            disabled={camera.zoom >= camera.maxZoom}
+            onClick={() => camera.change(Math.max(1, camera.zoom + 0.25))}
+          />
         </Actions>
       </div>
     </>

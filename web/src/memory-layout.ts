@@ -205,3 +205,38 @@ export function captions(layout: ReturnType<typeof graphLayout>, zoom: number, o
   }
   return labels;
 }
+
+// A view maps a layout point p to a viewport pixel via translation + p * zoom.
+// Keep fractional offsets through successive wheel events, even at page zoom.
+export type GraphView = Point & { zoom: number };
+type Size = { w: number; h: number };
+export const maxZoom = 3;
+
+export function fitView(graph: Size, port: Size): GraphView {
+  const zoom = port.w && port.h ? Math.min(1, port.w / graph.w, port.h / graph.h) : 1;
+  return { zoom, x: (port.w - graph.w * zoom) / 2, y: (port.h - graph.h * zoom) / 2 };
+}
+
+export function zoomAt(view: GraphView, anchor: Point, requested: number, graph: Size, port: Size): GraphView {
+  const zoom = clamp(requested, fitView(graph, port).zoom, maxZoom);
+  const ratio = zoom / view.zoom;
+  const scale = (cursor: number, offset: number, length: number) => {
+    // In the margin, anchor the nearest edge. Magnifying empty space could
+    // otherwise push even the last visible corner completely out of reach.
+    const fixed = clamp(cursor, offset, offset + length * view.zoom);
+    return fixed + (offset - fixed) * ratio;
+  };
+  return { zoom, x: scale(anchor.x, view.x, graph.w), y: scale(anchor.y, view.y, graph.h) };
+}
+
+export function panView(view: GraphView, point: Point, graph: Size, port: Size): GraphView {
+  // A drag normally stops with the edge at the middle of the viewport.
+  // Zooming out about a visible point can expose a wider margin. Allow a
+  // smooth drag back from there, without increasing that margin or snapping.
+  const bound = (offset: number, start: number, extent: number, span: number) => {
+    const length = extent * view.zoom;
+    const inset = Math.min(span, length) / 2;
+    return clamp(offset, Math.min(start, inset - length), Math.max(start, span - inset));
+  };
+  return { zoom: view.zoom, x: bound(point.x, view.x, graph.w, port.w), y: bound(point.y, view.y, graph.h, port.h) };
+}
