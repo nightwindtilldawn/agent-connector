@@ -175,20 +175,42 @@ function affected(tool: AcpTool, changes: readonly Diff[], key: Key): string[] |
 const FILE_FIELDS = ["path", "file", "filename", "filepath", "absolutepath", "absolutefilepath", "relativepath", "targetfile", "uri", "fileuri"];
 const RANGE_FIELDS = ["offset", "limit", "line", "startline", "endline", "linestart", "lineend"];
 
-/** A report may give a file's path as a `file:` address. One that can't be turned into a path names no file. */
+/** A full Windows path behind a slash, the prefix for long paths or a folder. */
+const FULL_PATH_BEHIND = /^(?:[\\/]|[\\/]{2}\?[\\/]|[a-z]:[\\/](?:[^:]*[\\/])?)([a-z]:[\\/][^:]*)$/i;
+/**
+ * A path as usual, where a report only writes it another way: as a `file:` address, as what is left of one without its
+ * `file://` (`/C:/…`), with the prefix for long paths (`\\?\C:\…`), or put behind a folder by a client that took it for a
+ * relative one. No Windows name holds a colon, so none of these can be another file. An address that can't be turned
+ * into a path names no file.
+ */
 function plainPath(path: string) {
   try {
-    return /^file:/i.test(path) ? fileURLToPath(path) : path;
+    if (/^file:/i.test(path)) return fileURLToPath(path);
   } catch {
     return path;
   }
+  return (sep === "\\" && FULL_PATH_BEHIND.exec(path)?.[1]) || path;
+}
+
+/** A location whose path is empty and that says nothing else names no file. */
+const blank = (location: unknown) => object(location)?.path === "" && Object.keys(location as object).every((name) => name === "path" || name === "line");
+/** What a report says about its tool, without blank locations. Named arguments may be repeated as JSON text. */
+function stated(tool: AcpTool, { rawInput, locations }: Record<string, unknown>) {
+  let given = rawInput ?? undefined;
+  if (typeof given === "string" && typeof tool.rawInput !== "string")
+    try {
+      given = object(JSON.parse(given)) ?? given;
+    } catch {
+      // Any other text stays what it is, and matches no arguments.
+    }
+  return { rawInput: given, locations: Array.isArray(locations) ? locations.filter((l) => !blank(l)) : (locations ?? undefined) };
 }
 
 /**
  * Whether a report on a read names one of the allowed files. The request was checked against the disk. The file may have
  * grown or gone since, and that does not make this another read.
  */
-const allowedFile = (files: readonly string[], path: string, key: Key) => definitePath(plainPath(path)) && among(files, plainPath(path), key);
+const allowedFile = (files: readonly string[], path: string, key: Key) => definitePath(plainPath(path)) && among(files, path, key);
 
 /**
  * Whether other arguments still describe the allowed read: a client may leave them out of its request or write them
@@ -196,11 +218,11 @@ const allowedFile = (files: readonly string[], path: string, key: Key) => defini
  * path. Only the usual names for that file and a line range may differ. Anything else has to be in both, unchanged, or
  * the two can't be matched: the same file as `output_file` may mean another use of it.
  */
-function sameRead(tool: AcpTool, report: Record<string, unknown>, key: Key) {
+function sameRead(tool: AcpTool, report: ReturnType<typeof stated>, key: Key) {
   const reported = object(report.rawInput),
     asked = tool.rawInput === undefined ? {} : object(tool.rawInput),
     files = targets(tool),
-    named = targets({ ...tool, rawInput: reported, locations: report.locations ?? undefined });
+    named = targets({ ...tool, ...report });
   if (!reported || !asked || !files || !named?.length || !named.every((path) => allowedFile(files, path, key))) return false;
   const mayDiffer = (name: string, value: unknown) => {
     const plain = bare(name);
@@ -236,35 +258,70 @@ function differing(before: unknown, after: unknown): string[] {
   return names.length ? [...new Set(names.map((name) => "rawInput." + plainName(name)))].slice(0, 8) : ["rawInput"];
 }
 
-/**
- * What in a report changes what the tool was approved or shown to do, or undefined when nothing does. Results may be
- * added. Only the names of fields are given, never what is in them.
- */
-export function contradiction(tool: AcpTool, update: Record<string, unknown>, workspace: string): string[] | undefined {
-  const { rawInput, content, locations } = update;
+/** Ways to write a path, in the only words that are logged about one. The first that fits counts. */
+const PATH_FORMS: [RegExp, string][] = [
+  [/^$/, "an empty path"],
+  [/^file:/i, "a file address"],
+  [/^[a-z][a-z\d+.-]+:\/\//i, "another address"],
+  [/^[\\/]+[a-z]:/i, "a slash before the drive"],
+  [/^[\\/]{2}/, "a network or device path"],
+  [/^.+:.*:/s, "a second colon"],
+  [/^[a-z]:[\\/]/i, "a full path"],
+  [/^[a-z]:/i, "a drive without a slash"],
+  [/^[\\/~]/, "a path without a drive"],
+  [/^/, "a relative path"],
+];
+
+/** How a report writes the files that don't match, to recognize a form that isn't known yet. Nothing of a path is given. */
+function unmatched(named: string[] | undefined, files: readonly string[], matches: (path: string) => boolean, key: Key) {
+  if (!named) return ["nothing that can be read as a path"];
+  const last = (path: string) => path.split(/[\\/]/).pop()!.toLowerCase();
+  const about = (path: string) =>
+    files.some((file) => last(file) === last(path)) ? "the same file name" : covered(files, path, key) ? "its folder" : "another name";
+  const forms = named.filter((path) => !matches(path)).map((path) => PATH_FORMS.find(([form]) => form.test(path))![1] + " (" + about(path) + ")");
+  return [...new Set(forms)].slice(0, 4);
+}
+
+/** What a report contradicts: names of fields and, where its files don't match, how it writes them. Never what is in them. */
+export interface Contradiction {
+  fields: string[];
+  written: string[];
+}
+
+/** What in a report changes what the tool was approved or shown to do, or undefined when nothing does. Results may be added. */
+export function contradiction(tool: AcpTool, update: Record<string, unknown>, workspace: string): Contradiction | undefined {
+  const report = stated(tool, update);
+  const { rawInput, locations } = report;
   const approved = diffsIn(tool.content),
-    reported = diffsIn(content);
-  if (!approved || !reported) return ["content"];
-  const key = fileKeys(workspace);
+    reported = diffsIn(update.content);
+  if (!approved || !reported) return { fields: ["content"], written: [] };
+  const keys = fileKeys(workspace);
+  const key: Key = (path) => keys(plainPath(path));
+  const files = affected(tool, approved, key);
+  // A read is of single files: a folder does not say which one. A change may also name the folder it was made in.
+  const matches = (path: string) => !!files && (tool.kind === "read" ? allowedFile : covered)(files, path, key);
+  const written = () => unmatched(targets({ ...tool, ...report }), files ?? [], matches, key);
   const read = tool.kind === "read" && !approved.length && !reported.length;
+  const repeated = rawInput === undefined || canonical(rawInput) === canonical(tool.rawInput);
   // Without arguments on the card, a change stands for them.
-  if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length)) {
-    if (!read || !sameRead(tool, update, key))
-      return [
-        ...differing(tool.rawInput, rawInput),
-        ...(locations === undefined || locations === null || canonical(locations) === canonical(tool.locations) ? [] : ["locations"]),
-      ];
+  if (!repeated && (tool.rawInput !== undefined || !approved.length)) {
+    if (!read || !sameRead(tool, report, key))
+      return {
+        fields: [
+          ...differing(tool.rawInput, rawInput),
+          ...(locations === undefined || canonical(locations) === canonical(tool.locations) ? [] : ["locations"]),
+        ],
+        written: read ? written() : [],
+      };
   }
-  if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return ["content"];
+  if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return { fields: ["content"], written: [] };
   // A command or a search may name files it came across.
   if (!approved.length && !ON_FILES.includes(tool.kind)) return;
-  const files = affected(tool, approved, key);
-  const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: locations ?? undefined }, [], key);
-  if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
-  // A read is of single files: a folder does not say which one. A change may also name the folder it was made in.
-  const named = tool.kind === "read" ? allowedFile : covered;
-  if (!files || !now || !now.every((path) => named(files, path, key)))
-    return [...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]), ...(locations === undefined || locations === null ? [] : ["locations"])];
+  const now = affected({ ...tool, ...report }, [], key);
+  if (valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return { fields: ["rawInput"], written: [] };
+  // Arguments that only repeat the allowed ones are not what differs.
+  if (!files || !now?.every(matches))
+    return { fields: [...(repeated && locations !== undefined ? [] : ["rawInput"]), ...(locations === undefined ? [] : ["locations"])], written: written() };
 }
 
 /** An argument that is named like a path. */
