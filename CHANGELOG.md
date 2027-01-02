@@ -195,6 +195,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- A run whose blocked or held task its leader or an arbiter is asked about first reads "Waits for an agent", not "Waits for you". The task stays under "Needs you".
+- A number that "Without asking" refuses says why at its own field, too.
+- A branch that an interrupted integration never came to says "Not reached", not "Next".
+- What a policy allows no longer says that a stopped session is replaced where no session may take its place.
 - **A team run says what it waits for.** "Running" covered almost every wait. The header, the overview and each workstream's row now tell apart a run that is worked on, one that waits for you, an agent, CI or other background work, or for billing, memory or a usage limit, one that recovers, and one that was completed or stopped with work left, with a sentence of why ([docs/team.md](docs/team.md)). A task is "Working" only while its session is in a turn. The list of runs has one new field for this, `handoff`.
 - A run whose task waits for a task outside it is no longer shown as having nothing to do.
 - **The Team report's "Waits for you" no longer says "Nothing" while something does.** It now lists everything the unattended check says stops a run now: a plan that waits for approval, a pause of everything, a client's open prompt, a coordinator's request, a wake-up that may not have arrived. A check that couldn't be read is said too ([docs/team-report.md](docs/team-report.md)).
@@ -204,7 +208,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Once its tasks were read, the Workbench keeps showing them through a failed read, marked "Tasks not updated", and reads them again by itself. Messages that wait for the owner and couldn't be read are said to be unread.
 - A part of the Team page it can do without, such as the list of possible leaders, no longer takes the page down when it hangs.
 - "Needs you" says when the coordinator's requests couldn't be read. They disappeared before, as if nothing was asked.
-- "Before you leave" says when it was read beside its title, and is read again when the run changes and every 30 seconds while it is open.
+- "Before you leave" says when it was read, also while it is closed, and is read again when the run changes and every 30 seconds while it is open.
 - "Without asking" says "not updated" after a failed read, and its button, "Check again" and the report's are free again when no answer comes.
 - The desktop strip keeps what waits through a failed read, marked "Not updated". It emptied and disappeared before, which looked like nothing waiting.
 - Whether everything is paused is no longer taken for no when it couldn't be read.

@@ -1300,7 +1300,7 @@ The room has three columns. The conversation is the page; the other two stand be
 | "Run completed", "Run stopped" | It ended. "Stopped" says by whom or what, and how many of its tasks aren't done |
 | "Everything paused", "Run paused", "Turn limit reached" | The owner's pause or limit holds it. Turns already running finish |
 | "Working" | A session whose move it is is in a turn: the leader, or whoever has an open task, is offered it, reviews it or rules on it. Any other session's turn says nothing of the run. "May be working": its agent says so, and nothing was heard of that turn for a while. What waits for the owner all the same is counted beside it |
-| "Waits for you" | Nobody is, and something is under "Needs you". What an earlier run left doesn't count, nor does a closed session while another is taking its place |
+| "Waits for you" | Nobody is, and something is under "Needs you". What an earlier run left doesn't count, nor does a closed session while another is taking its place, nor a blocked or held task that its leader or an arbiter is asked about first: the run waits for that agent, and the owner may answer all the same |
 | "Recovering" | The leader is gone and the owner's policy lets another session take over (`handoff` is `grace`), or a task passes from one session to another |
 | "Held by billing", "Low on memory", "Low on disk space", "Waits for a free place", "At a usage limit", "Waits for a provider" | What a wake-up is held for, or how the last turn of a session whose move it is ended |
 | "Waits for CI", "Waits for its tests", "Waits for a build", "Waits for background work" | A holder said that it started that, and until about when |

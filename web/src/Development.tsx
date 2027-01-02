@@ -493,7 +493,7 @@ function Integration({ i, nameOf }: { i: IntegrationView; nameOf: NameOf }) {
       <CardSection>
         <StatusList wrap>
           {i.inputs.map((x) => {
-            const { label, tone } = inputSays(x);
+            const { label, tone } = inputSays(x, running(i));
             return <StatusItem key={x.ref} tone={tone} label={x.ref} value={label} note={`${short(x.commit)} · ${x.why}`} />;
           })}
         </StatusList>

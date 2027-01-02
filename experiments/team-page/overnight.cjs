@@ -26,10 +26,10 @@ module.exports = async (tools) => {
   const SECTION = details("Before you leave");
   /** The check's own box: its section, a refusal under it, and the lines that are always in view. */
   const ROOT = `${SECTION}?.parentElement`;
-  /** The state in the section's title, and the time it was read at, which every answer has. */
+  /** The state in the section's title, and the time it was read at, which stands under it while the section is closed. */
   const META = `(${SECTION}?.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() ?? null)`;
-  const meta = () => run(`${META}?.replace(/ · read at .+$/, "") ?? null`);
-  const titled = (state) => `${META}?.startsWith(${JSON.stringify(`${state} · read at `)})`;
+  const meta = () => run(META);
+  const titled = (state) => `${META} === ${JSON.stringify(state)} && (${SECTION}.open || /^Read at .+\\.$/.test([...${ROOT}.querySelectorAll(":scope > p")].map((p) => p.textContent).join("")))`;
   const lines = (inside) =>
     run(`[...(${inside}?.querySelectorAll(":scope > .ui-status-list > li") ?? [])].map((li) => ({ label: li.querySelector(".ui-status-label")?.textContent.trim(), value: li.querySelector(".ui-status-value")?.textContent.trim(), note: li.querySelector(".ui-status-note")?.textContent.trim() ?? "", tone: [...(li.querySelector(".ui-dot")?.classList ?? [])].find((c) => c.startsWith("ui-dot--"))?.slice(8) ?? "neutral" }))`);
   const part = (text) => `[...(${SECTION}?.querySelectorAll("details") ?? [])].find((d) => d.querySelector(":scope > summary")?.textContent.includes(${JSON.stringify(text)}))`;

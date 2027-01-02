@@ -109,12 +109,12 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   const says = (panel: OvernightPanel) => overnightShown(panel, time);
   const fine = check([], "yes");
   let panel = overnightRead(OVERNIGHT_UNREAD, { type: "asked" });
-  assert.deepEqual(says(panel), { meta: "Checking", badge: null, kept: null });
+  assert.deepEqual(says(panel), { meta: "Checking", badge: null, at: null, kept: null });
   panel = overnightRead(panel, { type: "answered", check: fine });
   assert.deepEqual(
     [panel.stale, says(panel)],
-    [false, { meta: "Nothing stops it now · read at 22:00", badge: { tone: "success", text: "Nothing stops it now at 22:00" }, kept: null }],
-    "the title alone, which is all that shows while the section is closed, says when",
+    [false, { meta: "Nothing stops it now", badge: { tone: "success", text: "Nothing stops it now at 22:00" }, at: "Read at 22:00.", kept: null }],
+    "when it was read is said while the section is closed, and its badge isn't in view",
   );
 
   // "Check again" fails. The answer is kept, and neither the title, which is all that is in view while the section
@@ -135,7 +135,7 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   panel = overnightRead(overnightRead(panel, { type: "asked" }), { type: "answered", check: stops });
   assert.deepEqual(
     [panel.stale, panel.error, says(panel)],
-    [false, "", { meta: "Stops now · read at 22:00", badge: { tone: "danger", text: "Stops now at 22:00" }, kept: null }],
+    [false, "", { meta: "Stops now", badge: { tone: "danger", text: "Stops now at 22:00" }, at: "Read at 22:00.", kept: null }],
   );
   // An earlier "stops now" is no more the state of now than an earlier "nothing stops it".
   panel = overnightRead(panel, { type: "failed", message: "no" });
@@ -156,7 +156,7 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
 
   // A read that failed with nothing read before: not checked, and nothing kept. Another run's answer is never taken.
   panel = overnightRead(overnightRead(OVERNIGHT_UNREAD, { type: "asked" }), { type: "failed", message: "no" });
-  assert.deepEqual([panel.stale, panel.error, says(panel)], [false, "no", { meta: "Not checked", badge: null, kept: null }]);
+  assert.deepEqual([panel.stale, panel.error, says(panel)], [false, "no", { meta: "Not checked", badge: null, at: null, kept: null }]);
   panel = overnightRead(overnightRead(OVERNIGHT_UNREAD, { type: "asked" }), { type: "dropped" });
   assert.deepEqual([panel, says(panel).meta], [OVERNIGHT_UNREAD, "Not checked"]);
 

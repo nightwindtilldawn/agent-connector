@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { TeamTaskView } from "../src/api-types.ts";
+import { assignments } from "../web/src/team-activity.ts";
 import type { TeamPageData, TeamTask } from "../web/src/team-contract.ts";
 import { type SampleState, teamSample } from "../web/src/team-sample.ts";
 import { standing, streamStanding } from "../web/src/team-standing.ts";
-import { notices, pageState, taskState } from "../web/src/team-view.ts";
+import { needs, notices, pageState, taskState } from "../web/src/team-view.ts";
 
 const AUTH = "codex:sample-auth";
 const DOCS = "claude:sample-docs";
@@ -126,6 +127,33 @@ test("a worker's place that passes to another session is recovery, and a leader 
   // The engine looks once a pass: one that is open again isn't called gone.
   const back = { ...data, sessions: data.sessions.map((s) => ({ ...s, open: true })) };
   assert.equal(standing(back).state, "agents");
+});
+
+test("a blocked task waits for its leader while the leader is asked first, and for the owner once nobody else will act", () => {
+  const data = teamSample("circle");
+  assert.deepEqual(stands(data), ["agents", "Waits for an agent", "info"]);
+  assert.equal(standing(data).why, "“Fix the reset email bug” is blocked, and Claude Code · Lead the login work is asked first.");
+  // The owner may answer it all the same, so it stays where that is done.
+  assert.deepEqual(
+    needs(data, null).map((n) => n.kind),
+    ["blocker"],
+  );
+  const listed = (reason: string, last: string | null) => ({
+    ...data,
+    taskStates: { ...data.taskStates, "t-reset": { ...data.taskStates!["t-reset"]!, listed: { id: null, reason, at: 1, last } } },
+  });
+  assert.deepEqual(stands(listed("worker-blocked", "circular")), ["owner", "Waits for you", "warning"]);
+  assert.equal(standing({ ...data, leader: null }).state, "owner");
+  // Something else of the run that is the owner's comes first.
+  const two = teamSample("run").permissions;
+  assert.equal(standing({ ...data, permissions: two }).state, "owner");
+});
+
+test("a turn that may be stuck is never called working", () => {
+  const data = teamSample("turn-stuck");
+  assert.deepEqual(stands(data), ["working", "May be working", "info"]);
+  assert.equal(taskState(data, data.tasks.find((t) => t.id === "t-reset")!).label, "Its turn may be stuck");
+  assert.match(assignments(data, []).says, /^1 whose turn may be stuck, /);
 });
 
 test("a task that waits for a task outside the run isn't nothing to do", () => {

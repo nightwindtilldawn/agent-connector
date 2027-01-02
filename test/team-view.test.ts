@@ -190,6 +190,8 @@ test("each state the page must show is told apart, with what the owner is told a
       ["waits-ci", "running"],
       ["waits-memory", "running"],
       ["recovering", "running"],
+      ["turn-stuck", "running"],
+      ["circle", "running"],
       ["ended", "ended"],
       ["stopped", "ended"],
       ["same-names", "running"],

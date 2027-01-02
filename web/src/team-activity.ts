@@ -396,12 +396,16 @@ export function assignments(data: TeamPageData, sent: readonly SentMessage[]): A
   const open = progress.open.sort((a, b) => ORDER.indexOf(a.column) - ORDER.indexOf(b.column)).map((t) => assignmentOf(data, t));
   const counts = new Map<string, number>();
   for (const a of open) counts.set(a.state, (counts.get(a.state) ?? 0) + 1);
-  const parts = [...counts].map(([state, n]) => `${n} ${state[0].toLowerCase()}${state.slice(1)}`);
+  const parts = [...counts].map(([state, n]) => `${n} ${countedAs(state)}`);
   if (progress.aside) parts.push(`${progress.aside} set aside`);
   if (progress.changedDone) parts.push(`${progress.changedDone} done but changed after approval`);
   if (progress.done) parts.push(`${progress.done} complete`);
   return { run, says: parts.join(", "), why: data.card ? "Another plan waits for your approval. Its tasks aren't assigned before it" : null, decision, open };
 }
+
+/** A state after the number of tasks that are in it. One that is a sentence about a task's session isn't a word to count by. */
+const countedAs = (state: string) =>
+  state === "Tasks wait for each other" ? "in a circle of waiting tasks" : `${state[0].toLowerCase()}${state.slice(1)}`.replace(/^its /, "whose ");
 
 function assignmentOf(data: TeamPageData, t: TeamTask): Assignment {
   const { label, tone } = taskState(data, t);

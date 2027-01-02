@@ -205,11 +205,13 @@ export function integrationState(i: Pick<IntegrationView, "state" | "stale">): {
   return i.state === "conflict" ? { label: "Conflict", tone: "warning" } : { label: "Interrupted", tone: "neutral" };
 }
 export const running = (i: Pick<IntegrationView, "state"> | undefined) => i?.state === "merging" || i?.state === "checking";
-export function inputSays(i: IntegrationInput): { label: string; tone: Tone | "off" } {
+/** `going`: whether the integration it is a part of still runs. One that was cut short comes to no branch after that. */
+export function inputSays(i: IntegrationInput, going: boolean): { label: string; tone: Tone | "off" } {
   if (i.outcome === "merged") return { label: "Merged", tone: "success" };
   if (i.outcome === "resolved") return { label: "Merged with an approved resolution", tone: "success" };
   if (i.outcome === "conflict") return { label: `Left out: conflicts with ${i.against ?? "several of them together"}`, tone: "warning" };
-  return i.outcome === "waiting" ? { label: "Left out: it needs a branch that isn't in", tone: "off" } : { label: "Next", tone: "info" };
+  if (i.outcome === "waiting") return { label: "Left out: it needs a branch that isn't in", tone: "off" };
+  return going ? { label: "Next", tone: "info" } : { label: "Not reached", tone: "off" };
 }
 /** Whose a failure of the combination is. */
 export function causeSays({ cause, refs }: CheckFailure, target: string): string {

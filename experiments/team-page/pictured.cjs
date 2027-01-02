@@ -7,14 +7,11 @@
 //   await pictured("form-off", code, { block: "center" });
 //
 // A picture's name is <room>-<state>-<theme>-<width>x<height>.png, by what the window leaves in CSS pixels: 960x600
-// is the usual window at 150%, and 720x450 at 200%.
-module.exports = ({ ask, run, at, click, sleep, check, shot, fits, fitsDialog, seeInDialog, THEMES }, { room, heard }) => {
+// is the usual window at 150%, and 720x450 at 200%. `narrow` and `zooms`: another narrow window, or fewer zooms.
+module.exports = ({ ask, run, at, click, sleep, check, shot, fits, fitsDialog, seeInDialog, THEMES }, { room, heard, narrow = 390, zooms = [1.5, 2] }) => {
   const WIDE = [1440, 900, 1];
-  const NARROW = [390, 800, 1];
-  const ZOOMED = [
-    [1440, 900, 1.5],
-    [1440, 900, 2],
-  ];
+  const NARROW = [narrow, 800, 1];
+  const ZOOMED = zooms.map((factor) => [1440, 900, factor]);
   /** Where the window is narrow the overview is a panel over the conversation, opened by this. */
   const opener = `document.querySelector('.team:not([data-side=open]) [aria-label^="Show the overview"]')`;
   /** The overview as a panel over the conversation, where it is one and is open. */

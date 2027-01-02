@@ -22,6 +22,7 @@ import {
   leaderAdoptions,
   leadershipSays,
   leftOut,
+  type NumberTerm,
   policyStands,
   REVIEWER_RULE,
   successionLines,
@@ -174,6 +175,8 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
   const toggle = (list: "workers" | "standby", session: string, on: boolean) =>
     change({ [list]: on ? [...form[list], session] : form[list].filter((s) => s !== session) });
   const write = writeOf(form, run, policy?.revision ?? 0, stands, scoped);
+  /** What is wrong with one number, said at its field too: the notice beside "Allow" may be out of view from there. */
+  const wrong = (term: NumberTerm) => (draft && "error" in write && write.field === term ? write.error : undefined);
   const acts = view ? autonomyActs(view.acts) : [];
   // What the run's leader brought into the run, and what it asked for that stays where it is until the owner decides.
   const adoptions = leaderAdoptions(view?.adoptions, nameOf, clock);
@@ -294,6 +297,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                   unit="hours"
                   min={AUTONOMY_FORM.hours.min}
                   max={AUTONOMY_FORM.hours.max}
+                  error={wrong("hours")}
                   value={form.hours}
                   onChange={(e) => change({ hours: e.target.value })}
                 />
@@ -380,6 +384,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                     unit="rounds"
                     min={AUTONOMY_FORM.rounds.min}
                     max={AUTONOMY_FORM.rounds.max}
+                    error={wrong("rounds")}
                     value={form.rounds}
                     onChange={(e) => change({ rounds: e.target.value })}
                   />
@@ -399,6 +404,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                     unit="times"
                     min={AUTONOMY_FORM.arbiterWakes.min}
                     max={AUTONOMY_FORM.arbiterWakes.max}
+                    error={wrong("arbiterWakes")}
                     value={form.arbiterWakes}
                     onChange={(e) => change({ arbiterWakes: e.target.value })}
                   />
@@ -419,6 +425,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                     unit="times"
                     min={AUTONOMY_FORM.wakes.min}
                     max={AUTONOMY_FORM.wakes.max}
+                    error={wrong("wakes")}
                     value={form.wakes}
                     onChange={(e) => change({ wakes: e.target.value })}
                   />
@@ -435,6 +442,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                   unit="minutes"
                   min={AUTONOMY_FORM.grace.min}
                   max={AUTONOMY_FORM.grace.max}
+                  error={wrong("grace")}
                   value={form.grace}
                   onChange={(e) => change({ grace: e.target.value })}
                 />
@@ -444,6 +452,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                   unit="steps"
                   min={AUTONOMY_FORM.acts.min}
                   max={AUTONOMY_FORM.acts.max}
+                  error={wrong("acts")}
                   value={form.acts}
                   onChange={(e) => change({ acts: e.target.value })}
                 />

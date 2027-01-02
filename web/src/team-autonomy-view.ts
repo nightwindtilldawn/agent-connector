@@ -126,6 +126,8 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
   const list = (sessions: string[]) => sessions.map(name).join(", ");
   const passes = policy.standby.length > 0 || policy.succession === "familiar";
   const handoff = policy.workstreamHandoff;
+  /** Whether anybody at all may take a place under it: with nobody, what counts as gone changes nothing. */
+  const followed = policy.workers.length > 0 || (passes && (!scoped || handoffStands(policy, scoped)));
   return [
     policy.workers.length
       ? `A worker that is gone can be replaced by: ${list(policy.workers)}.${policy.endGoneClaims ? " Its claim is ended first." : " Not while it still holds the task."}`
@@ -169,7 +171,9 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
         ]
       : []),
     policy.replaceStopped
-      ? "A worker or leader that is there but has stopped counts as gone: a usage limit or its provider's errors keep it from working, or it left the same work twice."
+      ? followed
+        ? "A worker or leader that is there but has stopped counts as gone: a usage limit or its provider's errors keep it from working, or it left the same work twice."
+        : "A worker or leader that has stopped would count as gone, but you allowed no session to take its place, so none does."
       : "A session that is there but has stopped keeps its place: after a usage limit or its provider's errors it is asked again by itself.",
     policy.adoption
       ? "The leader can bring a task that is already under way into the run, as it is. You confirm its completion, and a disputed task waits for you."
@@ -422,6 +426,9 @@ export function draftOf(policy: AutonomyPolicy | null, now: number, scoped?: Sco
   };
 }
 
+/** The terms that are a number, each with a field of its own, which says what is wrong with it. */
+export type NumberTerm = "hours" | "rounds" | "arbiterWakes" | "wakes" | "grace" | "acts";
+
 /**
  * The write the form asks for, or why it can't be asked yet. Empty hours over a policy that stands keep its end
  * (`minutes: null`): only hours the owner typed set a new one, counted from the save.
@@ -434,32 +441,32 @@ export function writeOf(
   standing = false,
   /** For a workstream's run, the role the form showed. Without it nothing is said of handing a run on. */
   scoped?: ScopedRun,
-): { body: Record<string, unknown> } | { error: string } {
+): { body: Record<string, unknown> } | { error: string; field?: NumberTerm } {
   const keep = standing && draft.hours.trim() === "";
   const hours = Number(draft.hours);
   if (!keep && (draft.hours.trim() === "" || !Number.isInteger(hours) || hours < AUTONOMY_FORM.hours.min || hours > AUTONOMY_FORM.hours.max))
-    return { error: `Allow it for ${AUTONOMY_FORM.hours.min} to ${AUTONOMY_FORM.hours.max} whole hours.` };
+    return { error: `Allow it for ${AUTONOMY_FORM.hours.min} to ${AUTONOMY_FORM.hours.max} whole hours.`, field: "hours" };
   if (draft.workers.length > AUTONOMY_FORM.workers) return { error: `At most ${AUTONOMY_FORM.workers} sessions can stand in for a worker.` };
   if (draft.standby.length > AUTONOMY_FORM.standby) return { error: `At most ${AUTONOMY_FORM.standby} sessions can stand by to lead.` };
   // Both limits are always sent as the form shows them: one left out would be written as the engine's default.
   const grace = Number(draft.grace);
   if (draft.grace.trim() === "" || !Number.isInteger(grace) || grace < AUTONOMY_FORM.grace.min || grace > AUTONOMY_FORM.grace.max)
-    return { error: `A session counts as gone after ${AUTONOMY_FORM.grace.min} to ${AUTONOMY_FORM.grace.max} whole minutes.` };
+    return { error: `A session counts as gone after ${AUTONOMY_FORM.grace.min} to ${AUTONOMY_FORM.grace.max} whole minutes.`, field: "grace" };
   const acts = Number(draft.acts);
   if (draft.acts.trim() === "" || !Number.isInteger(acts) || acts < AUTONOMY_FORM.acts.min || acts > AUTONOMY_FORM.acts.max)
-    return { error: `Allow ${AUTONOMY_FORM.acts.min} to ${AUTONOMY_FORM.acts.max} steps without asking.` };
+    return { error: `Allow ${AUTONOMY_FORM.acts.min} to ${AUTONOMY_FORM.acts.max} steps without asking.`, field: "acts" };
   const rounds = Number(draft.rounds);
   if (draft.leaderRounds && (draft.rounds.trim() === "" || !Number.isInteger(rounds) || rounds < AUTONOMY_FORM.rounds.min || rounds > AUTONOMY_FORM.rounds.max))
-    return { error: `Hold a task after ${AUTONOMY_FORM.rounds.min} to ${AUTONOMY_FORM.rounds.max} review rounds without progress.` };
+    return { error: `Hold a task after ${AUTONOMY_FORM.rounds.min} to ${AUTONOMY_FORM.rounds.max} review rounds without progress.`, field: "rounds" };
   const ruled = Number(draft.arbiterWakes);
   const ruling = draft.wakeArbiter && draft.leaderRounds;
   const { min, max } = AUTONOMY_FORM.arbiterWakes;
   if (ruling && (draft.arbiterWakes.trim() === "" || !Number.isInteger(ruled) || ruled < min || ruled > max))
-    return { error: `Allow ${min} to ${max} wake-ups of an arbiter.` };
+    return { error: `Allow ${min} to ${max} wake-ups of an arbiter.`, field: "arbiterWakes" };
   const wakes = Number(draft.wakes);
   const waking = draft.wakeCoordinator && !!scoped;
   if (waking && (draft.wakes.trim() === "" || !Number.isInteger(wakes) || wakes < AUTONOMY_FORM.wakes.min || wakes > AUTONOMY_FORM.wakes.max))
-    return { error: `Allow ${AUTONOMY_FORM.wakes.min} to ${AUTONOMY_FORM.wakes.max} wake-ups of the coordinator.` };
+    return { error: `Allow ${AUTONOMY_FORM.wakes.min} to ${AUTONOMY_FORM.wakes.max} wake-ups of the coordinator.`, field: "wakes" };
   return {
     body: {
       action: "set",

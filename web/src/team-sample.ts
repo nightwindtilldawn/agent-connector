@@ -20,6 +20,8 @@ export const SAMPLE_STATES = [
   "waits-ci",
   "waits-memory",
   "recovering",
+  "turn-stuck",
+  "circle",
   "ended",
   "stopped",
   "same-names",
@@ -637,6 +639,25 @@ function inState(state: SampleState): TeamPageData {
         run: { ...run(), handoff: "grace" },
         sessions: calm.sessions.map((s) => (s.session === LEADER ? { ...s, open: false } : s)),
       };
+    }
+    // Its session's client says it is in a turn, and nothing was heard of that turn for long.
+    case "turn-stuck": {
+      const calm = between(data);
+      const held = calm.tasks.find((t) => t.id === "t-reset")!;
+      return {
+        ...calm,
+        sessions: calm.sessions.map((s) => (s.session === AUTH ? { ...s, state: "running" as const } : s)),
+        taskStates: { "t-reset": { ...workFor(held, true), listed: { id: "held:41", reason: "turn-quiet", at: min(-12), last: "work-open" } } },
+      };
+    }
+    // Two tasks that wait for each other, under the owner's policy: the leader is asked first, and nothing is listed for the owner.
+    case "circle": {
+      const calm = between(data);
+      calm.tasks = calm.tasks.map((t) =>
+        t.id === "t-reset" ? { ...t, column: "blocked", blocker: "I can't finish the email before its new words are written (task texts)." } : t,
+      );
+      calm.tasks.push(task("t-texts", "Write the words of the reset email", "ws-login", { dependencies: ["t-reset"], agent: DOCS }));
+      return calm;
     }
     case "stopped": {
       const left = between(data);
