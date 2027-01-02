@@ -29,7 +29,9 @@ after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDel
 
 const versionOf = (db: DatabaseSync) => Number(db.prepare("PRAGMA user_version").get()!.user_version);
 const tables = (db: DatabaseSync) =>
-  (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>).map((t) => t.name);
+  (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>).map(
+    (t) => t.name,
+  );
 const columns = (db: DatabaseSync, table: string) =>
   (db.prepare("SELECT name FROM pragma_table_info(?)").all(table) as Array<{ name: string }>).map((c) => `"${c.name}"`).join(", ");
 
@@ -42,7 +44,10 @@ function standing(file: string, of?: Map<string, string>) {
     const shape = of ?? new Map(tables(db).map((t) => [t, columns(db, t)]));
     return {
       version: versionOf(db),
-      schema: db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").all().map((r) => JSON.stringify(r)),
+      schema: db
+        .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+        .all()
+        .map((r) => JSON.stringify(r)),
       shape,
       rows: new Map(
         [...shape].map(([t, cols]) => [

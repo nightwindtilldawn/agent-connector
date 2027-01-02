@@ -41,7 +41,10 @@ test("Scenario 26: the holder's access is revoked in the middle of its turn: its
     await h.settle({ idleAdvances: 0 });
     assert.equal(revoked(), true);
     assert.deepEqual(atOnce, [{ session: team.worker, state: "revoked", reason: "access-revoked" }], "in the revocation's own transaction");
-    const last = h.agents.trace.filter((t) => t.session === team.worker).at(-1)!.calls.at(-1)!;
+    const last = h.agents.trace
+      .filter((t) => t.session === team.worker)
+      .at(-1)!
+      .calls.at(-1)!;
     assert.match(`${last.tool} ${last.outcome}`, /^report_progress (refused|not-applied)/, last.outcome);
     assert.deepEqual(rows(h, "SELECT id FROM work_proposals WHERE task = ?", card.taskIds.a), [], "its proposal isn't recorded");
 
