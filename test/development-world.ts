@@ -58,18 +58,21 @@ export function engineOn(
  */
 export function journaled(becomes: (who: string) => "observed" | "uncertain" | "failed") {
   const sent: string[] = [];
-  const on: { ledger?: Db } = {};
+  /** `meanwhile`: what happens once a message is on record and before the last look at it. */
+  const on: { ledger?: Db; meanwhile?: (who: string) => void } = {};
   const send: EngineSender = async (notice, now) => {
     const held = notice.before!();
     if (held) return { heldBack: held, reason: held };
     const [id, who] = [`message-${randomUUID()}`, `${notice.to.agent}:${notice.to.sessionId}`];
-    sent.push(who);
     notice.accepted!(id);
+    on.meanwhile?.(who);
+    const state = notice.lastLook!({ folderNow: () => null }) ? "failed" : becomes(who);
+    if (state !== "failed" || becomes(who) === "failed") sent.push(who);
     on.ledger!.prepare(
       `INSERT INTO agent_messages (id, schema, exchange_id, idempotency_key, grant_session, from_principal, to_agent, to_session, state, created_at, updated_at)
        VALUES (?, 'm', 'x', ?, 'engine', '{}', ?, ?, ?, ?, ?)`,
-    ).run(id, notice.key, notice.to.agent, notice.to.sessionId, becomes(who), now ?? 0, now ?? 0);
-    return { id, state: becomes(who) };
+    ).run(id, notice.key, notice.to.agent, notice.to.sessionId, state, now ?? 0, now ?? 0);
+    return { id, state };
   };
   return { sent, on, send };
 }

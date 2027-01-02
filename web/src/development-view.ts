@@ -102,11 +102,11 @@ export function overviewLines(v: DevelopmentView): Line[] {
 export const refOf = (v: Pick<DevelopmentView, "branches" | "target">, id: string | null) =>
   id === null ? (v.target?.ref ?? "the target") : (v.branches.find((b) => b.id === id)?.ref ?? "a branch that is gone");
 
-/** The session to ask about a branch: that holds its task now, or else the one it is attributed to. */
+/** The session to ask about a branch: the one it passed to with its task, or else the one it is attributed to. */
 export const worksOn = (b: BranchView | undefined): string | null => b?.passedTo ?? b?.session ?? null;
 /** Whose a branch is, or why nobody is named. */
 export function whose(b: BranchView, nameOf: NameOf): string {
-  if (b.passedTo && b.session) return `${nameOf(b.passedTo)} holds its task now, ${nameOf(b.session)} registered it`;
+  if (b.passedTo && b.session) return `${nameOf(b.passedTo)} got it with its task, ${nameOf(b.session)} registered it`;
   if (b.session) return b.source === "registered" ? nameOf(b.session) : `${nameOf(b.session)}, by its folder`;
   return b.source === "several" ? "Several sessions work in its folder" : "No session known";
 }

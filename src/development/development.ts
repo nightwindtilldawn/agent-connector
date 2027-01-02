@@ -72,7 +72,15 @@ export class Development {
     const projectOf = (workspace: string | null) => deps.projectOf(workspace);
     this.notices = new Notices(db, {
       ...{ projectOf, clock },
-      concerns: (project, session) => this.branches.concerns(project, session),
+      concerns: (project, session) => {
+        const [audience, its] = [this.branches.audience(project), this.branches.concerns(project, session)];
+        return (refs, kind) => audience(kind, refs)?.includes(session) ?? its(refs);
+      },
+      // Whether anybody has the task is said as it is when a failure is read, and isn't written down with it.
+      facts: (project, kind, facts) => {
+        const row = kind === "ci-failed" ? this.branches.row(project, String(facts.branch)) : undefined;
+        return row && this.branches.worker(project, row, []).heldBy === null ? { ...facts, task: row.task, heldBy: null } : facts;
+      },
       leaders: (project, refs) => {
         const tasks = new Map(this.branches.rows(project).map((r) => [r.ref, r.task]));
         return this.branches.leaders(

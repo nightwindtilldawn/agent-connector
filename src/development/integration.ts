@@ -625,8 +625,7 @@ export class IntegrationManager {
     if (this.deps.projects.of(project).mode !== "coordinate") return;
     const key = this.row(id)!.key;
     const rows = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
-    const passed = this.deps.branches.passed(project);
-    const sessions = (refs: readonly string[]) => refs.flatMap((ref) => rows.get(ref) ?? []).map((r) => passed(r) ?? r.session);
+    const sessions = (refs: readonly string[]) => refs.flatMap((ref) => rows.get(ref) ?? []).flatMap((r) => this.deps.branches.worker(project, r, []).sessions);
     const leading = (refs: readonly string[]) =>
       this.deps.branches.leaders(
         project,
@@ -643,7 +642,7 @@ export class IntegrationManager {
     for (const i of inputs.filter((i) => i.outcome === "conflict")) {
       const both = [i.ref, ...(i.against ? [i.against] : [])];
       const facts = { integration: id, ref: i.ref, against: i.against, conflicts: i.conflicts.slice(0, 20) };
-      this.deps.notices.tell(project, [...sessions(both), ...leading(both)], "integration-failed", id, `integration:${key}:${i.ref}`, both, facts);
+      this.deps.notices.tell(project, [...sessions(both), ...leading(both)], "integration-failed", id, `integration:${key}:conflict:${i.ref}`, both, facts);
     }
   }
 
@@ -677,7 +676,11 @@ export class IntegrationManager {
         }
       for (const row of open) {
         const why = this.outdated(project, { ref: row.target, commit: row.target_commit }, JSON.parse(row.inputs), row.key);
-        if (!why) continue;
+        if (!why) {
+          // Said at every look, and heard once: whoever holds a branch's task, or leads, since it ended is told now.
+          if (row.state === "failed" || row.state === "conflict") this.tell(project, row.id, JSON.parse(row.failures), JSON.parse(row.inputs));
+          continue;
+        }
         this.db.prepare("UPDATE development_integrations SET stale = ? WHERE id = ?").run(why, row.id);
         // What it found doesn't count any more. That one was cut short stays so: whoever asked for it still has no answer.
         this.deps.notices.withdraw(row.id, ["integration-failed"]);

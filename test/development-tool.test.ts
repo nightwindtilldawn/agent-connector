@@ -217,7 +217,7 @@ test("a branch that is registered for a task can be taken over by the session th
   // The task passes to BETA. The branch is that one's to take over, and ALPHA has no say in it from then on.
   w.holds("task-1", BETA, "revoked");
   w.holds("task-3", ALPHA);
-  const passed = "Its task is another session's now, and the branch with it.";
+  const passed = "Its task has passed to another session, and the branch with it.";
   const acts = async (who: string) => [
     await register(who),
     await register(who, "task-3"),
@@ -231,7 +231,7 @@ test("a branch that is registered for a task can be taken over by the session th
   assert.deepEqual(w.development.asks(w.caller(BETA))!.toTakeOver, [{ branch: "one", task: "task-1" }]);
   const seen = await call(BETA, { action: "status" });
   assert.deepEqual([seen.toTakeOver, seen.branches[0].session, seen.branches[0].passedTo], [[{ branch: "one", task: "task-1" }], ALPHA, BETA]);
-  const name = "Its task is yours now. Name that task to take the branch over from the session that registered it.";
+  const name = "Its task passed to you. While you hold that task, name it to take the branch over from the session that registered it.";
   assert.deepEqual([await register(BETA), await register(BETA, "task-2"), await register(GAMMA)], [name, name, theirs]);
   assert.match((await call(BETA, { action: "complete", branch: "one", commit: at })).reason, /Register the branch first/);
 
@@ -253,6 +253,49 @@ test("a branch that is registered for a task can be taken over by the session th
   w.holds("task-1", null, "completed");
   assert.equal(await register(ALPHA, "task-3"), theirs);
   assert.equal((await call(BETA, { action: "complete", branch: "one", commit: at })).branch.state, "complete");
+});
+
+test("a branch whose task has passed on stays so once nobody holds the task any more, however its last holder left it", async (t) => {
+  const { w, call } = tools(t);
+  const passed = "Its task has passed to another session, and the branch with it.";
+  for (const how of ["completed", "released", "lapsed"] as const) {
+    const [ref, task] = [`work-${how}`, `task-${how}`];
+    w.repo.branch(ref, { [`${how}.txt`]: "1\n" });
+    const act = async (who: string, action: string, more = {}) => {
+      const { ok, reason } = await call(who, { action, branch: ref, ...more });
+      return ok ? "done" : reason;
+    };
+    w.holds(task, ALPHA);
+    assert.equal(await act(ALPHA, "register", { task }), "done");
+    // BETA has the task, never registers the branch, and is through with it.
+    w.later(1000);
+    w.holds(task, BETA, "revoked");
+    w.later(1000);
+    w.holds(task, null, how);
+    w.restart();
+    await w.look();
+    const commit = w.repo.head(ref);
+    const late = [await act(ALPHA, "release"), await act(ALPHA, "complete", { commit }), await act(ALPHA, "reopen"), await act(ALPHA, "register")];
+    assert.deepEqual(late, Array(4).fill(passed), how);
+    assert.equal((await call(ALPHA, { action: "integrate", branches: [ref] })).code, "refused");
+    assert.ok(!w.development.asks(w.caller(ALPHA))!.yourBranches.includes(ref));
+    const row = w.branches.row(w.repo.path, ref)!;
+    assert.deepEqual([row.session, row.task], [ALPHA, task]);
+    // Nobody takes it without the task, BETA neither. Whoever claims that next does.
+    assert.equal(w.development.asks(w.caller(BETA))!.toTakeOver, undefined);
+    assert.notEqual(await act(BETA, "register", { task }), "done");
+    w.holds(task, GAMMA);
+    assert.equal(await act(GAMMA, "register", { task }), "done");
+    assert.equal(await act(ALPHA, "release"), "This session didn't register that branch.");
+  }
+  // One that finished the task itself keeps its branch, and so does one that gave the task back while nobody else has it.
+  for (const how of ["completed", "released"] as const) {
+    w.repo.branch(`own-${how}`, { [`own-${how}.txt`]: "1\n" });
+    w.holds(`own-${how}`, ALPHA);
+    await call(ALPHA, { action: "register", branch: `own-${how}`, task: `own-${how}` });
+    w.holds(`own-${how}`, null, how);
+    assert.equal((await call(ALPHA, { action: "release", branch: `own-${how}` })).ok, true);
+  }
 });
 
 test("whoever leads a part of the project is told of what waits only while it is in that part", async (t) => {
