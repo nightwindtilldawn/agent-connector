@@ -970,6 +970,8 @@ for (const [name, report, fields] of [
   ["the folder alone", (_, w) => ({ rawInput: { Path: w } }), "rawInput.Path"],
   ["a parent directory as the location", (_, w) => located(w), "locations"],
   ["a drive-relative location", (file) => located(file.slice(0, 2) + "notes.txt"), "locations"],
+  ["a drive-relative path", (file) => ({ rawInput: { file_path: file.slice(0, 2) + "notes.txt" } }), "rawInput.Path, rawInput.file_path"],
+  ["a location without its drive", (file) => located(file.slice(2)), "locations"],
   ["an unrelated argument containing file", (file) => ({ rawInput: { Path: file, profile: file } }), "rawInput.(other)"],
   ["a stream of the file", (file) => ({ rawInput: { Path: file + ":hidden" } }), "rawInput.Path"],
   ["no path", () => ({ rawInput: { limit: 5 } }), "rawInput.Path, rawInput.limit"],
