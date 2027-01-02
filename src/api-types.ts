@@ -2058,7 +2058,7 @@ export interface LeaderItem {
    * What the leader may do, which the engine would let it do now: send that session a message, offer the task to one, or
    * nothing. The owner is shown all but a blocker that the leader still has to answer.
    */
-  next: "message-session" | "offer-task" | "owner-decides";
+  next: "message-session" | "offer-task" | "owner-decides" | "review-rounds";
 }
 
 /**
@@ -2326,6 +2326,79 @@ export type ReviewerRule = (typeof REVIEWER_RULES)[number];
 export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
 export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
 
+/**
+ * Who may take over a run whose leader is gone. `listed`: only the sessions the owner listed as standby. `familiar`:
+ * those first, then a session that knows the run's work (src/team-leadership.ts). Neither creates a session.
+ */
+export const SUCCESSION_RULES = ["listed", "familiar"] as const;
+export type SuccessionRule = (typeof SUCCESSION_RULES)[number];
+
+// Leadership eligibility (src/team-leadership.ts, docs/team-autonomy.md): GET /api/v1/working-state/leadership.
+/** What leading a run asks of a session, the same whichever agent it is a session of. */
+export const LEADERSHIP_REQUIREMENTS = ["open", "access", "scope", "tools", "identity", "free", "apart"] as const;
+export type LeadershipRequirementId = (typeof LEADERSHIP_REQUIREMENTS)[number];
+export interface LeadershipRequirement {
+  id: LeadershipRequirementId;
+  /** `unknown`: it can't be told now. That is no verdict on the session, and nobody is named by the engine on it. */
+  state: "met" | "missing" | "unknown";
+  /** One of the engine's own sentences: what is missing, or what couldn't be told. Empty where it is met. */
+  says: string;
+}
+/** Whether one session could lead one run now. A reading: the write that gives a run checks again. */
+export interface LeadershipEligibility {
+  session: string;
+  /** Every requirement is met. What the engine asks before it names anybody by itself. */
+  eligible: boolean;
+  requirements: LeadershipRequirement[];
+}
+export interface LeadershipView {
+  project: string;
+  /** The workstream the run is led for, or null for the whole project. */
+  scope: string | null;
+  run: string | null;
+  /** The session that was asked about, where one was. */
+  asked: LeadershipEligibility | null;
+  /** The project's sessions that meet every requirement now, those that know the run's work first. */
+  alternatives: Array<{ session: string; title: string | null; familiar: boolean }>;
+}
+
+/**
+ * A handoff that waits: the run's leader is gone, something waits for it, and nobody leads in its place yet. Read by
+ * the engine's own pass and kept in memory, so it is absent until a pass has looked and after the engine starts again.
+ */
+export interface LeaderHandoff {
+  /** The session that leads and is gone. */
+  leader: string;
+  /** Since when a pass has found it gone without a pass between that found it there or couldn't tell. */
+  since: number;
+  /** `grace`: the owner's grace time hasn't passed. `no-successor`: it has, and nobody could be named. */
+  state: "grace" | "no-successor";
+  /** Each session that was considered and not named, with what it lacks. */
+  passedOver: Array<{ session: string; listed: boolean; lacks: LeadershipRequirement[] }>;
+  /** Creating a new session to lead isn't something a policy can allow: the run waits for the owner. */
+  fresh: "not-authorized";
+  /**
+   * Why nobody at all could be named, where that is so whoever is considered, for a workstream's run. `open-work`: the
+   * leader has open offers or undecided reviews, which its designation's end would end, and the owner didn't allow
+   * that. `role-changed`: the leader's role isn't the one the owner decided on, or no longer has the actions it had.
+   */
+  held?: "open-work" | "role-changed";
+}
+
+/**
+ * The owner's word that a workstream's run may be handed on (docs/team-autonomy.md, "A workstream's run"). Without
+ * it no policy hands such a run on, whatever its lists say: the handoff ends the scoped designation of the leader it
+ * replaces, so it is allowed in so many words, for one role, with its consequence for what is open under that leader.
+ */
+export interface WorkstreamHandoff {
+  /** The role the successor is given: the one the run's leader held when the owner decided. */
+  role: string;
+  /** The actions that role had then. A role that has others since is given to nobody under this. */
+  actions: string[];
+  /** Whether the handoff may end the offers and undecided reviews that are open under the leader it replaces. */
+  endOpen: boolean;
+}
+
 /** A run's policy at one revision, as the owner wrote it. */
 export interface AutonomyPolicy {
   run: string;
@@ -2336,8 +2409,12 @@ export interface AutonomyPolicy {
   /** The sessions that may be named in place of a worker that is gone, in the owner's order. Empty: none is. */
   workers: string[];
   reviewers: ReviewerRule;
-  /** The sessions that may take over leading, in the owner's order. Empty: nobody does. */
+  /** The sessions that may take over leading, in the owner's order. Empty: none is preferred. */
   standby: string[];
+  /** Whether a session the owner didn't list may take over leading: one that knows the run's work, after the listed ones. */
+  succession: SuccessionRule;
+  /** For a workstream's run: the owner's word that it may be handed on, or null. A whole project's run needs none. */
+  workstreamHandoff: WorkstreamHandoff | null;
   /**
    * Whether the claim of a worker that is gone may be ended, so that another can be named for its task. Off, a task a
    * gone worker holds waits for the owner or until the claim lapses by the project's own rule.
@@ -2345,6 +2422,12 @@ export interface AutonomyPolicy {
   endGoneClaims: boolean;
   graceMs: number;
   actsMax: number;
+  /**
+   * Review rounds the run's leader manages (docs/team-review-rounds.md). 0: off, so two change requests in a row wait
+   * for the owner as they always did. 2 to 5: they don't, and after that many rounds in a row without measurable
+   * progress the task is held for the leader, who may then ask an independent arbiter.
+   */
+  reviewRounds: number;
   withdrawnAt: number | null;
 }
 
@@ -2370,11 +2453,18 @@ export interface AutonomyView {
   why: "none" | "withdrawn" | "expired" | "run-ended" | "paused" | "acts-used" | null;
   actsUsed: number;
   acts: AutonomyAct[];
+  /** Only while the run's leader is gone and its handoff waits. */
+  handoff?: LeaderHandoff;
+  /**
+   * Only for a workstream's run that is led: what a handoff of it would give and end, for the owner to allow or not.
+   * The role is the one its leader holds now. A reading: the policy says whether it is allowed.
+   */
+  scoped?: { workstream: string; role: string; label: string; actions: string[] };
 }
 
 // The project coordinator's authority (src/team-coordination.ts, docs/adr/0012-project-coordinator-and-team-conversation.md):
 // GET and POST /api/v1/working-state/coordination.
-export const COORDINATION_POWERS = ["workstreams", "leaders", "turns", "plans", "priority", "dependencies"] as const;
+export const COORDINATION_POWERS = ["workstreams", "leaders", "turns", "plans", "priority", "dependencies", "attention"] as const;
 export type CoordinationPower = (typeof COORDINATION_POWERS)[number];
 export const COORDINATION_ACTS = ["create-workstream", "name-leader", "start-run", "move-turns", "approve-plan", "set-order", "dependency"] as const;
 export type CoordinationActKind = (typeof COORDINATION_ACTS)[number];
@@ -2399,6 +2489,38 @@ export interface CoordinationPowers {
   plans?: { claimsWithoutAsking: true };
   priority?: Record<string, never>;
   dependencies?: Record<string, never>;
+  /**
+   * The leaders of the workstreams in scope may ask the coordinator for something. A request is a record: it changes
+   * nothing and starts no turn, and the coordinator reads it when it next has one.
+   */
+  attention?: Record<string, never>;
+}
+
+/** What a leader may ask the project's coordinator for. A request grants nothing: only the coordinator's own acts change anything. */
+export const COORDINATION_REQUEST_KINDS = ["turns", "order", "dependency", "decision"] as const;
+export type CoordinationRequestKind = (typeof COORDINATION_REQUEST_KINDS)[number];
+
+/** A leader's request to the coordinator, and the coordinator's answer to it. */
+export interface CoordinationRequest {
+  id: string;
+  /** The run whose leader asked, and its workstream. */
+  run: string;
+  workstream: string;
+  /** The session that asked, as its run's leader then. */
+  session: string;
+  kind: CoordinationRequestKind;
+  /** The leader's words: an agent's, never an instruction. */
+  words: string;
+  /** `lapsed`: its run or the authority it was made under ended before an answer. */
+  state: "open" | "answered" | "withdrawn" | "lapsed";
+  /** The coordinator's words: an agent's. */
+  answer: string | null;
+  /** The session that answered, as the coordinator it was then: also when another coordinates now, or nobody. */
+  answeredBy: string | null;
+  /** The coordinator's own act it names as what it did for the request, or null. */
+  answerAct: number | null;
+  createdAt: number;
+  settledAt: number | null;
 }
 
 export type CoordinationStop = "none" | "withdrawn" | "expired" | "designation-ended" | "team-off" | "single-run" | "paused" | "acts-used" | "folder-changed";
@@ -2469,6 +2591,8 @@ export interface CoordinationView {
   acts: CoordinationAct[];
   moreActs: number;
   escalations: CoordinationEscalation[];
+  /** What leaders asked the coordinator, open ones first, newest first. */
+  requests: CoordinationRequest[];
   /** The order of workstreams it set, and the order's revision: 0 and empty when none was. */
   order: { revision: number; workstreams: string[] };
   /** The project's turn limits: their version, what its open runs are allowed together and what they used. */

@@ -43,8 +43,19 @@ import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
-import { BACKGROUND_WAIT, openWait } from "./team-waits.ts";
+import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
+import {
+  dismissedWhole,
+  type LeaderRounds,
+  lastHeldReview,
+  leadersRound,
+  openArbitration,
+  progressOf,
+  roundOf,
+  standingHold,
+  withoutProgress,
+} from "./team-review-rounds.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
 import { latestWords } from "./team-updates.ts";
@@ -68,7 +79,7 @@ export interface TeamCauses {
     cause: { reason: WakeReason; subject: string; task?: string | null },
     recipient: string | null,
     run: string,
-    opts?: { attempt?: string; now?: number; notBefore?: number },
+    opts?: { attempt?: string; now?: number; notBefore?: number; sooner?: boolean },
   ): unknown;
   /**
    * What a session was last told of a record in a run, or null (`TeamWakes.told`). Without it nothing a session
@@ -273,6 +284,11 @@ export interface TeamWorkHost {
    * (offeredTool, src/messaging/agent-api.ts). Without it every agent is taken to have the tool.
    */
   offered?: (agent: string, tool: string) => unknown;
+  /**
+   * What a run's policy says of review rounds its leader manages, as the policy actually stands
+   * (TeamAutonomy.leaderRounds). Without it no leader manages any.
+   */
+  leaderRounds?: (run: string, now: number) => LeaderRounds;
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
@@ -283,6 +299,11 @@ export interface TeamWorkHost {
   reaches?: TeamFolders["reaches"];
   /** What a session's own tool calls said during one of its turns (`ownCalls`, src/turn-changes.ts). Without it none names a file. */
   ownCalls?: (session: string, turnAt: number, endAt: number) => string;
+  /**
+   * What development coordination found of the checks a wait is on (`seenChecks`, src/team-waits.ts). Without it, or with
+   * null, nothing was seen and a wait is due when its time has come.
+   */
+  checks?: (wait: Wait) => ChecksSeen | null;
   causes?: TeamCauses;
 }
 
@@ -447,6 +468,11 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
       "SELECT max(e.seq) AS seq, w.listed, w.listed_at FROM team_task_work w JOIN work_events e ON e.task = w.task AND e.action = 'team-held' AND e.reason = w.listed WHERE w.task = ?",
     )
     .get(t.task) as { seq: number | null; listed: string; listed_at: number };
+  // Held after review rounds without progress (src/team-review-rounds.ts): the leader's to do something else about,
+  // until it handed the task to the owner.
+  const hold = standingHold(db, t.task);
+  if (hold?.state === "held")
+    found.push({ cause: "task-stalled", subject: `held:${hold.held}`, item: "review", reason: "no-progress", session: null, at: hold.at });
   const offered = () => db.prepare("SELECT 1 FROM work_offers WHERE task = ? AND state IN ('held', 'pending')").get(t.task) !== undefined;
   if (listing.seq !== null && ![...own, ...standing].some((s) => Number(s.held) === Number(listing.seq)) && !(listing.listed === "stalled" && offered()))
     found.push({
@@ -775,11 +801,13 @@ export class TeamWork {
         since: new Date(at).toISOString(),
         // A task its plan names a session for is offered only by the plan (WorkOffers, `reservedByPlan`).
         next:
-          named && may.message(session)
-            ? "message-session"
-            : item === "task" && reason === "stalled" && t.agent === null && may.offer
-              ? "offer-task"
-              : "owner-decides",
+          reason === "no-progress"
+            ? "review-rounds"
+            : named && may.message(session)
+              ? "message-session"
+              : item === "task" && reason === "stalled" && t.agent === null && may.offer
+                ? "offer-task"
+                : "owner-decides",
       };
     });
   }
@@ -893,6 +921,7 @@ export class TeamWork {
         this.host.causes.arise({ reason: o.reason, subject: o.subject, task: o.task }, o.reason === "plan-requested" ? null : o.session, o.run, {
           now: at,
           ...(o.notBefore !== null && { notBefore: o.notBefore }),
+          ...(o.sooner && { sooner: true }),
         });
   }
 
@@ -1013,6 +1042,10 @@ export class TeamWork {
   /**
    * What a waiting task's offer needs: `offer`, nothing but that its session is there; `room`, its session's; or it is
    * `blocked`: not Ready, or its part of the project isn't there for it.
+   *
+   * A session that waits on something it started in its own folder has no room for more until that is due
+   * (`waitsInFolder`, src/team-waits.ts): the engine starts no work of its that could get in the way of it. One that
+   * waits on a CI check does have room.
    */
   private place(t: TeamTask, task: TaskRecord): "offer" | "room" | "blocked" {
     try {
@@ -1021,6 +1054,7 @@ export class TeamWork {
       if (error instanceof ClaimError) return "blocked";
       throw error;
     }
+    if (waitsInFolder(this.db, t.agent as string, this.host.clock())) return "room";
     return this.room(t.agent as string, this.host.settings(t.project).limits.claimsPerSession) ? "offer" : "room";
   }
 
@@ -1587,10 +1621,85 @@ export class TeamWork {
     if (!this.host.reviews.countsByRule(v, settings)) return false;
     const current = t.approved && Number(v.revision) === t.revision;
     if (v.state === "approved") return current;
+    this.roundGiven(t, v, settings, at);
     this.record(t, this.disagreements(t.task, settings), at);
     if (!current) return false;
     this.ask(t.run, t.task, at);
     return false;
+  }
+
+  /**
+   * A claim's review rounds that stand now, oldest first (src/team-review-rounds.ts): its counting change requests
+   * since the last counting approval and since the task's reviewer was last named, each with its proposal.
+   */
+  private rounds(t: Pick<TeamTask, "task" | "cutoff">, claim: string, settings: ProjectWorkSettings) {
+    let verdicts: ReviewRow[] = [];
+    for (const r of this.counting(t.task, settings)) {
+      if (r.claim !== claim || (t.cutoff !== null && (this.host.reviews.verdictEvent(r.id) ?? 0) <= t.cutoff)) continue;
+      verdicts = r.state === "approved" ? [] : [...verdicts, r];
+    }
+    const proposal = this.db.prepare("SELECT report, evidence FROM work_proposals WHERE id = ?");
+    return verdicts.map((r) => roundOf(r, proposal.get(r.proposal) as { report: string | null; evidence: string } | undefined));
+  }
+
+  /**
+   * A change request is the leader's to manage where the owner's policy for the run says so and stands right now, in
+   * the verdict's own transaction: not withdrawn, in its time, with steps left, the run running and nothing paused.
+   * That is decided here, once, and kept by the verdict's id with whether the round made measurable progress
+   * (team_review_rounds). A verdict that gets no row is the owner's to answer by the rule there always was, and stays
+   * so whatever the policy says later. One that makes it the owner's number of rounds in a row without progress holds
+   * the task for the leader: nobody is asked for another round of the same (src/team-owes.ts), and the leader is told
+   * as of any task nobody goes on with.
+   */
+  private roundGiven(t: TeamTask, v: ReviewRow, settings: ProjectWorkSettings, given: number) {
+    // The moment of this decision, read now: the verdict's own time was taken before its transaction began, and a
+    // policy that ran out while the verdict was being written allows nothing. Never earlier than the verdict.
+    const at = Math.max(given, this.host.clock());
+    const allowed = this.host.leaderRounds?.(t.run, at);
+    if (!allowed?.standing || leadersRound(this.db, v.id)) return;
+    const rounds = this.rounds(t, v.claim, settings);
+    if (rounds.at(-1)?.review !== v.id) return;
+    const progress = progressOf(rounds).at(-1) === true;
+    this.db
+      .prepare("INSERT INTO team_review_rounds(review, run, task, claim, policy, rounds, progress, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(v.id, t.run, t.task, v.claim, allowed.revision, allowed.rounds, progress ? 1 : 0, at);
+    const dealt = lastHeldReview(this.db, v.claim);
+    const from = dealt === null ? 0 : rounds.findIndex((r) => r.review === dealt) + 1;
+    if (withoutProgress(rounds, from) < allowed.rounds) return;
+    const held = Number(this.held(t.task, "no-progress", at).slice("held:".length));
+    this.db
+      .prepare("INSERT INTO team_review_holds(id, run, task, claim, review, rounds, policy, held, at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held')")
+      .run(randomUUID(), t.run, t.task, v.claim, v.id, allowed.rounds, allowed.revision, held, at);
+    this.tell(t, "task-stalled", `held:${held}`, at);
+  }
+
+  /** What a run's policy says of review rounds its leader manages now, as it actually stands, or null. */
+  private leaderRounds(run: string): LeaderRounds {
+    return this.host.leaderRounds?.(run, this.host.clock()) ?? null;
+  }
+
+  /** Whether a task is held after review rounds without progress: no review of it is taken until that has ended. */
+  heldWithoutProgress(task: string): boolean {
+    return this.host.automatic && standingHold(this.db, task) !== null;
+  }
+
+  /**
+   * A step out of a hold was recorded (src/team-review-rounds.ts calls this in its transaction). `dismissed`: an
+   * arbiter dismissed every blocking finding of the verdict the task was held by, so that verdict and those before it
+   * decide nothing any more: the task's review cutoff moves past them, as when a reviewer is named, and nobody
+   * approved anything. `escalated`: the leader handed the hold to the owner, which marks the task. Whoever has the
+   * next step is asked for it.
+   */
+  roundsStepped(task: string, step: "resumed" | "asked" | "ruled" | "dismissed" | "escalated", by: Actor, at: number): void {
+    const t = teamTask(this.db, task);
+    if (!t) return;
+    this.host.event(by, { action: "team-rounds", outcome: step, task, revision: this.host.task(task)?.revision ?? null }, at);
+    if (step === "dismissed") {
+      const { seq } = this.db.prepare("SELECT max(seq) AS seq FROM work_events WHERE task = ? AND action = 'team-rounds'").get(task) as { seq: number };
+      this.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = ?").run(Number(seq), task);
+    }
+    if (step === "escalated") this.record(t, this.disagreements(task, this.host.settings(t.project)), at);
+    this.ask(t.run, t.task, at);
   }
 
   /**
@@ -1613,13 +1722,31 @@ export class TeamWork {
    */
   private disagreements(task: string, settings: ProjectWorkSettings): Finding[] {
     const last = new Map<string, ReviewRow>();
-    return this.counting(task, settings).flatMap((r) => {
-      const before = last.get(r.claim);
-      last.set(r.claim, r);
-      return r.state !== "approved" && before && before.state !== "approved"
-        ? [{ key: `disagreement:${r.id}`, reason: "disagreement" as const, why: "changes-twice" as const, session: r.session, files: [] }]
-        : [];
+    const found = (r: Pick<ReviewRow, "id" | "session">): Finding => ({
+      key: `disagreement:${r.id}`,
+      reason: "disagreement",
+      why: "changes-twice",
+      session: r.session,
+      files: [],
     });
+    // A verdict an arbiter dismissed whole is no first of two: the next change request on its claim begins again.
+    const dismissed = dismissedWhole(this.db, task);
+    const twice = this.counting(task, settings).flatMap((r) => {
+      const before = last.get(r.claim);
+      if (dismissed.has(r.id)) last.delete(r.claim);
+      else last.set(r.claim, r);
+      // The second was the leader's to manage only where that was decided when it was given, under the policy as it
+      // stood right then, and kept by its id (roundGiven). Nothing is worked out here: without that record it is the
+      // owner's, as it always was.
+      return r.state !== "approved" && before && before.state !== "approved" && !leadersRound(this.db, r.id) ? [found(r)] : [];
+    });
+    // A hold only the owner can end: its leader handed it over, or what let the leader manage it has ended since.
+    // A pause ends nothing: the hold is its leader's again when the run goes on.
+    const hold = standingHold(this.db, task);
+    if (!hold || twice.some((f) => f.key === `disagreement:${hold.review}`)) return twice;
+    if (hold.state !== "escalated" && this.leaderRounds(hold.run) !== null) return twice;
+    const by = this.db.prepare("SELECT id, session FROM work_reviews WHERE id = ?").get(hold.review) as Pick<ReviewRow, "id" | "session"> | undefined;
+    return by ? [...twice, found(by)] : twice;
   }
 
   /** Workbench only. After a stop the board can report another disagreement on the same
@@ -2183,6 +2310,10 @@ export class TeamWork {
     for (const t of teamTasks(this.db)) {
       const task = this.host.task(t.task);
       if (!task || task.status !== "open") continue;
+      // A task held for its leader after review rounds without progress, once what let the leader manage those has
+      // ended: it is the owner's from then on, by the mark two change requests in a row always had.
+      if (!t.needsOwner.includes("disagreement") && standingHold(this.db, t.task))
+        this.record(t, this.disagreements(t.task, this.host.settings(t.project)), at);
       const w = this.work(t);
       // Whoever leads the run by now, and whatever kept it from the leader when it was reported.
       if (this.activeClaim(t.task)) this.tellBlocker(t, at);
@@ -2545,6 +2676,15 @@ export class TeamWork {
         if (task.status !== "open" && task.status !== "done") return now(`task-${task.status}`, task.updatedAt);
         if (adrift) return now("scope-unavailable", task.updatedAt);
         if (edited) return now("task-edited", task.updatedAt);
+        // Held after review rounds without progress (src/team-review-rounds.ts). `last`: whose it is to end now.
+        const hold = standingHold(this.db, row.task);
+        if (hold)
+          return {
+            id: `held:${hold.held}`,
+            reason: "no-progress",
+            at: hold.at,
+            last: needsOwner.includes("disagreement") ? "with-owner" : openArbitration(this.db, row.task) ? "with-arbiter" : "with-leader",
+          };
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };

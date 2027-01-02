@@ -155,3 +155,13 @@ export function developmentSchema(db: Db): void {
       BEGIN SELECT RAISE(ABORT, 'An approval is for the exact commit the owner was shown.'); END;
   `);
 }
+
+/**
+ * Version 60: the branch a run was for, by its service's own word. NULL: the service didn't say, or the run was recorded
+ * before this version, or it is one of the owner's own checks, which are of a commit and of no branch. Nothing of
+ * development coordination's own reads it: a commit's checks are every run of the commit, as before. It is kept for
+ * what waits on one branch's checks (CiMonitor.found, src/team-waits.ts), where two branches at one commit are two things.
+ */
+export function developmentRunBranchSchema(db: Db): void {
+  db.exec("ALTER TABLE development_runs ADD COLUMN branch TEXT");
+}

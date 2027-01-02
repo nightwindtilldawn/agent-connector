@@ -8,7 +8,7 @@ import "./team/homes.ts";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claude } from "../src/agents/claude.ts";
-import { PLAN_SCHEMA, type PlanProposal, type PlanTask, WAKE_REASONS } from "../src/api-types.ts";
+import { PLAN_SCHEMA, type PlanProposal, type PlanTask, type SessionReadiness, WAKE_REASONS } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
@@ -25,7 +25,10 @@ import { Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
+import { TeamAttention } from "../src/team-attention.ts";
 import { TeamAutonomy } from "../src/team-autonomy.ts";
+import { TEAM_RUN_TOOL, teamRunTool } from "../src/team-autonomy-tools.ts";
+import { TeamLeadership } from "../src/team-leadership.ts";
 import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
 import { TeamRecipients } from "../src/team-recipient.ts";
 import { TeamPlans } from "../src/team-plans.ts";
@@ -365,12 +368,51 @@ export function teamWorld(
   });
   // What a run may do without asking (docs/team-autonomy.md) and the project's report (docs/team-report.md), so the
   // page's sections for them read a real answer. Nothing here makes the engine's pass: no act is taken by itself.
+  const presence = async (session: string) => (closed.has(session.slice(session.indexOf(":") + 1) as Player) ? ("gone" as const) : ("here" as const));
+  /** The sessions whose client reported the tool list as it is now (`reports`). None does until a test says so. */
+  const reported = new Set<Player>();
+  /** Time gone by for what a run may do without asking (`later`): a grace time passes without anybody waiting for it. */
+  let ahead = 0;
+  // Who could lead a run (docs/team-autonomy.md, "Who can lead"), read from this world's own sessions and tools.
+  const leadership = new TeamLeadership(db, {
+    // What a connected client reports by itself, for the sessions a test said report: the list as it is now, whole.
+    readiness: async (sessions) => {
+      const yes = { state: true as const };
+      const listed: SessionReadiness = {
+        supported: yes,
+        connected: yes,
+        advertised: { ...yes, tools: [...tools.keys()] },
+        sessionVerified: yes,
+        authorized: yes,
+        observedWorking: yes,
+        unattributedRelays: 0,
+      };
+      return new Map(
+        sessions.flatMap((s) =>
+          players.some((p) => p === s.sessionId && titles[p][0] === s.agent && reported.has(p)) ? [[`${s.agent}:${s.sessionId}`, listed]] : [],
+        ),
+      );
+    },
+    // The same of one session at the moment a run is handed on.
+    advertised: (session) =>
+      players.some((p) => `${titles[p][0]}:${p}` === session && reported.has(p)) ? { state: true, tools: [...tools.keys()] } : undefined,
+    claims,
+    access: (session) => {
+      const split = session.indexOf(":");
+      const agent = session.slice(0, split);
+      return access.check({ kind: "agent-session", agent, sessionId: session.slice(split + 1), workspace: null, evidence: [], trust: "routing" }, agent).ok;
+    },
+    presence,
+    offered,
+  });
   const autonomy = new TeamAutonomy(db, {
     runs,
     claims,
+    leadership,
     wakes,
-    presence: async (session) => (closed.has(session.slice(session.indexOf(":") + 1) as Player) ? "gone" : "here"),
+    presence,
     onChange: changed,
+    clock: () => Date.now() + ahead,
   });
   const report = (at: string, hours?: number, reader: ReportFor = {}) =>
     teamReport(
@@ -429,7 +471,19 @@ export function teamWorld(
     identity: () => rootIdentity,
     onChange: () => engine.emit("change"),
   });
-  const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination)].map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
+  // What a workstream's leader asks the coordinator (src/team-attention.ts), through the run leader's own tool.
+  const attention = new TeamAttention(db, {
+    coordination: { attending: (project, workstream, at) => coordination.attending(project, workstream, at) },
+    runs,
+    claims,
+    onChange: changed,
+  });
+  const tools = new Map(
+    [...workingStateTools(claims), teamCoordinateTool(coordination), teamRunTool(autonomy, { attention })].map((t) => [
+      t.name,
+      t.name === "list_tasks" ? wakes.watching(t) : t,
+    ]),
+  );
   for (const tool of tools.values()) registry.register(tool);
   const requests = new Requests();
   let n = 0;
@@ -444,8 +498,8 @@ export function teamWorld(
       idempotencyKey: `world-${++n}`,
       meta: undefined,
       grantExpiresAt: 0,
-      // The coordinator's tool decides only on a call whose transport and grant are live, as the relay says they are.
-      ...(name === COORDINATE_TOOL && { transportCurrent: () => true, sessionExpiresAt: () => Date.now() + 60_000 }),
+      // The coordinator's tool and the run leader's decide only on a call whose transport and grant are live, as the relay says they are.
+      ...((name === COORDINATE_TOOL || name === TEAM_RUN_TOOL) && { transportCurrent: () => true, sessionExpiresAt: () => Date.now() + 60_000 }),
     } as unknown as Parameters<typeof tool.run>[0])) as Answer;
     if (answer.ok === false) throw new Error(`${name} by ${p}: ${JSON.stringify(answer)}`);
     // What the engine does next by itself, after the answer.
@@ -465,7 +519,16 @@ export function teamWorld(
     workstreams: streams,
     ...(server.team === false
       ? {}
-      : { teamRuns: runs, teamPlans: plans, teamWakes: wakes, teamAutonomy: autonomy, report, teamRecipients: recipients, teamCoordination: coordination }),
+      : {
+          teamRuns: runs,
+          teamPlans: plans,
+          teamWakes: wakes,
+          teamAutonomy: autonomy,
+          teamLeadership: leadership,
+          report,
+          teamRecipients: recipients,
+          teamCoordination: coordination,
+        }),
     messaging: {
       policy,
       grants: new Grants(),
@@ -490,6 +553,17 @@ export function teamWorld(
     streams,
     state,
     coordination,
+    autonomy,
+    /** The session's client reports the tool list as it is now, as a connected one does by itself; or no longer. */
+    reports: (p: Player, on = true) => void (on ? reported.add(p) : reported.delete(p)),
+    /** This much time goes by for what a run may do without asking: a session that is gone has been gone that much longer. */
+    later: (ms: number) => void (ahead += ms),
+    /** One pass of the engine over what the owner allowed, as its housekeeping makes. */
+    async pass() {
+      const acts = await autonomy.pass();
+      changed();
+      return acts;
+    },
     requests,
     http,
     project,

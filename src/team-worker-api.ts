@@ -25,6 +25,15 @@ const owner = z.discriminatedUnion("action", [
   policy,
   z.strictObject({ action: z.literal("view"), run: key }),
   z.strictObject({ action: z.literal("revoke"), run: key, grant: key }),
+  // The owner's acceptance for one run of choices whose model is confirmed only after a first turn, and its withdrawal.
+  z.strictObject({
+    action: z.enum(["accept-models", "withdraw-models"]),
+    run: key,
+    choices: z
+      .array(z.strictObject({ id: key, model }))
+      .min(1)
+      .max(6),
+  }),
   z.strictObject({ action: z.literal("resolve"), run: key, id: key }),
 ]);
 export const command = z.strictObject({
@@ -49,7 +58,26 @@ export interface WorkerView {
   run: string;
   project: string;
   adapters: { id: string; startup: string }[];
-  grants: { id: string; task: string; expires: number; simultaneous: number; total: number; replacement: string | null; reuse: string; choices: string }[];
+  grants: {
+    id: string;
+    task: string;
+    expires: number;
+    simultaneous: number;
+    total: number;
+    replacement: string | null;
+    reuse: string;
+    choices: string;
+    /** False after a restart, until the leader's next call has the grant's choices compared again with what the owner reviewed. */
+    active: boolean;
+    /** Choices that were no longer what the owner reviewed after a restart. Nothing is created on them under this grant again. */
+    retired: { id: string; model: string; reason: string }[];
+    /** Choices of this grant the owner ticked an unconfirmed model for. That stands and ends with this grant, whatever is accepted for the run. */
+    ticked: { id: string; model: string }[];
+  }[];
+  /** What each created worker's records named as its model, for choices whose model is confirmed after a first turn. */
+  models: { creation: string; id: string; model: string; ran: string; same: boolean }[];
+  /** The choices the owner's acceptance for this run covers now. It is no part of a grant, and can be withdrawn. */
+  accepted: { id: string; model: string }[];
   requests: {
     id: string;
     task: string;

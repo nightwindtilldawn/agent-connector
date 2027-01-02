@@ -19,6 +19,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import type { Agent, ConversationItem, Line, Sink, TurnMark } from "../../src/agents/types.ts";
 import type { AgentIntegration, CallContext, DispatchResult, Eligibility, SessionInfo } from "../../src/messaging/integration.ts";
 import { type IdentityEvidence, trustOf } from "../../src/messaging/principal.ts";
+import { READINESS } from "../../src/messaging/readiness.ts";
 import { RelayClient } from "../../src/relay/relay.ts";
 
 /** The tools a test agent declares: what Claude Code's integration declares for the working state, and Team's own. */
@@ -141,6 +142,9 @@ interface Session {
   taken: Set<string>;
   turns: number;
   relay: RelayClient;
+  /** What its relay tells the engine of its client's tool list (TestAgents.reporting), and whether the client listed once. */
+  reports: "current" | "first-list" | "nothing";
+  listed: boolean;
   log: string;
   stopAsked: boolean;
 }
@@ -189,6 +193,8 @@ export class TestAgents {
   private readonly sessions = new Map<string, Session>();
   private readonly queue: string[] = [];
   private running = false;
+  /** When the sessions' relays last reported, on the rehearsal's clock. */
+  private beatAt: number | undefined;
   /** Called when a turn is queued, for a harness that runs turns as they come (the demo). */
   onQueued: (() => void) | undefined;
 
@@ -236,6 +242,8 @@ export class TestAgents {
       taken: new Set(before.flatMap((line) => line.took ?? [])),
       turns: Math.max(0, ...before.map((line) => line.turn ?? 0)),
       relay,
+      reports: "current",
+      listed: false,
       log,
       stopAsked: false,
     };
@@ -253,6 +261,37 @@ export class TestAgents {
     const s = this.session(key);
     s.open = true;
     if (s.inbox.length) this.enqueue(s);
+  }
+
+  /**
+   * What each open session's relay tells the engine by itself, as a connected client's does at startup and then on
+   * its own timer (src/relay/relay.ts, reportReadiness): that its client listed the tools, and which list it holds.
+   * A relay told that the list has changed since has its client list again, as a client that honours that notice
+   * does. A closed session's relay says nothing, so what it reported goes stale. Evidence only: nothing here binds.
+   * Asked at every pass of the engine's timers, it reports as often as a relay's own timer does, by the rehearsal's
+   * clock, and at once for an engine that has just started (`again`).
+   */
+  async heartbeat(again = false) {
+    const now = this.options.now();
+    if (!again && this.beatAt !== undefined && now - this.beatAt < READINESS.heartbeatMs) return;
+    this.beatAt = now;
+    for (const s of this.sessions.values()) {
+      if (!s.open || s.reports === "nothing") continue;
+      if (!(await s.relay.ready("listed")).listChanged || (s.reports === "first-list" && s.listed)) continue;
+      await s.relay.listTools();
+      s.listed = true;
+      await s.relay.ready("listed");
+    }
+  }
+
+  /**
+   * How a session's client keeps the engine told of its tools from now on. `current` (every session at first): it
+   * lists again whenever the list changed. `first-list`: it keeps the list it first took, as a client that ignores
+   * the notice of a changed list does. `nothing`: its relay reports nothing, as when it isn't connected while the
+   * session stays open.
+   */
+  reporting(key: string, how: Session["reports"]) {
+    this.session(key).reports = how;
   }
 
   /** Replaces a session's script, for a test that changes how it behaves part way. */

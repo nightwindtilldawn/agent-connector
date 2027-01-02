@@ -12,7 +12,8 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { actedOn, waitsOnBlocker } from "./team-blockers.ts";
 import { needsPlan } from "./team-plans.ts";
-import { BACKGROUND_WAIT, openWait } from "./team-waits.ts";
+import { standingHold } from "./team-review-rounds.ts";
+import { BACKGROUND_WAIT, dueBy, openWait } from "./team-waits.ts";
 import { ownersStep, type Stall, teamTask, type TeamWorkHost } from "./team-work.ts";
 
 /**
@@ -43,6 +44,11 @@ export interface Owed {
   since: number | null;
   /** Not before this time, where a message has just begun a turn of the session itself. */
   notBefore: number | null;
+  /**
+   * Its time came sooner than was known when its event arose: a wait that a result ended before the time its holder
+   * gave. A cause that waits for the event takes the earlier time (TeamWakes.arise). The event is the same one.
+   */
+  sooner?: true;
   stop: Stop | null;
 }
 
@@ -51,8 +57,9 @@ export type Asked = Pick<Owed, "reason" | "record" | "session" | "run" | "task">
 
 /**
  * What each session has to do in a run now: in the whole run, on one task, or with `null` for the run itself. A task
- * whose next step is the owner's, or that isn't at the revision the owner approved, asks nothing of a session. One the
- * owner will complete does: its work and its review are still to be done.
+ * whose next step is the owner's, or that isn't at the revision the owner approved, asks nothing of a session. Nor
+ * does one held after review rounds without progress. One the owner will complete does: its work and its review are
+ * still to be done.
  *
  * In a task's own order: accept the offer; then, for whoever holds it, propose its completion; then, for the reviewer
  * it names, one verdict on the proposal, given since the owner last changed the reviewer. Changes are asked for by the
@@ -87,6 +94,9 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
   for (const { task: id } of tasks) {
     const t = teamTask(db, id);
     if (t?.run !== run || !t.approved || ownersStep(t) || host.task(id)?.status !== "open") continue;
+    // Held after review rounds without progress: nobody is asked for another round of the same until its leader, an
+    // arbiter or the owner has ended that (src/team-review-rounds.ts).
+    if (standingHold(db, id)) continue;
     const offer = db
       .prepare(`SELECT o.id,o.session FROM work_offers o WHERE o.task=? AND o.state='pending' AND
       (o.maker='plan' OR (EXISTS(SELECT 1 FROM team_worker_requests r JOIN team_worker_grants g ON g.id=r.permission AND g.revoked IS NULL
@@ -102,7 +112,8 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
     const answered = actedOn(db, claim.id);
     // Something its holder started that finishes by itself (src/team-waits.ts). The end of that wait is an event of
     // its own: until then the work isn't asked for and no turn that ends without it is a stall, and from then on the
-    // holder is asked for it as for anything it is told of.
+    // holder is asked for it as for anything it is told of. A result that ends it early ends only the wait: what the
+    // holder is asked for is the same work, and the result is nobody's approval.
     const background = openWait(db, claim.id);
     /** What its holder has to do, for the event `from` (null: none tells it of its own claim), or for what was done about its blocker since. */
     const holds = (reason: "work-open" | "changes-requested", record: string, from: number | null, since: number | null) => {
@@ -111,11 +122,25 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
       // A message begins a turn of its own, also where it doesn't ask for the item anew.
       const later = answered?.message == null ? null : answered.message + TEAM_DEFAULTS.askAgainMs;
       if (background) {
-        const waiting = host.clock() < background.until;
+        // Due when the time its holder gave has come, or before that by what the checks it waits on came to (dueBy).
+        const seen = host.checks?.(background) ?? null;
+        const due = dueBy(background, host.clock(), seen);
+        // From when it can be told: the time its holder gave, or when the result that ends it sooner was found. What
+        // else holds it back (a message that begins a turn of its own) holds it back as before.
+        const early = due === "result" && seen !== null;
+        const from = early ? seen.at : background.until;
         add(
-          { reason, record, subject: `${record}:wait-${background.id}`, session: claim.session, task: id, since: null },
-          Math.max(later ?? 0, background.until),
-          waiting ? { why: BACKGROUND_WAIT, how: "later" } : null,
+          {
+            reason,
+            record,
+            subject: `${record}:wait-${background.id}`,
+            session: claim.session,
+            task: id,
+            since: null,
+            ...(early && { sooner: true as const }),
+          },
+          Math.max(later ?? 0, from),
+          due === null ? { why: BACKGROUND_WAIT, how: "later" } : null,
           true,
         );
         return;
