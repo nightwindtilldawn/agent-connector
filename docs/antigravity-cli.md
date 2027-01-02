@@ -37,11 +37,17 @@ Use [Settings → Integrations](agent-settings.md) for the guided workflow. The 
   whose own name says what they do with secrets, such as `token-cache.ts` or `session-key.test.ts`. `api-key.ts` and
   `secrets.py` stay out, because they may hold one. So does every file in a folder such as `credentials` or `secrets`.
 - **A later report may word an allowed read differently.** It has to name the same file and no other path, not even its
-  folder: as a location or under a usual name such as `path` or `AbsolutePath`, also as a `file:` address. It may add a
-  line range. Any other difference closes the session, also when it may be harmless, because Connector then can't tell
-  what was done: the same file as `output_file` may mean another use of it. A different path, a command or a change
-  points to another action. `engine.log` names the arguments that differed, without their contents. An argument whose
-  name Connector does not know shows as `(other)`, because a client could put anything in a name.
+  folder: as a location or under a usual name such as `path` or `AbsolutePath`. It may add a line range. Any other
+  difference closes the session, also when it may be harmless, because Connector then can't tell what was done: the
+  same file as `output_file` may mean another use of it. A different path, a command or a change points to another action.
+- **A report on any allowed action may write the same full path another way**: as a `file:` address, as an address
+  without its `file://` (`/C:/…`), with the prefix for long paths (`\\?\C:\…`) or behind a folder. Windows opens nothing
+  under such a path, or the same file, so no other file can be meant. A location with an empty path names no file. Named
+  arguments may be repeated as JSON text. Everything else about a change or a command has to stay as it was allowed.
+- **When a report does not match**, the warning says which part differs: the arguments, the change or the file location.
+  `engine.log` names the arguments that differed, without their contents. An argument whose name Connector does not know
+  shows as `(other)`, because a client could put anything in a name. For a file that did not match, the log says in fixed
+  words how its path was written, for example `a slash before the drive (another name)`, and nothing of the path itself.
 - **A tool that ran without asking** closes the session.
 
 ## Investigating a closed session
@@ -53,7 +59,7 @@ replace that observation.
 
 | Example outcome | What Connector observed |
 | --- | --- |
-| `tool-report-mismatch` | A report did not match the action that was allowed. The reason includes the tool kind and the groups of fields that differ, such as `rawInput` or `locations`. `engine.log` names the arguments. |
+| `tool-report-mismatch` | A report did not match the action that was allowed. The reason includes the tool kind and the groups of fields that differ, such as `rawInput` or `locations`. `engine.log` names the arguments and says how a file that did not match was written. |
 | `invalid-json`, `invalid-rpc` | The client sent an unreadable frame or an invalid protocol message. |
 | `transport-end`, `transport-close`, `transport-error` | A pipe ended, closed or reported an error. This alone cannot establish a crash. |
 | `process-exit-zero`, `process-exit-nonzero`, `process-signal`, `process-error` | The managed process helper exited or reported an error before Connector saw a pipe closure. |
