@@ -361,6 +361,25 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                     onChange={(e) => change({ rounds: e.target.value })}
                   />
                 )}
+                {form.leaderRounds && (
+                  <Checkbox
+                    label="Wake an arbiter the leader asks"
+                    help="Off, a request waits until the arbiter works next. On, the arbiter is woken for it, and the leader once it was ruled on or nobody did in time. Each wake-up uses one of this run's turns."
+                    checked={form.wakeArbiter}
+                    onChange={(e) => change({ wakeArbiter: e.target.checked })}
+                  />
+                )}
+                {form.leaderRounds && form.wakeArbiter && (
+                  <NumberField
+                    label="Wake arbiters, at most"
+                    help="Requests that come close together go in one wake-up. One that never arrived isn't counted, nor is telling the leader."
+                    unit="times"
+                    min={AUTONOMY_FORM.arbiterWakes.min}
+                    max={AUTONOMY_FORM.arbiterWakes.max}
+                    value={form.arbiterWakes}
+                    onChange={(e) => change({ arbiterWakes: e.target.value })}
+                  />
+                )}
                 {/* A project without workstreams has no coordinator: nothing is offered there. */}
                 {scoped && (
                   <Checkbox

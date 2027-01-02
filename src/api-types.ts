@@ -2240,7 +2240,8 @@ export interface TeamPlan {
 /**
  * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next four are for the worker
  * or the reviewer a task names. The four after those are gathered for the leader. The ones that begin with
- * `coordination` are between a run and the project's coordinator (`COORDINATOR_WAKE_REASONS`). `work-open`: the session's turn ended with
+ * `coordination` are between a run and the project's coordinator (`COORDINATOR_WAKE_REASONS`). The two that begin with
+ * `arbitration` are between a run and an arbiter its leader asked. `work-open`: the session's turn ended with
  * a claim it holds unfinished: not reported blocked, and nothing proposed that waits for a review. `task-stalled`: a
  * task of the run that nobody is acting on, because its offer or claim ended, nothing was ever offered, or the
  * session it waits for ended its turns without doing anything about it.
@@ -2259,6 +2260,8 @@ export const WAKE_REASONS = [
   "coordination-plan",
   "coordination-turns",
   "coordination-answered",
+  "arbitration-asked",
+  "arbitration-answered",
 ] as const;
 export type WakeReason = (typeof WAKE_REASONS)[number];
 /**
@@ -2270,10 +2273,17 @@ export const COORDINATOR_WAKE_REASONS = ["coordination-asked", "coordination-pla
 export type CoordinatorWakeReason = (typeof COORDINATOR_WAKE_REASONS)[number];
 /** Those, and the leader's own for the coordinator's answer to what it asked. */
 export type CoordinationWakeReason = CoordinatorWakeReason | "coordination-answered";
+/**
+ * Where the owner let a run pay for it (docs/team-autonomy.md, "Waking an arbiter"): what an arbiter is asked to rule
+ * on, for that session, and how such a request ended, for the run's leader.
+ */
+export const ARBITRATION_WAKE_REASONS = ["arbitration-asked", "arbitration-answered"] as const satisfies readonly WakeReason[];
+export type ArbitrationWakeReason = (typeof ARBITRATION_WAKE_REASONS)[number];
 /** What a run's own sessions are woken for, by its work (src/team-work.ts). */
-export type WorkWakeReason = Exclude<WakeReason, CoordinationWakeReason>;
+export type WorkWakeReason = Exclude<WakeReason, CoordinationWakeReason | ArbitrationWakeReason>;
 export const WORK_WAKE_REASONS = WAKE_REASONS.filter(
-  (r): r is WorkWakeReason => r !== "coordination-answered" && !(COORDINATOR_WAKE_REASONS as readonly WakeReason[]).includes(r),
+  (r): r is WorkWakeReason =>
+    r !== "coordination-answered" && !([...COORDINATOR_WAKE_REASONS, ...ARBITRATION_WAKE_REASONS] as readonly WakeReason[]).includes(r),
 );
 
 /** One event a wake-up stands for, with the record it is about. Each is checked by itself before the send. */
@@ -2518,6 +2528,11 @@ export interface AutonomyPolicy {
    * turns (docs/team-autonomy.md, "Waking the coordinator"). 0: off, so nobody is woken for what its leader asks.
    */
   coordinatorWakes: number;
+  /**
+   * The most wake-ups of arbiters its leader asked that this run pays for, over the whole run, each with one of its own
+   * turns (docs/team-autonomy.md, "Waking an arbiter"). 0: off, so an arbiter reads a request when it next has a turn.
+   */
+  arbiterWakes: number;
   /**
    * Whether the run's leader may bring a task that is already under way in the run's part of the project into the
    * run, one at a time (docs/team-adoption.md). Off unless the owner says so. The task keeps its holder, its claim

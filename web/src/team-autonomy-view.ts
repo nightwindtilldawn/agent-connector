@@ -25,6 +25,8 @@ export const AUTONOMY_FORM = {
   rounds: { min: 2, max: 5, default: 2 },
   /** Wake-ups of the project's coordinator a workstream's run pays for, where the owner lets it. */
   wakes: { min: 1, max: 20, default: 5 },
+  /** Wake-ups of arbiters its leader asks that a run pays for, where the owner lets it. */
+  arbiterWakes: { min: 1, max: 20, default: 3 },
 } as const;
 
 export const REVIEWER_RULE: Record<ReviewerRule, string> = {
@@ -129,6 +131,14 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
     policy.reviewRounds
       ? `The leader manages review rounds. After ${policy.reviewRounds} in a row without progress a task is held, and the leader may ask an arbiter.`
       : "Two change requests in a row wait for you.",
+    // Only a run whose leader manages review rounds asks an arbiter.
+    ...(policy.reviewRounds
+      ? [
+          policy.arbiterWakes
+            ? `An arbiter the leader asks is woken for it: at most ${policy.arbiterWakes} ${policy.arbiterWakes === 1 ? "time" : "times"}, each for one of this run's turns.`
+            : "An arbiter the leader asks isn't woken for it. The request waits until the arbiter works next.",
+        ]
+      : []),
     // Only a workstream's run has a coordinator to wake.
     ...(scoped
       ? [
@@ -297,6 +307,9 @@ export interface AutonomyDraft {
   /** Whether the leader manages review rounds, and after how many in a row without progress a task is held for it. */
   leaderRounds: boolean;
   rounds: string;
+  /** With it: whether the run pays for waking an arbiter its leader asks, and for how many wake-ups at most. */
+  wakeArbiter: boolean;
+  arbiterWakes: string;
   /** For a workstream's run: whether it pays for waking the project's coordinator, and for how many wake-ups at most. */
   wakeCoordinator: boolean;
   wakes: string;
@@ -318,6 +331,8 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
   acts: String(AUTONOMY_FORM.acts.default),
   leaderRounds: false,
   rounds: String(AUTONOMY_FORM.rounds.default),
+  wakeArbiter: false,
+  arbiterWakes: String(AUTONOMY_FORM.arbiterWakes.default),
   wakeCoordinator: false,
   wakes: String(AUTONOMY_FORM.wakes.default),
   adoption: false,
@@ -367,6 +382,8 @@ export function draftOf(policy: AutonomyPolicy | null, now: number, scoped?: Sco
     // An engine that says nothing of review rounds doesn't manage them: off.
     leaderRounds: !!policy.reviewRounds,
     rounds: String(policy.reviewRounds || AUTONOMY_FORM.rounds.default),
+    wakeArbiter: !!policy.arbiterWakes,
+    arbiterWakes: String(policy.arbiterWakes || AUTONOMY_FORM.arbiterWakes.default),
     // Nor does one that says nothing of the coordinator wake it.
     wakeCoordinator: !!policy.coordinatorWakes,
     wakes: String(policy.coordinatorWakes || AUTONOMY_FORM.wakes.default),
@@ -404,6 +421,11 @@ export function writeOf(
   const rounds = Number(draft.rounds);
   if (draft.leaderRounds && (draft.rounds.trim() === "" || !Number.isInteger(rounds) || rounds < AUTONOMY_FORM.rounds.min || rounds > AUTONOMY_FORM.rounds.max))
     return { error: `Hold a task after ${AUTONOMY_FORM.rounds.min} to ${AUTONOMY_FORM.rounds.max} review rounds without progress.` };
+  const ruled = Number(draft.arbiterWakes);
+  const ruling = draft.wakeArbiter && draft.leaderRounds;
+  const { min, max } = AUTONOMY_FORM.arbiterWakes;
+  if (ruling && (draft.arbiterWakes.trim() === "" || !Number.isInteger(ruled) || ruled < min || ruled > max))
+    return { error: `Allow ${min} to ${max} wake-ups of an arbiter.` };
   const wakes = Number(draft.wakes);
   const waking = draft.wakeCoordinator && !!scoped;
   if (waking && (draft.wakes.trim() === "" || !Number.isInteger(wakes) || wakes < AUTONOMY_FORM.wakes.min || wakes > AUTONOMY_FORM.wakes.max))
@@ -428,6 +450,7 @@ export function writeOf(
       // Always sent: left out, the engine writes it off.
       reviewRounds: draft.leaderRounds ? rounds : 0,
       coordinatorWakes: waking ? wakes : 0,
+      arbiterWakes: ruling ? ruled : 0,
       // Always sent: left out, the engine writes it off.
       adoption: draft.adoption,
     },

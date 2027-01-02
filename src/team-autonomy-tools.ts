@@ -10,6 +10,7 @@ import { ADOPTION_ACTIONS, adoptionCommand, type TeamAdoption } from "./team-ado
 import { attentionCommand, type TeamAttention } from "./team-attention.ts";
 import { leaderCommand, type TeamAutonomy } from "./team-autonomy.ts";
 import { COORDINATION_LIMITS } from "./team-coordination.ts";
+import { TEAM_RUN_TOOL } from "./team-execution.ts";
 import type { TeamHandoffs } from "./team-handoffs.ts";
 import { HANDOFF_ACTIONS, handoffCommand } from "./team-handoffs-command.ts";
 import { type HeadlessSessions, SESSION_ACTIONS, sessionCall, sessionCommand } from "./team-headless.ts";
@@ -17,7 +18,7 @@ import { ROUNDS_LIMITS, type ReviewRounds } from "./team-review-rounds.ts";
 import { ROUNDS_ACTIONS, roundsCommand } from "./team-review-rounds-command.ts";
 import { callerOf } from "./working-claims-tools.ts";
 
-export const TEAM_RUN_TOOL = "team_run";
+export { TEAM_RUN_TOOL };
 
 /** What the tool does beside reading a run's status: each part is there only where the engine has it. */
 export interface TeamRunParts {
@@ -43,7 +44,7 @@ export function teamRunTool(autonomy: TeamAutonomy, { rounds, attention, adoptio
     name: TEAM_RUN_TOOL,
     description:
       "For the session that leads a team run. Name the run and your leader designation from list_tasks. Use status to read the turns used, the turns left under the owner's limit, and what the owner allowed this run until when. The limit is the most the whole run may use and never a number to reach: pace the work inside it and finish early when the work is done. Only the owner changes it, and a run at its limit wakes nobody, so say in your report when the turns left won't cover the work left. A turn limit counts deliveries and never authorizes spending. Reviewers, workers and a standby leader are named by Agent Connector under the owner's policy. " +
-      "Where status says reviewRounds isn't 0, a task whose review rounds made no measurable progress that many times in a row is held for you: nobody is asked for another round of the same. rounds lists those holds and what you can do for each. resume (task, hold, how: investigated or changed-approach, reason) lets the round go on, once for a claim. arbitrate (task, hold, arbiter, reason) asks a session the owner designated as arbiter, which had no part in the task or in leading the run, to rule. escalate (task, hold, reason) hands the task to the owner. " +
+      "Where status says reviewRounds isn't 0, a task whose review rounds made no measurable progress that many times in a row is held for you: nobody is asked for another round of the same. rounds lists those holds and what you can do for each. resume (task, hold, how: investigated or changed-approach, reason) lets the round go on, once for a claim. arbitrate (task, hold, arbiter, reason) asks a session the owner designated as arbiter, which had no part in the task or in leading the run, to rule; `wakesArbiter` in the answer says whether it is woken for that, which costs this run a turn, or reads it only when it next has one. escalate (task, hold, reason) hands the task to the owner. " +
       "For an arbiter: arbitrations lists what you are asked to rule on, with the criteria the owner approved. rule (arbitration, findings: [{finding, ruling: upheld or dismissed, evidence}], summary) rules on each blocking finding of the disputed verdict; a dismissal needs evidence. A ruling approves nothing and changes no criterion. " +
       "Where status says `asking.canAsk`, ask-coordinator records what your workstream needs from the project's coordinator (kind: turns, order, dependency or decision; words; request: an id of your own): it changes nothing by itself, and status shows the answer. `asking.wakesCoordinator` says whether the coordinator is woken for it, which costs this run a turn, or reads it only when it next has one. Put what belongs together into one request. withdraw-request (asked) takes one of yours back." +
       (adoption

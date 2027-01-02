@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
+import { teamArbiterWakesSchema } from "./team-arbiter-wakes-schema.ts";
 import { teamAdoptionSchema, teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
@@ -3570,6 +3571,13 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description: "Team: how many tasks a run's leader may hand to another session where the owner's policy says so, and each handoff made",
     makes: ["team_handoffs"],
     up: teamHandoffsSchema,
+  },
+  {
+    // It makes no table: a column of a run's policy, two reasons a wake-up can have, a column of a delivery's binding,
+    // and the debit's rule with it.
+    version: 64,
+    description: "Team: a run may pay for waking an arbiter its leader asked, and what such a wake-up is for and bound to",
+    up: (db) => teamArbiterWakesSchema(db, redefine),
   },
 ];
 

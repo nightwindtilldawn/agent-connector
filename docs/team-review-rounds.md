@@ -169,8 +169,9 @@ What a ruling never does:
 - It can't clear a verdict that names no blocking finding. There is nothing to rule on, so such a hold can't be
   sent to an arbiter at all (`nothing-to-rule`).
 
-A request the arbiter doesn't answer lapses after the time a review may stay open (24 hours by default). It also
-ends when its hold stops standing or the leader hands the task to the owner. The hold itself stays.
+A request the arbiter doesn't answer lapses after the time a review may stay open (24 hours by default). The engine's
+own pass writes that, also when nobody calls and after a restart. It also ends when its hold stops standing or the
+leader hands the task to the owner. The hold itself stays.
 
 ### Approval apart from judgment
 
@@ -206,9 +207,10 @@ The page decides nothing. It shows what the engine says.
 
 ## Limits
 
-- **Nothing wakes the arbiter.** It sees what it is asked when it next has a turn and calls `team_run`. A message
-  from the owner or the leader gives it one. A wake-up of its own would be a new kind of wake-up spent from the
-  run's turns, which is the owner's to decide.
+- **The arbiter is woken only where the run's policy says so** ([Waking an arbiter](team-autonomy.md#waking-an-arbiter)),
+  on one of the run's turns. Otherwise it sees what it is asked when it next has a turn and calls `team_run`.
+- **A woken arbiter isn't asked twice.** One that takes its turn and doesn't rule is not woken again for that request.
+  The request lapses at its time, and the leader is told.
 - **The engine can't judge evidence.** "Answered" means new evidence was given for the finding, not that it is good
   evidence. That is why each finding counts once: a worker that relabels its evidence defers a hold by one round
   for each open finding, and no more.

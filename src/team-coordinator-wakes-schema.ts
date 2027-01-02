@@ -24,7 +24,7 @@ export const PAID_BY = (w: string, run: string) => `
  * it, so none may use the names taken here (r, p, d, a, o, n, s). `wake` is the wake-up itself, which doesn't count
  * against its own run.
  */
-const PAYS = (run: string, session: string, revision: string, wake: string, at: string) => `EXISTS (
+export const PAYS = (run: string, session: string, revision: string, wake: string, at: string) => `EXISTS (
   SELECT 1 FROM team_runs r
     JOIN team_coordination p ON p.project = r.project AND p.revision = ${revision}
     JOIN work_designations d ON d.id = p.designation AND d.session = ${session}

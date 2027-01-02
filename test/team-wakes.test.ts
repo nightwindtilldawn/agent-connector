@@ -480,8 +480,8 @@ test("a settled workstream wake with a lost delivery still has an owner decision
       await restarted.resolveHandoff(project, id);
       await assert.rejects(restarted.resolveHandoff(project, id), { code: "stale" });
       assert.equal(deliveryDraining(db, "alpha:a1"), false);
-      // What the upgrade added to the delivery's binding is empty: it is nobody's wake-up as a coordinator.
-      const attends = upgrade ? { attend_run: null, attend_wake: null, attend_revision: null } : {};
+      // What the upgrade added to the delivery's binding is empty: it is nobody's wake-up as a coordinator or an arbiter.
+      const attends = upgrade ? { attend_run: null, attend_wake: null, attend_revision: null, attend_arbitration: null } : {};
       assert.deepEqual(facts(db), [before[0], before[1], { ...(before[2] as object), ...attends, __proto__: null }, before[3]]);
       assert.deepEqual([restarted.run(run.id)!.turnsUsed, s.alpha.dispatched.length], [1, 1]);
       assert.equal(db.prepare("SELECT count(*) n FROM audit_log WHERE action='work-resolve-handoff' AND subject=?").get(id)?.n, 1);
@@ -876,7 +876,15 @@ test("a run's start asks its leader for a plan: one fixed text with the wake-up'
   await s.tick();
   assert.deepEqual([s.alpha.dispatched.length, s.used(run.id), s.wakes.list().length], [1, 1, 1]);
   assert.equal(needsPlan(s.db, run.id), true);
-  assert.deepEqual(LEADER_REASONS, ["plan-requested", "task-blocked", "task-stalled", "task-done", "plan-decided", "coordination-answered"]);
+  assert.deepEqual(LEADER_REASONS, [
+    "plan-requested",
+    "task-blocked",
+    "task-stalled",
+    "task-done",
+    "plan-decided",
+    "coordination-answered",
+    "arbitration-answered",
+  ]);
   assert.ok(LEADER_REASONS.every((r) => WAKE_REASONS.includes(r)));
 });
 

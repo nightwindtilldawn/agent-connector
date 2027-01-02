@@ -283,6 +283,15 @@ export interface ReviewRoundsDeps {
   claims: Pick<WorkClaims, "checkDesignation" | "reaches" | "settings" | "separation" | "acceptanceAt" | "reviewRoundsStep">;
   autonomy: Pick<TeamAutonomy, "leading" | "standing">;
   runs: { run(id: string): TeamRun | null | undefined };
+  /**
+   * Waking the arbiter a run's leader asks, and telling the leader how that ended, where the owner let the run pay for
+   * it (src/team-arbiter-wakes.ts). `raise` and `ended` are called inside the write that records the request or its end.
+   */
+  wakes?: {
+    raise(run: string, at: number): void;
+    ended(request: { id: string; run: string; task: string }, at: number): void;
+    willWake(run: string, arbiter: string, at: number): { wakes: boolean; left: number; why?: string };
+  };
   onChange?: () => void;
   clock?: () => number;
 }
@@ -369,16 +378,54 @@ export class ReviewRounds {
   }
 
   /**
+   * Whether an arbitration still waits for the session it was asked of, and that session could still rule on it by the
+   * checks its own `rule` makes of it: whether the run's policy stands at this moment is the caller's to ask. A
+   * reading, for waking it: it records nothing, and the ruling checks all of it again.
+   */
+  waits(id: string, now = this.clock()): boolean {
+    const a = this.db.prepare("SELECT * FROM team_arbitrations WHERE id = ?").get(id) as unknown as Arbitration | undefined;
+    const run = a && this.deps.runs.run(a.run);
+    if (!a || !run || run.state === "ended" || this.over(a, now)) return false;
+    try {
+      this.independent(run, a.task, a.session, now, a.designation);
+      return true;
+    } catch (error) {
+      if (error instanceof ClaimError) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * The engine's own pass over the arbitrations (src/compose.ts, `sweep`): one nobody ruled on in its time ends then,
+   * also when nobody calls and after a restart. With none to end it is a read.
+   */
+  sweep(now = this.clock()): void {
+    if (!this.open().some((a) => this.over(a, now))) return;
+    writeTransaction(this.db, () => this.settle(now));
+    this.deps.onChange?.();
+  }
+
+  private open(): Arbitration[] {
+    return this.db.prepare("SELECT * FROM team_arbitrations WHERE state = 'open' ORDER BY asked_at, id").all() as unknown as Arbitration[];
+  }
+
+  /** Why an open arbitration is over: its hold no longer stands, or its time has passed. Null while neither is so. */
+  private over(a: Arbitration, now: number): "hold-ended" | "lapsed" | null {
+    const hold = standingHold(this.db, a.task);
+    return a.state !== "open" || hold?.id !== a.hold || hold.state !== "held" ? "hold-ended" : now >= Number(a.lapses_at) ? "lapsed" : null;
+  }
+
+  /**
    * Ends every arbitration nobody ruled in its time, and every one whose hold no longer stands: the worker or the
    * reviewer was replaced, the owner let the round go on, or the run ended. The hold itself stays as it is, so its
-   * leader can ask again.
+   * leader can ask again, and is told of a lapse where the run pays for that.
    */
   private settle(now: number) {
-    for (const a of this.db.prepare("SELECT id, hold, task, lapses_at FROM team_arbitrations WHERE state = 'open'").all() as unknown as Arbitration[]) {
-      const hold = standingHold(this.db, a.task);
-      const reason = hold?.id !== a.hold || hold.state !== "held" ? "hold-ended" : now >= Number(a.lapses_at) ? "lapsed" : null;
-      if (reason)
-        this.db.prepare("UPDATE team_arbitrations SET state = 'ended', reason = ?, ended_at = ? WHERE id = ? AND state = 'open'").run(reason, now, a.id);
+    for (const a of this.open()) {
+      const reason = this.over(a, now);
+      if (!reason) continue;
+      this.db.prepare("UPDATE team_arbitrations SET state = 'ended', reason = ?, ended_at = ? WHERE id = ? AND state = 'open'").run(reason, now, a.id);
+      if (reason === "lapsed") this.deps.wakes?.ended(a, now);
     }
   }
 
@@ -517,7 +564,14 @@ export class ReviewRounds {
       )
       .run(id, hold.id, run.id, hold.task, hold.claim, disputed.proposal, hold.review, me, command.reason, command.arbiter, by.id, now, lapsesAt);
     this.deps.claims.reviewRoundsStep(hold.task, "asked", caller, now);
-    return { ok: true, arbitration: id, arbiter: command.arbiter, lapsesAt: new Date(lapsesAt).toISOString() };
+    this.deps.wakes?.raise(run.id, now);
+    return {
+      ok: true,
+      arbitration: id,
+      arbiter: command.arbiter,
+      lapsesAt: new Date(lapsesAt).toISOString(),
+      ...(this.deps.wakes && { wakesArbiter: this.deps.wakes.willWake(run.id, command.arbiter, now) }),
+    };
   }
 
   /** The arbitration a call names, open and the caller's own, with its run. Answered as one there isn't for anybody else. */
@@ -621,6 +675,7 @@ export class ReviewRounds {
     // reviewer is asked for a verdict again. Otherwise what was upheld is the worker's to answer.
     const all = dismissed === blocking.length;
     this.deps.claims.reviewRoundsStep(a.task, all ? "dismissed" : "ruled", caller, now);
+    this.deps.wakes?.ended(a, now);
     return { ok: true, arbitration: a.id, upheld: ruling.length - dismissed, dismissed, next: all ? "review-again" : "changes" };
   }
 }

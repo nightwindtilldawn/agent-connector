@@ -341,6 +341,7 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 | `task-blocked`, `task-stalled`, `task-done`, `plan-decided` | The run's leader, gathered for 60 seconds into one wake-up |
 | `coordination-asked`, `coordination-plan`, `coordination-turns` | The project's coordinator, gathered the same way, on a turn of the run they are about. Only where the owner allowed that run to pay for it ([Waking the coordinator](team-autonomy.md#waking-the-coordinator)) |
 | `coordination-answered` | The leader that asked the coordinator, gathered with its others |
+| `arbitration-asked`, `arbitration-answered` | The arbiter a leader asked, and that leader once it was ruled on or lapsed. Only where the owner allowed the run to pay for it ([Waking an arbiter](team-autonomy.md#waking-an-arbiter)) |
 
 - **The module that owns an event raises its cause** by calling `arise(cause, recipient, run)` in the transaction that made the event possible. `arise` joins that transaction and only writes rows.
 - **A leader's cause names no session.** It belongs to whichever designation leads the run when the wake-up is sent. When the leader changes, storage moves the leader's own causes in the statement that makes the change, and no other session's cause is touched.
@@ -351,7 +352,7 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 - **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent, together or, where one goes away after the turn was reserved, in the next wake-up (see "The last look"). A predicate that answers `null` says "not at this moment" or "can't be told": that cause keeps waiting and is asked about again. The wake-up is cancelled only when none remain. A reason with no predicate never sends.
 - **A read settles a cause only if its answer showed it.** The owning module also registers one predicate per reason in the `shows` registry. It is given the whole `list_tasks` answer and says whether the cause's record is in it. A reason with no predicate counts as not shown, so its cause still gets its wake-up.
 
-Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start; `src/team-coordinator-wakes.ts` for the four between a run and the coordinator, whose predicates are there too). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them. The first five ask a session for something. They stand while it is something the session owes the run and its tool would let it (next section):
+Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start; `src/team-coordinator-wakes.ts` for the four between a run and the coordinator and `src/team-arbiter-wakes.ts` for the two between a run and an arbiter, whose predicates are there too). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them. The first five ask a session for something. They stand while it is something the session owes the run and its tool would let it (next section):
 
 | Reason | Raised when | Subject | Stands while | Shown by an answer with |
 |---|---|---|---|---|

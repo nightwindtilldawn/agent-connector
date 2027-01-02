@@ -48,6 +48,8 @@ export interface OvernightDeps {
   arbitration: (task: string) => { lapsesAt: number } | null;
   /** The sessions that could be asked to rule on a task now (ReviewRounds.arbiters). */
   arbiters: (run: string, task: string) => string[];
+  /** How many wake-ups of an arbiter the run's policy has left (ArbiterWakes.room). Absent: none. */
+  arbiterWakesLeft?: (run: string, now: number) => number;
   /** A run's worker delegations that stand, or null for a run that can have none (workerDelegations). */
   delegations: (run: string, now: number) => WorkerDelegation[] | null;
   /** Whether a session's own claim in the project waits for the owner as a request (WorkClaims.claimsAsk). */
@@ -399,15 +401,29 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     } else {
       const reviewed = (unattended?.tasks ?? []).filter((t) => t.reviewer);
       const none = reviewed.filter((t) => !deps.arbiters(run.id, t.task).length).map((t) => t.key);
-      // Nothing gives an arbiter a turn (docs/team-review-rounds.md, "Limits"): said wherever one could be asked.
-      if (reviewed.length > none.length)
+      // An arbiter is woken only where the policy lets the run pay for it (docs/team-autonomy.md, "Waking an arbiter"):
+      // said wherever one could be asked.
+      const left = policy.arbiterWakes > 0 ? (deps.arbiterWakesLeft?.(run.id, now) ?? 0) : 0;
+      const keys = reviewed.filter((t) => !none.includes(t.key)).map((t) => t.key);
+      if (keys.length && left > 0)
+        line(
+          "reviews",
+          "holds",
+          "arbiter-woken",
+          `An arbiter the leader asks to rule is woken for it on one of this run's turns, while it is open and has no part in another run: ${left} of ${plural(policy.arbiterWakes, "such wake-up")} ${left === 1 ? "is" : "are"} left.`,
+          "",
+          { keys },
+        );
+      else if (keys.length)
         line(
           "reviews",
           "if",
-          "arbiter-own-turn",
-          "If a review is held and the leader asks an arbiter, the ruling waits for the arbiter's own next turn: nothing wakes an arbiter. A request nobody rules on in its time comes back to the leader.",
-          "Give the arbiter a turn when a review waits for its ruling, or decide the task yourself.",
-          { keys: reviewed.filter((t) => !none.includes(t.key)).map((t) => t.key) },
+          policy.arbiterWakes > 0 ? "arbiter-wakes-used" : "arbiter-own-turn",
+          `If a review is held and the leader asks an arbiter, the ruling waits for the arbiter's own next turn: ${policy.arbiterWakes > 0 ? "the run used every wake-up of an arbiter the policy allows it" : "the policy doesn't let the run wake an arbiter"}. A request nobody rules on in its time comes back to the leader.`,
+          policy.arbiterWakes > 0
+            ? "Allow more in the policy, give the arbiter a turn when a review waits for its ruling, or decide the task yourself."
+            : "Let the run wake an arbiter in the policy, give the arbiter a turn when a review waits for its ruling, or decide the task yourself.",
+          { keys },
         );
       if (none.length)
         line(
