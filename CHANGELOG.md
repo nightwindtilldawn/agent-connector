@@ -154,6 +154,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **An allowed read no longer closes an Antigravity or Muse session when the client words it differently afterwards.** A later report may name the same file under another usual name, as a location or as a `file:` address, and may add a line range. Another file, an added command or anything that can't be matched still closes the session, which now says that the report does not match rather than that another action was taken. A report that gives only the file's folder as the location of a read closes it as well. Edits, commands, moves and deletions are compared as before. The engine log names the arguments that differed, never their contents, and shows a name Connector does not know as `(other)`.
+- **Managed sessions can read and change ordinary files whose names only mention a secret.** Antigravity, Muse and Grok were refused files such as `tokens.css`, `secret-file.ts` and `session-key.test.ts`. Style sheets of design tokens and programs named for what they do with secrets are now ordinary. `api-key.ts`, `secrets.py`, key files and every file in a folder such as `credentials` or `secrets` stay out. Edits still need a card.
+- **Connector declines reads and searches that carry commands.** This includes commands mentioned only in the announcement and arguments Connector cannot check. In Antigravity CLI and Muse ACP, an unrequested read or search carrying a command closes the session. A report that it failed does too, unless the turn was already being stopped. The setup check also rejects that exchange.
+- **Antigravity CLI and Muse ACP record why a session ended.** The local audit log keeps the first observed shutdown event and session phase without prompts, file paths, tool arguments or error text.
+- An action that a managed session allowed shows by name in the conversation, such as "Read package.json", instead of an empty "Tool output" row.
+- A declined Grok read shows the refusal without adding the denied file as a read action.
 - **The file check of an installed Antigravity Desktop passes, and a failed check says what failed.** The app's folder can be `antigravity` on disk while Agent Connector asked for `Antigravity`, so the check refused it every 15 minutes. It now takes the letter case on disk; a folder redirected elsewhere is still refused. The line "Offline verification unavailable" in `engine.log` names the client, the kind of check and the reason, without paths, commands or their output.
 - **A lost connection no longer ends the wait for a deployment's approval.** While `carry` waits for the owner it asks again until the request runs out, also after the app was started again. Before, one lost answer ended the command and left a request open that held up the next one for up to 30 minutes. A command that gives up now takes its request back. An approval is still used once only: where the answer to that is lost, nothing starts.
 - **The deployment command works from Claude Code's shell and while the app is still closing.** `carry` and `recover` go on from a copy that now has every file they need; before, both ended at once. The command they print for settling a deployment that was cut short names the installation and the data folder, so it works from any shell. The app starts again also where a shell tells Windows not to look for programs in the current folder. A checkpoint leaves out the app's own `LOCK` files, waits up to 5 s for a file another program has open, and names the file if that doesn't help.
@@ -1093,6 +1099,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **A Settings review of Antigravity or Muse lasts just under 30 days instead of seven,** like one made with the command-line setup tools. A current review keeps its end date. A changed client, account, folder or setting still ends any review at once.
 - Team: while a session waits on tests, a build or something else in its own folder, the engine offers it no further task of the plan until that wait is due.
 - Team autonomy: a listed standby is passed over when it misses a requirement of leading or when its client hasn't reported the current tool list, and the policy view says so (in development, off without a policy).
 - The toolbar and notification dock show Cursor (Grok Build) in place of inactive Grok CLI and Grok Bot readings. Open Usage → Allowances → Other Grok accounts for those readings. Imported conversations and usage keep their original source.
@@ -1342,6 +1349,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   before this release have no record yet: run `install` once to add it. Merged in PR #97, 2026-12-10. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
 
 ### Planned
+
+- **Agent Connector calls that only report, without a card in managed sessions.** Proposed, not approved and not built. A test measures what each of these calls writes. [ADR 0013](docs/adr/0013-observational-calls.md).
 
 - **Provider Capability Registry, phases 3 to 7** (outside sources, and other parts of the engine reading it). Not approved.
   [Provider Capability Registry](docs/provider-capability-registry.md).

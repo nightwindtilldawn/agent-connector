@@ -72,7 +72,7 @@ async function installedAcp(client: AcpClient, options: Options, release: Native
           }
         : undefined;
       await verifyAccount?.();
-      const { input, output, child, cwd } = await pipes.open(context);
+      const { input, output, child, cwd, processEnd } = await pipes.open(context);
       if (signal.aborted || !admitted()) throw Error("Native startup cancelled.");
       let session: string | undefined;
       const { integration } = await acpSession(client.dialect, {
@@ -84,6 +84,7 @@ async function installedAcp(client: AcpClient, options: Options, release: Native
         db,
         access,
         signal,
+        stopReason: () => processEnd() ?? context.stopReason?.(),
         verifyAccount,
         windowMs: context.promptWindowMs,
         // The client can update itself. A replaced copy was never reviewed.

@@ -4,6 +4,19 @@ import type { Readable, Writable } from "node:stream";
 
 const FRAME_LIMIT = 256 * 1024;
 
+/** First observed pipe event. EOF alone cannot establish that the process crashed. */
+export type AcpPipeEnd =
+  | "local-close"
+  | "transport-end"
+  | "transport-close"
+  | "transport-error"
+  | "write-failed"
+  | "frame-limit"
+  | "invalid-json"
+  | "invalid-rpc"
+  | "handler-error"
+  | "response-timeout";
+
 export function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
@@ -35,7 +48,7 @@ export class AcpPipe {
   onNotice?: (method: string, params: unknown) => void;
   onPermission?: (params: unknown, answer: (result: object) => void) => boolean;
   onTimeout?: () => void;
-  onClosed?: () => void;
+  onClosed?: (cause: AcpPipeEnd) => void;
   private readonly input: Writable;
 
   constructor(input: Writable, output: Readable, frameLimit = FRAME_LIMIT) {
@@ -46,26 +59,32 @@ export class AcpPipe {
         const newline = chunk.indexOf(10, start);
         const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
         if (this.frame.length + part.length > frameLimit) {
-          this.close();
+          this.close("frame-limit");
           return;
         }
         this.frame = Buffer.concat([this.frame, part]);
         if (newline < 0) break;
         const frame = this.frame;
         this.frame = Buffer.alloc(0);
+        let message: unknown;
         try {
-          this.receive(JSON.parse(frame.toString("utf8")));
+          message = JSON.parse(frame.toString("utf8"));
         } catch {
-          this.close();
+          return this.close("invalid-json");
+        }
+        try {
+          this.receive(message);
+        } catch {
+          this.close("handler-error");
         }
         start = newline + 1;
       }
     });
-    output.once("end", () => this.close());
-    output.once("close", () => this.close());
-    output.on("error", () => this.close());
-    input.once("close", () => this.close());
-    input.on("error", () => this.close());
+    output.once("end", () => this.close("transport-end"));
+    output.once("close", () => this.close("transport-close"));
+    output.on("error", () => this.close("transport-error"));
+    input.once("close", () => this.close("transport-close"));
+    input.on("error", () => this.close("transport-error"));
   }
 
   get open() {
@@ -78,7 +97,7 @@ export class AcpPipe {
 
   private expire = () => {
     this.onTimeout?.();
-    this.close();
+    this.close("response-timeout");
   };
 
   call(method: string, params: object, timeoutMs: number): Promise<unknown> {
@@ -113,10 +132,10 @@ export class AcpPipe {
     if (this.open && this.waiting) this.write({ method: "session/cancel", params: { sessionId } });
   }
 
-  close() {
+  close(cause: AcpPipeEnd = "local-close") {
     if (this.closed) return;
     this.closed = true;
-    this.onClosed?.();
+    this.onClosed?.(cause);
     const pending = this.takePending();
     pending?.reject(new Error("The ACP pipe closed before a valid response."));
   }
@@ -131,17 +150,17 @@ export class AcpPipe {
   private write(fields: object) {
     try {
       this.input.write(JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n", (error) => {
-        if (error) this.close();
+        if (error) this.close("write-failed");
       });
     } catch {
-      this.close();
+      this.close("write-failed");
     }
   }
 
   private receive(value: unknown) {
     if (this.pending && Date.now() >= this.pending.deadline) return this.expire();
     const message = object(value);
-    if (message?.jsonrpc !== "2.0") return this.close();
+    if (message?.jsonrpc !== "2.0") return this.close("invalid-rpc");
     const { id, method, params, result } = message;
     if (typeof method === "string") {
       if (id === undefined) {
@@ -154,11 +173,11 @@ export class AcpPipe {
           if (!this.onPermission?.(params, answer)) answer({ outcome: { outcome: "cancelled" } });
         } else this.write({ id, error: { code: -32601, message: "Host method unavailable" } });
       } else {
-        this.close();
+        this.close("invalid-rpc");
       }
       return;
     }
-    if (id !== this.pending?.id || !this.pending || "result" in message === "error" in message) return this.close();
+    if (id !== this.pending?.id || !this.pending || "result" in message === "error" in message) return this.close("invalid-rpc");
     const pending = this.takePending()!;
     if ("error" in message) pending.reject(new AcpRefusal(message.error));
     else pending.resolve(result);

@@ -135,9 +135,9 @@ export class ExecutionProfile {
     return this.supervised ? [...core, "billing" as const, ...(this.collaborationRequired ? ["collaboration" as const] : [])] : core;
   }
 
-  /** End only the decision held by this supervised launch. Never withdraw a newer owner choice. */
+  /** Return whether this launch still held the decision. Never withdraw a newer owner choice. */
   endSupervised(revision: string) {
-    if (!this.supervised || this.revision !== revision || !this.options) return;
+    if (!this.supervised || this.revision !== revision || !this.options) return false;
     this.options = undefined;
     this.revision = randomUUID();
     try {
@@ -145,6 +145,7 @@ export class ExecutionProfile {
     } catch {
       // A failed audit must never preserve consent or prevent shutdown.
     }
+    return true;
   }
 
   /** Admission for new effects only. Never gate Stop or teardown on consent. */
