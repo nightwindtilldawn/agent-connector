@@ -129,7 +129,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - **An allowed read no longer closes an Antigravity or Muse session when the client words it differently afterwards.** A later report may name the same file with other arguments, as a location or as a `file:` address, and may add a line range. Another file, an added command or anything that can't be matched still closes the session, which now says that the report does not match rather than that another action was taken. Edits, commands, moves and deletions are compared as before. The engine log names the fields that differed, never their contents.
-- **Managed sessions can read and change ordinary files whose names only mention a secret.** Antigravity, Muse and Grok were refused files such as `tokens.css`, `secret-file.ts` and `session-key.test.ts`. Style sheets and programs named for what they do with secrets are now ordinary. `api-key.ts`, `secrets.py`, key files, and everything in a folder named for secrets stay out. Edits still need a card.
+- **Managed sessions can read and change ordinary files whose names only mention a secret.** Antigravity, Muse and Grok were refused files such as `tokens.css`, `secret-file.ts` and `session-key.test.ts`. Style sheets and programs named for what they do with secrets are now ordinary. `api-key.ts`, `secrets.py`, key files, and programs and data in a folder named for secrets stay out. Edits still need a card.
 - **A read request that also carries a command is declined.** Antigravity sessions, and others that use the same protocol, allowed it without a card when its file was an ordinary one in the workspace. A command named only in the announcement counts too, and so do arguments that can't be checked. A read or search that finishes with a command and without asking closes the session.
 - An action that a managed session allowed shows by name in the conversation, such as "Read package.json", instead of an empty "Tool output" row.
 - **The deployment command works from Claude Code's shell and while the app is still closing.** `carry` and `recover` go on from a copy that now has every file they need; before, both ended at once. The command they print for settling a deployment that was cut short names the installation and the data folder, so it works from any shell. The app starts again also where a shell tells Windows not to look for programs in the current folder. A checkpoint leaves out the app's own `LOCK` files, waits up to 5 s for a file another program has open, and names the file if that doesn't help.
@@ -1318,6 +1318,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   before this release have no record yet: run `install` once to add it. Merged in PR #97, 2026-12-10. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
 
 ### Planned
+
+- **Agent Connector calls that only report, without a card in managed sessions.** Proposed, not approved and not built. A test measures what each of these calls writes. [ADR 0013](docs/adr/0013-observational-calls.md).
 
 - **Provider Capability Registry, phases 3 to 7** (outside sources, and other parts of the engine reading it). Not approved.
   [Provider Capability Registry](docs/provider-capability-registry.md).
