@@ -10,7 +10,7 @@ export const KEPT_MS = 90 * 24 * 60 * 60_000;
 export function tidyDevelopment(db: Db, now: number): number {
   const before = now - KEPT_MS;
   const gone = [
-    "DELETE FROM development_notices WHERE settled_at < $before AND NOT EXISTS (SELECT 1 FROM development_overlaps o WHERE o.id = about AND o.closed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM development_failures f WHERE f.id = about AND f.closed_at IS NULL)",
+    "DELETE FROM development_notices WHERE settled_at < $before AND NOT EXISTS (SELECT 1 FROM development_overlaps o WHERE o.id = about AND o.closed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM development_failures f WHERE f.id = about AND f.closed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM development_branches b WHERE b.id = about AND b.state IN ('active', 'complete'))",
     "DELETE FROM development_overlaps WHERE closed_at < $before",
     "DELETE FROM development_failures WHERE closed_at < $before",
     "DELETE FROM development_reruns WHERE at < $before",

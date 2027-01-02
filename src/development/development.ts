@@ -10,7 +10,7 @@ import { CiMonitor, type CiSource } from "./ci.ts";
 import { GithubActions } from "./ci-github.ts";
 import { type Runner, runCommand } from "./command.ts";
 import { GitRepository, type SourceControl } from "./git.ts";
-import { IntegrationManager } from "./integration.ts";
+import { ENGINE_ENDS, IntegrationManager } from "./integration.ts";
 import { Notices, type NoticesDeps } from "./notices.ts";
 import type { AgentCaller } from "../working-claims.ts";
 import { DevelopmentError, DevelopmentProjects } from "./settings.ts";
@@ -157,7 +157,10 @@ export class Development {
   private current(project: string, { kind, about, facts }: Parameters<NoticesDeps["current"]>[1]): boolean {
     if (this.branches.retargeted(project)) return false;
     if (kind === "integration-failed") return this.integrations.view(about)?.stale === null;
-    if (kind === "ci-failed") return this.branches.rows(project).some((r) => r.ref === facts.branch && r.commit_id === facts.commit);
+    if (kind === "integration-interrupted") return this.integrations.unanswered(about);
+    if (kind === "ci-silent" && !this.projects.asksGithub(project)) return false;
+    if (kind === "ci-failed" || (kind === "ci-silent" && facts.commit))
+      return this.branches.rows(project).some((r) => r.ref === facts.branch && r.commit_id === facts.commit);
     return true;
   }
 
@@ -205,16 +208,17 @@ export class Development {
       ...branches,
       trouble: branches.trouble ?? this.troubles.get(project) ?? this.ci.trouble(project),
       failures: this.ci.view(project),
+      silent: this.ci.silent(project),
       integrations: this.integrations.list(project),
       resolutions: this.integrations.resolutions(project),
       unheard: this.projects.of(project).mode === "coordinate" ? this.notices.unheard(project) : [],
     };
   }
 
-  /** Ends what runs, before the engine does. What was running is recorded as interrupted. */
+  /** Ends what runs, before the engine does. What was running is recorded as interrupted, and told to the session that asked for it. */
   async close(): Promise<void> {
     for (const project of this.integrations.busy()) {
-      this.integrations.stop(project);
+      this.integrations.stop(project, ENGINE_ENDS);
       await this.integrations.settled(project);
     }
   }

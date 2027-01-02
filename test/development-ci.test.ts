@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { AGAIN_MS } from "../src/development/ci.ts";
 import { classify, type Known, type Outcome, readLog } from "../src/development/ci-rules.ts";
 import { repositoryOf } from "../src/development/ci-github.ts";
+import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
 import { FakeGithub, fails, gathers, type Job, jobId, passes } from "./development-github.ts";
 import type { EngineSender } from "../src/messaging/messenger.ts";
@@ -244,6 +245,144 @@ test("what became of a branch's checks goes to whoever holds its task now, and w
   w.push([fails("tests", "c")]);
   await w.pass();
   assert.deepEqual(all(), [[], [], ["ci-failed"], ["ci-failed"]]);
+});
+
+test("finished work whose checks say nothing for an hour is told to those who lead once, also after a restart, until a result comes", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  let engine = { ...w };
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n; i += 10) {
+      w.later(10 * 60_000);
+      await engine.look();
+    }
+  };
+  const finish = (commit: string) => w.branches.complete(w.caller(WORKER), "feature", commit);
+  const waiting = (who = LEAD) => w.notices.waiting(w.repo.path, who);
+  const { commit } = w.push();
+  await minutes(180);
+  assert.deepEqual([waiting(), w.ci.silent(w.repo.path)], [0, []], "nobody has said that it is finished");
+
+  await finish(commit);
+  const at = w.clock();
+  await minutes(50);
+  const run = w.github.run(commit, [{ name: "tests" }]);
+  assert.equal(waiting(), 0);
+  engine = { ...w, ...w.restart() };
+  await minutes(20);
+  const [notice, ...more] = w.notices.take(w.repo.path, LEAD);
+  assert.deepEqual([notice?.kind, notice?.facts, more], ["ci-silent", { branch: "feature", commit, task: null, since: at, running: 1 }, []]);
+  engine = { ...w, ...w.restart() };
+  await minutes(180);
+  // Nor after the time that settled notices are kept.
+  tidyDevelopment(w.db, w.clock() + 2 * KEPT_MS);
+  await minutes(10);
+  assert.deepEqual([waiting(), waiting(WORKER)], [0, 0], "one word, and none to the worker");
+  assert.deepEqual(
+    engine.ci.silent(w.repo.path).map((s) => [s.ref, s.since, s.running, s.why]),
+    [["feature", at, 1, null]],
+  );
+  w.github.now(run, [passes()]);
+  await minutes(10);
+  assert.deepEqual([waiting(), engine.ci.silent(w.repo.path)], [0, []]);
+
+  // One nobody has read yet ends with the result, and when the branch moves on or is opened again.
+  for (const ends of [
+    (commit: string) => void w.github.run(commit, [passes()]),
+    () => void w.push(),
+    () => w.branches.complete(w.caller(WORKER), "feature", null).then(() => {}),
+  ]) {
+    const { commit } = w.push();
+    await minutes(10);
+    await finish(commit);
+    await minutes(70);
+    assert.equal(waiting(), 1);
+    await ends(commit);
+    await minutes(10);
+    assert.deepEqual([waiting(), engine.ci.silent(w.repo.path)], [0, []]);
+  }
+});
+
+test("checks that can't be read for an hour are told to those who lead once, with the finished work that waits for them", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  w.repo.branch("other", { "two.txt": "1\n" });
+  await w.branches.register(w.caller("codex:other"), { branch: "other" });
+  w.repo.branch("done", { "three.txt": "1\n" });
+  await w.branches.register(w.caller("codex:done"), { branch: "done" });
+  w.github.run(w.repo.head("done"), [passes()]);
+  let engine = { ...w };
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n; i += 10) {
+      w.later(10 * 60_000);
+      await engine.look();
+    }
+  };
+  const noted = () =>
+    w.db
+      .prepare("SELECT outcome FROM audit_log WHERE action = 'development-ci-read' ORDER BY id")
+      .all()
+      .map((r) => r.outcome);
+  const news = () => w.notices.take(w.repo.path, LEAD).map((n) => [n.kind, n.facts.branches, n.facts.why]);
+  await minutes(10);
+  await w.branches.complete(w.caller("codex:done"), "done", w.repo.head("done"));
+  w.db
+    .prepare(
+      "INSERT INTO work_proposals (id, claim, task, revision, evidence, state, at) SELECT 'p', id, task, 1, '[]', 'pending', ? FROM work_claims WHERE task = 'task-1'",
+    )
+    .run(w.clock());
+
+  // Once is nothing to speak of.
+  w.github.down = "gh: no connection";
+  await minutes(10);
+  w.github.down = null;
+  await minutes(10);
+  assert.deepEqual(noted(), []);
+  w.github.down = "gh: not signed in";
+  await minutes(40);
+  engine = { ...w, ...w.restart() };
+  await minutes(20);
+  assert.deepEqual(news(), []);
+  await minutes(20);
+  // Not "other", whose work isn't finished, and not "done", whose checks passed.
+  assert.deepEqual(news(), [["ci-silent", ["feature"], "gh: not signed in"]]);
+  assert.deepEqual(
+    engine.ci.silent(w.repo.path).map((s) => [s.ref, s.why]),
+    [["feature", "gh: not signed in"]],
+  );
+  engine = { ...w, ...w.restart() };
+  await minutes(180);
+  assert.deepEqual([news(), noted()], [[], ["failing"]], "once for as long as it lasts");
+
+  w.github.run(w.head(), [passes()]);
+  w.github.down = null;
+  await minutes(40);
+  assert.deepEqual([news(), engine.ci.silent(w.repo.path), noted()], [[], [], ["failing", "read"]]);
+});
+
+test("without anybody who leads, or any agent taking part, the owner is shown silent checks, and with GitHub off nobody waits for any", async (t) => {
+  const w = await world(t);
+  w.github.run(w.main(), [passes()]);
+  const { commit } = w.push();
+  await w.pass();
+  await w.branches.complete(w.caller(WORKER), "feature", commit);
+  w.later(61 * 60_000);
+  await w.look();
+  const shown = () => w.development.view(w.repo.path).silent.map((s) => s.ref);
+  assert.deepEqual([shown(), w.notices.waiting(w.repo.path, WORKER)], [["feature"], 0]);
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  const set = (change: object) => w.projects.save(w.repo.path, { ...settings, ...change }, w.projects.of(w.repo.path).revision);
+  set({ mode: "observe" });
+  w.leads(LEAD);
+  await w.look();
+  assert.deepEqual([shown(), w.notices.waiting(w.repo.path, LEAD)], [["feature"], 0]);
+  set({ github: false });
+  await w.look();
+  assert.deepEqual([shown(), w.notices.waiting(w.repo.path, LEAD)], [[], 0]);
 });
 
 test("a failure whose message may not have reached its worker is told to the leader once an hour later, until it is read or corrected", async (t) => {

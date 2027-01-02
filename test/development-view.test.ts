@@ -24,6 +24,7 @@ import {
   planSays,
   quietSays,
   settingsProblem,
+  silentSays,
   unheardSays,
   upgradeLines,
   wholeChecks,
@@ -153,6 +154,14 @@ test("where two branches meet, whose they are and what to do is said, and an unk
   assert.equal(whose(branch("a", { passedTo: "codex:2" }), named), "codex:2 holds its task now, Longer queue registered it");
   assert.equal(unheardSays({ kind: "ci-failed", branches: ["a"] }), "Failed check: a");
   assert.equal(unheardSays({ kind: "conflict", branches: ["a", "b"] }), "Conflict: a and b");
+  assert.deepEqual(
+    [
+      silentSays({ ref: "a", running: 0, why: null }, "2 h ago"),
+      silentSays({ ref: "a", running: 2, why: null }, "2 h ago"),
+      silentSays({ ref: "a", running: 1, why: "gh: not signed in" }, "2 h ago"),
+    ],
+    ["a: finished 2 h ago, and no check has run.", "a: finished 2 h ago, and 2 checks still running.", "a: nobody could read its checks. That began 2 h ago."],
+  );
   assert.match(correction({ state: "correcting", corrections: 1 } as FailureView, 3), /Correction 2 of 3/);
   assert.match(correction({ state: "escalated", corrections: 1 } as FailureView, 1), /told 1 time, and it still fails/);
   assert.match(correction({ state: "escalated", corrections: 0, class: "infrastructure" } as FailureView, 1), /^No change of the branch corrects this\./);

@@ -118,6 +118,15 @@ export class Notices {
       .run(this.clock(), about, ...(kinds ?? []));
   }
 
+  /** The same of everything of one kind in a project but what is about these. */
+  only(project: string, kind: NoticeKind, about: readonly string[]): void {
+    this.db
+      .prepare(
+        "UPDATE development_notices SET state = 'void', settled_at = ? WHERE project = ? AND kind = ? AND settled_at IS NULL AND about NOT IN (SELECT value FROM json_each(?))",
+      )
+      .run(this.clock(), project, kind, JSON.stringify(about));
+  }
+
   private current(project: string, { kind, about, facts }: Pick<Row, "kind" | "about" | "facts">): boolean {
     return this.deps.current(project, { kind, about, facts: JSON.parse(facts) });
   }

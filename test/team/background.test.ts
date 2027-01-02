@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import type { Runner } from "../../src/development/command.ts";
 import { RESULT_NOTED } from "../../src/team-waits.ts";
 import type { AgentTask, OwnWait } from "../../src/working-claims.ts";
 import { FakeGithub, fails, type Job, passes } from "../development-github.ts";
@@ -22,9 +23,9 @@ const MINUTE = 60_000;
 const BRANCH = "work-a";
 
 /** A rehearsal whose engine reads a GitHub that isn't there. */
-const rehearsed = (run: (h: Harness, github: FakeGithub) => Promise<void>) => {
+const rehearsed = (run: (h: Harness, github: FakeGithub) => Promise<void>, checks?: Runner) => {
   const github = new FakeGithub(() => Date.now());
-  return rehearse((h) => run(h, github), { development: { sources: [github.source()] } });
+  return rehearse((h) => run(h, github), { development: { sources: [github.source()], run: checks } });
 };
 
 /** The rehearsal's project as a repository. Git is given settings of its own: nothing of the owner's is read. */
@@ -407,6 +408,95 @@ test("Team background: a failure whose message may not have reached its worker i
     assert.equal(turnsOf(h, team.worker), turns, "the worker had no turn: it never heard of anything");
     assert.deepEqual(h.parts.development.view(team.project).unheard, [], "the leader has heard, so it isn't the owner's to see");
   }));
+
+test("Team background: work handed in whose checks say nothing wakes its leader once, also with restarts, and a result ends it", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    const { task, claim } = (await shown(h, team)).work("a");
+    const [worker, leader]: [string[], string[]] = [[], []];
+    // It doesn't wait for its checks, and hands its task in. Nobody reviews it.
+    h.agents.script(team.reviewer, async () => {});
+    h.agents.script(team.leader, hears(leader));
+    h.agents.script(team.worker, async (turn) => {
+      const { tasks } = (await turn.call("list_tasks")).result as { tasks: AgentTask[] };
+      const { revision } = tasks.find((t) => t.id === task)!;
+      const proposal = { revision, evidence: [{ label: "branch", ref: BRANCH }] };
+      const answer = await turn.call("report_progress", { claim: claim!.id, proposal });
+      assert.ok(answer.ok && answer.result.ok, JSON.stringify(answer.result));
+    });
+    await h.owner.say(team.worker, "Hand it in.");
+    await h.settle({ idleAdvances: 0 });
+    assert.ok((await shown(h, team)).work("a").proposal);
+    h.agents.script(team.worker, hears(worker));
+
+    const silent = () => h.parts.development.view(team.project).silent.map((s) => [s.ref, s.running]);
+    for (let i = 0; i < 4; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    await restarts(h);
+    assert.deepEqual([leader, silent()], [[], []], "checks take their time");
+    for (let i = 0; i < 3; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([leader, silent()], [["ci-silent"], [[BRANCH, 1]]]);
+    await restarts(h);
+    for (let i = 0; i < 8; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([leader, worker], [["ci-silent"], []], "one word, and none to the worker");
+
+    w.ends(w.first(), [passes()]);
+    for (let i = 0; i < 2; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([leader, silent()], [["ci-silent"], []]);
+  }));
+
+test("Team background: the session that asked for an integration is woken once when a restart cuts that short, and nothing starts it again", () => {
+  let began = 0;
+  const hangs: Runner = (_, { signal }) => {
+    began++;
+    return new Promise((done) => signal.addEventListener("abort", () => done({ passed: false, exit: null, ms: 1, tail: "" })));
+  };
+  return rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    await w.settings({ mode: "coordinate", wake: true, checks: [{ id: "test", label: "Tests", command: "npm test", minutes: 5 }] }, 1);
+    const [worker, leader]: [string[], string[]] = [[], []];
+    let asked = "";
+    h.agents.script(team.worker, async (turn) => {
+      await turn.call("development", { action: "complete", branch: BRANCH, commit: w.repo.head(BRANCH) });
+      const { result } = await turn.call("development", { action: "integrate", branches: [BRANCH] });
+      assert.ok(result.ok, JSON.stringify(result));
+      asked = result.integration.id;
+    });
+    await h.owner.say(team.worker, "Try it with the target.");
+    await h.settle({ idleAdvances: 0 });
+    h.agents.script(team.worker, hears(worker));
+    h.agents.script(team.leader, hears(leader));
+    while (!began) await new Promise((r) => setTimeout(r, 20));
+    const turns = turnsOf(h, team.worker);
+
+    await restarts(h);
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 2; i++) {
+        h.advance(10 * MINUTE);
+        await w.pass();
+      }
+      assert.deepEqual([worker, leader, turnsOf(h, team.worker)], [["integration-interrupted"], [], turns + 1]);
+      await restarts(h);
+    }
+    const { integrations } = h.parts.development.view(team.project);
+    assert.deepEqual([integrations.map((i) => [i.id, i.state]), began], [[[asked, "interrupted"]], 1]);
+  }, hangs);
+});
 
 test("Team background: what the checks say follows the task: to the leader while nobody holds it, then to its next holder, which takes the branch over", () =>
   rehearsed(async (h, github) => {

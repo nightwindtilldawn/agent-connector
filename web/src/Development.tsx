@@ -32,6 +32,7 @@ import {
   type SettingsDraft,
   settingsProblem,
   short,
+  silentSays,
   unheardSays,
   wholeChecks,
   whose,
@@ -171,6 +172,13 @@ function ProjectDevelopment({ heading: Heading = "h2", ...place }: Place & { hea
             <StatusItem key={l.id} tone={l.tone} label={l.label} value={l.value} />
           ))}
           {waiting > 0 && <StatusItem tone="warning" label="Needs you" value={waiting === 1 ? "1 resolution" : `${waiting} resolutions`} />}
+          {view.silent.length > 0 && (
+            <StatusItem
+              tone="warning"
+              label="No check result"
+              value={view.silent.length === 1 ? "1 finished branch" : `${view.silent.length} finished branches`}
+            />
+          )}
           {view.unheard.length > 0 && <StatusItem tone="warning" label="News" value={`${view.unheard.length} may not have arrived`} />}
         </StatusList>
       )}
@@ -295,6 +303,11 @@ function Branches({ view, nameOf, openSession }: Part) {
           ` ${view.leftOut === 1 ? "1 older branch that is nobody’s isn’t" : `${view.leftOut} older branches that are nobody’s aren’t`} compared.`}
       </p>
       {quiet && <Notice tone={quiet.tone === "success" ? "success" : "neutral"}>{quiet.value}</Notice>}
+      {view.silent.length > 0 && (
+        <Notice tone="warning" title="Finished work without a check result">
+          {view.silent.map((s) => silentSays(s, timeAgo(s.since))).join(" ")} This goes away when a result comes.
+        </Notice>
+      )}
       {meets.map((o) => {
         const { title, says, advice } = meeting(view, o);
         const sessions = [o.one, o.other].flatMap((id) => worksOn(view.branches.find((b) => b.id === id)) ?? []);

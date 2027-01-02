@@ -24,6 +24,9 @@ reasons are in [ADR 0010](adr/0010-development-coordination.md).
   and its earlier session only if it finished the task itself. The new holder takes the registration over by naming the task. The earlier one can't register, complete, reopen, release or integrate the branch any more. Nothing is taken from a session that still holds the task.
 - **News that may not have arrived.** A message whose delivery nobody can confirm is never sent to its session again. If the session hasn't read it an hour later, the leaders are told the same once, with whom it was for.
   Where nobody leads, or a leader's message is uncertain too, the page shows it to the owner. It ends when the session reads it or the finding no longer holds.
+- **Checks that say nothing.** Finished work (a branch reported complete, or its task handed in) whose commit has had no result from GitHub for an hour is told to the leaders once. So is it when its checks can't be read for an hour, once for as long as that lasts.
+  The page shows both to the owner. It ends by itself when a result comes, the branch moves on, or the work is opened again. Nothing is run again because of it.
+- **An integration that was cut short.** Where the engine stopped in the middle, or something in it failed, the session that asked for it is told once. Nothing starts it again by itself. Checks that had finished aren't repeated when somebody does.
 - **Deployments.** Every version that runs is on record, with who put it there and on whose approval, or that nobody recorded it.
 - **Restorations.** The plan says beforehand what would be lost. The owner approves that exact plan in the desktop app.
 
@@ -77,6 +80,7 @@ More of them, dark and narrow, are in `docs/screenshots/development-*.png`. `nod
 | Engine, agent tool, routes | `src/development/development.ts`, `notices.ts`, `tool.ts`, `api.ts`, `src/deployment/page.ts` | reviewed at `499bbbe1`. What a session sees and hears, and when it is woken, was corrected after the tenth to thirteenth reviews and the sixteenth, and reviewed at `f0cee5ec` |
 | Page | `web/src/Development.tsx`, `Deployments.tsx`, `development-view.ts` | reviewed at `499bbbe1`. Pictures in `docs/screenshots/development-*.png` |
 | Acceptance rehearsal | `test/development-rehearsal.test.ts` | reviewed at `499bbbe1`. 17 steps, with the engine started again after each |
+| What goes on when nobody is there: a machine's failure that becomes a real one, a task that passes on, news that may not have arrived, checks that say nothing, an integration that was cut short | `ci.ts`, `branches.ts`, `notices.ts`, `integration.ts`, the tool and the page | built, not reviewed yet |
 
 ## Reviews and checks
 
@@ -209,6 +213,7 @@ Now it waits for that Git, or for its lock to be at rest. One after the sixth re
 - Once the corrections allowed are used up nobody is told of that check of that branch again, also when it passes for a while and fails anew. The page and the tool's `status` still show it. That a machine caused it is told once, and once more after each time its session was told to correct it. Whoever holds the branch's task, or leads, only since then is told once too.
 - A branch follows its task only where its session registered it. Registered without naming a task, it counts for the one its session was seen to hold alone. A branch that is known by its folder only stays that session's.
 - News that never left, because its session is closed or paused or a limit holds it back, waits to be read. Only a message that left and can't be confirmed is passed on.
+- Of a commit that has some results, a check that never ends is shown as running, and nobody is told of it while GitHub can be read. An integration that ends because a branch moved, or because the owner stopped it, tells nobody: it is shown as what it is.
 - A version from before 5 December 2026 doesn't know the lock, so nothing goes back to one.
 - After the stop, other programs than engines can still write. No file of the owner's is written over: what is there is moved to the run's folder and looked at after that, and the gate is opened only on files that nobody has touched since the last look. What remains is the moment of that check, about 0.1 s for this repository's 1,472 files and next to nothing for the ledger, which comes last, and a write that leaves the file's time as it was. Packages that were prepared or put aside aren't compared.
 - That needs a drive on which a file can have a second name (NTFS). On another a restoration with data is refused before anything is moved. The replaced files stay in the run's folder beside its checkpoint, and nothing removes them.

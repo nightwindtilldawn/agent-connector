@@ -16,7 +16,7 @@ import { classify, follows, type Known, type Log, type Outcome, readLog } from "
 import { sideBySide } from "./git.ts";
 import type { Notices } from "./notices.ts";
 import type { DevelopmentProjects } from "./settings.ts";
-import type { CiClass, CiSummary, FailureView } from "./types.ts";
+import type { CiClass, CiSummary, FailureView, SilentView } from "./types.ts";
 
 export interface CiRun {
   run: string;
@@ -73,6 +73,10 @@ const LOG_TRIES = 3;
 const TOLD = 12;
 /** A run that was asked for again, by the engine or by anybody, is waited for this long. Then its failure is told as it is. */
 export const AGAIN_MS = 15 * 60_000;
+/** Finished work waits this long for a check to say something of it, or for its checks to be readable. Then those who lead are told. */
+export const SILENT_MS = 60 * 60_000;
+/** What the audit log has of a source that can't be read, and that it can be again. */
+const READ = "development-ci-read";
 /** After an error a source is left alone for a while, twice as long each time. */
 const REST_MS = 60_000;
 const MOST_REST_MS = 30 * 60_000;
@@ -141,7 +145,11 @@ export class CiMonitor {
   private readonly clock: () => number;
   private readonly passing = new Map<string, Promise<void>>();
   private readonly unread = new Map<string, number>();
-  private readonly rests = new Map<string, { until: number; ms: number; why: string }>();
+  private readonly rests = new Map<string, { until: number; ms: number; why: string; since: number }>();
+  /** Each source's outage that is on record, by its project. Null: none. Unset: nobody has looked yet. */
+  private readonly outages = new Map<string, { since: number; why: string } | null>();
+  /** What was silent when it was last asked: whoever shows it is told when that changes. */
+  private readonly quiet = new Map<string, string>();
 
   constructor(db: Db, deps: CiDeps) {
     this.db = db;
@@ -256,11 +264,34 @@ export class CiMonitor {
         });
       }
       this.rests.delete(name);
+      if (this.outage(name)) this.note(name, null);
     } catch (error) {
       if (error instanceof TurnedOff) return;
       const ms = Math.min(MOST_REST_MS, rest ? rest.ms * 2 : REST_MS);
-      this.rests.set(name, { until: this.clock() + ms, ms, why: (error as Error).message });
+      const [now, why] = [this.clock(), (error as Error).message];
+      const since = this.outage(name)?.since ?? rest?.since ?? now;
+      this.rests.set(name, { until: now + ms, ms, why, since });
+      // From the second failure in a row on, with the time of the first: one lost request isn't worth a line.
+      if (rest && !this.outage(name)) this.note(name, { since, why });
     }
+  }
+
+  /**
+   * Since when a source can't be read. It is asked of the audit log once: an engine that starts while it lasts goes on
+   * from there, so nobody waits another hour for the word, or is told twice.
+   */
+  private outage(name: string): { since: number; why: string } | null {
+    const known = this.outages.get(name);
+    if (known !== undefined) return known;
+    const last = this.db.prepare("SELECT at, outcome, reason FROM audit_log WHERE action = ? AND subject = ? ORDER BY id DESC LIMIT 1").get(READ, name);
+    const found = last?.outcome === "failing" ? { since: Number(last.at), why: String(last.reason) } : null;
+    this.outages.set(name, found);
+    return found;
+  }
+  private note(name: string, outage: { since: number; why: string } | null): void {
+    const outcome = outage ? "failing" : "read";
+    new AuditLog(this.db).record({ kind: "system", component: "development" }, READ, name, outcome, outage?.why ?? null, outage?.since ?? this.clock());
+    this.outages.set(name, outage);
   }
 
   /** Records runs. One that is finished keeps what it said: only a pending one changes. */
@@ -381,9 +412,78 @@ export class CiMonitor {
           if (f) again.push(...this.follow(project, branch, f, settings, whose, now));
         }
       }
+      changed = this.tellSilent(project) || changed;
     });
     if (changed) this.deps.onChange?.();
     return again;
+  }
+
+  // ---- checks that say nothing ----
+
+  /**
+   * Finished work that has waited an hour for its checks: nothing was ever said of its commit, or (`why`) a service can't
+   * be read for so long. Only where a service is read at all. It is asked each time, so it ends by itself.
+   */
+  silent(project: string): SilentView[] {
+    if (!this.deps.projects.asksGithub(project)) return [];
+    const now = this.clock();
+    const failing = this.deps.sources.flatMap((s) => this.outage(`${s.id} ${project}`) ?? this.rests.get(`${s.id} ${project}`) ?? []);
+    const outage = failing.sort((a, b) => a.since - b.since)[0];
+    const runs = this.db.prepare(
+      "SELECT coalesce(sum(state = 'pending'), 0) AS running, coalesce(sum(state <> 'pending'), 0) AS ended FROM development_runs WHERE project = ? AND commit_id = ? AND source <> ?",
+    );
+    return this.open(project).flatMap((b): SilentView[] => {
+      const at = b.base === b.commit_id ? null : this.proposedAt(b);
+      if (at === null) return [];
+      const { running, ended } = runs.get(project, b.commit_id, LOCAL) as { running: number; ended: number };
+      const about = { branch: b.id, ref: b.ref, commit: b.commit_id, task: b.task, running: Number(running) };
+      // While a service can't be read, what it said until then is all there is.
+      if (!ended && (outage?.since ?? now) - at >= SILENT_MS) return [{ ...about, since: at, why: null }];
+      if (outage && now - outage.since >= SILENT_MS && (running || !ended)) return [{ ...about, since: outage.since, why: outage.why }];
+      return [];
+    });
+  }
+
+  /** Since when the work on a branch is proposed at the commit it is at: reported finished there, or its task handed in. Null: it isn't. */
+  private proposedAt(b: BranchRow): number | null {
+    const changed = Number(b.changed_at);
+    const said = this.db.prepare("SELECT min(at) AS at FROM audit_log WHERE at >= ? AND action = 'development-complete' AND subject = ? AND reason = ?");
+    const finished = b.state === "complete" ? (said.get(changed, b.project, `${b.ref}@${b.commit_id}`)?.at ?? changed) : null;
+    // One of an earlier claim says nothing once another session is at the task again.
+    const handed = this.db
+      .prepare(
+        `SELECT p.at FROM work_proposals p WHERE p.task = ? AND p.state IN ('pending', 'confirmed')
+           AND NOT EXISTS (SELECT 1 FROM work_claims c WHERE c.task = p.task AND c.state = 'active' AND c.id <> p.claim) ORDER BY p.at DESC LIMIT 1`,
+      )
+      .get(b.task)?.at;
+    const times = [finished, handed ?? null].filter((at) => at !== null).map(Number);
+    return times.length ? Math.max(changed, Math.min(...times)) : null;
+  }
+
+  /** Each is told once to those who lead: of a commit that nothing was said of, and of a service for as long as it can't be read. */
+  private tellSilent(project: string): boolean {
+    const { branches, notices } = this.deps;
+    const silent = this.silent(project);
+    if (this.deps.projects.of(project).mode === "coordinate") {
+      const about = new Set<string>();
+      const unread = new Map<string, SilentView[]>();
+      for (const s of silent) {
+        const { branch, ref, commit, task, since, running, why } = s;
+        const leaders = branches.leaders(project, [task]);
+        about.add(why === null ? branch : `ci-unread:${since}`);
+        if (why === null)
+          notices.tell(project, leaders, "ci-silent", branch, `ci-silent:${branch}:${commit}`, [ref], { branch: ref, commit, task, since, running });
+        else for (const leader of leaders) unread.set(leader, [...(unread.get(leader) ?? []), s]);
+      }
+      for (const [leader, its] of unread) {
+        const [id, refs] = [`ci-unread:${its[0]!.since}`, its.map((s) => s.ref)];
+        notices.tell(project, [leader], "ci-silent", id, id, refs, { branches: refs, since: its[0]!.since, why: its[0]!.why });
+      }
+      notices.only(project, "ci-silent", [...about]);
+    }
+    const [before, now] = [this.quiet.get(project) ?? "", silent.map((s) => `${s.branch} ${s.commit} ${s.since}`).join()];
+    this.quiet.set(project, now);
+    return before !== now;
   }
 
   /** Whether it failed only because others of the same run did. */

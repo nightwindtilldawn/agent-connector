@@ -14,6 +14,7 @@ import type {
   IntegrationInput,
   IntegrationView,
   OverlapView,
+  SilentView,
   UnheardView,
 } from "../../src/development/types.ts";
 import type { Tone } from "./team-view.ts";
@@ -116,11 +117,19 @@ const NEWS: Record<UnheardView["kind"], string> = {
   "ci-failed": "Failed check",
   "ci-escalated": "Check that needs a decision",
   "ci-verified": "Check that passes again",
+  "ci-silent": "Checks that say nothing",
   "integration-failed": "Integration that failed",
+  "integration-interrupted": "Integration that was cut short",
   resolution: "Resolution",
 };
 /** News that may not have arrived: what it is, and of which branches. */
 export const unheardSays = (u: Pick<UnheardView, "kind" | "branches">) => `${NEWS[u.kind]}: ${listed(u.branches)}`;
+
+/** Finished work whose checks say nothing: of which branch, and whether there is no result or nobody can read it. `ago`: since when. */
+export function silentSays(s: Pick<SilentView, "ref" | "running" | "why">, ago: string): string {
+  if (s.why !== null) return `${s.ref}: nobody could read its checks. That began ${ago}.`;
+  return `${s.ref}: finished ${ago}, and ${s.running ? `${counted(s.running, "check")} still running` : "no check has run"}.`;
+}
 
 /** Git's own word for each kind of conflict, in plainer ones. One that isn't here is shown as Git says it. */
 const REASONS: Record<string, string> = {

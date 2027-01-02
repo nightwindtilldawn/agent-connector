@@ -24,6 +24,10 @@ const NEXT: Record<NoticeView["kind"], string> = {
   "ci-verified": "The correction passed. Nothing more is needed.",
   "integration-failed":
     "The combination doesn't pass or doesn't merge. Where two branches conflict, one of their sessions can propose a commit that has both in it, with action resolve. The owner approves it.",
+  "integration-interrupted":
+    "The integration was cut short before it had a result, because Agent Connector stopped or something in it failed. Nothing starts it again by itself. If the result is still needed, use action integrate with the same branches. Checks that had finished aren't repeated.",
+  "ci-silent":
+    "facts.why missing or null: this finished work has had no check result since facts.since. Look whether its commit was pushed and whether its checks run at all. facts.why set: the checks of these branches can't be read since facts.since, for that reason, and the owner may have to restore access. Don't take the work as checked until a result comes. This ends by itself then.",
   resolution: "The owner decided on a resolution.",
 };
 
@@ -88,6 +92,7 @@ export function developmentTool(development: Development, refused: (call: Pick<T
       failures: view.failures
         .filter((f) => concerns(refsOf(f.branch)) && f.state !== "superseded")
         .map((f) => ({ ...f, branch: named.get(f.branch)?.ref ?? null })),
+      silentChecks: view.silent.filter((s) => concerns([s.ref])).map(({ ref, branch: _, ...s }) => ({ branch: ref, ...s })),
       integrations: view.integrations
         .filter((i) => concerns(i.inputs.map((x) => x.ref)))
         .slice(0, 3)
