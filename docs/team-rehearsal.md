@@ -185,7 +185,10 @@ To add a proof, read the test's body first, and say in `shows` what it asserts. 
 What these tests can't show:
 
 - **Context exhaustion (20).** The engine reads the end of such a turn from the logs of Claude Code, Codex, Grok and DeepSeek Harness, and can't tell it from another error. It never learns of a compaction. For Antigravity and Muse it reads no end of a turn at all. The tests' log lines are made up after each client's format: no real session was driven into its limit. Afterwards `list_tasks` shows the session its claim and progress, and not its own earlier notes.
+- **A turn that hangs (4)** can't be told from one that works in silence. Its task is listed after an hour, and its session is never replaced for that.
 - **Interrupted upgrades (28)** are tried at every ledger step from 55 on.
+- **The page (30)** is tested by its own reading code, with a clock and answers of the test. No browser shows it.
+- **A full disk (31)** is the ledger's: `test/team/scenarios-disk.test.ts` refuses its commits as SQLite does for want of space. What the engine writes to other files isn't tried. The scenario isn't proven yet: the run recovers, but `src/main.ts` has timers that don't catch such a failure, and the engine's process would end at one.
 - **Real clients.** The agents are test agents here as everywhere on this page.
 
 ## The demo command
