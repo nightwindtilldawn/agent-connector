@@ -280,17 +280,19 @@ export function OwnerRecords({
           <div className="ui-row-text">
             <span className="ui-row-label">Shared Memory</span>
             <span className="ui-row-help">
-              {latest.sharedWithSessions
-                ? "Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above."
-                : earlierShare === undefined
-                  ? "Checking for shared revisions…"
-                  : earlierShare
-                    ? "An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision."
-                    : !current
-                      ? "Not shared with sessions. This record has a newer revision. Select it again to share that one."
-                      : body !== current.body || grounds
-                        ? "Not shared with sessions. Save changes and select the saved revision to share it."
-                        : "Not shared with sessions"}
+              {latest.sharedWithSessions && !current
+                ? "A newer revision is shared with sessions. Select this record again to see it. Stop sharing it in Shared records above."
+                : latest.sharedWithSessions
+                  ? "Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above."
+                  : earlierShare === undefined
+                    ? "Checking for shared revisions…"
+                    : earlierShare
+                      ? "An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision."
+                      : !current
+                        ? "Not shared with sessions. This record has a newer revision. Select it again to share that one."
+                        : body !== current.body || grounds
+                          ? "Not shared with sessions. Save changes and select the saved revision to share it."
+                          : "Not shared with sessions"}
             </span>
           </div>
           {current && !current.sharedWithSessions && earlierShare === false && body === current.body && !grounds && (

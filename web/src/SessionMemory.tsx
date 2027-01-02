@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { SessionMemoryPair, SessionMemoryView } from "../../src/api-types.ts";
 import { api, ApiWriteError } from "./api.ts";
 import { AccessHistory, permissions, ProjectTrust } from "./ProjectTrust.tsx";
@@ -38,24 +38,25 @@ function ReviewRequest({
   pending,
   root,
   busy,
+  ref,
   allow,
   cancel,
 }: {
   pending: SessionMemoryPair;
   root: string;
   busy: boolean;
+  ref: RefObject<HTMLFieldSetElement | null>;
   allow: (read: boolean, contribute: boolean) => void;
   cancel: () => void;
 }) {
   const [read, setRead] = useState(false);
   const [contribute, setContribute] = useState(false);
   const [trusted, setTrusted] = useState(false);
-  const review = useRef<HTMLFieldSetElement>(null);
   // The code field it replaces had the focus.
-  useEffect(() => review.current?.focus(), []);
+  useEffect(() => ref.current?.focus(), [ref]);
   return (
     <div className="ui-row ui-row--stack">
-      <fieldset ref={review} tabIndex={-1} disabled={busy} className="ui-fieldset ui-stack session-pair" aria-label="Confirm the requesting session">
+      <fieldset ref={ref} tabIndex={-1} disabled={busy} className="ui-fieldset ui-stack session-pair" aria-label="Confirm the requesting session">
         <div className="session-who">
           <AgentLogo agent={pending.agent} size={21} />
           <div>
@@ -102,6 +103,7 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
   const [message, setMessage] = useState("");
   const [codeError, setCodeError] = useState("");
   const codeField = useRef<HTMLInputElement>(null);
+  const review = useRef<HTMLFieldSetElement>(null);
   // The review took the code field's place: the focus goes back to the field when it closes.
   const returnFocus = useRef(false);
   const [failed, setFailed] = useState(false);
@@ -134,6 +136,8 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
   useEffect(() => {
     if (!pending) return;
     const timer = setTimeout(() => {
+      // Only if the focus would be lost with the review: the owner may be working elsewhere on the page.
+      returnFocus.current = !!review.current?.contains(document.activeElement);
       setPending(undefined);
       setCodeError("The request expired. Ask the session for a new code.");
     }, pending.expiresAt - Date.now());
@@ -234,6 +238,7 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
           (pending && canPair ? (
             <ReviewRequest
               key={pending.id}
+              ref={review}
               pending={pending}
               root={root}
               busy={busy}
@@ -268,6 +273,7 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
                   className="ui-field--code"
                   type="text"
                   aria-labelledby="session-code-label"
+                  aria-describedby="session-code-help"
                   error={codeError}
                   autoComplete="off"
                   spellCheck={false}

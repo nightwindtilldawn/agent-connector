@@ -94,6 +94,34 @@ app
       await click(options+"[1]");
       await wait(allow+".disabled");
       await wait("document.querySelector('.session-pair')?.textContent.includes('Request expires by')");
+      // The request runs out while the owner reads it. Its timer is caught and fired here, not waited for.
+      // The focus goes back to the code field only if the review had it. The field is described with and without an error.
+      const described = text => "(document.querySelector('"+field+"').getAttribute('aria-describedby')??'').split(' ').map(id=>document.getElementById(id)?.textContent??'missing').join(' | ')"+(text ? ".includes("+JSON.stringify(text)+")" : "");
+      await run(`(() => {
+        const wait = window.setTimeout.bind(window);
+        window.setTimeout = (call, ms, ...rest) => {
+          if (ms > 120000 && ms <= 300000) window.expireNow = call;
+          return wait(call, ms, ...rest);
+        };
+      })()`);
+      for (const inside of [true, false]) {
+        await click(button("Cancel"));
+        await wait("document.activeElement===document.querySelector('"+field+"') && !document.querySelector('"+field+"').hasAttribute('aria-invalid')");
+        const plain = await run(described());
+        if (!plain.includes("project_memory_request") || !plain.includes("five minutes") || plain.includes("missing")) throw Error("The code field's instructions are not linked: " + plain);
+        await run("window.expireNow=undefined;void 0");
+        await input(field, code, "HTMLInputElement");
+        await wait("document.activeElement===document.querySelector('.session-pair') && window.expireNow");
+        const elsewhere = button("Edit policy");
+        await run(inside ? "document.querySelector('.session-pair input').focus()" : "("+elsewhere+").focus()");
+        await run("window.expireNow();void 0");
+        await wait("!document.querySelector('.session-pair') && document.querySelector('"+field+"[aria-invalid=true]')");
+        await wait("document.activeElement===" + (inside ? "document.querySelector('"+field+"')" : elsewhere));
+        await wait(described("The request expired") + " && " + described("project_memory_request") + " && !" + described("missing"));
+        await input(field, code, "HTMLInputElement");
+        await wait("document.querySelector('.session-pair')");
+      }
+      await click("document.querySelectorAll('.session-pair input[type=checkbox]')[1]");
       // Simulate a transient enrollment outage during consent. A restored
       // enrollment must not reuse a partially confirmed request.
       await run(`const uiFetch = window.fetch.bind(window);
@@ -356,6 +384,22 @@ app
       await wait(shown(50)+" && "+sessions("Not shared with sessions")+" && "+offered);
       await click(button("Older revisions"));
       await wait(shown(2)+" && "+sessions("Not shared with sessions")+" && "+offered);
+      // The open record is corrected elsewhere and that revision is shared: the line names the newer one.
+      await run(`(async () => {
+        const headers = window.ownerHeaders;
+        const read = async url => (await fetch(url, {headers})).json();
+        const post = async (url, body) => { const answer = await fetch(url, {method:'POST', headers, body: JSON.stringify(body)}); if (!answer.ok) throw Error(url+' '+answer.status); };
+        const enrollment = (await read('/api/v1/knowledge/enrollment')).active.id;
+        const latest = async () => (await read('/api/v1/knowledge/records?enrollment='+enrollment)).rows[0];
+        const row = await latest();
+        await post('/api/v1/knowledge/records', {action:'correct',enrollment,item:row.item,id:crypto.randomUUID(),predecessor:row.id,body:'Corrected elsewhere',grounds:'Synthetic'});
+        const next = await latest();
+        await post('/api/v1/knowledge/session-memory', {enrollment,action:'share',revision:next.id,digest:next.digest,actionId:crypto.randomUUID()});
+      })()`);
+      await wait(sessions("A newer revision is shared with sessions")+" && !"+sessions("this saved revision")+" && !"+offered);
+      await pick(0);
+      await pick(1);
+      await wait(sessions("Authorized sessions can read this saved revision")+" && !"+offered);
       console.log("Paired Workbench passed session code, consent, contribute-only access, revocation, contribution deletion, exact share and private correction checks.");
     }
     if (process.env.KNOWLEDGE_BILLING_BLOCKED === "true") {

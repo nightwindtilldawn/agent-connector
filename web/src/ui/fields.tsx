@@ -67,10 +67,19 @@ export function Field({
 
 type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id"> & { ref?: Ref<HTMLInputElement> };
 
-export function TextField({ label, help, error, className, ...input }: FieldFrame & InputProps) {
+/** An `aria-describedby` of yours, for a description that stands elsewhere, is added to the field's own error and help. */
+export function TextField({ label, help, error, className, "aria-describedby": elsewhere, ...input }: FieldFrame & InputProps) {
   return (
     <Field label={label} help={help} error={error} className={className}>
-      {({ id, describedBy, invalid }) => <input id={id} className="ui-input" aria-describedby={describedBy} aria-invalid={invalid || undefined} {...input} />}
+      {({ id, describedBy, invalid }) => (
+        <input
+          id={id}
+          className="ui-input"
+          aria-describedby={[describedBy, elsewhere].filter(Boolean).join(" ") || undefined}
+          aria-invalid={invalid || undefined}
+          {...input}
+        />
+      )}
     </Field>
   );
 }

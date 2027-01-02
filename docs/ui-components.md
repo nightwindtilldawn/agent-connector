@@ -240,7 +240,7 @@ adds information the name lacks; it then becomes the trigger's description.
 
 | Component | Use |
 | --- | --- |
-| `TextField` | Short text |
+| `TextField` | Short text. Where its description stands beside it, as in a settings row, pass that element's id as `aria-describedby`: it is added to the field's own error and help. |
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. `onStep` adds a button on each side, for a number that is often changed by a little: it is told +1 or -1, and the page decides what that makes. |
 | `SearchField` | What to look for, with a magnifier. Search as the person types, after a short pause, and on Enter, so it needs no button. Use `aria-label` where the group's title already says what is searched. |
