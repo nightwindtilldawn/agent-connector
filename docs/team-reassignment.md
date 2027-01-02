@@ -1,6 +1,6 @@
 # Proactive reassignment: a leader hands a task to another session
 
-**Status: built on `claude/team-proactive-reassignment`, and off. Not merged, not deployed. No owner can turn it on:
+**Status: built on `claude/overnight-execution` (PR #367), and off. Not merged, not deployed. No owner can turn it on:
 an engine that Agent Connector starts refuses it, whatever a run's policy or a ledger says. Run with test agents on
 disposable data only: no real agent has used it.**
 

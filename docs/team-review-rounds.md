@@ -1,6 +1,6 @@
 # Review rounds a leader manages, and arbitration
 
-**Status: in development on `claude/team-review-arbitration`. Not merged, not deployed. Off for every run until its
+**Status: on `main` since 1 January 2027 (PR #341), deployed the same night. Off for every run until its
 owner turns it on. Run with test agents only: no real agent has used it.**
 
 This is decision 4 of the owner's Team autonomy decisions

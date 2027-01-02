@@ -1,6 +1,6 @@
 # The unattended check
 
-**Status: in development on `claude/team-overnight-readiness`. Not merged, not deployed.**
+**Status: in development on `claude/overnight-execution` (PR #367). Not merged, not deployed.**
 
 One answer for the owner before leaving a run alone: would this run go on by itself until its policy ends, and if
 not, what stops it first?
@@ -150,8 +150,9 @@ These are how the parts behave together when nobody is there. The check says eac
   do that night, the task waits until somebody gives the arbiter a turn. Wherever an arbiter could be asked, the check
   says which of these holds (`arbiter-own-turn`), that the allowed wake-ups are used (`arbiter-wakes-used`), or that
   the run would wake it (`arbiter-woken`).
-- **Nothing gives a coordinator a turn** either ([coordinator](team-coordinator.md), "Limits"). What a leader asks
-  it is recorded and stops nothing. It is answered when the coordinator next has a turn.
+- **A coordinator gets a turn only where a run's policy pays for it** too ([Team autonomy](team-autonomy.md#waking-the-coordinator)).
+  Without that, what a leader asks it is recorded and stops nothing, and is answered when the coordinator next has a
+  turn of its own.
 - **A worker delegation is the leader's it was given to**, unless the owner let it go on in the delegation itself
   ([Delegated workers](team-workers.md#when-the-leader-changes)). Then the session the run's policy names as the next
   leader goes on with it (`delegation-goes-on`). Without that the new leader can take no worker under it

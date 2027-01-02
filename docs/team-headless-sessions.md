@@ -1,6 +1,6 @@
 # Headless sessions a leader manages, and the same reviewer across rounds
 
-**Status: in development on `claude/team-headless-sessions`. Not merged, not deployed. Tested only with test agents
+**Status: in development on `claude/overnight-execution` (PR #367). Not merged, not deployed. Tested only with test agents
 and stand-in adapters: no real adapter declares headless sessions yet, so nothing here starts a real client today.**
 
 This is the later part of decision 8 of [ADR 0011](adr/0011-team-autonomy-decisions.md). The first part,
