@@ -1,6 +1,6 @@
 # Team recovery and background waits
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.**
 
 A team run keeps going when something is interrupted. Most of that was already there. This page says which part
 does what, and describes the one new part: a holder can say it is waiting on something that finishes by itself.
