@@ -32,8 +32,11 @@ import {
   type SettingsDraft,
   settingsProblem,
   short,
+  silentSays,
+  unheardSays,
   wholeChecks,
   whose,
+  worksOn,
 } from "./development-view.ts";
 import { refused } from "./organization.ts";
 import {
@@ -169,6 +172,14 @@ function ProjectDevelopment({ heading: Heading = "h2", ...place }: Place & { hea
             <StatusItem key={l.id} tone={l.tone} label={l.label} value={l.value} />
           ))}
           {waiting > 0 && <StatusItem tone="warning" label="Needs you" value={waiting === 1 ? "1 resolution" : `${waiting} resolutions`} />}
+          {view.silent.length > 0 && (
+            <StatusItem
+              tone="warning"
+              label="No check result"
+              value={view.silent.length === 1 ? "1 finished branch" : `${view.silent.length} finished branches`}
+            />
+          )}
+          {view.unheard.length > 0 && <StatusItem tone="warning" label="News" value={`${view.unheard.length} may not have arrived`} />}
         </StatusList>
       )}
       <Actions>
@@ -226,6 +237,18 @@ function DevelopmentPanel({ view, stale, editor, acting, ...place }: Place & { v
           {view.trouble}
         </Notice>
       )}
+      {view.unheard.length > 0 && (
+        <Notice
+          tone="warning"
+          title="News that may not have arrived"
+          actions={[...new Set(view.unheard.map((u) => u.session))].map((s) => (
+            <Session key={s} session={s} nameOf={place.nameOf} openSession={place.openSession} />
+          ))}
+        >
+          {view.unheard.map((u) => `${unheardSays(u)}, sent to ${place.nameOf(u.session)} ${timeAgo(u.at)}.`).join(" ")} It isn’t sent again, and nobody who
+          leads there is known to have it.
+        </Notice>
+      )}
       {tab === "branches" && (off ? <SwitchedOff to={() => setTab("settings")} /> : <Branches {...part} />)}
       {tab === "integration" && (off ? <SwitchedOff to={() => setTab("settings")} /> : <Integrations {...part} />)}
       {tab === "deployments" && <Deployments changes={place.changes} nameOf={place.nameOf} {...acting} />}
@@ -280,9 +303,14 @@ function Branches({ view, nameOf, openSession }: Part) {
           ` ${view.leftOut === 1 ? "1 older branch that is nobody’s isn’t" : `${view.leftOut} older branches that are nobody’s aren’t`} compared.`}
       </p>
       {quiet && <Notice tone={quiet.tone === "success" ? "success" : "neutral"}>{quiet.value}</Notice>}
+      {view.silent.length > 0 && (
+        <Notice tone="warning" title="Finished work without a check result">
+          {view.silent.map((s) => silentSays(s, timeAgo(s.since))).join(" ")} This goes away when a result comes.
+        </Notice>
+      )}
       {meets.map((o) => {
         const { title, says, advice } = meeting(view, o);
-        const sessions = [o.one, o.other].flatMap((id) => view.branches.find((b) => b.id === id)?.session ?? []);
+        const sessions = [o.one, o.other].flatMap((id) => worksOn(view.branches.find((b) => b.id === id)) ?? []);
         return (
           <Card key={o.id} title={title} status={<Badge tone="warning">Conflict</Badge>}>
             <CardHelp>{says}</CardHelp>
@@ -366,6 +394,7 @@ function Branches({ view, nameOf, openSession }: Part) {
 
 function Failure({ f, view, nameOf, openSession }: { f: FailureView; view: Shown } & Pick<Place, "nameOf" | "openSession">) {
   const branch = view.branches.find((b) => b.id === f.branch);
+  const session = worksOn(branch);
   return (
     <Card
       title={f.check}
@@ -389,7 +418,7 @@ function Failure({ f, view, nameOf, openSession }: { f: FailureView; view: Shown
       )}
       {correction(f, view.settings.corrections) && <p className="dev-advice">{correction(f, view.settings.corrections)}</p>}
       <Actions>
-        {branch?.session && <Session session={branch.session} nameOf={nameOf} openSession={openSession} />}
+        {session && <Session session={session} nameOf={nameOf} openSession={openSession} />}
         {f.url && /^https:\/\//.test(f.url) && (
           <a className="dev-link" href={f.url} target="_blank" rel="noreferrer">
             Open the run

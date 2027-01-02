@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import type { Runner } from "../../src/development/command.ts";
 import { RESULT_NOTED } from "../../src/team-waits.ts";
 import type { AgentTask, OwnWait } from "../../src/working-claims.ts";
 import { FakeGithub, fails, type Job, passes } from "../development-github.ts";
@@ -22,9 +23,9 @@ const MINUTE = 60_000;
 const BRANCH = "work-a";
 
 /** A rehearsal whose engine reads a GitHub that isn't there. */
-const rehearsed = (run: (h: Harness, github: FakeGithub) => Promise<void>) => {
+const rehearsed = (run: (h: Harness, github: FakeGithub) => Promise<void>, checks?: Runner) => {
   const github = new FakeGithub(() => Date.now());
-  return rehearse((h) => run(h, github), { development: { sources: [github.source()] } });
+  return rehearse((h) => run(h, github), { development: { sources: [github.source()], run: checks } });
 };
 
 /** The rehearsal's project as a repository. Git is given settings of its own: nothing of the owner's is read. */
@@ -323,6 +324,243 @@ test("Team background: a failed check adds no Team wake-up to development coordi
     const end = await finish(h, team.project);
     assert.deepEqual([end.run?.state, end.run?.reason, end.tasks.map((t) => t.status)], ["ended", "completed", ["done", "done", "done"]]);
     assert.equal(completions(h, "a"), 1);
+  }));
+
+/** A session that, whenever it is woken, reads what is new to it of its branches: each news once, by kind and class. */
+const hears =
+  (heard: string[]): Script =>
+  async (turn) => {
+    const { news } = (await turn.call("development", { action: "status" })).result as { news: Array<{ kind: string; facts: Record<string, unknown> }> };
+    heard.push(...news.map((n) => [n.kind, n.facts.class].filter(Boolean).join(" ")));
+  };
+/** The engine ends and starts again on the same ledger, as main.ts starts one. */
+async function restarts(h: Harness) {
+  await h.stop();
+  await h.start();
+  await h.parts.development.recover();
+}
+
+test("Team background: a worker that heard of a machine's failure is woken once when the same check then really fails, with restarts in between", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    const [worker, leader]: [string[], string[]] = [[], []];
+    h.agents.script(team.worker, hears(worker));
+    h.agents.script(team.leader, hears(leader));
+    const before = turnsOf(h, team.worker);
+    w.ends(w.first(), [{ name: "tests", conclusion: "failure", step: "Set up job" }]);
+    await w.pass();
+    assert.deepEqual([worker, leader], [["ci-escalated infrastructure"], ["ci-escalated infrastructure"]]);
+
+    // Somebody has the machine do it again. Now it runs, and names what the commit broke.
+    await restarts(h);
+    github.again(w.first(), [fails("tests", "adds two numbers")]);
+    h.advance(10 * MINUTE);
+    await w.pass();
+    assert.deepEqual([worker, leader], [["ci-escalated infrastructure", "ci-failed regression"], ["ci-escalated infrastructure"]]);
+    await restarts(h);
+    for (let i = 0; i < 3; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([worker.length, turnsOf(h, team.worker)], [2, before + 2], "one turn for each, however often it is read");
+  }));
+
+test("Team background: a failure whose message may not have reached its worker is never sent there again, and the leader is woken for it once", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 600 });
+    const { team } = w;
+    await begin(h, team);
+    const leader: Array<[string, unknown]> = [];
+    h.agents.script(team.leader, async (turn) => {
+      const { news } = (await turn.call("development", { action: "status" })).result as { news: Array<{ kind: string; notHeardBy?: string }> };
+      leader.push(...news.map((n): [string, unknown] => [n.kind, n.notHeardBy]));
+    });
+    /** The messages of development coordination that the messenger took on for a session, and what it says of each. */
+    const messages = (session: string) =>
+      (
+        h.parts.db
+          .prepare("SELECT state FROM agent_messages WHERE to_agent || ':' || to_session = ? AND text LIKE '%development notice%' ORDER BY created_at")
+          .all(session) as Array<{ state: string }>
+      ).map((m) => m.state);
+    const turns = turnsOf(h, team.worker);
+    h.agents.faults.onDispatch = (session) => (session === team.worker ? "uncertain" : undefined);
+    w.ends(w.first(), [fails("tests", "adds two numbers")]);
+    await w.pass();
+    await restarts(h);
+    for (let i = 0; i < 3; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([messages(team.worker), leader], [["uncertain"], []], "it may still be read");
+
+    for (let i = 0; i < 4; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    await restarts(h);
+    for (let i = 0; i < 9; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([messages(team.worker), leader], [["uncertain"], [["ci-failed", team.worker]]]);
+    assert.equal(turnsOf(h, team.worker), turns, "the worker had no turn: it never heard of anything");
+    assert.deepEqual(h.parts.development.view(team.project).unheard, [], "the leader has heard, so it isn't the owner's to see");
+  }));
+
+test("Team background: work handed in whose checks say nothing wakes its leader once, also with restarts, and a result ends it", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    const { task, claim } = (await shown(h, team)).work("a");
+    const [worker, leader]: [string[], string[]] = [[], []];
+    // It doesn't wait for its checks, and hands its task in. Nobody reviews it.
+    h.agents.script(team.reviewer, async () => {});
+    h.agents.script(team.leader, hears(leader));
+    h.agents.script(team.worker, async (turn) => {
+      const { tasks } = (await turn.call("list_tasks")).result as { tasks: AgentTask[] };
+      const { revision } = tasks.find((t) => t.id === task)!;
+      const proposal = { revision, evidence: [{ label: "branch", ref: BRANCH }] };
+      const answer = await turn.call("report_progress", { claim: claim!.id, proposal });
+      assert.ok(answer.ok && answer.result.ok, JSON.stringify(answer.result));
+    });
+    await h.owner.say(team.worker, "Hand it in.");
+    await h.settle({ idleAdvances: 0 });
+    assert.ok((await shown(h, team)).work("a").proposal);
+    h.agents.script(team.worker, hears(worker));
+
+    const silent = () => h.parts.development.view(team.project).silent.map((s) => [s.ref, s.running]);
+    for (let i = 0; i < 4; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    await restarts(h);
+    assert.deepEqual([leader, silent()], [[], []], "checks take their time");
+    for (let i = 0; i < 3; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([leader, silent()], [["ci-silent"], [[BRANCH, 1]]]);
+    await restarts(h);
+    for (let i = 0; i < 8; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([leader, worker], [["ci-silent"], []], "one word, and none to the worker");
+
+    w.ends(w.first(), [passes()]);
+    for (let i = 0; i < 2; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([leader, silent()], [["ci-silent"], []]);
+  }));
+
+test("Team background: the session that asked for an integration is woken once when a restart cuts that short, and nothing starts it again", () => {
+  let began = 0;
+  const hangs: Runner = (_, { signal }) => {
+    began++;
+    return new Promise((done) => signal.addEventListener("abort", () => done({ passed: false, exit: null, ms: 1, tail: "" })));
+  };
+  return rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    await w.settings({ mode: "coordinate", wake: true, checks: [{ id: "test", label: "Tests", command: "npm test", minutes: 5 }] }, 1);
+    const [worker, leader]: [string[], string[]] = [[], []];
+    let asked = "";
+    h.agents.script(team.worker, async (turn) => {
+      await turn.call("development", { action: "complete", branch: BRANCH, commit: w.repo.head(BRANCH) });
+      const { result } = await turn.call("development", { action: "integrate", branches: [BRANCH] });
+      assert.ok(result.ok, JSON.stringify(result));
+      asked = result.integration.id;
+    });
+    await h.owner.say(team.worker, "Try it with the target.");
+    await h.settle({ idleAdvances: 0 });
+    h.agents.script(team.worker, hears(worker));
+    h.agents.script(team.leader, hears(leader));
+    while (!began) await new Promise((r) => setTimeout(r, 20));
+    const turns = turnsOf(h, team.worker);
+
+    await restarts(h);
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 2; i++) {
+        h.advance(10 * MINUTE);
+        await w.pass();
+      }
+      assert.deepEqual([worker, leader, turnsOf(h, team.worker)], [["integration-interrupted"], [], turns + 1]);
+      await restarts(h);
+    }
+    const { integrations } = h.parts.development.view(team.project);
+    assert.deepEqual([integrations.map((i) => [i.id, i.state]), began], [[[asked, "interrupted"]], 1]);
+  }, hangs);
+});
+
+test("Team background: what the checks say follows the task: to the leader while nobody holds it, then to its next holder, which takes the branch over", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    const [earlier, leader, next]: [string[], string[], string[]] = [[], [], []];
+    /** What the next holder's list_tasks named, and what register answered each session. */
+    const named: unknown[] = [];
+    const registered: Array<[string, unknown]> = [];
+    const registers = async (turn: Parameters<Script>[0], who: string, task: string) => {
+      const { result } = await turn.call("development", { action: "register", branch: BRANCH, task });
+      registered.push([who, result.ok ? result.branch.session : result.reason]);
+    };
+    const other = h.agents.open("test-routed", SECOND, { workspace: h.project, title: "Second worker", script: async () => {} });
+    await h.tick();
+    await begin(h, team);
+    const { task, claim } = (await shown(h, team)).work("a");
+    h.agents.script(team.worker, async (turn) => {
+      await turn.call("release_task", { claim: claim!.id, reason: "It can't go on with this." });
+    });
+    await h.owner.say(team.worker, "Give the task back.");
+    await h.settle({ idleAdvances: 0 });
+    h.agents.script(team.worker, hears(earlier));
+    h.agents.script(team.leader, hears(leader));
+
+    // Its checks fail while nobody holds the task. Read again, and by another run of the engine: the leader hears of it once.
+    w.ends(w.first(), [fails("tests", "adds two numbers")]);
+    await w.pass();
+    await restarts(h);
+    h.advance(10 * MINUTE);
+    for (let i = 0; i < 2; i++) await w.pass();
+    assert.deepEqual([earlier, leader], [[], ["ci-failed regression"]]);
+
+    // Another session takes the task. It is told of the same failure, is named the branch, and takes it over.
+    h.agents.script(other, async (turn) => {
+      const view = (await turn.call("list_tasks")).result as { tasks: AgentTask[]; development?: { toTakeOver?: unknown } };
+      const offer = view.tasks.find((t) => t.id === task)?.offer;
+      if (offer) await turn.call("claim_task", { task, offer: offer.id });
+      if (view.development?.toTakeOver) {
+        named.push(view.development.toTakeOver);
+        await registers(turn, "next", task);
+      }
+      await hears(next)(turn);
+    });
+    await h.owner.setAgent(task, other);
+    await h.settle({ idleAdvances: 0 });
+    assert.equal((await shown(h, team)).work("a").claim?.session, other);
+    await restarts(h);
+    h.advance(10 * MINUTE);
+    for (let i = 0; i < 2; i++) await w.pass();
+    assert.deepEqual([next, named, registered], [["ci-failed regression"], [[{ branch: BRANCH, task }]], [["next", other]]]);
+
+    // The earlier one comes late, and is refused. The next result is the new holder's alone.
+    h.agents.script(team.worker, async (turn) => {
+      await registers(turn, "earlier", task);
+      await hears(earlier)(turn);
+    });
+    await h.owner.say(team.worker, "Go on.");
+    await h.settle({ idleAdvances: 0 });
+    assert.deepEqual(registered.at(-1), ["earlier", "This session doesn't hold that task."]);
+    w.push([fails("tests", "adds three numbers")]);
+    h.advance(10 * MINUTE);
+    await w.pass();
+    assert.deepEqual([earlier, leader, next], [[], ["ci-failed regression"], ["ci-failed regression", "ci-failed regression"]]);
   }));
 
 test("Team background: a result that comes after the task changed hands wakes nobody for it and completes nothing", () =>

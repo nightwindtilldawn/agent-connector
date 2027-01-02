@@ -126,7 +126,8 @@ export const lines = (changed: Record<number, string> = {}, count = 20) =>
 
 /** Designates a session to lead in a project, or only a workstream of it, as the owner's page would. */
 export function leads(db: Db, project: string, session: string, workstream: string | null = null) {
-  db.prepare("INSERT OR IGNORE INTO work_roles (id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '[\"offer\"]', 0)").run();
+  if (!db.prepare("SELECT 1 FROM work_roles WHERE id = 'leads'").get())
+    db.prepare("INSERT INTO work_roles (id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '[\"offer\"]', 0)").run();
   db.prepare(
     `INSERT OR IGNORE INTO work_project_settings (project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
      VALUES (?, 'ask', 'owner', 'owner', 'session', 'corroborated', 'ask', '{}', 1)`,

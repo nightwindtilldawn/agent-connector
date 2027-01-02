@@ -46,6 +46,8 @@ export interface BranchView {
   session: string | null;
   source: BranchSource;
   task: string | null;
+  /** The session that holds its task now, where that is another one than `session`, which registered it. */
+  passedTo: string | null;
   pull: number | null;
   /** Branches it said it builds on. */
   needs: string[];
@@ -197,9 +199,34 @@ export interface ResolutionView {
 
 export interface NoticeView {
   id: string;
-  kind: "conflict" | "overlap" | "ci-failed" | "ci-escalated" | "ci-verified" | "integration-failed" | "resolution";
+  kind: "conflict" | "overlap" | "ci-failed" | "ci-escalated" | "ci-verified" | "ci-silent" | "integration-failed" | "integration-interrupted" | "resolution";
   about: string;
+  /** It was for this session, and nobody can say whether its message arrived there. Told in its place to those who lead. */
+  notHeardBy?: string;
   facts: Record<string, unknown>;
+  at: number;
+}
+/** Finished work whose checks have said nothing for too long. */
+export interface SilentView {
+  /** The branch's id, its name and the commit nothing is known of. */
+  branch: string;
+  ref: string;
+  commit: string;
+  task: string | null;
+  since: number;
+  /** Checks of it that began and haven't ended. */
+  running: number;
+  /** Why the service that runs them can't be read, in its own words. Null: it can be. */
+  why: string | null;
+}
+/** News that may not have reached its session, with nobody who leads there told of it in its place for certain. */
+export interface UnheardView {
+  id: string;
+  kind: NoticeView["kind"];
+  session: string;
+  /** The names of the branches it is about. */
+  branches: string[];
+  /** When its message left. */
   at: number;
 }
 /** A project in a few numbers. */
@@ -225,6 +252,8 @@ export interface DevelopmentView {
   branches: BranchView[];
   overlaps: OverlapView[];
   failures: FailureView[];
+  silent: SilentView[];
   integrations: IntegrationView[];
   resolutions: ResolutionView[];
+  unheard: UnheardView[];
 }

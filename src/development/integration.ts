@@ -32,6 +32,8 @@ const REUSE_MS = 24 * 60 * 60_000;
 const PER_HOUR = 12;
 const SHOWN = 10;
 const SETUP = "setup";
+/** Why one is stopped where the engine itself ends, and nobody decided that it should. */
+export const ENGINE_ENDS = new Error("The engine is ending.");
 
 export interface IntegrationDeps {
   projects: DevelopmentProjects;
@@ -156,7 +158,8 @@ export class IntegrationManager {
       const combined = branches.rows(project).filter((r) => (chosen ? chosen.includes(r.ref) : r.state === "complete"));
       const tasks = combined.map((r) => r.task);
       const led = branches.leaders(project, tasks).length > 0;
-      const its = combined.filter((r) => r.session === session && r.source === "registered");
+      const passed = branches.passed(project);
+      const its = combined.filter((r) => r.session === session && r.source === "registered" && !passed(r));
       // Its own branch on the target concerns nobody else. Several together are the leader's to start, where one leads.
       const alone = Array.isArray(refs) && refs.length === 1 && its.some((r) => r.ref === refs[0]);
       if (!alone && !branches.leads(project, session, tasks) && (led || !its.some((r) => r.state === "complete")))
@@ -246,7 +249,10 @@ export class IntegrationManager {
         // Stopped, or something here failed: either way it has no result.
         const refused = error instanceof DevelopmentError;
         if (!stop.signal.aborted && !refused) console.error(`[development] integration ${id} failed: ${error.message}`);
-        this.update(id, { state: "interrupted", ended_at: this.clock(), ...(refused ? { stale: error.message } : {}) });
+        this.update(id, { state: "interrupted", ended_at: this.clock(), ...(refused ? { stale: error.message } : {}) }, () => {
+          // Nobody decided these: the engine ends, or something in it failed.
+          if (stop.signal.reason === ENGINE_ENDS || (!stop.signal.aborted && !refused)) this.cutShort(this.row(id)!);
+        });
       })
       .finally(() => this.running.delete(project));
     this.running.set(project, { id, stop, still, done });
@@ -278,10 +284,26 @@ export class IntegrationManager {
     await this.running.get(project)?.done;
   }
 
-  stop(project: string): boolean {
+  stop(project: string, why?: Error): boolean {
     const running = this.running.get(project);
-    running?.stop.abort();
+    running?.stop.abort(why);
     return !!running;
+  }
+
+  /** Tells the session that asked for one that it was cut short and nobody decided that. In the transaction that records it, and so once. */
+  private cutShort(row: Row): void {
+    if (this.deps.projects.of(row.project).mode !== "coordinate") return;
+    const refs = (JSON.parse(row.inputs) as IntegrationInput[]).map((i) => i.ref);
+    this.deps.notices.tell(row.project, [row.by_session], "integration-interrupted", row.id, `integration:${row.id}:interrupted`, refs, {
+      integration: row.id,
+      branches: refs,
+    });
+  }
+  /** Whether the session that asked for one still waits for its answer: it hasn't started another since. */
+  unanswered(id: string): boolean {
+    const row = this.row(id);
+    const later = this.db.prepare("SELECT 1 FROM development_integrations WHERE project = ? AND by_session = ? AND at > ?");
+    return !!row && !later.get(row.project, row.by_session, row.at);
   }
 
   private chosen(project: string, refs: string[] | null): BranchRow[] {
@@ -603,7 +625,8 @@ export class IntegrationManager {
     if (this.deps.projects.of(project).mode !== "coordinate") return;
     const key = this.row(id)!.key;
     const rows = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
-    const sessions = (refs: readonly string[]) => refs.map((ref) => rows.get(ref)?.session ?? null);
+    const passed = this.deps.branches.passed(project);
+    const sessions = (refs: readonly string[]) => refs.flatMap((ref) => rows.get(ref) ?? []).map((r) => passed(r) ?? r.session);
     const leading = (refs: readonly string[]) =>
       this.deps.branches.leaders(
         project,
@@ -656,7 +679,8 @@ export class IntegrationManager {
         const why = this.outdated(project, { ref: row.target, commit: row.target_commit }, JSON.parse(row.inputs), row.key);
         if (!why) continue;
         this.db.prepare("UPDATE development_integrations SET stale = ? WHERE id = ?").run(why, row.id);
-        this.deps.notices.withdraw(row.id);
+        // What it found doesn't count any more. That one was cut short stays so: whoever asked for it still has no answer.
+        this.deps.notices.withdraw(row.id, ["integration-failed"]);
         if (this.running.get(project)?.id === row.id) this.stop(project);
         changed = true;
       }
@@ -665,15 +689,18 @@ export class IntegrationManager {
   }
 
   /**
-   * At the start of an engine: what an earlier run left unfinished is interrupted, and the checkouts it left are
-   * removed. Its finished checks stay, so starting the same integration again doesn't repeat them.
+   * At the start of an engine: what an earlier run left unfinished is interrupted, which is told to the session that
+   * asked for it, and the checkouts it left are removed. Its finished checks stay, so starting the same integration
+   * again doesn't repeat them.
    */
   async recover(): Promise<void> {
-    const left = writeTransaction(this.db, () =>
-      this.db
-        .prepare("UPDATE development_integrations SET state = 'interrupted', ended_at = ? WHERE ended_at IS NULL AND engine IS NOT ? RETURNING project")
-        .all(this.clock(), this.deps.engine),
-    ) as Array<{ project: string }>;
+    const left = writeTransaction(this.db, () => {
+      const ended = this.db
+        .prepare("UPDATE development_integrations SET state = 'interrupted', ended_at = ? WHERE ended_at IS NULL AND engine IS NOT ? RETURNING *")
+        .all(this.clock(), this.deps.engine) as unknown as Row[];
+      for (const row of ended) this.cutShort(row);
+      return ended;
+    });
     if (left.length) this.deps.onChange?.();
     let folders: string[] = [];
     try {

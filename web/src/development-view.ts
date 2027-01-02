@@ -14,6 +14,8 @@ import type {
   IntegrationInput,
   IntegrationView,
   OverlapView,
+  SilentView,
+  UnheardView,
 } from "../../src/development/types.ts";
 import type { Tone } from "./team-view.ts";
 import { counted } from "./words.ts";
@@ -100,10 +102,33 @@ export function overviewLines(v: DevelopmentView): Line[] {
 export const refOf = (v: Pick<DevelopmentView, "branches" | "target">, id: string | null) =>
   id === null ? (v.target?.ref ?? "the target") : (v.branches.find((b) => b.id === id)?.ref ?? "a branch that is gone");
 
+/** The session to ask about a branch: that holds its task now, or else the one it is attributed to. */
+export const worksOn = (b: BranchView | undefined): string | null => b?.passedTo ?? b?.session ?? null;
 /** Whose a branch is, or why nobody is named. */
 export function whose(b: BranchView, nameOf: NameOf): string {
+  if (b.passedTo && b.session) return `${nameOf(b.passedTo)} holds its task now, ${nameOf(b.session)} registered it`;
   if (b.session) return b.source === "registered" ? nameOf(b.session) : `${nameOf(b.session)}, by its folder`;
   return b.source === "several" ? "Several sessions work in its folder" : "No session known";
+}
+
+const NEWS: Record<UnheardView["kind"], string> = {
+  conflict: "Conflict",
+  overlap: "Same files",
+  "ci-failed": "Failed check",
+  "ci-escalated": "Check that needs a decision",
+  "ci-verified": "Check that passes again",
+  "ci-silent": "Checks that say nothing",
+  "integration-failed": "Integration that failed",
+  "integration-interrupted": "Integration that was cut short",
+  resolution: "Resolution",
+};
+/** News that may not have arrived: what it is, and of which branches. */
+export const unheardSays = (u: Pick<UnheardView, "kind" | "branches">) => `${NEWS[u.kind]}: ${listed(u.branches)}`;
+
+/** Finished work whose checks say nothing: of which branch, and whether there is no result or nobody can read it. `ago`: since when. */
+export function silentSays(s: Pick<SilentView, "ref" | "running" | "why">, ago: string): string {
+  if (s.why !== null) return `${s.ref}: nobody could read its checks. That began ${ago}.`;
+  return `${s.ref}: finished ${ago}, and ${s.running ? `${counted(s.running, "check")} still running` : "no check has run"}.`;
 }
 
 /** Git's own word for each kind of conflict, in plainer ones. One that isn't here is shown as Git says it. */
@@ -142,6 +167,7 @@ export const CLASS: Record<CiClass, { label: string; tone: Tone }> = {
   unknown: { label: "Cause unknown", tone: "warning" },
 };
 export function correction(f: FailureView, allowed: number): string {
+  if (f.state === "escalated" && f.class === "infrastructure") return "No change of the branch corrects this. It waits for you or the leader.";
   if (f.state === "escalated") return `Its worker was told ${counted(f.corrections, "time")}, and it still fails. It waits for you or the leader.`;
   if (f.state === "correcting") return `Its worker was told. Correction ${f.corrections + 1} of ${allowed}.`;
   if (f.state === "verified") return "A later run of a new commit passed.";

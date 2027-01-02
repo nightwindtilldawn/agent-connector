@@ -3,7 +3,7 @@
 // owner lets agents take part in some project.
 import type { AgentTool, ToolCall } from "../messaging/agent-tools.ts";
 import { callerOf } from "../working-claims-tools.ts";
-import type { Development } from "./development.ts";
+import { type Development, TAKE_OVER } from "./development.ts";
 import { DevelopmentError } from "./settings.ts";
 import type { BranchView, IntegrationView, NoticeView, OverlapView } from "./types.ts";
 
@@ -19,15 +19,29 @@ const NEXT: Record<NoticeView["kind"], string> = {
   overlap: "Both changed these paths, and Git merges them. Nothing has to be done. Keep further changes there small.",
   "ci-failed":
     "Correct it on this branch, commit and push. The next run is checked by itself, and you are told how it went. If the failure isn't yours, say so to whoever leads.",
-  "ci-escalated": "The corrections allowed are used up, or it can't be told whose failure it is. Stop trying variations. Whoever leads, or the owner, decides.",
+  "ci-escalated":
+    "facts.escalated says why: the corrections allowed are used up, or no change of the branch corrects it. Stop trying variations. Whoever leads, or the owner, decides. If the same check really fails later, the branch's session is told.",
   "ci-verified": "The correction passed. Nothing more is needed.",
   "integration-failed":
     "The combination doesn't pass or doesn't merge. Where two branches conflict, one of their sessions can propose a commit that has both in it, with action resolve. The owner approves it.",
+  "integration-interrupted":
+    "The integration was cut short before it had a result, because Agent Connector stopped or something in it failed. Nothing starts it again by itself. If the result is still needed, use action integrate with the same branches. Checks that had finished aren't repeated.",
+  "ci-silent":
+    "facts.why missing or null: this finished work has had no check result since facts.since. Look whether its commit was pushed and whether its checks run at all. facts.why set: the checks of these branches can't be read since facts.since, for that reason, and the owner may have to restore access. Don't take the work as checked until a result comes. This ends by itself then.",
   resolution: "The owner decided on a resolution.",
 };
 
+/** Of a branch whose task nobody holds now: for those who lead, and for a session that finished the task. */
+const NOBODYS =
+  "Nobody holds this branch's task now. Whoever leads decides who corrects it. The session that claims the task takes the branch over with action register, naming that task.";
+/** Of news that was for another session, for those who lead. */
+const UNHEARD =
+  "This was sent to the session in notHeardBy. Nobody can say whether it arrived, and that session hasn't read it. It isn't sent there again. Whoever leads sees to it that the session goes on, or that another one takes the task.";
+const next = ({ kind, facts, notHeardBy }: NoticeView) => (notHeardBy ? UNHEARD : facts.heldBy === null ? NOBODYS : NEXT[kind]);
+
 const short = (b: BranchView) => ({
   ...{ branch: b.ref, session: b.session, attribution: b.source, task: b.task, pull: b.pull, needs: b.needs, state: b.state, commit: b.commit },
+  ...(b.passedTo && { passedTo: b.passedTo }),
   ...{ files: b.files, uncommittedPaths: b.uncommitted?.paths ?? 0, ci: b.ci?.state ?? "none" },
 });
 const integration = (i: IntegrationView, whole = false) => ({
@@ -55,7 +69,9 @@ export function developmentTool(development: Development, refused: (call: Pick<T
     const concerns = branches.concerns(project, session);
     const named = new Map(view.branches.map((b) => [b.id, b]));
     const refsOf = (...ids: Array<string | null>) => ids.flatMap((id) => (id === null ? [] : (named.get(id)?.ref ?? [])));
-    const own = (id: string | null) => id !== null && named.get(id)?.session === session;
+    const worker = (id: string | null) => (id === null ? null : (named.get(id)?.passedTo ?? named.get(id)?.session ?? null));
+    const own = (id: string | null) => worker(id) === session;
+    const toTakeOver = branches.toTakeOver(project, session);
     // What Git merges by itself is only for those whose work it is.
     const meets = (o: OverlapView) => own(o.one) || own(o.other) || (o.kind === "conflict" && concerns(refsOf(o.one, o.other)));
     return {
@@ -65,22 +81,24 @@ export function developmentTool(development: Development, refused: (call: Pick<T
       trouble: view.trouble,
       leads: branches.leads(project, session),
       branches: view.branches.filter((b) => concerns([b.ref])).map(short),
+      ...(toTakeOver.length && { toTakeOver, takeOver: TAKE_OVER }),
       meets: view.overlaps.filter(meets).map((o) => ({
         kind: o.kind,
         branches: [named.get(o.one)?.ref ?? null, o.other === null ? (view.target?.ref ?? null) : (named.get(o.other)?.ref ?? null)],
-        sessions: [named.get(o.one)?.session ?? null, o.other === null ? null : (named.get(o.other)?.session ?? null)],
+        sessions: [worker(o.one), worker(o.other)],
         ...{ commits: o.commits, paths: o.paths, count: o.count, includesUncommitted: o.uncommitted },
         order: { first: o.first === null ? (view.target?.ref ?? null) : (named.get(o.first)?.ref ?? null), why: o.why },
       })),
       failures: view.failures
         .filter((f) => concerns(refsOf(f.branch)) && f.state !== "superseded")
         .map((f) => ({ ...f, branch: named.get(f.branch)?.ref ?? null })),
+      silentChecks: view.silent.filter((s) => concerns([s.ref])).map(({ ref, branch: _, ...s }) => ({ branch: ref, ...s })),
       integrations: view.integrations
         .filter((i) => concerns(i.inputs.map((x) => x.ref)))
         .slice(0, 3)
         .map((i) => integration(i)),
       resolutions: view.resolutions.filter((r) => concerns(r.parts.map((p) => p.ref))).slice(0, 5),
-      news: notices.take(project, session).map((n) => ({ ...n, next: NEXT[n.kind] })),
+      news: notices.take(project, session).map((n) => ({ ...n, next: next(n) })),
       note: NOTE,
     };
   };
@@ -126,7 +144,7 @@ export function developmentTool(development: Development, refused: (call: Pick<T
   return {
     name: "development",
     description:
-      "Coordinates branches in this project: which ones get in each other's way by Git's own merge, how CI went, and whether finished branches work together. status: what concerns your branches, and what is new since you last looked. register: says a branch is yours, with the task you hold, its pull request and the branches it builds on. complete: reports it finished at one exact commit; a later commit opens it again. reopen, release: take that back. integrate: merges the finished branches in a separate checkout and runs the owner's checks on the result; with branches naming only your own, checks that one. result: one integration in full. resolve: proposes a commit that has two conflicting branches in it, for the owner to approve. Nothing here changes your checkout, pushes, or merges into the main branch.",
+      "Coordinates branches in this project: which ones get in each other's way by Git's own merge, how CI went, and whether finished branches work together. status: what concerns your branches, and what is new since you last looked. register: says a branch is yours, with the task you hold, its pull request and the branches it builds on. Where you hold the task of a branch another session registered, naming that task takes the branch over. complete: reports it finished at one exact commit; a later commit opens it again. reopen, release: take that back. integrate: merges the finished branches in a separate checkout and runs the owner's checks on the result; with branches naming only your own, checks that one. result: one integration in full. resolve: proposes a commit that has two conflicting branches in it, for the owner to approve. Nothing here changes your checkout, pushes, or merges into the main branch.",
     inputSchema: {
       type: "object",
       properties: {

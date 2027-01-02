@@ -5,18 +5,20 @@ import { test, type TestContext } from "node:test";
 import { AGAIN_MS } from "../src/development/ci.ts";
 import { classify, type Known, type Outcome, readLog } from "../src/development/ci-rules.ts";
 import { repositoryOf } from "../src/development/ci-github.ts";
+import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
 import { FakeGithub, fails, gathers, type Job, jobId, passes } from "./development-github.ts";
-import { development } from "./development-world.ts";
+import type { EngineSender } from "../src/messaging/messenger.ts";
+import { development, journaled } from "./development-world.ts";
 
 const WORKER = "claude:worker";
 const LEAD = "claude:lead";
 const TESTS = "CI / tests";
 
-async function world(t: TestContext, settings: Partial<DevelopmentSettings> = {}) {
+async function world(t: TestContext, settings: Partial<DevelopmentSettings> = {}, send?: EngineSender) {
   let clock = () => Date.now();
   const github = new FakeGithub(() => clock());
-  const w = development(t, { settings: { github: true, ...settings }, sources: [github.source()] });
+  const w = development(t, { settings: { github: true, ...settings }, sources: [github.source()], send });
   clock = w.clock;
   const at = w.repo.branch("feature", { "one.txt": "1\n" });
   await w.branches.register(w.caller(WORKER), { branch: "feature" });
@@ -124,6 +126,340 @@ test("flaky, infrastructure and pre-existing failures aren't the worker's", asyn
   await w.pass();
   assert.equal(by()["CI / machine"], "infrastructure escalated");
   assert.equal(w.told(LEAD).length, 1);
+});
+
+/** A job that its machine ended before anything of the project ran. */
+const machine = (name = "tests"): Job => ({ name, conclusion: "failure", step: "Set up job" });
+
+test("a check that was escalated as the machine's and then really fails is told to its worker once, also after a restart", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  const run = w.github.run(w.head(), [machine()]);
+  await w.pass();
+  const at = w.head().slice(0, 7);
+  assert.deepEqual([w.failure().state, w.told(), w.told(LEAD)], ["escalated", [`ci-escalated infrastructure ${at}`], [`ci-escalated infrastructure ${at}`]]);
+  // The very same commit, tried again on a machine that works: now it is the branch's.
+  w.github.again(run, [fails("tests", "adds two numbers")]);
+  w.later(60_000);
+  await w.restart().look();
+  assert.deepEqual([w.failure().class, w.failure().state, w.failure().corrections], ["regression", "open", 0]);
+  const [notice, ...more] = w.notices.take(w.repo.path, WORKER);
+  assert.deepEqual([notice?.kind, notice?.facts.evidence, notice?.facts.corrections, more], ["ci-failed", ["adds two numbers"], 0, []]);
+  for (let i = 0; i < 3; i++) await w.restart().look();
+  assert.deepEqual([w.told(), w.told(LEAD)], [[], []], "one word, however often it is read again");
+});
+
+test("a commit that a machine ended isn't counted against the worker, and the corrections allowed still end it", async (t) => {
+  const w = await world(t, { corrections: 2 });
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  const kinds = (who = WORKER) => w.told(who).map((s) => s.split(" ").slice(0, 2).join(" "));
+  const said: Array<[string, number, string[], string[]]> = [];
+  // The machine's, the branch's, the machine's twice, and then the branch's until nobody is told any more.
+  for (const job of [
+    machine(),
+    fails("tests", "a"),
+    machine(),
+    machine(),
+    fails("tests", "a"),
+    machine(),
+    fails("tests", "a"),
+    machine(),
+    fails("tests", "a"),
+  ]) {
+    w.push([job]);
+    await w.pass();
+    said.push([w.failure().state, w.failure().corrections, kinds(), kinds(LEAD)]);
+  }
+  const [stops, fixes] = [["ci-escalated infrastructure"], ["ci-failed regression"]];
+  assert.deepEqual(said, [
+    ["escalated", 0, stops, stops],
+    ["open", 0, fixes, []], // nobody had told its worker anything it could have corrected
+    ["escalated", 0, stops, stops], // it did correct something, and the machine keeps that from being seen
+    ["escalated", 0, [], []],
+    ["open", 1, fixes, []],
+    ["escalated", 1, stops, stops],
+    ["escalated", 2, ["ci-escalated regression"], ["ci-escalated regression"]],
+    ["escalated", 2, [], []],
+    ["escalated", 3, [], []],
+  ]);
+});
+
+test("a check that only machines ended and that passes then begins with no corrections used when it fails anew", async (t) => {
+  const w = await world(t, { corrections: 1 });
+  w.github.run(w.main(), [passes()]);
+  w.github.run(w.head(), [machine()]);
+  await w.pass();
+  w.push([passes()]);
+  await w.pass();
+  w.told();
+  const { commit } = w.push([fails("tests", "a")]);
+  await w.pass();
+  assert.deepEqual([w.failure().corrections, w.told()], [0, [`ci-failed regression ${commit.slice(0, 7)}`]]);
+});
+
+test("what became of a branch's checks goes to whoever holds its task now, and where nobody does to those who lead, once", async (t) => {
+  const w = await world(t, { corrections: 5 });
+  const [NEXT, LATER] = ["codex:next", "claude:later"];
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  const kinds = (who: string) => w.told(who).map((s) => s.split(" ")[0]);
+  const all = () => [WORKER, NEXT, LATER, LEAD].map(kinds);
+  w.push([fails("tests", "a")]);
+  await w.pass();
+  assert.deepEqual(all(), [["ci-failed"], [], [], []]);
+
+  // The worker loses its task, and nobody has it yet. The very same result, read again and after a restart, is the leader's once.
+  w.holds("task-1", null, "revoked");
+  await w.pass();
+  await w.restart().look();
+  const [notice, ...more] = w.notices.take(w.repo.path, LEAD);
+  assert.deepEqual([notice?.kind, notice?.facts.task, notice?.facts.heldBy, more], ["ci-failed", "task-1", null, []]);
+  await w.pass();
+  assert.deepEqual(all(), [[], [], [], []]);
+
+  // Another session holds it. It hasn't taken the branch over yet, and is told all the same.
+  w.holds("task-1", NEXT);
+  await w.pass();
+  await w.restart().look();
+  assert.deepEqual(all(), [[], ["ci-failed"], [], []]);
+  await w.branches.register(w.caller(NEXT), { branch: "feature", task: "task-1" });
+  w.push([passes()]);
+  await w.pass();
+  assert.deepEqual(all(), [[], ["ci-verified"], [], []]);
+
+  // One that waits unread when the task passes on is the next one's, and not the earlier one's any more.
+  w.push([fails("tests", "b")]);
+  await w.pass();
+  assert.equal(w.notices.waiting(w.repo.path, NEXT), 1);
+  w.holds("task-1", LATER, "lapsed");
+  await w.pass();
+  assert.deepEqual([w.notices.waiting(w.repo.path, NEXT), ...all()], [0, [], [], ["ci-failed"], []]);
+
+  // A task that is done is nobody's. Its session is still the one that knows the branch, and whoever leads decides.
+  await w.branches.register(w.caller(LATER), { branch: "feature", task: "task-1" });
+  w.holds("task-1", null, "completed");
+  w.push([fails("tests", "c")]);
+  await w.pass();
+  assert.deepEqual(all(), [[], [], ["ci-failed"], ["ci-failed"]]);
+});
+
+test("finished work whose checks say nothing for an hour is told to those who lead once, also after a restart, until a result comes", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  let engine = { ...w };
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n; i += 10) {
+      w.later(10 * 60_000);
+      await engine.look();
+    }
+  };
+  const finish = (commit: string) => w.branches.complete(w.caller(WORKER), "feature", commit);
+  const waiting = (who = LEAD) => w.notices.waiting(w.repo.path, who);
+  const { commit } = w.push();
+  await minutes(180);
+  assert.deepEqual([waiting(), w.ci.silent(w.repo.path)], [0, []], "nobody has said that it is finished");
+
+  await finish(commit);
+  const at = w.clock();
+  await minutes(50);
+  const run = w.github.run(commit, [{ name: "tests" }]);
+  assert.equal(waiting(), 0);
+  engine = { ...w, ...w.restart() };
+  await minutes(20);
+  const [notice, ...more] = w.notices.take(w.repo.path, LEAD);
+  assert.deepEqual([notice?.kind, notice?.facts, more], ["ci-silent", { branch: "feature", commit, task: null, since: at, running: 1 }, []]);
+  engine = { ...w, ...w.restart() };
+  await minutes(180);
+  // Nor after the time that settled notices are kept.
+  tidyDevelopment(w.db, w.clock() + 2 * KEPT_MS);
+  await minutes(10);
+  assert.deepEqual([waiting(), waiting(WORKER)], [0, 0], "one word, and none to the worker");
+  assert.deepEqual(
+    engine.ci.silent(w.repo.path).map((s) => [s.ref, s.since, s.running, s.why]),
+    [["feature", at, 1, null]],
+  );
+  w.github.now(run, [passes()]);
+  await minutes(10);
+  assert.deepEqual([waiting(), engine.ci.silent(w.repo.path)], [0, []]);
+
+  // One nobody has read yet ends with the result, and when the branch moves on or is opened again.
+  for (const ends of [
+    (commit: string) => void w.github.run(commit, [passes()]),
+    () => void w.push(),
+    () => w.branches.complete(w.caller(WORKER), "feature", null).then(() => {}),
+  ]) {
+    const { commit } = w.push();
+    await minutes(10);
+    await finish(commit);
+    await minutes(70);
+    assert.equal(waiting(), 1);
+    await ends(commit);
+    await minutes(10);
+    assert.deepEqual([waiting(), engine.ci.silent(w.repo.path)], [0, []]);
+  }
+});
+
+test("checks that can't be read for an hour are told to those who lead once, with the finished work that waits for them", async (t) => {
+  const w = await world(t);
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  w.repo.branch("other", { "two.txt": "1\n" });
+  await w.branches.register(w.caller("codex:other"), { branch: "other" });
+  w.repo.branch("done", { "three.txt": "1\n" });
+  await w.branches.register(w.caller("codex:done"), { branch: "done" });
+  w.github.run(w.repo.head("done"), [passes()]);
+  let engine = { ...w };
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n; i += 10) {
+      w.later(10 * 60_000);
+      await engine.look();
+    }
+  };
+  const noted = () =>
+    w.db
+      .prepare("SELECT outcome FROM audit_log WHERE action = 'development-ci-read' ORDER BY id")
+      .all()
+      .map((r) => r.outcome);
+  const news = () => w.notices.take(w.repo.path, LEAD).map((n) => [n.kind, n.facts.branches, n.facts.why]);
+  await minutes(10);
+  await w.branches.complete(w.caller("codex:done"), "done", w.repo.head("done"));
+  w.db
+    .prepare(
+      "INSERT INTO work_proposals (id, claim, task, revision, evidence, state, at) SELECT 'p', id, task, 1, '[]', 'pending', ? FROM work_claims WHERE task = 'task-1'",
+    )
+    .run(w.clock());
+
+  // Once is nothing to speak of.
+  w.github.down = "gh: no connection";
+  await minutes(10);
+  w.github.down = null;
+  await minutes(10);
+  assert.deepEqual(noted(), []);
+  w.github.down = "gh: not signed in";
+  await minutes(40);
+  engine = { ...w, ...w.restart() };
+  await minutes(20);
+  assert.deepEqual(news(), []);
+  await minutes(20);
+  // Not "other", whose work isn't finished, and not "done", whose checks passed.
+  assert.deepEqual(news(), [["ci-silent", ["feature"], "gh: not signed in"]]);
+  assert.deepEqual(
+    engine.ci.silent(w.repo.path).map((s) => [s.ref, s.why]),
+    [["feature", "gh: not signed in"]],
+  );
+  engine = { ...w, ...w.restart() };
+  await minutes(180);
+  assert.deepEqual([news(), noted()], [[], ["failing"]], "once for as long as it lasts");
+
+  w.github.run(w.head(), [passes()]);
+  w.github.down = null;
+  await minutes(40);
+  assert.deepEqual([news(), engine.ci.silent(w.repo.path), noted()], [[], [], ["failing", "read"]]);
+});
+
+test("without anybody who leads, or any agent taking part, the owner is shown silent checks, and with GitHub off nobody waits for any", async (t) => {
+  const w = await world(t);
+  w.github.run(w.main(), [passes()]);
+  const { commit } = w.push();
+  await w.pass();
+  await w.branches.complete(w.caller(WORKER), "feature", commit);
+  w.later(61 * 60_000);
+  await w.look();
+  const shown = () => w.development.view(w.repo.path).silent.map((s) => s.ref);
+  assert.deepEqual([shown(), w.notices.waiting(w.repo.path, WORKER)], [["feature"], 0]);
+  const { project: _, revision: __, ...settings } = w.projects.of(w.repo.path);
+  const set = (change: object) => w.projects.save(w.repo.path, { ...settings, ...change }, w.projects.of(w.repo.path).revision);
+  set({ mode: "observe" });
+  w.leads(LEAD);
+  await w.look();
+  assert.deepEqual([shown(), w.notices.waiting(w.repo.path, LEAD)], [["feature"], 0]);
+  set({ github: false });
+  await w.look();
+  assert.deepEqual([shown(), w.notices.waiting(w.repo.path, LEAD)], [[], 0]);
+});
+
+test("a failure whose message may not have reached its worker is told to the leader once an hour later, until it is read or corrected", async (t) => {
+  let becomes: "uncertain" | "failed" = "uncertain";
+  const { sent, on, send } = journaled((who) => (who === WORKER ? becomes : "observed"));
+  const w = await world(t, { wake: true, corrections: 9 }, send);
+  on.ledger = w.db;
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  let engine = w.development;
+  const minutes = async (n: number) => {
+    sent.length = 0;
+    for (let i = 0; i < n; i += 10) {
+      w.later(10 * 60_000);
+      await engine.pass();
+    }
+    return sent.slice();
+  };
+  const first = w.push([fails("tests", "a")]);
+  assert.deepEqual(await minutes(60), [WORKER]);
+  // The same result, read by another run of the engine: the worker isn't sent it again, and the leader is told in its place.
+  engine = w.restart().development;
+  assert.deepEqual(await minutes(180), [LEAD]);
+  const [notice, ...more] = w.notices.take(w.repo.path, LEAD);
+  assert.deepEqual([notice?.kind, notice?.notHeardBy, notice?.facts.commit, more], ["ci-failed", WORKER, first.commit, []]);
+
+  // It was read, or a new commit came: the leader has nothing to find out any more.
+  w.push([fails("tests", "b")]);
+  assert.deepEqual(await minutes(50), [WORKER]);
+  assert.deepEqual([await minutes(20), w.notices.waiting(w.repo.path, LEAD)], [[LEAD], 1]);
+  assert.deepEqual([w.told().length, w.notices.waiting(w.repo.path, LEAD)], [1, 0]);
+  w.push([fails("tests", "c")]);
+  assert.deepEqual([await minutes(80), w.notices.waiting(w.repo.path, LEAD)], [[WORKER, LEAD], 1]);
+  w.push();
+  await minutes(10);
+  assert.deepEqual([w.notices.waiting(w.repo.path, WORKER), w.notices.waiting(w.repo.path, LEAD)], [0, 0]);
+
+  // One that certainly didn't arrive is sent again, as before, and is nobody else's.
+  becomes = "failed";
+  w.github.run(w.head(), [fails("tests", "a")]);
+  const again = await minutes(60);
+  assert.deepEqual([new Set(again), again.length > 1], [new Set([WORKER]), true]);
+});
+
+test("a failure that is escalated already is told to the task's next holder once, and to nobody else again", async (t) => {
+  const w = await world(t, { corrections: 1 });
+  const NEXT = "codex:next";
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  const all = () => [WORKER, NEXT, LEAD].map((who) => w.told(who).map((s) => s.split(" ").slice(0, 2).join(" ")));
+  w.push([fails("tests", "a")]);
+  await w.pass();
+  w.push([fails("tests", "b")]);
+  await w.pass();
+  assert.deepEqual(all(), [["ci-escalated regression"], [], ["ci-escalated regression"]]);
+  w.holds("task-1", NEXT);
+  await w.pass();
+  await w.restart().look();
+  assert.deepEqual(all(), [[], ["ci-escalated regression"], []]);
+  for (const jobs of [[machine("tests")], [fails("tests", "c")]]) {
+    w.push(jobs);
+    await w.pass();
+    assert.deepEqual([w.failure().state, ...all()], ["escalated", [], [], []]);
+  }
+});
+
+test("where nobody holds a branch's task and nobody leads, the session that registered it is told as before", async (t) => {
+  const w = await world(t);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  w.holds("task-1", null, "released");
+  w.push([fails("tests", "a")]);
+  await w.pass();
+  assert.equal(w.told().length, 1);
 });
 
 test("a check that failed counts as failed, whosever it is, and those of the target's commit aren't the branch's", async (t) => {
