@@ -21,6 +21,7 @@ import { noteResults } from "./team-waits.ts";
 import { type LedgerPlace, openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
+import { storedProgressReport } from "./working-reports.ts";
 
 /**
  * What moves a run's work on, as the ledger records it: [action, outcome]. Only what is here counts, so a kind of event
@@ -44,12 +45,15 @@ export class TeamOwed {
   private readonly host: TeamWorkHost;
   /** Records that a task was listed for the owner, and names that event (TeamWork.held). */
   private readonly held: (task: string, reason: string, at: number) => string;
+  /** Whether a turn is known to have changed a file itself (TeamWork.changed). */
+  private readonly changed: (turn: number) => boolean;
   /** The runs' sessions with the last turn of each, as `turnsEnded` last found them. */
   private ended = "";
 
-  constructor(host: TeamWorkHost, held: (task: string, reason: string, at: number) => string) {
+  constructor(host: TeamWorkHost, held: (task: string, reason: string, at: number) => string, changed: (turn: number) => boolean) {
     this.host = host;
     this.held = held;
+    this.changed = changed;
   }
 
   private rows<T>(sql: string, ...args: Array<string | number>): T[] {
@@ -141,8 +145,9 @@ export class TeamOwed {
     if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall, at);
     if (!turns) return;
-    if (told === null || told.turn === null || this.worked(run.id, o.session, told.after)) arise(turns);
-    else if (!stall) this.stop(run, o, turns.last, at);
+    const worked = told === null || told.turn === null || this.worked(run.id, o, told.after);
+    if (worked) arise(turns);
+    else if (worked !== null && !stall) this.stop(run, o, turns.last, at);
   }
 
   /**
@@ -189,12 +194,103 @@ export class TeamOwed {
   }
 
   /**
-   * Whether the session moved the run's work on after that place in the ledger: one of PROGRESS on one of its tasks, a
-   * report on one, or a plan for it. By the ledger's own order: by its time, one thing it did could count again and
-   * again once the clock was set back. A verdict counts where the run's rule counts it (`countsByRule`): one that is only
-   * advice moves nothing, also one that was advice when it was given and that the owner lets count since.
+   * Whether the session moved the run's work on after that place in the ledger, so that it is asked for the item once
+   * more: one of PROGRESS on one of its tasks, a plan for it, or a report on one of them, until reports are all it has
+   * had to show for too many turns (`barren`). Null: that isn't known yet.
    */
-  private worked(run: string, session: string, after: LedgerPlace): boolean {
+  private worked(run: string, o: Owed, after: LedgerPlace): boolean | null {
+    if (this.moved(run, o.session, after)) return true;
+    if (!this.reported(run, o.session, after.event)) return false;
+    const barren = this.barren(run, o);
+    return barren === null ? null : !barren;
+  }
+
+  /**
+   * Whether an item was raised TEAM_DEFAULTS.reportsOnly times by now, each by a turn of its session's own, and nothing
+   * but reports came of it since the first of those. Only what the ledger can show counts against that: a file that the
+   * measurement of one of those turns has as its own, or a criterion of a task of the run that was never reported met
+   * before. What a turn changed where nothing could be measured isn't known, and shows nothing. Null while that is still
+   * being measured for one of them: the next pass decides.
+   *
+   * An event it was told of since begins the count again: the end of a wait, or an answer to what it was blocked on.
+   * Both are bounded by themselves (src/team-waits.ts, src/team-blockers.ts).
+   */
+  private barren(run: string, o: Owed): boolean | null {
+    const first = this.row<{ upto: string }>(
+      `SELECT a.upto FROM team_wake_attempts a JOIN team_wake_causes c ON c.seq = a.cause
+        WHERE c.run = ? AND c.reason = ? AND coalesce(c.recipient, ?) = ? AND c.subject = ? ORDER BY a.raised DESC LIMIT 1 OFFSET ?`,
+      run,
+      o.reason,
+      o.session,
+      o.session,
+      o.subject,
+      TEAM_DEFAULTS.reportsOnly - 1,
+    );
+    if (!first) return false;
+    const from: LedgerPlace = { event: 0, plan: 0, turn: 0, ...JSON.parse(first.upto) };
+    if (this.moved(run, o.session, from) || this.met(run, o.session, from.event)) return false;
+    const event = this.row(
+      `SELECT 1 FROM team_wake_causes c LEFT JOIN team_wakes w ON w.id = c.wake
+        WHERE c.run = ? AND c.reason = ? AND c.recipient = ? AND c.subject <> ? AND substr(c.subject, 1, length(?) + 1) = ? || ':'
+          AND json_extract(coalesce(w.upto, c.upto), '$.event') > ? LIMIT 1`,
+      run,
+      o.reason,
+      o.session,
+      o.subject,
+      o.record,
+      o.record,
+      from.event,
+    );
+    if (event) return false;
+    const turns = this.rows<{ id: number; measured: number }>(
+      // An open turn that its session has left is never measured: nothing waits for that.
+      "SELECT id, ended_at IS NULL OR changes <> 'pending' AS measured FROM turn_records WHERE session = ? AND id > ? AND late = 0",
+      o.session,
+      from.turn,
+    );
+    if (turns.some((t) => this.changed(Number(t.id)))) return false;
+    return turns.every((t) => t.measured) ? true : null;
+  }
+
+  /**
+   * Whether a report of the session's after that event says for the first time that a criterion of a task of the run is
+   * met, at the revision it names. Each report has one note of its claim, in the same order.
+   */
+  private met(run: string, session: string, after: number): boolean {
+    const claims = this.rows<{ id: string; task: string; reports: number; notes: number }>(
+      `SELECT c.id, c.task, c.notes, count(*) AS reports FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ? JOIN work_claims c ON c.id = e.claim
+        WHERE e.seq > ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ? GROUP BY c.id`,
+      run,
+      after,
+      session,
+    );
+    const criteria = (sql: string, ...args: Array<string | number>) =>
+      this.rows<{ report: string }>(sql, ...args).flatMap((n) => {
+        const report = storedProgressReport(n.report);
+        return (report?.criteria ?? []).flatMap((c) => (c.status === "met" ? [`${report!.revision}:${c.index}`] : []));
+      });
+    return claims.some((claim) => {
+      const from = Number(claim.notes) - Number(claim.reports);
+      const before = new Set(
+        criteria(
+          `SELECT n.report FROM work_claim_notes n JOIN work_claims c ON c.id = n.claim
+            WHERE c.task = ?1 AND n.report IS NOT NULL AND (n.claim <> ?2 OR n.seq <= ?3)`,
+          claim.task,
+          claim.id,
+          from,
+        ),
+      );
+      return criteria("SELECT report FROM work_claim_notes WHERE claim = ? AND seq > ? AND report IS NOT NULL", claim.id, from).some((c) => !before.has(c));
+    });
+  }
+
+  /**
+   * One of PROGRESS on one of the run's tasks, or a plan for it, by the session after that place. By the ledger's own
+   * order: by its time, one thing it did could count again and again once the clock was set back. A verdict counts where
+   * the run's rule counts it (`countsByRule`): one that is only advice moves nothing, also one that was advice when it
+   * was given and that the owner lets count since.
+   */
+  private moved(run: string, session: string, after: LedgerPlace): boolean {
     const done = this.rows<{ project: string; trust: string | null; review: string | null }>(
       `SELECT r.project, v.trust, v.id AS review FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
          JOIN team_runs r ON r.id = t.run LEFT JOIN work_reviews v ON v.id = e.review
@@ -206,7 +302,6 @@ export class TeamOwed {
     );
     return (
       done.some((d) => d.review === null || this.host.reviews.countsByRule({ id: d.review, trust: d.trust }, this.host.settings(d.project))) ||
-      this.reported(run, session, after.event) ||
       this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND revision > ? LIMIT 1", run, session, after.plan) !== undefined
     );
   }

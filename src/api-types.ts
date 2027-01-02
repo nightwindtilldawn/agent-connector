@@ -1670,6 +1670,15 @@ export const TEAM_DEFAULTS = {
    * are counted in, so a session that ended its turn because it had used them up isn't refused again.
    */
   askAgainMs: 60_000,
+  /**
+   * A session is asked for the same item this many times in a row while its turns bring nothing but reports. Then the
+   * item is listed as stalled, as if it had done nothing. Whatever a turn has to show begins the count again: a file it
+   * changed, a criterion newly reported met, a wait, a proposal, a verdict, a claim or a plan. So it bounds only turns
+   * that say they go on and leave nothing: five of them are a sixth of a run's default turns, and more than an honest
+   * turn of reading needs before it writes something down. Nothing is taken from the session: it keeps its claim, its
+   * leader is told and may write to it, and the next thing it has to show has it asked on.
+   */
+  reportsOnly: 5,
 } as const;
 
 export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;

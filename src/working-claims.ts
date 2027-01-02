@@ -929,7 +929,11 @@ export class WorkClaims {
     };
     this.teamHost = host;
     this.team = new TeamWork(host);
-    this.owed = new TeamOwed(host, (task, reason, at) => this.team.held(task, reason, at));
+    this.owed = new TeamOwed(
+      host,
+      (task, reason, at) => this.team.held(task, reason, at),
+      (turn) => this.team.changed(turn),
+    );
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
     deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));

@@ -2654,6 +2654,11 @@ export class TeamWork {
     return { files: [...all.filter((f) => f.concern), ...all.filter((f) => !f.concern)], ...(!whole && { partly: true }) };
   }
 
+  /** Whether a turn is known to have changed a file itself (src/team-owed.ts). */
+  changed(turn: number): boolean {
+    return this.changedIn(turn).files?.some((f) => !f.around) ?? false;
+  }
+
   /** The session a claim is or was held by. */
   private holderOf(claim: string): string {
     return (this.db.prepare("SELECT session FROM work_claims WHERE id = ?").get(claim) as { session: string }).session;
