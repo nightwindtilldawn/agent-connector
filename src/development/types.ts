@@ -46,6 +46,8 @@ export interface BranchView {
   session: string | null;
   source: BranchSource;
   task: string | null;
+  /** The session that holds its task now, where that is another one than `session`, which registered it. */
+  passedTo: string | null;
   pull: number | null;
   /** Branches it said it builds on. */
   needs: string[];

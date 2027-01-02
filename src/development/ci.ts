@@ -117,6 +117,7 @@ interface FailureRow {
   at: number;
 }
 type Again = { source: string; run: string; attempt: number; failure: string };
+type Whose = ReturnType<Branches["worker"]> & { leaders: readonly string[] };
 
 const outcome = (r: RunRow): Outcome => ({
   ...{ name: r.name, commit: r.commit_id, conclusion: r.conclusion, step: r.step, machine: r.machine },
@@ -348,6 +349,7 @@ export class CiMonitor {
       }
       for (const branch of this.open(project)) {
         const leaders = this.deps.branches.leaders(project, [branch.task]);
+        const whose = { ...this.deps.branches.worker(project, branch, leaders), leaders };
         const latest = new Map([...this.latest(project, branch.commit_id)].map(([name, run]) => [name, this.standing(project, run, now)] as const));
         const failures = new Map(this.failures(project, branch.id).map((f) => [`${f.source}\0${f.name}`, f]));
         for (const [name, f] of failures) {
@@ -358,7 +360,7 @@ export class CiMonitor {
             const flaky = same && run.run === f.run && f.class !== "infrastructure";
             const why = flaky ? "The same run passed when it was tried again." : `Commit ${branch.commit_id.slice(0, 8)} passes it${same ? " now" : ""}.`;
             this.close(f, same ? "excused" : "verified", why, flaky ? "flaky" : f.class);
-            this.tell(project, [branch.session], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky });
+            this.tell(project, branch.session ? whose.sessions : [], "ci-verified", f, `ci:${f.id}:${branch.commit_id}:passed`, branch, { flaky });
             changed = true;
           } else if (run?.state !== "failed" && f.commit_id !== branch.commit_id && f.state === "open") {
             this.db.prepare("UPDATE development_failures SET state = 'correcting', at = ? WHERE id = ?").run(now, f.id);
@@ -376,7 +378,7 @@ export class CiMonitor {
             f = this.failed(project, branch, run, before, target);
             changed ||= f !== undefined;
           }
-          if (f) again.push(...this.follow(project, branch, f, settings, leaders, now));
+          if (f) again.push(...this.follow(project, branch, f, settings, whose, now));
         }
       }
     });
@@ -486,35 +488,23 @@ export class CiMonitor {
     };
   }
 
-  /** What follows from an open failure: another run, a word to its worker, or an escalation. Each happens once. */
-  private follow(
-    project: string,
-    branch: BranchRow,
-    f: FailureRow,
-    settings: ReturnType<DevelopmentProjects["of"]>,
-    leaders: readonly string[],
-    now: number,
-  ): Again[] {
-    if (f.state === "escalated") return [];
+  /**
+   * What follows from an open failure: another run, a word to its worker, or an escalation. Each happens once. Said at
+   * every pass, and heard once: whoever holds the branch's task, or leads, since the last one is told now.
+   */
+  private follow(project: string, branch: BranchRow, f: FailureRow, settings: ReturnType<DevelopmentProjects["of"]>, whose: Whose, now: number): Again[] {
     const machines = f.class === "infrastructure";
-    if (!machines && f.corrections >= settings.corrections) {
-      // Once for a check of a branch, also when it passes for a while and is escalated again: a word each time would start
-      // the very loop this ends.
-      this.escalate(project, branch, f, leaders, now, `It failed again after its worker was told ${f.corrections} times.`, "escalated");
-      return [];
+    if (f.state !== "escalated" && (machines || f.corrections < settings.corrections)) {
+      const again = this.again(project, f, settings, now);
+      if (again === "wait") return [];
+      if (again) return [again];
     }
-    const again = this.again(project, f, settings, now);
-    if (again === "wait") return [];
-    if (again) return [again];
-    if (machines) {
-      // Once, and once more for each word its worker had to correct it since: those are bounded, so this is.
-      const words = Number(f.corrections) + Number(this.toldWorker(f));
-      this.escalate(project, branch, f, leaders, now, "No change of the branch corrects this.", `infrastructure:${words}`);
-    } else {
+    if (f.state === "escalated" || machines || f.corrections >= settings.corrections) this.escalate(project, branch, f, whose, now);
+    else {
       // That nobody has to correct it isn't so any more.
       this.deps.notices.withdraw(f.id, ["ci-escalated"]);
-      const whose = branch.session ? [branch.session] : leaders;
-      this.tell(project, whose, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, { corrections: f.corrections, allowed: settings.corrections });
+      const facts = { corrections: f.corrections, allowed: settings.corrections, ...(whose.heldBy === null && { task: branch.task, heldBy: null }) };
+      this.tell(project, whose.sessions, "ci-failed", f, `ci:${f.id}:${f.commit_id}`, branch, facts);
     }
     return [];
   }
@@ -542,16 +532,35 @@ export class CiMonitor {
     return { source: f.source, run: f.run, attempt, failure: f.id };
   }
 
-  /** `as`: what it is told under. The same is told once for a check of a branch, whatever failure of it this is. */
-  private escalate(project: string, branch: BranchRow, f: FailureRow, leaders: readonly string[], now: number, why: string, as: string) {
-    this.db.prepare("UPDATE development_failures SET state = 'escalated', at = ? WHERE id = ?").run(now, f.id);
+  /**
+   * That the corrections are used up is told once for a check of a branch, also when it passes for a while and is escalated
+   * again: a word each time would start the very loop this ends. That a machine caused it is told once, and once more for
+   * each word its worker had to correct it since: those are bounded, so this is.
+   */
+  private escalate(project: string, branch: BranchRow, f: FailureRow, { sessions, leaders }: Whose, now: number) {
+    const machines = f.class === "infrastructure";
+    const why = machines ? "No change of the branch corrects this." : `It failed again after its worker was told ${f.corrections} times.`;
+    const as = machines ? `infrastructure:${Number(f.corrections) + Number(this.toldWorker(f))}` : "escalated";
+    const check = `ci:${branch.id}:${f.source}:${f.name}:`;
     this.deps.notices.withdraw(f.id, ["ci-failed"]);
-    this.tell(project, [branch.session, ...leaders], "ci-escalated", f, `ci:${branch.id}:${f.source}:${f.name}:${as}`, branch, {
-      corrections: f.corrections,
-      escalated: why,
-    });
+    // While it stays escalated nothing new is to be said, whatever the next commits come to. This is for whoever came since.
+    const heard = f.state === "escalated" ? this.toldOf(project, check) : new Set<string>();
+    const whom = [...sessions, ...leaders].filter((session) => !heard.has(session));
+    this.tell(project, whom, "ci-escalated", f, `${check}${as}`, branch, { corrections: f.corrections, escalated: why });
+    if (f.state === "escalated") return;
+    this.db.prepare("UPDATE development_failures SET state = 'escalated', at = ? WHERE id = ?").run(now, f.id);
     new AuditLog(this.db).record({ kind: "system", component: "development" }, "development-escalate", project, "escalated", `${f.name}: ${why}`, now);
     this.deps.onChange?.();
+  }
+
+  /** Who was told of an escalation of this check of a branch. One that was withdrawn before it was heard or sent told nobody. */
+  private toldOf(project: string, check: string): Set<string> {
+    const rows = this.db
+      .prepare(
+        "SELECT session FROM development_notices WHERE project = ? AND kind = 'ci-escalated' AND substr(key, 1, ?) = ? AND NOT (state = 'void' AND message IS NULL)",
+      )
+      .all(project, check.length, check);
+    return new Set(rows.map((r) => String(r.session)));
   }
 
   private close(f: FailureRow, state: "verified" | "superseded" | "excused", why: string, as: CiClass = f.class) {

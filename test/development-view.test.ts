@@ -149,6 +149,7 @@ test("where two branches meet, whose they are and what to do is said, and an unk
     ),
     ["Longer queue", "Longer queue, by its folder", "Several sessions work in its folder", "No session known"],
   );
+  assert.equal(whose(branch("a", { passedTo: "codex:2" }), named), "codex:2 holds its task now, Longer queue registered it");
   assert.match(correction({ state: "correcting", corrections: 1 } as FailureView, 3), /Correction 2 of 3/);
   assert.match(correction({ state: "escalated", corrections: 1 } as FailureView, 1), /told 1 time, and it still fails/);
   assert.match(correction({ state: "escalated", corrections: 0, class: "infrastructure" } as FailureView, 1), /^No change of the branch corrects this\./);

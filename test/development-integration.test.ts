@@ -923,6 +923,33 @@ test("a check that is running ends as soon as its integration may not go on, wha
   }
 });
 
+test("once a branch's task is another session's, its earlier one goes on with no check of it, and what doesn't merge is the new one's", async (t) => {
+  let meanwhile = () => {};
+  let ran = 0;
+  const w = await world(t, { checks: [check("one", "one"), check("two", "two")] }, async () => {
+    ran++;
+    meanwhile();
+    return { passed: true, exit: 0, ms: 1, tail: "" };
+  });
+  w.holds("task-1", ALPHA);
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  await w.branches.register(w.caller(ALPHA), { branch: "one", task: "task-1" });
+  await w.branches.complete(w.caller(ALPHA), "one", w.repo.head("one"));
+  // The task passes on while the first of two checks runs.
+  meanwhile = () => w.holds("task-1", "codex:next", "revoked");
+  const { id } = await w.integrations.startAs(w.caller(ALPHA), ["one"]);
+  await w.integrations.settled(w.repo.path);
+  assert.deepEqual([ran, w.integrations.view(id)!.state], [1, "interrupted"]);
+  meanwhile = () => {};
+  await assert.rejects(w.integrations.startAs(w.caller(ALPHA), ["one"]), /Report your own branch/);
+
+  await w.finished("two", { "src/a.txt": lines({ 5: "two" }) }, BETA);
+  await w.look();
+  await w.integrate();
+  const heard = (who: string) => w.told(who).map((n) => n.kind);
+  assert.deepEqual([heard(ALPHA), heard("codex:next"), heard(BETA)], [[], ["conflict", "integration-failed"], ["conflict", "integration-failed"]]);
+});
+
 test("an engine that stops in the middle leaves it interrupted, and the next one goes on from what had passed", async (t) => {
   let stops = true;
   const ran: string[] = [];

@@ -34,6 +34,7 @@ import {
   short,
   wholeChecks,
   whose,
+  worksOn,
 } from "./development-view.ts";
 import { refused } from "./organization.ts";
 import {
@@ -282,7 +283,7 @@ function Branches({ view, nameOf, openSession }: Part) {
       {quiet && <Notice tone={quiet.tone === "success" ? "success" : "neutral"}>{quiet.value}</Notice>}
       {meets.map((o) => {
         const { title, says, advice } = meeting(view, o);
-        const sessions = [o.one, o.other].flatMap((id) => view.branches.find((b) => b.id === id)?.session ?? []);
+        const sessions = [o.one, o.other].flatMap((id) => worksOn(view.branches.find((b) => b.id === id)) ?? []);
         return (
           <Card key={o.id} title={title} status={<Badge tone="warning">Conflict</Badge>}>
             <CardHelp>{says}</CardHelp>
@@ -366,6 +367,7 @@ function Branches({ view, nameOf, openSession }: Part) {
 
 function Failure({ f, view, nameOf, openSession }: { f: FailureView; view: Shown } & Pick<Place, "nameOf" | "openSession">) {
   const branch = view.branches.find((b) => b.id === f.branch);
+  const session = worksOn(branch);
   return (
     <Card
       title={f.check}
@@ -389,7 +391,7 @@ function Failure({ f, view, nameOf, openSession }: { f: FailureView; view: Shown
       )}
       {correction(f, view.settings.corrections) && <p className="dev-advice">{correction(f, view.settings.corrections)}</p>}
       <Actions>
-        {branch?.session && <Session session={branch.session} nameOf={nameOf} openSession={openSession} />}
+        {session && <Session session={session} nameOf={nameOf} openSession={openSession} />}
         {f.url && /^https:\/\//.test(f.url) && (
           <a className="dev-link" href={f.url} target="_blank" rel="noreferrer">
             Open the run

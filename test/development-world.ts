@@ -1,5 +1,6 @@
 // The parts of development coordination on a real repository and a ledger of their own, for tests. Sessions and access are
 // rows and answers here. What talks to a client, and how a project is placed, has its own tests.
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "../src/db.ts";
@@ -74,6 +75,15 @@ export function development(t: { after(fn: () => void): void }, { files, setting
     revoke: () => (revoked = true),
     leads: (key: string, workstream: string | null = null) => leads(db, repo.path, key, workstream),
     told: (key: string) => notices.take(repo.path, key),
+    /** The task's live claim is this session's now, or with null nobody's. `how`: what became of the one before. */
+    holds: (task: string, key: string | null, how: "released" | "revoked" | "lapsed" | "completed" = "released") => {
+      db.prepare("UPDATE work_claims SET state = ?, ended_at = ? WHERE task = ? AND state = 'active'").run(how, now, task);
+      if (key)
+        db.prepare(
+          `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+           VALUES (?, ?, ?, ?, ?, '{}', 'corroborated', 'owner-approved', 'active', 'in_progress', ?, ?)`,
+        ).run(`claim-${randomUUID()}`, task, repo.path, key, key.split(":")[0]!, now, now);
+    },
     /** A session that worked in a folder just now. */
     session: (key: string, cwd: string, parent: string | null = null) =>
       db

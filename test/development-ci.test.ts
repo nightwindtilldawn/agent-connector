@@ -197,6 +197,89 @@ test("a check that only machines ended and that passes then begins with no corre
   assert.deepEqual([w.failure().corrections, w.told()], [0, [`ci-failed regression ${commit.slice(0, 7)}`]]);
 });
 
+test("what became of a branch's checks goes to whoever holds its task now, and where nobody does to those who lead, once", async (t) => {
+  const w = await world(t, { corrections: 5 });
+  const [NEXT, LATER] = ["codex:next", "claude:later"];
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  const kinds = (who: string) => w.told(who).map((s) => s.split(" ")[0]);
+  const all = () => [WORKER, NEXT, LATER, LEAD].map(kinds);
+  w.push([fails("tests", "a")]);
+  await w.pass();
+  assert.deepEqual(all(), [["ci-failed"], [], [], []]);
+
+  // The worker loses its task, and nobody has it yet. The very same result, read again and after a restart, is the leader's once.
+  w.holds("task-1", null, "revoked");
+  await w.pass();
+  await w.restart().look();
+  const [notice, ...more] = w.notices.take(w.repo.path, LEAD);
+  assert.deepEqual([notice?.kind, notice?.facts.task, notice?.facts.heldBy, more], ["ci-failed", "task-1", null, []]);
+  await w.pass();
+  assert.deepEqual(all(), [[], [], [], []]);
+
+  // Another session holds it. It hasn't taken the branch over yet, and is told all the same.
+  w.holds("task-1", NEXT);
+  await w.pass();
+  await w.restart().look();
+  assert.deepEqual(all(), [[], ["ci-failed"], [], []]);
+  await w.branches.register(w.caller(NEXT), { branch: "feature", task: "task-1" });
+  w.push([passes()]);
+  await w.pass();
+  assert.deepEqual(all(), [[], ["ci-verified"], [], []]);
+
+  // One that waits unread when the task passes on is the next one's, and not the earlier one's any more.
+  w.push([fails("tests", "b")]);
+  await w.pass();
+  assert.equal(w.notices.waiting(w.repo.path, NEXT), 1);
+  w.holds("task-1", LATER, "lapsed");
+  await w.pass();
+  assert.deepEqual([w.notices.waiting(w.repo.path, NEXT), ...all()], [0, [], [], ["ci-failed"], []]);
+
+  // A task that is done is nobody's. Its session is still the one that knows the branch, and whoever leads decides.
+  await w.branches.register(w.caller(LATER), { branch: "feature", task: "task-1" });
+  w.holds("task-1", null, "completed");
+  w.push([fails("tests", "c")]);
+  await w.pass();
+  assert.deepEqual(all(), [[], [], ["ci-failed"], ["ci-failed"]]);
+});
+
+test("a failure that is escalated already is told to the task's next holder once, and to nobody else again", async (t) => {
+  const w = await world(t, { corrections: 1 });
+  const NEXT = "codex:next";
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  const all = () => [WORKER, NEXT, LEAD].map((who) => w.told(who).map((s) => s.split(" ").slice(0, 2).join(" ")));
+  w.push([fails("tests", "a")]);
+  await w.pass();
+  w.push([fails("tests", "b")]);
+  await w.pass();
+  assert.deepEqual(all(), [["ci-escalated regression"], [], ["ci-escalated regression"]]);
+  w.holds("task-1", NEXT);
+  await w.pass();
+  await w.restart().look();
+  assert.deepEqual(all(), [[], ["ci-escalated regression"], []]);
+  for (const jobs of [[machine("tests")], [fails("tests", "c")]]) {
+    w.push(jobs);
+    await w.pass();
+    assert.deepEqual([w.failure().state, ...all()], ["escalated", [], [], []]);
+  }
+});
+
+test("where nobody holds a branch's task and nobody leads, the session that registered it is told as before", async (t) => {
+  const w = await world(t);
+  w.github.run(w.main(), [passes()]);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  w.holds("task-1", null, "released");
+  w.push([fails("tests", "a")]);
+  await w.pass();
+  assert.equal(w.told().length, 1);
+});
+
 test("a check that failed counts as failed, whosever it is, and those of the target's commit aren't the branch's", async (t) => {
   const w = await world(t);
   const at = (jobs: Job[]) => w.github.run(w.head(), jobs);

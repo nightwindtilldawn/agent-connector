@@ -24,6 +24,8 @@ const CI_EVERY_MS = 60_000;
 /** Said in list_tasks, which agents read already: the instructions at a session's start have no room for it. */
 const ASKS =
   "This project coordinates its branches. Register the branch you work on with the development tool, read its status when news isn't 0, and report the branch complete there at its last commit.";
+/** Said only to a session that holds a task whose branch another one registered. */
+export const TAKE_OVER = "You hold the task of each branch in toTakeOver now. Register that branch with its task to go on with it.";
 
 export interface DevelopmentDeps {
   dataDir: string;
@@ -152,12 +154,19 @@ export class Development {
   }
 
   /** What list_tasks says to a session in a project that coordinates its branches. Null: this one takes no part. */
-  asks(caller: AgentCaller): { note: string; yourBranches: string[]; news: number } | null {
+  asks(caller: AgentCaller): { note: string; yourBranches: string[]; toTakeOver?: Array<{ branch: string; task: string }>; news: number } | null {
     if (!this.projects.agentsAnywhere()) return null;
     try {
       const { project, session } = this.branches.admitted(caller);
-      const yourBranches = this.branches.rows(project).flatMap((r) => (r.session === session && r.source === "registered" ? [r.ref] : []));
-      return { note: ASKS, yourBranches, news: this.notices.waiting(project, session) };
+      const passed = this.branches.passed(project);
+      const its = this.branches.rows(project).filter((r) => r.session === session && r.source === "registered" && !passed(r));
+      const toTakeOver = this.branches.toTakeOver(project, session);
+      return {
+        note: toTakeOver.length ? `${ASKS} ${TAKE_OVER}` : ASKS,
+        yourBranches: its.map((r) => r.ref),
+        ...(toTakeOver.length && { toTakeOver }),
+        news: this.notices.waiting(project, session),
+      };
     } catch (error) {
       if (error instanceof DevelopmentError) return null;
       throw error;

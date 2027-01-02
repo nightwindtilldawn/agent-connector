@@ -125,6 +125,9 @@ interface Seen {
   working: Working | null;
 }
 
+const PASSED = "Its task is another session's now, and the branch with it.";
+export const isOpen = (r: Pick<BranchRow, "state">) => r.state === "active" || r.state === "complete";
+
 const lower = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
 
 export class Branches {
@@ -498,6 +501,7 @@ export class Branches {
   ): boolean {
     let changed = false;
     const tells = this.deps.projects.of(project).mode === "coordinate";
+    const passed = this.passed(project);
     const degree = new Map<string, number>();
     for (const { a, b, f } of found) if (f.kind === "conflict") for (const { id } of [a, b]) degree.set(id, (degree.get(id) ?? 0) + 1);
     const refIds = new Map([...current.values()].map((s) => [s.head.ref, s.id]));
@@ -559,7 +563,7 @@ export class Branches {
       // One nobody has read yet says what is so now, and not what was when it was written.
       if (row && row.kind === f.kind) this.deps.notices.renew(id, f.kind, all);
       // Said at every look, and heard once: whoever takes a branch on, or leads, since the last look is told now.
-      const sessions = [s.session, t?.session ?? null];
+      const sessions = [s, t].map((x) => x && (passed(x) ?? x.session));
       if (!tells) continue;
       const leaders = f.kind === "conflict" ? this.leaders(project, [s.task, t?.task ?? null]) : [];
       const about = refs.filter((ref) => ref !== null);
@@ -597,6 +601,43 @@ export class Branches {
     return rows.length === 1 ? String(rows[0]!.task) : null;
   }
 
+  /**
+   * The session that holds a registered branch's task now, where that is another one than registered it. The branch is that
+   * one's to take over: what becomes of it is told to that one, and the earlier session has no say in it any more. Null
+   * while its own session holds the task, and while nobody does.
+   */
+  passed(project: string): (b: Pick<BranchRow, "source" | "session" | "task">) => string | null {
+    const holder = new Map(this.held(project).map((c) => [c.task, c.session]));
+    return ({ source, session, task }) => {
+      const now = source === "registered" && task ? holder.get(task) : undefined;
+      return now && now !== session ? now : null;
+    };
+  }
+  private held(project: string) {
+    return this.db.prepare("SELECT task, session FROM work_claims WHERE project = ? AND state = 'active'").all(project) as Array<{
+      task: string;
+      session: string;
+    }>;
+  }
+  /** The branches whose task this session holds and another one registered. */
+  toTakeOver(project: string, session: string): Array<{ branch: string; task: string }> {
+    const passed = this.passed(project);
+    return this.rows(project).flatMap((r) => (isOpen(r) && passed(r) === session ? [{ branch: r.ref, task: r.task! }] : []));
+  }
+  /**
+   * Who corrects a branch: whoever holds its task now. `heldBy` null: nobody holds it. Then it is for those who lead to
+   * decide, and for its session only where that finished the task itself and still knows it best, or nobody leads.
+   */
+  worker(project: string, branch: BranchRow, leaders: readonly string[]): { sessions: readonly string[]; heldBy?: null } {
+    const { session, source, task } = branch;
+    if (!session) return { sessions: leaders };
+    if (source !== "registered" || !task) return { sessions: [session] };
+    const now = this.passed(project)(branch);
+    if (now || this.held(project).some((c) => c.task === task)) return { sessions: [now ?? session] };
+    const finished = this.db.prepare("SELECT 1 FROM work_claims WHERE task = ? AND session = ? AND state = 'completed'").get(task, session);
+    return { sessions: finished || !leaders.length ? [session, ...leaders] : leaders, heldBy: null };
+  }
+
   /** Every live leading role in the project, and what it reaches: all of it, or only the tasks of a workstream or of one run. */
   private roles(project: string) {
     const rows = this.db
@@ -617,7 +658,8 @@ export class Branches {
   concerns(project: string, session: string): (refs: readonly string[]) => boolean {
     const its = this.roles(project).filter((r) => r.session === session);
     if (its.some((r) => r.whole)) return () => true;
-    const rows = this.rows(project).filter((r) => r.session === session || its.some((role) => role.reaches(r.task)));
+    const passed = this.passed(project);
+    const rows = this.rows(project).filter((r) => (passed(r) ?? r.session) === session || its.some((role) => role.reaches(r.task)));
     return (refs) => rows.some((r) => refs.includes(r.ref));
   }
   /** Whether a session leads each of these tasks. With none named: the whole project. A branch without a task is the project's. */
@@ -642,7 +684,10 @@ export class Branches {
     if (this.admitted(caller).project !== project) throw new DevelopmentError("refused", "The session works in another project now.");
   }
 
-  /** Says that a branch is the caller's own. It never takes a branch another session registered or works in. */
+  /**
+   * Says that a branch is the caller's own. It never takes a branch another session registered or works in, but for one:
+   * that whose task the caller holds now, named as the branch's. Then the claim has passed already, and the branch follows.
+   */
   async register(caller: AgentCaller, input: { branch?: unknown; task?: unknown; pull?: unknown; needs?: unknown }): Promise<BranchView> {
     const { project, session } = this.admitted(caller);
     const { branch: ref, task = null, pull = null, needs = [] } = input;
@@ -662,8 +707,15 @@ export class Branches {
       const holds = this.db.prepare("SELECT 1 FROM work_claims WHERE task = ? AND project = ? AND session = ? AND state = 'active'");
       if (task !== null && !holds.get(String(task), project, session)) throw new DevelopmentError("refused", "This session doesn't hold that task.");
       const row = this.row(project, ref);
-      if (row?.session && row.session !== session && (row.state === "active" || row.state === "complete"))
-        throw new DevelopmentError("refused", "Another session works on that branch.");
+      const its = row?.session && isOpen(row) ? row : null;
+      const passed = its && this.passed(project)(its);
+      if (its?.session === session && passed) throw new DevelopmentError("refused", PASSED);
+      if (its && its.session !== session) {
+        if (passed !== session) throw new DevelopmentError("refused", "Another session works on that branch.");
+        if (task !== its.task)
+          throw new DevelopmentError("refused", "Its task is yours now. Name that task to take the branch over from the session that registered it.");
+        this.audit(caller, "development-take-over", project, `${ref}, from ${its.session}`, now);
+      }
       this.db
         .prepare(
           `INSERT INTO development_branches (id, project, ref, session, source, task, pull, needs, state, commit_id, tree, base, files, committed_at, changed_at, seen_at)
@@ -693,6 +745,7 @@ export class Branches {
       this.still(caller, project);
       const row = this.row(project, String(ref));
       if (row?.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "Register the branch first.");
+      if (this.passed(project)(row)) throw new DevelopmentError("refused", PASSED);
       if (commit !== null && head?.commit !== commit) throw new DevelopmentError("stale", "The branch isn't at that commit now.");
       if (commit !== null && row.commit_id !== commit) throw new DevelopmentError("stale", "The branch moved while it was looked at. Try again.");
       this.db
@@ -710,6 +763,7 @@ export class Branches {
     writeTransaction(this.db, () => {
       const row = this.row(project, String(ref));
       if (row?.source !== "registered" || row.session !== session) throw new DevelopmentError("refused", "This session didn't register that branch.");
+      if (this.passed(project)(row)) throw new DevelopmentError("refused", PASSED);
       this.db.prepare("UPDATE development_branches SET session = NULL, source = 'unknown', task = NULL WHERE id = ?").run(row.id);
       this.audit(caller, "development-release", project, String(ref), this.clock());
     });
@@ -734,12 +788,12 @@ export class Branches {
       .all(project) as unknown as OverlapRow[];
   }
 
-  shown(r: BranchRow): BranchView {
+  shown(r: BranchRow, passed = this.passed(r.project)): BranchView {
     const work = r.work === null ? null : (JSON.parse(r.work) as { paths: number; commit: string | null });
     const checks = this.deps.ci?.(r.project, r.commit_id) ?? null;
     const own = r.base !== r.commit_id;
     return {
-      ...{ id: r.id, ref: r.ref, checkout: r.checkout, session: r.session, source: r.source, task: r.task },
+      ...{ id: r.id, ref: r.ref, checkout: r.checkout, session: r.session, source: r.source, task: r.task, passedTo: passed(r) },
       pull: r.pull === null ? null : Number(r.pull),
       needs: JSON.parse(r.needs),
       ...{ state: r.state, commit: r.commit_id, tree: r.tree, base: r.base, files: Number(r.files) },
@@ -752,14 +806,14 @@ export class Branches {
 
   /** The branches that are open, and where they meet. */
   view(project: string) {
-    const branches = this.rows(project).filter((r) => r.state !== "gone" && r.state !== "merged");
+    const passed = this.passed(project);
     const looked = this.looks.get(project);
     return {
       target: this.lastTarget(project),
       lookedAt: looked?.at ?? null,
       trouble: looked?.trouble ?? null,
       leftOut: looked?.look?.leftOut ?? 0,
-      branches: branches.map((r) => this.shown(r)),
+      branches: this.rows(project).flatMap((r) => (isOpen(r) ? [this.shown(r, passed)] : [])),
       overlaps: this.overlaps(project),
     };
   }

@@ -156,7 +156,8 @@ export class IntegrationManager {
       const combined = branches.rows(project).filter((r) => (chosen ? chosen.includes(r.ref) : r.state === "complete"));
       const tasks = combined.map((r) => r.task);
       const led = branches.leaders(project, tasks).length > 0;
-      const its = combined.filter((r) => r.session === session && r.source === "registered");
+      const passed = branches.passed(project);
+      const its = combined.filter((r) => r.session === session && r.source === "registered" && !passed(r));
       // Its own branch on the target concerns nobody else. Several together are the leader's to start, where one leads.
       const alone = Array.isArray(refs) && refs.length === 1 && its.some((r) => r.ref === refs[0]);
       if (!alone && !branches.leads(project, session, tasks) && (led || !its.some((r) => r.state === "complete")))
@@ -603,7 +604,8 @@ export class IntegrationManager {
     if (this.deps.projects.of(project).mode !== "coordinate") return;
     const key = this.row(id)!.key;
     const rows = new Map(this.deps.branches.rows(project).map((r) => [r.ref, r]));
-    const sessions = (refs: readonly string[]) => refs.map((ref) => rows.get(ref)?.session ?? null);
+    const passed = this.deps.branches.passed(project);
+    const sessions = (refs: readonly string[]) => refs.flatMap((ref) => rows.get(ref) ?? []).map((r) => passed(r) ?? r.session);
     const leading = (refs: readonly string[]) =>
       this.deps.branches.leaders(
         project,
