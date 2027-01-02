@@ -268,6 +268,34 @@ test("Scenario 36: a worker that turns a task down every time is asked three tim
     assert.deepEqual([asked.length, acts(s, run), states(s, run)], [4, ["offer-again", "offer-again", "offer-again"], [["one", "open", "offer-declined"]]]);
   }));
 
+test("Scenario 36: a task that its worker took after all and gave back, or whose claim the owner ended, is never offered to it again by itself", () =>
+  within(async (s) => {
+    s.workClaims.setSettings(s.project, { mode: "allow" });
+    const { run, ids } = await s.planned([task("one"), task("two", { agent: WORKER2 })]);
+    allow(s, run, { standby: [OTHER], replaceStopped: true });
+    // Each turns its offer down, then takes the task by itself. One gives it back, and the owner ends the other's claim.
+    const takes = async (session: string, id: string) => {
+      await s.turn(session, async () => void (await s.call(session, "release_task", { offer: s.offerOf(id) })));
+      await s.turn(session, async () => void (await s.call(session, "claim_task", { task: id })));
+      return s.workClaims.runTasks(run).find((t) => t.task === id)!.claim!.id;
+    };
+    await s.timers();
+    const claim = await takes(WORKER, ids.one!);
+    await s.turn(WORKER, async () => void (await s.call(WORKER, "release_task", { claim, reason: "It needs somebody else." })));
+    await s.workClaims.revokeClaim(await takes(WORKER2, ids.two!));
+    await night(s, {}, 60);
+    assert.deepEqual(
+      [acts(s, run), states(s, run)],
+      [
+        [],
+        [
+          ["one", "open", "claim-released"],
+          ["two", "open", "claim-revoked"],
+        ],
+      ],
+    );
+  }));
+
 test("Scenario 36: a task that was turned down goes to a session the owner allowed before it goes to the same one again, and without the owner's word to nobody", () =>
   within(async (s) => {
     const { run, ids } = await s.planned([task("one")]);
@@ -294,6 +322,28 @@ test("Scenario 17: a worker that reads its tasks before half an hour is over kee
     await s.turn(WORKER, works(s));
     await night(s, { [WORKER]: works(s), [REVIEWER]: reviews(s) });
     assert.deepEqual([acts(s, run), ended(s, run), taskOf(s, run).claim?.session], [[], COMPLETED, WORKER]);
+  }));
+
+test("Scenario 17: a session whose client shows it at work is no silent one, whatever its log says, and is left alone for half an hour after a short turn too", () =>
+  within(async (s) => {
+    s.answers.set(WORKER, "uncertain");
+    const { run } = await s.planned([task("one")]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    await s.timers();
+    s.pass(MINUTE);
+    // A turn of a second that its log tells of, and then its client is in one that it doesn't.
+    s.writesLog(WORKER, { phase: "start" });
+    s.pass(1000);
+    s.writesLog(WORKER, { phase: "end" });
+    await s.readLogs();
+    await night(s, {}, 25);
+    assert.deepEqual([acts(s, run), taskOf(s, run).reservedFor], [[], WORKER], "its half hour goes on after a short turn");
+    s.busy(WORKER);
+    await night(s, {}, 90);
+    assert.deepEqual([acts(s, run), taskOf(s, run).reservedFor], [[], WORKER], "its client shows it at work");
+    s.leaves(WORKER);
+    await night(s, { [WORKER2]: works(s), [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run)], [["replace-worker"], COMPLETED]);
   }));
 
 test("Scenario 17: a session that is silent with a message that may have reached it is nobody's replacement", () =>

@@ -759,6 +759,32 @@ test("a merge that leaves out what the other side changed or added waits for the
   for (const how of ["taken", "taken later"]) assert.deepEqual(await works(t, merges(how, "new.js"), upstream("new.js")), ["done", []], how);
 });
 
+test("what a merge left out is told for every branch that keeps that merge, and not once nothing does", async (t) => {
+  const upstream = (on: Git, at: string) => {
+    on("switch", "-qc", "upstream");
+    writeFileSync(join(at, "new.js"), "the owner's fix\n");
+    on("add", "-A");
+    on("commit", "-qm", "fix");
+    on("switch", "-q", "-");
+  };
+  const merges = (then: (on: Git) => void) => async (s: World, on: Git) => {
+    await s.poll();
+    on("merge", "-q", "-s", "ours", "-m", "merge", "upstream");
+    then(on);
+  };
+  const gone = ["open", [["sensitive-change", "files", "D new.js deleted"]]];
+  const back = (on: Git) => void on("checkout", "upstream", "--", "new.js");
+  const kept = merges((on) => {
+    on("branch", "deliver");
+    back(on);
+    on("commit", "-qm", "the fix after all");
+  });
+  assert.deepEqual(await works(t, kept, upstream), gone, "another branch keeps the merge, and only this one has the file again");
+  assert.deepEqual(await works(t, merges(back), upstream), gone, "it is back in the folder, and in no commit");
+  const dropped = merges((on) => void on("reset", "-q", "--keep", "HEAD~1"));
+  assert.deepEqual(await works(t, dropped, upstream), ["done", []], "the merge was taken back, and nothing has it");
+});
+
 test("a file made in a commit that was dropped again doesn't make another's of the same name the worker's own", async (t) => {
   const others = (on: Git, at: string) => {
     on("switch", "-qc", "others");

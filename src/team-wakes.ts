@@ -1258,6 +1258,22 @@ export class TeamWakes {
   }
 
   /**
+   * Whether the session's client shows it in a turn, asked for this answer. What a client can't say is no turn here:
+   * `inTurn` goes by the last signs of it, and whoever acts on a session's silence asks both.
+   */
+  async working(session: string): Promise<boolean> {
+    const to = endpointOf(session);
+    const integration = to ? this.deps.integrations.get(to.agent) : undefined;
+    if (!to || !integration) return false;
+    try {
+      if ((await integration.turnEvidence?.(to.sessionId, this.clock())) === "busy") return true;
+      return (await integration.delivery?.turnActive?.(to.sessionId)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Sessions that may be at work though no turn record says so, each with the last sign of it. A record is made when
    * the engine reads in the log that a turn began, and that can be long after it did, or never. So this holds from
    * where a wake-up may leave to where the records take over, whatever state the wake-up is in by then:

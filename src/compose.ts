@@ -544,6 +544,7 @@ export function composeEngine({
     reviews: (agent) => !!offered(agent, "review_task"),
     stop: (session) => teamWakes.providerStop(session),
     inTurn: (session) => teamWakes.inTurn(session, Date.now()),
+    working: (session) => teamWakes.working(session),
     wrote: (run, at) => {
       coordinatorWakes.raise(run, at);
       arbiterWakes.raise(run, at);

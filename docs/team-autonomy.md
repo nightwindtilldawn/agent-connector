@@ -187,8 +187,9 @@ With it, a worker or a leader has stopped when one of these is so, and has been 
 - It has been silent with a wake-up that may or may not have arrived, as when the engine ends while it hands one over.
   That one is never sent again and nothing else reaches the session until it reads its tasks, so its part would wait
   without end. It may be at work in a turn that no record tells of, so it is left alone for half an hour after the
-  wake-up, whatever the grace time. Nothing is done twice if the message did arrive: the session may no longer take
-  what was given to another. A pass that can't tell whether the session is there replaces nobody.
+  wake-up, whatever the grace time and whatever other turn it had since. Nothing is done twice if the message did
+  arrive: the session may no longer take what was given to another. A pass that can't tell whether the session is there
+  replaces nobody.
 - It went away with such a wake-up. This needs no `replaceStopped`: the session is gone.
 
 A reviewer that is silent so is replaced under `reviewers`, as one that ended its turns without a verdict is. Nobody
@@ -198,11 +199,12 @@ A worker whose hands are full may turn a task down that is offered to it. That t
 its worker has time an hour later. So it is offered to the same session again once that holds nothing and is offered
 nothing any more, where nobody the owner listed can take it first. The owner approved that session for that task, and
 this names no other. After the third time the task is the owner's. An offer that the owner or a leader ended, and a
-task that was given back with a reason, are never offered again by this.
+task that was claimed since and given back, or whose claim ended, are never offered again by this.
 
 What is then done is what is done for a session that is gone, by the same acts, with the same checks, limits and
 record. A live claim is ended only with `endGoneClaims`, and only if a listed session can take the task at that
-moment. A session in a turn is never taken to have stopped.
+moment. A session in a turn is never taken to have stopped, by its turn records or by what its client shows when it is
+asked, right before the act once more.
 
 Nobody is named who can't help. A session whose own provider stopped it is passed over while it waits, and one that a
 wake-up may not have reached is passed over until that is settled. So is every

@@ -63,7 +63,7 @@ import type { PassingDelegations } from "./team-worker-api.ts";
 import { bars, type LeadTarget, type TeamLeadership } from "./team-leadership.ts";
 import { type ProviderStop, usageSpent } from "./team-provider-stops.ts";
 import type { TeamRuns } from "./team-runs.ts";
-import { LEADER_REASONS } from "./team-wakes.ts";
+import { LEADER_REASONS, SIGN_OF_LIFE_MS } from "./team-wakes.ts";
 import { BACKGROUND_WAIT } from "./team-waits.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
@@ -250,6 +250,8 @@ export interface TeamAutonomyDeps {
   stop?: (session: string) => ProviderStop | null;
   /** Whether a session is in a turn, or may be (TeamWakes.inTurn). One that is hasn't stopped. */
   inTurn?: (session: string) => boolean;
+  /** Whether its client shows it in a turn, asked now (TeamWakes.working): also in one that no record tells of. */
+  working?: (session: string) => Promise<boolean>;
   /** Told inside the write in which the owner wrote a run's policy, after it. */
   wrote?: (run: string, at: number) => void;
   /**
@@ -873,8 +875,8 @@ export class TeamAutonomy {
    * or one that waits behind it, asks it for `reasons`; or null. Nothing more is ever sent to such a session, so its
    * part would wait without end. It is not asked again: its part goes to another, and what it is then told it may no
    * longer take, so nothing is done twice if the message did arrive. One that read its tasks has settled that wake-up.
-   * One that is in a turn isn't silent, and for half an hour it may be in one that no record tells of
-   * (TeamWakes.inTurn): a session of which that can't be asked is left alone.
+   * One that is in a turn isn't silent, and a session of which that can't be asked is left alone. For half an hour it
+   * may be at the message in a turn that no record tells of, also where it had another meanwhile.
    */
   private silentSince(
     run: string,
@@ -886,17 +888,21 @@ export class TeamAutonomy {
   ): number | null {
     const sent = wakes.find((w) => w.recipient === session && lost(w));
     if (!sent || this.deps.inTurn?.(session) !== false) return null;
+    const tried = sent.triedAt ?? sent.createdAt;
+    if (this.clock() - tried < SIGN_OF_LIFE_MS) return null;
     const waits = this.asking(run, wakes, session, (w) => w === sent || (w.state === "waiting" && w.hold === "outstanding"), task, reasons);
-    return waits ? Math.max(sent.triedAt ?? sent.createdAt, this.partSince(run, task, naming)) : null;
+    return waits ? Math.max(tried, this.partSince(run, task, naming)) : null;
   }
 
   /**
-   * `at`, since when a session has stopped, unless it may only be silent and this pass can't tell whether it is there:
-   * nobody is replaced on that.
+   * `at`, since when a session has stopped, unless its client shows it at work now, or it may only be silent and nobody
+   * can tell whether it is there: nobody is replaced on that. Asked when a pass finds it, and again as the last thing
+   * before the act, which takes its time to come to.
    */
-  private async ifThere(session: string, at: number | null, wakes: TeamWake[]): Promise<number | null> {
-    if (at === null || !wakes.some((w) => w.recipient === session && lost(w))) return at;
-    return (await this.deps.presence(session)) === "here" ? at : null;
+  private async ifIdle(session: string, at: number | null, wakes: TeamWake[]): Promise<number | null> {
+    if (at === null) return null;
+    if (wakes.some((w) => w.recipient === session && lost(w)) && (await this.deps.presence(session)) !== "here") return null;
+    return (await this.deps.working?.(session)) ? null : at;
   }
 
   /**
@@ -1239,7 +1245,7 @@ export class TeamAutonomy {
       const left = t.listed && workerStopped(t.listed) ? (this.endedFor(run.id, t, named) ? 0 : t.listed.at) : null;
       return this.stoppedSince(run.id, policy, w, named, left, t.task, ASKED_OF_WORKER);
     };
-    const stopped = gone === null ? await this.ifThere(named, since(shown, wakes), wakes) : null;
+    const stopped = gone === null ? await this.ifIdle(named, since(shown, wakes), wakes) : null;
     const lasted = gone ?? (stopped === null ? null : this.clock() - stopped);
     if (lasted === null || lasted < policy.graceMs) return false;
     // In the owner's order. One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
@@ -1250,7 +1256,8 @@ export class TeamAutonomy {
       if ((await this.deps.presence(to)) !== "here") continue;
       // Read again after every other lookup, as the last thing before the act: a worker that came back while they
       // ran keeps its task.
-      if (gone !== null && (await this.goneFor(run.id, `worker\n${shown.task}`, named)) === null) return false;
+      const still = gone !== null ? await this.goneFor(run.id, `worker\n${shown.task}`, named) : await this.ifIdle(named, stopped, wakes);
+      if (still === null) return false;
       const done = this.tried(() =>
         this.act(run.id, policy.revision, () => {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
@@ -1282,7 +1289,7 @@ export class TeamAutonomy {
       !!t?.listed?.id &&
       t.listed.id === shown.listed!.id &&
       t.reservedFor === named &&
-      this.turnedDown(shown.task, named) &&
+      this.turnedDown(t, named) &&
       this.handsFree(named) &&
       this.offeredAgain(run.id, shown.task, named) < OFFERS_AGAIN &&
       !this.deps.inTurn?.(named) &&
@@ -1290,6 +1297,7 @@ export class TeamAutonomy {
       !this.unsure(named);
     if (!free(shown) || (await this.deps.presence(named)) !== "here") return false;
     await this.deps.claims.readForTask(shown.task, named);
+    if (await this.deps.working?.(named)) return false;
     return this.tried(() =>
       this.act(run.id, policy.revision, () => {
         const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
@@ -1303,11 +1311,16 @@ export class TeamAutonomy {
     );
   }
 
-  /** Whether the last that became of a task is an offer that this session declined itself, or let end unanswered. */
-  private turnedDown(task: string, session: string): boolean {
-    const last = this.db.prepare("SELECT session, state, reason FROM work_offers WHERE task = ? ORDER BY created_at DESC, ended_at DESC LIMIT 1").get(task);
+  /**
+   * Whether a task is listed because this session declined its offer itself, or let it end unanswered. The listing says
+   * so: a claim that came after that offer, and ended, is another listing and the owner's. Both are written as the offer ends.
+   */
+  private turnedDown(t: TeamTaskView, session: string): boolean {
+    const state = t.listed?.reason === "offer-declined" ? "declined" : t.listed?.reason === "offer-expired" ? "expired" : null;
+    if (state === null) return false;
+    const last = this.db.prepare("SELECT session, state, reason FROM work_offers WHERE task = ? ORDER BY ended_at DESC, created_at DESC LIMIT 1").get(t.task);
     const offer = last as { session: string; state: string; reason: string | null } | undefined;
-    return offer?.session === session && (offer.state === "expired" || (offer.state === "declined" && offer.reason === "session-declined"));
+    return offer?.session === session && offer.state === state && (state === "expired" || offer.reason === "session-declined");
   }
 
   /** Whether a session holds no task and is offered none, in any project. */
@@ -1367,12 +1380,12 @@ export class TeamAutonomy {
       this.asks(run.id, t.task, holder, ASKED_OF_HOLDER)
         ? this.stoppedSince(run.id, policy, w, holder, left(t) ? t.listed!.at : null, t.task, ASKED_OF_HOLDER)
         : null;
-    const stopped = gone === null ? await this.ifThere(holder, since(shown, wakes), wakes) : null;
+    const stopped = gone === null ? await this.ifIdle(holder, since(shown, wakes), wakes) : null;
     const lasted = gone ?? (stopped === null ? null : this.clock() - stopped);
     if (lasted === null || lasted < policy.graceMs) return false;
     // A claim is ended for one that is there only where another session can have the task: there is nothing to gain by
     // taking it from one that may yet go on.
-    if (gone === null && !(await this.somebody(run, policy, shown, holder))) return false;
+    if (gone === null && !((await this.somebody(run, policy, shown, holder)) && (await this.ifIdle(holder, stopped, wakes)) !== null)) return false;
     const waits = (t: TeamTaskView, w: TeamWake[]) => (gone !== null ? reached(t, w) : since(t, w) !== null);
     const reason = gone !== null ? ENGINE_REASONS.holderGone : ENGINE_REASONS.holderStopped;
     try {
@@ -1467,7 +1480,7 @@ export class TeamAutonomy {
     if (named) {
       const gone = need === "reviewerGone" ? await this.goneFor(run.id, what, named) : null;
       if (need === "reviewerGone" && gone === null && policy.reviewers !== "off")
-        silent = await this.ifThere(named, this.silentSince(run.id, wakes, named, "set-reviewer", shown.task, ASKED_OF_REVIEWER), wakes);
+        silent = await this.ifIdle(named, this.silentSince(run.id, wakes, named, "set-reviewer", shown.task, ASKED_OF_REVIEWER), wakes);
       if (silent !== null) resumes = false;
       const lasted =
         need === "reviewerGone"
@@ -1503,6 +1516,7 @@ export class TeamAutonomy {
       // last thing before the act, a reviewer that came back keeps its review.
       if ((await this.deps.presence(next.session)) !== "here") continue;
       if (named && need === "reviewerGone" && silent === null && (await this.goneFor(run.id, what, named)) === null) return false;
+      if (named && silent !== null && (await this.ifIdle(named, silent, wakes)) === null) return false;
       const done = this.tried(() =>
         this.act(run.id, policy.revision, () => {
           const again = this.deps.claims.runTasks(run.id).find((t) => t.task === shown.task);
@@ -1581,7 +1595,7 @@ export class TeamAutonomy {
     // waiting for it, or it was asked twice for the run's plan, or for an answer to a blocked worker, and gave none.
     const since = (w: TeamWake[]) =>
       this.stoppedSince(run.id, policy, w, was ?? "", this.deps.claims.leaderStalled(run.id)?.at ?? null, undefined, LEADER_REASONS);
-    const stopped = passes && gone === null && policy.replaceStopped ? await this.ifThere(was, since(wakes), wakes) : null;
+    const stopped = passes && gone === null && policy.replaceStopped ? await this.ifIdle(was, since(wakes), wakes) : null;
     const lasted = gone ?? (stopped === null ? null : this.clock() - stopped);
     if (scope === undefined || !was || !led || lasted === null) {
       this.handoffs.delete(run.id);
@@ -1589,7 +1603,11 @@ export class TeamAutonomy {
     }
     const waits = (w: TeamWake[]) => (gone !== null ? reached(w) : since(w) !== null);
     /** As the last thing before the act: whether the leader is still gone, or still hasn't gone on. */
-    const still = async () => (gone !== null ? (await this.goneFor(run.id, "leading", was)) !== null : waits(this.deps.wakes.list({ run: run.id })));
+    const still = async () => {
+      if (gone !== null) return (await this.goneFor(run.id, "leading", was)) !== null;
+      const now = this.deps.wakes.list({ run: run.id });
+      return (await this.ifIdle(was, since(now), now)) !== null;
+    };
     const waiting = (state: LeaderHandoff["state"], passedOver: LeaderHandoff["passedOver"] = [], held?: LeaderHandoff["held"]) => {
       const readAt = this.clock();
       const handoff: LeaderHandoff = {
