@@ -6,7 +6,7 @@ import { developmentTool } from "../src/development/tool.ts";
 import { KEPT_MS, tidyDevelopment } from "../src/development/schema.ts";
 import type { EngineSender } from "../src/messaging/messenger.ts";
 import { ending, lines, Repo } from "./development-repo.ts";
-import { development, engineOn } from "./development-world.ts";
+import { development, engineOn, journaled } from "./development-world.ts";
 import { tempDir } from "./temp-dir.ts";
 
 const [ALPHA, BETA, GAMMA, LEAD] = ["claude:alpha", "codex:beta", "claude:gamma", "claude:lead"];
@@ -354,6 +354,61 @@ test("once the owner turns waking off nobody else is woken, at whichever moment 
     [BETA, "handed over"],
   ]);
   assert.deepEqual((await call(BETA, { action: "status" })).news.length, 1);
+});
+
+test("news whose arrival is uncertain isn't sent to its session again: after an hour those who lead are told of it once, and with nobody to tell, the owner", async (t) => {
+  const arrives: Record<string, "observed" | "uncertain"> = {};
+  const { sent, on, send } = journaled((who) => arrives[who] ?? "observed");
+  const { w, call } = tools(t, { wake: true }, undefined, send);
+  on.ledger = w.db;
+  w.repo.branch("one", { "src/a.txt": lines({ 5: "one" }) });
+  w.repo.branch("two", { "src/a.txt": lines({ 5: "two" }) });
+  await call(ALPHA, { action: "register", branch: "one" });
+  await call(BETA, { action: "register", branch: "two" });
+  let engine = w.development;
+  /** So many minutes with a pass in each ten, and whom a message went to. */
+  const passes = async (minutes: number) => {
+    sent.length = 0;
+    for (let i = 0; i < minutes / 10; i++) {
+      await engine.pass();
+      w.later(10 * 60_000);
+    }
+    return sent.slice();
+  };
+  const unheard = () => engine.view(w.repo.path).unheard.map((u) => [u.kind, u.session, u.branches.slice().sort()]);
+  arrives[ALPHA] = "uncertain";
+  assert.deepEqual((await passes(50)).sort(), [ALPHA, BETA].sort());
+  assert.deepEqual(unheard(), [], "it may still be read");
+
+  // Nobody leads: it is the owner's to see. BETA hasn't read its own either, which did arrive.
+  assert.deepEqual(await passes(60), []);
+  assert.deepEqual(unheard(), [["conflict", ALPHA, ["one", "two"]]]);
+  engine = w.restart().development;
+  assert.deepEqual([await passes(60), unheard().length], [[], 1]);
+
+  // Somebody leads now. That one hears of the conflict itself, and that ALPHA may not know of it.
+  w.leads(LEAD);
+  arrives[LEAD] = "uncertain";
+  assert.deepEqual(await passes(50), [LEAD]);
+  assert.deepEqual(unheard(), [], "the leader may still read it");
+  await passes(120);
+  assert.deepEqual(
+    unheard()
+      .map(([, who]) => who)
+      .sort(),
+    [ALPHA, LEAD],
+    "the leader may not know of it either",
+  );
+  w.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = 2 WHERE id = ?").run(`leads-${LEAD}`);
+  w.leads(GAMMA);
+  assert.deepEqual(await passes(50), [GAMMA]);
+  const { news } = await call(GAMMA, { action: "status" });
+  const [own, other] = [news.find((n: any) => !n.notHeardBy), news.find((n: any) => n.notHeardBy)];
+  assert.deepEqual([news.length, other.kind, other.notHeardBy, other.facts], [2, own.kind, ALPHA, own.facts]);
+  assert.match(other.next, /isn't sent there again/);
+  assert.deepEqual([await passes(120), unheard()], [[], []], "once");
+
+  assert.equal((await call(ALPHA, { action: "status" })).news.length, 1, "and it still waits there to be read");
 });
 
 test("a session that works in another project by now isn't woken for what it can't read there, and is once it is back", async (t) => {

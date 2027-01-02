@@ -22,6 +22,8 @@ reasons are in [ADR 0010](adr/0010-development-coordination.md).
   A failure that a machine or the network caused is told to the session and the leader, and isn't counted as a correction. If the same check then really fails, the session is told that once, within the same limit.
 - **When a task passes on.** A branch that is registered for a task follows the task's claim. What its checks say, and where it conflicts, is told to the session that holds the task now. While nobody holds it, the leaders are told of its checks once,
   and its earlier session only if it finished the task itself. The new holder takes the registration over by naming the task. The earlier one can't register, complete, reopen, release or integrate the branch any more. Nothing is taken from a session that still holds the task.
+- **News that may not have arrived.** A message whose delivery nobody can confirm is never sent to its session again. If the session hasn't read it an hour later, the leaders are told the same once, with whom it was for.
+  Where nobody leads, or a leader's message is uncertain too, the page shows it to the owner. It ends when the session reads it or the finding no longer holds.
 - **Deployments.** Every version that runs is on record, with who put it there and on whose approval, or that nobody recorded it.
 - **Restorations.** The plan says beforehand what would be lost. The owner approves that exact plan in the desktop app.
 
@@ -206,6 +208,7 @@ Now it waits for that Git, or for its lock to be at rest. One after the sixth re
 - The page works a plan out and gives the command. It doesn't start it: whatever replaces the engine can't be the engine's own child.
 - Once the corrections allowed are used up nobody is told of that check of that branch again, also when it passes for a while and fails anew. The page and the tool's `status` still show it. That a machine caused it is told once, and once more after each time its session was told to correct it. Whoever holds the branch's task, or leads, only since then is told once too.
 - A branch follows its task only where its session registered it. Registered without naming a task, it counts for the one its session was seen to hold alone. A branch that is known by its folder only stays that session's.
+- News that never left, because its session is closed or paused or a limit holds it back, waits to be read. Only a message that left and can't be confirmed is passed on.
 - A version from before 5 December 2026 doesn't know the lock, so nothing goes back to one.
 - After the stop, other programs than engines can still write. No file of the owner's is written over: what is there is moved to the run's folder and looked at after that, and the gate is opened only on files that nobody has touched since the last look. What remains is the moment of that check, about 0.1 s for this repository's 1,472 files and next to nothing for the ledger, which comes last, and a write that leaves the file's time as it was. Packages that were prepared or put aside aren't compared.
 - That needs a drive on which a file can have a second name (NTFS). On another a restoration with data is refused before anything is moved. The replaced files stay in the run's folder beside its checkpoint, and nothing removes them.

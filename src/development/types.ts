@@ -201,7 +201,19 @@ export interface NoticeView {
   id: string;
   kind: "conflict" | "overlap" | "ci-failed" | "ci-escalated" | "ci-verified" | "integration-failed" | "resolution";
   about: string;
+  /** It was for this session, and nobody can say whether its message arrived there. Told in its place to those who lead. */
+  notHeardBy?: string;
   facts: Record<string, unknown>;
+  at: number;
+}
+/** News that may not have reached its session, with nobody who leads there told of it in its place for certain. */
+export interface UnheardView {
+  id: string;
+  kind: NoticeView["kind"];
+  session: string;
+  /** The names of the branches it is about. */
+  branches: string[];
+  /** When its message left. */
   at: number;
 }
 /** A project in a few numbers. */
@@ -229,4 +241,5 @@ export interface DevelopmentView {
   failures: FailureView[];
   integrations: IntegrationView[];
   resolutions: ResolutionView[];
+  unheard: UnheardView[];
 }

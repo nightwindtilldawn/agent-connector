@@ -52,6 +52,28 @@ export function engineOn(
   return { projects, notices, source: parts.repository(project), branches, integrations, ci, look, folder, development: parts };
 }
 
+/**
+ * The messenger with its journal: each message goes out and is on record there as `becomes` says, which the messenger can't
+ * say of one on its way. `ledger`: the one it is written to, once there is one.
+ */
+export function journaled(becomes: (who: string) => "observed" | "uncertain" | "failed") {
+  const sent: string[] = [];
+  const on: { ledger?: Db } = {};
+  const send: EngineSender = async (notice, now) => {
+    const held = notice.before!();
+    if (held) return { heldBack: held, reason: held };
+    const [id, who] = [`message-${randomUUID()}`, `${notice.to.agent}:${notice.to.sessionId}`];
+    sent.push(who);
+    notice.accepted!(id);
+    on.ledger!.prepare(
+      `INSERT INTO agent_messages (id, schema, exchange_id, idempotency_key, grant_session, from_principal, to_agent, to_session, state, created_at, updated_at)
+       VALUES (?, 'm', 'x', ?, 'engine', '{}', ?, ?, ?, ?, ?)`,
+    ).run(id, notice.key, notice.to.agent, notice.to.sessionId, becomes(who), now ?? 0, now ?? 0);
+    return { id, state: becomes(who) };
+  };
+  return { sent, on, send };
+}
+
 export function development(t: { after(fn: () => void): void }, { files, settings, run, taskNeeds, reaches, sources, send, placed }: WorldOptions = {}) {
   const scope = ending(t);
   const repo = new Repo(scope, files ?? { "src/a.txt": lines(), "src/b.txt": lines(), "docs/one.md": "one\n" });

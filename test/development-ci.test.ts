@@ -7,16 +7,17 @@ import { classify, type Known, type Outcome, readLog } from "../src/development/
 import { repositoryOf } from "../src/development/ci-github.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
 import { FakeGithub, fails, gathers, type Job, jobId, passes } from "./development-github.ts";
-import { development } from "./development-world.ts";
+import type { EngineSender } from "../src/messaging/messenger.ts";
+import { development, journaled } from "./development-world.ts";
 
 const WORKER = "claude:worker";
 const LEAD = "claude:lead";
 const TESTS = "CI / tests";
 
-async function world(t: TestContext, settings: Partial<DevelopmentSettings> = {}) {
+async function world(t: TestContext, settings: Partial<DevelopmentSettings> = {}, send?: EngineSender) {
   let clock = () => Date.now();
   const github = new FakeGithub(() => clock());
-  const w = development(t, { settings: { github: true, ...settings }, sources: [github.source()] });
+  const w = development(t, { settings: { github: true, ...settings }, sources: [github.source()], send });
   clock = w.clock;
   const at = w.repo.branch("feature", { "one.txt": "1\n" });
   await w.branches.register(w.caller(WORKER), { branch: "feature" });
@@ -243,6 +244,48 @@ test("what became of a branch's checks goes to whoever holds its task now, and w
   w.push([fails("tests", "c")]);
   await w.pass();
   assert.deepEqual(all(), [[], [], ["ci-failed"], ["ci-failed"]]);
+});
+
+test("a failure whose message may not have reached its worker is told to the leader once an hour later, until it is read or corrected", async (t) => {
+  let becomes: "uncertain" | "failed" = "uncertain";
+  const { sent, on, send } = journaled((who) => (who === WORKER ? becomes : "observed"));
+  const w = await world(t, { wake: true, corrections: 9 }, send);
+  on.ledger = w.db;
+  w.leads(LEAD);
+  w.github.run(w.main(), [passes()]);
+  let engine = w.development;
+  const minutes = async (n: number) => {
+    sent.length = 0;
+    for (let i = 0; i < n; i += 10) {
+      w.later(10 * 60_000);
+      await engine.pass();
+    }
+    return sent.slice();
+  };
+  const first = w.push([fails("tests", "a")]);
+  assert.deepEqual(await minutes(60), [WORKER]);
+  // The same result, read by another run of the engine: the worker isn't sent it again, and the leader is told in its place.
+  engine = w.restart().development;
+  assert.deepEqual(await minutes(180), [LEAD]);
+  const [notice, ...more] = w.notices.take(w.repo.path, LEAD);
+  assert.deepEqual([notice?.kind, notice?.notHeardBy, notice?.facts.commit, more], ["ci-failed", WORKER, first.commit, []]);
+
+  // It was read, or a new commit came: the leader has nothing to find out any more.
+  w.push([fails("tests", "b")]);
+  assert.deepEqual(await minutes(50), [WORKER]);
+  assert.deepEqual([await minutes(20), w.notices.waiting(w.repo.path, LEAD)], [[LEAD], 1]);
+  assert.deepEqual([w.told().length, w.notices.waiting(w.repo.path, LEAD)], [1, 0]);
+  w.push([fails("tests", "c")]);
+  assert.deepEqual([await minutes(80), w.notices.waiting(w.repo.path, LEAD)], [[WORKER, LEAD], 1]);
+  w.push();
+  await minutes(10);
+  assert.deepEqual([w.notices.waiting(w.repo.path, WORKER), w.notices.waiting(w.repo.path, LEAD)], [0, 0]);
+
+  // One that certainly didn't arrive is sent again, as before, and is nobody else's.
+  becomes = "failed";
+  w.github.run(w.head(), [fails("tests", "a")]);
+  const again = await minutes(60);
+  assert.deepEqual([new Set(again), again.length > 1], [new Set([WORKER]), true]);
 });
 
 test("a failure that is escalated already is told to the task's next holder once, and to nobody else again", async (t) => {

@@ -32,6 +32,7 @@ import {
   type SettingsDraft,
   settingsProblem,
   short,
+  unheardSays,
   wholeChecks,
   whose,
   worksOn,
@@ -170,6 +171,7 @@ function ProjectDevelopment({ heading: Heading = "h2", ...place }: Place & { hea
             <StatusItem key={l.id} tone={l.tone} label={l.label} value={l.value} />
           ))}
           {waiting > 0 && <StatusItem tone="warning" label="Needs you" value={waiting === 1 ? "1 resolution" : `${waiting} resolutions`} />}
+          {view.unheard.length > 0 && <StatusItem tone="warning" label="News" value={`${view.unheard.length} may not have arrived`} />}
         </StatusList>
       )}
       <Actions>
@@ -225,6 +227,18 @@ function DevelopmentPanel({ view, stale, editor, acting, ...place }: Place & { v
       {view.trouble && !off && (
         <Notice tone="warning" title="The last look didn’t finish">
           {view.trouble}
+        </Notice>
+      )}
+      {view.unheard.length > 0 && (
+        <Notice
+          tone="warning"
+          title="News that may not have arrived"
+          actions={[...new Set(view.unheard.map((u) => u.session))].map((s) => (
+            <Session key={s} session={s} nameOf={place.nameOf} openSession={place.openSession} />
+          ))}
+        >
+          {view.unheard.map((u) => `${unheardSays(u)}, sent to ${place.nameOf(u.session)} ${timeAgo(u.at)}.`).join(" ")} It isn’t sent again, and nobody who
+          leads there is known to have it.
         </Notice>
       )}
       {tab === "branches" && (off ? <SwitchedOff to={() => setTab("settings")} /> : <Branches {...part} />)}

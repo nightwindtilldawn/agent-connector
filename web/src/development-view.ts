@@ -14,6 +14,7 @@ import type {
   IntegrationInput,
   IntegrationView,
   OverlapView,
+  UnheardView,
 } from "../../src/development/types.ts";
 import type { Tone } from "./team-view.ts";
 import { counted } from "./words.ts";
@@ -108,6 +109,18 @@ export function whose(b: BranchView, nameOf: NameOf): string {
   if (b.session) return b.source === "registered" ? nameOf(b.session) : `${nameOf(b.session)}, by its folder`;
   return b.source === "several" ? "Several sessions work in its folder" : "No session known";
 }
+
+const NEWS: Record<UnheardView["kind"], string> = {
+  conflict: "Conflict",
+  overlap: "Same files",
+  "ci-failed": "Failed check",
+  "ci-escalated": "Check that needs a decision",
+  "ci-verified": "Check that passes again",
+  "integration-failed": "Integration that failed",
+  resolution: "Resolution",
+};
+/** News that may not have arrived: what it is, and of which branches. */
+export const unheardSays = (u: Pick<UnheardView, "kind" | "branches">) => `${NEWS[u.kind]}: ${listed(u.branches)}`;
 
 /** Git's own word for each kind of conflict, in plainer ones. One that isn't here is shown as Git says it. */
 const REASONS: Record<string, string> = {

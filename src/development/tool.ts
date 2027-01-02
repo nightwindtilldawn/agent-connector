@@ -30,7 +30,10 @@ const NEXT: Record<NoticeView["kind"], string> = {
 /** Of a branch whose task nobody holds now: for those who lead, and for a session that finished the task. */
 const NOBODYS =
   "Nobody holds this branch's task now. Whoever leads decides who corrects it. The session that claims the task takes the branch over with action register, naming that task.";
-const next = ({ kind, facts }: NoticeView) => (facts.heldBy === null ? NOBODYS : NEXT[kind]);
+/** Of news that was for another session, for those who lead. */
+const UNHEARD =
+  "This was sent to the session in notHeardBy. Nobody can say whether it arrived, and that session hasn't read it. It isn't sent there again. Whoever leads sees to it that the session goes on, or that another one takes the task.";
+const next = ({ kind, facts, notHeardBy }: NoticeView) => (notHeardBy ? UNHEARD : facts.heldBy === null ? NOBODYS : NEXT[kind]);
 
 const short = (b: BranchView) => ({
   ...{ branch: b.ref, session: b.session, attribution: b.source, task: b.task, pull: b.pull, needs: b.needs, state: b.state, commit: b.commit },

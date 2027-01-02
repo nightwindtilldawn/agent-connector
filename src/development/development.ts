@@ -73,6 +73,13 @@ export class Development {
     this.notices = new Notices(db, {
       ...{ projectOf, clock },
       concerns: (project, session) => this.branches.concerns(project, session),
+      leaders: (project, refs) => {
+        const tasks = new Map(this.branches.rows(project).map((r) => [r.ref, r.task]));
+        return this.branches.leaders(
+          project,
+          refs.map((ref) => tasks.get(ref) ?? null),
+        );
+      },
       current: (project, notice) => this.current(project, notice),
     });
     const { projects, notices, folder } = this;
@@ -137,6 +144,7 @@ export class Development {
         this.troubles.set(project, said);
       }
     }
+    for (const project of on) if (this.projects.of(project).mode === "coordinate") this.notices.passOn(project);
     const may = (project: string) => this.projects.wakes(project);
     const waking = on.filter(may);
     if (this.deps.send && waking.length) await this.notices.wake(waking, this.deps.send, may);
@@ -199,6 +207,7 @@ export class Development {
       failures: this.ci.view(project),
       integrations: this.integrations.list(project),
       resolutions: this.integrations.resolutions(project),
+      unheard: this.projects.of(project).mode === "coordinate" ? this.notices.unheard(project) : [],
     };
   }
 

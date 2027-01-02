@@ -366,6 +366,48 @@ test("Team background: a worker that heard of a machine's failure is woken once 
     assert.deepEqual([worker.length, turnsOf(h, team.worker)], [2, before + 2], "one turn for each, however often it is read");
   }));
 
+test("Team background: a failure whose message may not have reached its worker is never sent there again, and the leader is woken for it once", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 600 });
+    const { team } = w;
+    await begin(h, team);
+    const leader: Array<[string, unknown]> = [];
+    h.agents.script(team.leader, async (turn) => {
+      const { news } = (await turn.call("development", { action: "status" })).result as { news: Array<{ kind: string; notHeardBy?: string }> };
+      leader.push(...news.map((n): [string, unknown] => [n.kind, n.notHeardBy]));
+    });
+    /** The messages of development coordination that the messenger took on for a session, and what it says of each. */
+    const messages = (session: string) =>
+      (
+        h.parts.db
+          .prepare("SELECT state FROM agent_messages WHERE to_agent || ':' || to_session = ? AND text LIKE '%development notice%' ORDER BY created_at")
+          .all(session) as Array<{ state: string }>
+      ).map((m) => m.state);
+    const turns = turnsOf(h, team.worker);
+    h.agents.faults.onDispatch = (session) => (session === team.worker ? "uncertain" : undefined);
+    w.ends(w.first(), [fails("tests", "adds two numbers")]);
+    await w.pass();
+    await restarts(h);
+    for (let i = 0; i < 3; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([messages(team.worker), leader], [["uncertain"], []], "it may still be read");
+
+    for (let i = 0; i < 4; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    await restarts(h);
+    for (let i = 0; i < 9; i++) {
+      h.advance(10 * MINUTE);
+      await w.pass();
+    }
+    assert.deepEqual([messages(team.worker), leader], [["uncertain"], [["ci-failed", team.worker]]]);
+    assert.equal(turnsOf(h, team.worker), turns, "the worker had no turn: it never heard of anything");
+    assert.deepEqual(h.parts.development.view(team.project).unheard, [], "the leader has heard, so it isn't the owner's to see");
+  }));
+
 test("Team background: what the checks say follows the task: to the leader while nobody holds it, then to its next holder, which takes the branch over", () =>
   rehearsed(async (h, github) => {
     const w = await world(h, github, { minutes: 180 });
