@@ -721,7 +721,7 @@ test("Team autonomy: a leader that also reviews keeps its run when only a review
     h.agents.close(team.leader);
     const autonomy = h.parts.teamAutonomy as unknown as { deps: { wakes: { list(filter: unknown): Array<Record<string, unknown>> } } };
     const real = autonomy.deps.wakes;
-    const held = (reason: string) => ({ recipient: team.leader, state: "waiting", hold: "closed", causes: [{ reason, task: "t" }] });
+    const held = (reason: string) => ({ run: run.id, recipient: team.leader, state: "waiting", hold: "closed", causes: [{ reason, task: "t" }] });
     let reason = "review-ready";
     autonomy.deps.wakes = { list: (filter) => [...real.list(filter).filter((w) => w.recipient !== team.leader), held(reason)] };
     await wait(h, 5);

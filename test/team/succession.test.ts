@@ -73,7 +73,7 @@ function waitsFor(h: Harness, session: string) {
   const autonomy = h.parts.teamAutonomy as unknown as { deps: { wakes: { list(filter: unknown): Array<Record<string, unknown>> } } };
   const real = autonomy.deps.wakes;
   const held = { recipient: session, state: "waiting", hold: "closed", causes: [{ reason: "task-blocked", task: "t" }] };
-  autonomy.deps.wakes = { list: (filter) => [...real.list(filter).filter((w) => w.recipient !== session), held] };
+  autonomy.deps.wakes = { list: (filter) => [...real.list(filter).filter((w) => w.recipient !== session), { ...held, run: (filter as { run: string }).run }] };
 }
 
 test("Succession: unless the owner allows it, a run whose leader is gone passes to nobody, and what was withdrawn allows nothing", () =>
