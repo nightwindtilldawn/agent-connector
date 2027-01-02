@@ -16,14 +16,14 @@ export function teamCirclesSchema(db: Db) {
       id INTEGER PRIMARY KEY, run TEXT NOT NULL,
       tasks TEXT NOT NULL CHECK (json_type(tasks) = 'array' AND json_array_length(tasks) > 1),
       revisions TEXT NOT NULL CHECK (json_type(revisions) = 'array' AND json_array_length(revisions) = json_array_length(tasks)),
-      state TEXT NOT NULL DEFAULT 'leader' CHECK (state IN ('leader', 'over', 'owner')),
+      state TEXT NOT NULL DEFAULT 'run-leader' CHECK (state IN ('run-leader', 'over', 'owner')),
       at INTEGER NOT NULL, ended_at INTEGER,
-      CHECK ((state = 'leader') = (ended_at IS NULL))
+      CHECK ((state = 'run-leader') = (ended_at IS NULL))
     );
     CREATE UNIQUE INDEX team_circles_one ON team_circles(run, tasks, revisions);
-    CREATE INDEX team_circles_open ON team_circles(run) WHERE state = 'leader';
+    CREATE INDEX team_circles_open ON team_circles(run) WHERE state = 'run-leader';
     CREATE TRIGGER team_circles_once BEFORE UPDATE ON team_circles
-      WHEN OLD.state <> 'leader' OR NEW.state = 'leader' OR NEW.id IS NOT OLD.id OR NEW.run IS NOT OLD.run OR NEW.tasks IS NOT OLD.tasks
+      WHEN OLD.state <> 'run-leader' OR NEW.state = 'run-leader' OR NEW.id IS NOT OLD.id OR NEW.run IS NOT OLD.run OR NEW.tasks IS NOT OLD.tasks
         OR NEW.revisions IS NOT OLD.revisions OR NEW.at IS NOT OLD.at
       BEGIN SELECT RAISE(ABORT, 'A circle is its leader''s once.'); END;
     CREATE TRIGGER team_circles_kept BEFORE DELETE ON team_circles

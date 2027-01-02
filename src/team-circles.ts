@@ -34,7 +34,7 @@ interface CircleRow {
   run: string;
   tasks: string;
   revisions: string;
-  state: "leader" | "over" | "owner";
+  state: "run-leader" | "over" | "owner";
   at: number;
 }
 const circle = (r: CircleRow): Circle => ({ id: Number(r.id), run: r.run, tasks: JSON.parse(r.tasks) as string[], at: Number(r.at) });
@@ -60,7 +60,7 @@ const standing = (db: Db, c: Circle): boolean => {
 const open = (db: Db, task: string): CircleRow[] =>
   keeps(db)
     ? (db
-        .prepare("SELECT k.* FROM team_circles k WHERE k.state = 'leader' AND EXISTS (SELECT 1 FROM json_each(k.tasks) WHERE value = ?) ORDER BY k.id")
+        .prepare("SELECT k.* FROM team_circles k WHERE k.state = 'run-leader' AND EXISTS (SELECT 1 FROM json_each(k.tasks) WHERE value = ?) ORDER BY k.id")
         .all(task) as unknown as CircleRow[])
     : [];
 
@@ -72,7 +72,7 @@ export const leadersCircle = (db: Db, task: string): Circle | null =>
 /** The same, by what its cause names. */
 export function circleNamed(db: Db, subject: string): Circle | null {
   const row = keeps(db)
-    ? (db.prepare("SELECT * FROM team_circles WHERE state = 'leader' AND id = ?").get(Number(subject.slice(SUBJECT.length))) as CircleRow | undefined)
+    ? (db.prepare("SELECT * FROM team_circles WHERE state = 'run-leader' AND id = ?").get(Number(subject.slice(SUBJECT.length))) as CircleRow | undefined)
     : undefined;
   return row && standing(db, circle(row)) ? circle(row) : null;
 }
@@ -109,7 +109,7 @@ export function followCircle(db: Db, task: string, underReview: UnderReview, lea
     const had = db.prepare("SELECT state FROM team_circles WHERE run = ? AND tasks = ? AND revisions = ?").get(may.run, tasks, revisions) as
       | Pick<CircleRow, "state">
       | undefined;
-    leads = had ? had.state === "leader" : may.told();
+    leads = had ? had.state === "run-leader" : may.told();
     if (!had && leads) db.prepare("INSERT INTO team_circles(run, tasks, revisions, at) VALUES (?, ?, ?, ?)").run(may.run, tasks, revisions, at);
   }
   for (const member of new Set([task, ...members])) markCircle(db, member, underReview, leads);
