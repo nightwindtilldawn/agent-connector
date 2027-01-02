@@ -54,7 +54,7 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     knowledge_read_settings knowledge_trust knowledge_trust_rules native_startup team_execution team_runs
     work_project_settings work_task_scopes`,
   "as then": `events files organize_revision organized_workstreams plan_reports registry_head registry_observation
-    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions team_priorities turn_changes turn_marks
+    registry_reference registry_snapshot session_files session_places session_purposes session_reminders sessions team_priorities team_provider_resets turn_changes turn_marks
     turn_record_claims turn_records workstream_batches workstream_bindings workstream_import_entries workstream_import_groups
     workstream_imports workstream_initiative_members workstream_initiative_names workstream_revision workstream_session_choices
     workstream_session_matches workstream_sightings workstream_task_placements workstreams team_workstream_notes`,

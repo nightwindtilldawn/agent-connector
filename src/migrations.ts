@@ -3606,9 +3606,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 68,
     description:
-      "Team: with the last look at each folder, where git's record of its checkout's branches stood, and the reset a session stopped by a usage limit waits for",
+      "Team: with the last look at each folder, where git's record of its checkout's branches stood, with a turn's check, what the next engine goes on with, and the reset a session stopped by a usage limit waits for",
     up: (db) => {
       db.exec("ALTER TABLE team_folder_looks ADD COLUMN head TEXT");
+      // What a check has so far, written with each look (GoesOn, src/team-baselines.ts). Null: it can't be gone on with.
+      db.exec("ALTER TABLE team_turn_checks ADD COLUMN goes_on TEXT");
       teamProviderResetsSchema(db);
     },
   },

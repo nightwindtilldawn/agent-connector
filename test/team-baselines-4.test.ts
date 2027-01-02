@@ -396,13 +396,15 @@ test("an earlier engine's look is before a turn only where the session's log sho
   await s.stop();
 });
 
-test("a turn the engine stopped in is one finding, not one for each of its measurements", async (t) => {
+test("a turn whose two measurements are both lost is one finding, not one for each", async (t) => {
   const s = await setup(folder(t, "ac-team-cut-off-"));
   const claim = await s.claim();
   await s.baseline();
   s.log(WORKER, "start");
   await s.poll();
   s.write("notes.txt", "more\n");
+  // As an engine from before checks were written down left it.
+  s.parts.db.exec("UPDATE team_turn_checks SET goes_on = NULL");
   await s.stop();
   s.start();
   s.log(WORKER, "end");

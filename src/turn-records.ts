@@ -168,6 +168,8 @@ export interface TurnRecordsOptions {
    * it a client that never writes the end of a turn has each one open until the next begins.
    */
   answered?: (agent: string, parser: Record<string, any>) => { sessionId: string; at: number } | undefined;
+  /** The records of an earlier engine whose measurement this one goes on with (TeamBaselines.goneOnWith): those stay `pending`. */
+  measured?: readonly number[];
   /** When this engine run began: older marks are history being read. */
   since?: number;
   now?: () => number;
@@ -487,9 +489,11 @@ export class TurnRecords {
     this.report = options.report;
     this.chunk = options.chunk ?? CHUNK;
     // A measurement lives in the memory of the engine that began it. One that the engine left unfinished will never
-    // be written: its record says `none`, and can never become `recorded`. A row and the link to it are one write,
+    // be written: its record says `none`, and can never become `recorded`. All but those that can be made from what that
+    // engine wrote down of the folder before the turn (`measured`). A row and the link to it are one write,
     // so a row that stands without its link couldn't be linked, and says nothing of whether the turn was measured.
-    this.atomic(() => db.exec("UPDATE turn_records SET changes = 'none' WHERE changes = 'pending'"));
+    const over = "UPDATE turn_records SET changes = 'none' WHERE changes = 'pending' AND id NOT IN (SELECT value FROM json_each(?))";
+    this.atomic(() => db.prepare(over).run(JSON.stringify(options.measured ?? [])));
   }
 
   /** Everything `work` writes, or none of it: inside the engine's own transaction as well as outside one. */

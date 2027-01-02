@@ -58,6 +58,9 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^team_(blockers(_facts|_written|_written_as)?|circles|quiet_turns)$/, "as now"],
   // What a workstream is for. Whether it is hidden from agents is a bar, and is taken over (HIDDEN).
   [/^team_workstream_notes$/, "as then"],
+  // The reset that a session's last stop is waited for goes with the turn it names. The numbers of turns since are given
+  // again, and a reset kept beside them would be another stop's.
+  [/^team_provider_resets$/, "as then"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],
   [/^(files|sessions|events)$|^(session_|turn_|plan_reports$|workstream|organize|registry_)/, "as then"],
 ];

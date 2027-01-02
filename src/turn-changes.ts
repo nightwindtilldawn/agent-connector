@@ -2,7 +2,9 @@
 // snapshot when the agent's log marks a turn's start, another at its end,
 // compared (workspace-snapshots.ts). Works the same for every agent whose log
 // the engine reads. Only turns that start while the engine runs can be
-// measured; earlier ones keep the page's tool-call reconstruction.
+// measured; earlier ones keep the page's tool-call reconstruction. Where the engine was started again during a turn or
+// right after it, and the one before had looked at the folder before the turn began, the turn is measured from there
+// (`overRestart`): nothing it changed is missing, and what was changed right after it may be listed with it.
 //
 // How sure a result is:
 // - complete: the baseline was taken before the agent's first model call of
@@ -53,6 +55,8 @@ interface Open {
   took?: { at: number; ticks: number };
   /** The turn's record, where it has one. */
   record?: number;
+  /** The engine was started again since it began. Its first snapshot is from before that, and from before the turn. */
+  restarted?: true;
   /** The log's next line was being written when its start was read: it may be its end. */
   cut: boolean;
   /**
@@ -64,6 +68,9 @@ interface Open {
 
 /** Marks older than this before the engine started are history being read, not live turns. */
 const LIVE_SLACK_MS = 30_000;
+/** What is said of a turn that is measured over a restart of the engine. */
+export const RESTARTED_NOTE =
+  "Agent Connector was started again during this turn or right after it. It is measured from before the turn to its first look after that, so files changed right after the turn may be listed too.";
 /** Where the records don't say which turn a mark is of: a start this soon after another is the same turn's prompt in several parts. */
 const SAME_TURN_MS = 2000;
 
@@ -106,6 +113,16 @@ export class TurnChanges {
    * something took one (src/team-baselines.ts). It is only the baseline of a turn whose own came late.
    */
   earlier?: (record: number, folder: string) => { tree: string; head: string | null } | undefined;
+  /**
+   * For a recorded turn that began before this engine ran: its folder as an earlier engine last saw it before the turn,
+   * where one did and nobody else was at work there (src/team-baselines.ts).
+   */
+  overRestart?: (
+    record: number,
+    session: string,
+    startedAt: number,
+    cwd: string | null | undefined,
+  ) => { cwd: string; tree: string; head: string | null } | undefined;
   private open = new Map<string, Open>();
   private finishing = new Map<Promise<void>, Open>();
 
@@ -158,7 +175,8 @@ export class TurnChanges {
   /** The turn began: any before it is over, and `ended` with it when that is the turn it ended. */
   private begin(key: string, move: TurnMove, e: TurnEvent, ended?: TurnMove) {
     const last = this.open.get(key);
-    if (move.startedAt < this.since - LIVE_SLACK_MS) {
+    const again = this.again(key, move.record, move.startedAt, e.turn, e.cwd);
+    if (!again && move.startedAt < this.since - LIVE_SLACK_MS) {
       // Reading history. Or the clock was set back, and the turn it says began now ended the one before.
       if (last && ended && last.record !== undefined && last.record === ended.record) this.finishNow(key, last, move.startedAt, ended);
       return;
@@ -171,8 +189,18 @@ export class TurnChanges {
       if (last.turnAt === move.startedAt) this.drop(key, last);
       else this.finishNow(key, last, move.startedAt, ended); // no end mark for the last: it ended here
     }
-    if (this.measure(key, e, move.startedAt, move.record) && move.record !== undefined)
+    if (again) this.open.set(key, again);
+    if ((again || this.measure(key, e, move.startedAt, move.record)) && move.record !== undefined)
       this.note(key, () => markTurnChanges(this.db, move.record!, "pending", true));
+  }
+
+  /** The measurement of a turn from before this engine, from what an earlier one saw before it, or null. */
+  private again(key: string, record: number | undefined, turnAt: number, name?: string | number, cwd?: string | null): Open | null {
+    const seen = record === undefined || turnAt >= this.since ? undefined : this.overRestart?.(record, key, turnAt, cwd);
+    if (!seen) return null;
+    const { tree, head } = seen;
+    const took = { at: turnAt, ticks: Number.NEGATIVE_INFINITY };
+    return { cwd: seen.cwd, turnAt, name, baselineAt: turnAt, base: Promise.resolve(tree), head, took, record, cut: false, restarted: true };
   }
 
   /** A mark the records couldn't decide, at `at`. */
@@ -233,7 +261,7 @@ export class TurnChanges {
     const earlier = turn.record === undefined ? undefined : this.earlier?.(turn.record, turn.cwd);
     // By the end's own time, where it has one. (One written later was given a later time, unless the clock was set back
     // meanwhile.) Otherwise by when the runtime was last seen in the turn.
-    const ran = took && move && (move.endTimed ? !turn.cut && endAt > took.at : move.busyAt !== undefined && move.busyAt > took.ticks);
+    const ran = turn.restarted || (took && move && (move.endTimed ? !turn.cut && endAt > took.at : move.busyAt !== undefined && move.busyAt > took.ticks));
     this.track(key, turn, this.finish(key, turn, endAt, { its: move?.endedAt === endAt, ran: Boolean(ran), earlier }));
   }
 
@@ -246,7 +274,8 @@ export class TurnChanges {
   /**
    * Looks at every record that waits for its measurement, and at every measurement under way for a record: called
    * on each pass, once every mark read so far was given. A turn that has ended ends its measurement, whatever kept
-   * its end from being told here. A record no measurement is under way for says `none` (a note that couldn't be
+   * its end from being told here. A record no measurement is under way for is measured from what an earlier engine saw
+   * before the turn, where it was that one's (`overRestart`), and otherwise says `none` (a note that couldn't be
    * written when it was due). A measurement whose record is gone goes with it.
    */
   settle() {
@@ -263,8 +292,22 @@ export class TurnChanges {
       }
     }
     const held = new Set([...this.open.values(), ...this.finishing.values()].map((t) => t.record));
-    const waiting = this.db.prepare("SELECT id, session FROM turn_records WHERE changes = 'pending'").all() as Array<{ id: number; session: string }>;
-    for (const r of waiting) if (!held.has(r.id)) this.note(r.session, () => markTurnChanges(this.db, r.id, "none"));
+    const waiting = this.db.prepare("SELECT id, session, started_at, turn_id, ended_at FROM turn_records WHERE changes = 'pending'").all() as Array<{
+      id: number;
+      session: string;
+      started_at: number;
+      turn_id: string | null;
+      ended_at: number | null;
+    }>;
+    for (const r of waiting) {
+      if (held.has(r.id)) continue;
+      const turn = this.again(r.session, r.id, Number(r.started_at), r.turn_id ?? undefined);
+      // Another turn of its session is measured by now: this one is over, or that one is only a later part of its prompt.
+      const now = this.open.get(r.session);
+      if (!turn || (r.ended_at === null && now && now.record !== undefined)) this.note(r.session, () => markTurnChanges(this.db, r.id, "none"));
+      else if (r.ended_at === null) this.open.set(r.session, turn);
+      else this.track(r.session, turn, this.finish(r.session, turn, Number(r.ended_at), { its: true, ran: true }));
+    }
   }
 
   /**
@@ -358,11 +401,11 @@ export class TurnChanges {
         ? "The workspace was first read after this turn had already started working; files changed before that may be missing."
         : status === "shared"
           ? `Another session in this folder was active during this turn (${[...new Set([...others, ...othersOpen])].length}); only files this turn's own tool calls named are attributed to it.`
-          : undefined;
+          : turn.restarted && RESTARTED_NOTE;
     const insert = () =>
       this.db
         .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, note, files) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(key, turn.turnAt, endAt, status, note ?? null, JSON.stringify(files));
+        .run(key, turn.turnAt, endAt, status, note || null, JSON.stringify(files));
     // The row and the link to it from the record of exactly this turn are one write: a stop between them can't
     // leave the two apart. A savepoint, so it holds whether or not something else has a transaction open.
     let linked = false;

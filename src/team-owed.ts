@@ -17,7 +17,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
-import { PROVIDER_TRIES } from "./team-provider-stops.ts";
+import { PROVIDER_TRIES, type ProviderStop } from "./team-provider-stops.ts";
 import { followQuietTurns } from "./team-quiet-turns.ts";
 import { noteResults } from "./team-waits.ts";
 import {
@@ -162,7 +162,8 @@ export class TeamOwed {
     if (!turns) return;
     const provider = this.stoppedByProvider(o.session, turns.last, at);
     const worked = told === null || told.turn === null || provider || this.worked(run.id, o, told.after);
-    if (o.reason === "work-open" && told !== null && !provider && worked !== null) {
+    // One whose provider stopped it as often as it is asked again isn't waiting for its checks, whatever still runs.
+    if (o.reason === "work-open" && told !== null && !this.stopOf(o.session, turns.last, at) && worked !== null) {
       const waits = this.waitsOnChecks(run.id, o, told.after, at);
       if (waits !== false) return;
     }
@@ -194,8 +195,14 @@ export class TeamOwed {
    * (src/team-provider-stops.ts). After PROVIDER_TRIES such turns in a row it counts as any other turn that did nothing.
    */
   private stoppedByProvider(session: string, turn: number, at: number): boolean {
+    const stop = this.stopOf(session, turn, at);
+    return stop !== null && stop.turns < PROVIDER_TRIES;
+  }
+
+  /** How its provider stopped that turn of the session, or null where something else ended it. */
+  private stopOf(session: string, turn: number, at: number): ProviderStop | null {
     const stop = this.host.causes?.providerStop?.(session, at) ?? null;
-    return stop !== null && stop.turn === turn && stop.turns < PROVIDER_TRIES;
+    return stop?.turn === turn ? stop : null;
   }
 
   /**

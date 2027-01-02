@@ -74,10 +74,11 @@ function kept(db: Db, session: string, turn: number): number | null {
 /**
  * The reset that a stop is waited for, or null. One that was known while it was to come and has come since stays that,
  * whatever the account says by then. Until it comes the account has the word: what is no longer used up isn't waited for.
+ * One from before the stop is no reset of it, whatever turn it was kept for.
  */
 function resetOf(db: Db, session: string, stop: { turn: number; at: number }, now: number, resets?: UsageResets): number | null {
   const known = kept(db, session, stop.turn);
-  if (known !== null && known <= now) return known;
+  if (known !== null && known > stop.at && known <= now) return known;
   const reset = resets?.(agentOf(session), stop.at) ?? null;
   return reset !== null && reset > stop.at ? reset : null;
 }
