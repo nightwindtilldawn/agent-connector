@@ -16,11 +16,11 @@
 // Its independence is read when it is asked and again in the write that records its ruling, here and in storage
 // (src/team-review-rounds-schema.ts).
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import type { TeamRun } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { sessionKey } from "./messaging/principal.ts";
 import type { TeamAutonomy } from "./team-autonomy.ts";
+import type { RoundsCommand } from "./team-review-rounds-command.ts";
 import { askFirst, writeTransaction } from "./transaction.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -234,39 +234,9 @@ export function openArbitration(db: Db, task: string): { id: string; session: st
   return row ? { id: row.id, session: row.session, lapsesAt: Number(row.lapses_at) } : null;
 }
 
-// ---- what a leader and an arbiter may ask ----
+// ---- what a leader and an arbiter may ask (the shape of it: src/team-review-rounds-command.ts) ----
 
 export const ROUNDS_LIMITS = { reason: 400, evidence: 1000, summary: 1000, findings: 50 } as const;
-
-const key = z.string().min(1).max(128);
-const words = z.string().trim().min(1).max(ROUNDS_LIMITS.reason);
-const leading = { run: key, designation: key };
-const step = { ...leading, task: key, hold: key, reason: words };
-/** What the leader's tool takes for review rounds (src/team-autonomy-tools.ts). */
-export const roundsCommand = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("rounds"), ...leading }),
-  z.strictObject({ action: z.literal("resume"), ...step, how: z.enum(["investigated", "changed-approach"]) }),
-  z.strictObject({ action: z.literal("arbitrate"), ...step, arbiter: z.string().regex(/^[\w-]{1,40}:[\w-]{1,128}$/) }),
-  z.strictObject({ action: z.literal("escalate"), ...step }),
-  z.strictObject({ action: z.literal("arbitrations") }),
-  z.strictObject({
-    action: z.literal("rule"),
-    arbitration: key,
-    findings: z
-      .array(
-        z.strictObject({
-          finding: z.number().int().min(0),
-          ruling: z.enum(["upheld", "dismissed"]),
-          evidence: z.string().trim().max(ROUNDS_LIMITS.evidence).optional(),
-        }),
-      )
-      .min(1)
-      .max(ROUNDS_LIMITS.findings),
-    summary: z.string().trim().max(ROUNDS_LIMITS.summary).optional(),
-  }),
-]);
-export type RoundsCommand = z.infer<typeof roundsCommand>;
-export const ROUNDS_ACTIONS = ["rounds", "resume", "arbitrate", "escalate", "arbitrations", "rule"] as const;
 
 export interface ReviewRoundsDeps {
   claims: Pick<WorkClaims, "checkDesignation" | "reaches" | "settings" | "separation" | "acceptanceAt" | "reviewRoundsStep">;

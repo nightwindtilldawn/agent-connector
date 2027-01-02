@@ -218,6 +218,7 @@ The page decides nothing. It shows what the engine says.
 ## Where it is
 
 - [src/team-review-rounds.ts](../src/team-review-rounds.ts): the measure, the leader's steps and the arbiter's.
+- [src/team-review-rounds-command.ts](../src/team-review-rounds-command.ts): the shape of those steps as `team_run` takes them.
 - [src/team-review-rounds-schema.ts](../src/team-review-rounds-schema.ts): the three tables and the rules the ledger keeps.
 - [src/team-work.ts](../src/team-work.ts): what is decided when a verdict is given (`roundGiven`), and what follows a step.
 - [src/team-autonomy.ts](../src/team-autonomy.ts): the policy field and `leaderRounds`.
