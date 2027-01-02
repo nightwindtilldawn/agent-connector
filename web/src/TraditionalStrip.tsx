@@ -4,18 +4,13 @@ import { clearFinished } from "./finished.ts";
 import { ringPercent } from "./ring.ts";
 import { setStripPrefs } from "./stripPrefs.ts";
 import { stripView, MAX_STRIP_ROWS } from "./waiting.ts";
-import { Allowances, Grip, Rows, type DockProps } from "./NotificationParts.tsx";
+import { Allowances, Grip, NOT_UPDATED, NotUpdated, Rows, type DockProps } from "./NotificationParts.tsx";
 import { Button, CheckIcon, ChevronDownIcon, MinusIcon, RefreshIcon } from "./ui/index.ts";
 import "./traditional-horizontal.css";
 
-export function Counter({ model: { waiting, working, done }, prefs }: DockProps) {
-  const label = waiting.length
-    ? waiting.length + " waiting"
-    : working.length
-      ? working.length + " working"
-      : done.length
-        ? done.length + " finished"
-        : "No requests";
+export function Counter({ model: { waiting, working, done }, prefs, stale }: DockProps) {
+  const count = waiting.length ? waiting.length + " waiting" : working.length ? working.length + " working" : done.length ? done.length + " finished" : "";
+  const label = stale ? [count, NOT_UPDATED].filter(Boolean).join(" · ") : count || "No requests";
   return (
     <div className="notify-head">
       <Grip />
@@ -35,7 +30,7 @@ export function Counter({ model: { waiting, working, done }, prefs }: DockProps)
   );
 }
 
-export function TraditionalStrip({ model: { waiting, working, done, readings }, prefs, stable, horizontal, width }: DockProps) {
+export function TraditionalStrip({ model: { waiting, working, done, readings }, stale, prefs, stable, horizontal, width }: DockProps) {
   const [{ expanded }, setExpanded] = useState({ expanded: false });
   const [section, setSection] = useState<"working" | "finished" | "limits" | null>(null);
   const view = stripView(waiting.length, prefs.mode, prefs.manual);
@@ -94,11 +89,12 @@ export function TraditionalStrip({ model: { waiting, working, done, readings }, 
       ) : (
         <div className="notify-head">
           <Grip />
-          <strong>{waiting.length ? "Waiting for you" : any ? "Activity" : "No requests"}</strong>
+          <strong>{waiting.length ? "Waiting for you" : any || stale ? "Activity" : "No requests"}</strong>
           {waiting.length > 0 && <span className="notify-badge">{waiting.length}</span>}
           {collapse}
         </div>
       )}
+      {stale && <NotUpdated />}
       {!standalone && <Rows rows={waiting} order={order} />}
       {more && reveal}
       <div className="traditional-summary">

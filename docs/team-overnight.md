@@ -44,7 +44,7 @@ check holds no rule of its own.
 
 | Part          | What is read                                                                                                                                                                                                                                                                              |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run`         | Whether the run has ended, is paused, or waits for a plan's approval, and whether everything is paused.                                                                                                                                                                                   |
+| `run`         | Whether the run has ended, is paused, or waits for a plan's approval, whether everything is paused, and whether agent messaging is on. |
 | `turns`       | The owner's turn limit and what is left of it. Nobody but the owner raises it.                                                                                                                                                                                                            |
 | `policy`      | Whether a policy stands, why not, when it ends, and how many steps it has left.                                                                                                                                                                                                           |
 | `leading`     | Whether the leader's session is there, and who would take over today under the policy's succession: the same choice the engine makes when the leader is gone ([Team autonomy](team-autonomy.md), "When the leader is gone").                                                              |
@@ -89,6 +89,15 @@ to the session.
 The owner dismisses such a wake-up on the Team page, under "Needs you". A wake-up that was sent and taken is no
 line: it ends by itself, answered or not. Neither is one that is settled or was dismissed.
 
+### A wake-up that isn't allowed
+
+The engine has one word, `not-permitted`, for several things that keep a wake-up from being sent: the session lost its
+access, is in another folder or in one that can't be read, refused the last one, or has used its task writes for this
+minute. Some pass by themselves and the wake-up is tried again either way. Once it has waited ten minutes, as long as
+the Team page waits before it asks the owner to look, the line (`wake-not-permitted`) stops the run now. Before that
+it is no line: a run that goes well holds wake-ups so for a moment. While agent messaging is off every wake-up is held
+so, and the check says only why, once (`messaging-off`).
+
 ### A gone worker's claim
 
 Under a policy that doesn't allow ending a gone worker's claim, nobody is named for a task while its holder's claim
@@ -106,16 +115,23 @@ A cause that the check names and the [morning report](team-report.md) names too 
 the same functions in `src/team-report.ts`: a paused run, a used turn limit, a policy that no longer stands, and a
 task that waits for the owner each read the same in the check before the night and in the report after it.
 
+The report also lists every other line of the check that stops a run now, as the check says it
+([`stops`](team-report.md#what-it-holds)). It reads the check at the moment it is put together.
+
 ## Who reads it
 
 Three places, and no other:
 
 - **The owner's Team page**, for a run that hasn't ended: "Before you leave", between "Without asking" and the
   report. What stops the run now, what comes by the clock and what couldn't be told are always shown. What would
-  stop it if it happened, and what was looked at, open on request. "Check again" reads it again. Where that read
-  fails, the title says "Couldn't be read", and one notice says why, with "Try again" in it, also while the section
-  is closed. What was read before stays, said as what was read at its time: no line of it says "Now" or has the
-  colour of a state.
+  stop it if it happened, and what was looked at, open on request. The title says when it was read ("Nothing stops it
+  now · read at 21:04"), since it is all that shows while the section is closed. It is read again when something the
+  check goes by changes on the page (the run's state, its policy, its leader, a session that opened or closed, a
+  task, a wake-up, a prompt), every 30 seconds while the section is open and the run goes on, and with "Check
+  again". Time alone changes some lines, such as a wait that becomes overdue: a closed section may be behind on those,
+  and its time says by how much. Where a read fails, it is tried again every 5 seconds, the title says "Couldn't be
+  read", and one notice says why, with "Try again" in it, also while the section is closed. What was read before
+  stays, said as what was read at its time: no line of it says "Now" or has the colour of a state.
 - **The route above**, beside the run's other routes and under their rules: the desktop app and the owner's signed-in
   browser. A browser is told a session's identity only where the page it reads may show that session. A run that
   doesn't exist answers 404.
@@ -147,7 +163,7 @@ These are how the parts behave together when nobody is there. The check says eac
 - **A session in several runs.** The check reads the wake-ups of its own run, and an earlier run's only where a
   wake-up of its own run waits behind it. Where something of this run waits for a session and no wake-up of this run
   stands for it yet, the check doesn't look at what holds that session's wake-ups in other runs.
-- The check reads a moment. It doesn't follow the run, and it isn't read again by itself.
+- The check reads a moment, and says which. The route follows nothing: only the page reads it again by itself.
 - It doesn't know what the agents' own clients will do, such as a sign-in that ends in the night. Of a usage limit it
   says what the account last showed, from 80% on. A limit that shows nothing beforehand is no line until it stops a turn.
 
@@ -164,7 +180,8 @@ These are how the parts behave together when nobody is there. The check says eac
   wait ends at its CI result, the leader takes a worker under a delegation and goes away, a session that knows the
   work takes over, a review is held and an arbiter rules, and a request waits for the coordinator. The night then
   brings what the check said and nothing it didn't.
-- `test/team-overnight-view.test.ts`: how the Team page groups the lines, and what it says after a read that failed.
+- `test/team-overnight-view.test.ts`: how the Team page groups the lines, what it says after a read that failed, and
+  what makes it read the check again.
 
 ## Where it is
 

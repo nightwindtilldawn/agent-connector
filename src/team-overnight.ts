@@ -24,6 +24,7 @@ import {
   type TeamRun,
   type TeamTaskView,
   type TeamWake,
+  WAKE_LOOK_AFTER_MS,
 } from "./api-types.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { Presence, TeamAutonomy } from "./team-autonomy.ts";
@@ -112,8 +113,9 @@ const POLICY_CAN: Record<string, string> = {
 };
 /**
  * What the owner can do about a wake-up that waits, by why it waits. The why itself is said in the journal's words.
- * Only the holds that last until somebody acts: one that waits for a turn to end, for the rest of what it is for, or
- * for something that can't be read at this moment passes by itself and is no line.
+ * Only the holds that may last until somebody acts: one that waits for a turn to end or for the rest of what it is for
+ * passes by itself and is no line. `not-permitted` is one word for several things, and some of them pass by themselves:
+ * it is the owner's to look at once it has lasted as long as the Team page waits with it (WAKE_LOOK_AFTER_MS).
  */
 const WAKE_CAN: Partial<Record<NonNullable<TeamWake["hold"]>, string>> = {
   closed: "Open the session, or name another for its work.",
@@ -121,6 +123,7 @@ const WAKE_CAN: Partial<Record<NonNullable<TeamWake["hold"]>, string>> = {
   billing: "Look at Usage & Billing for its provider.",
   "low-memory": "Free memory on this computer.",
   "low-disk": "Free space on this computer's drives.",
+  "not-permitted": "It is tried again by itself. Look at the session in its agent and at its access on the Team page, or name another for its work.",
 };
 /** From what share of a usage window on the check says so: the rest may not last the night. */
 const USAGE_NEAR = 80;
@@ -734,6 +737,9 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   const waiting = unsettled.filter((w) => w.run === run.id && w.state === "waiting");
   for (const w of waiting) {
     if (!w.hold || !(w.hold in WAKE_CAN)) continue;
+    // While messaging is off every wake-up is held so, and why was said above, once.
+    // A young one is no line either: a run that goes well holds wake-ups so for a moment.
+    if (w.hold === "not-permitted" && (deps.messaging?.() === false || now - w.createdAt < WAKE_LOOK_AFTER_MS)) continue;
     line("sessions", "now", `wake-${w.hold}`, `A wake-up for this session waits: ${STOPPED[w.hold]}.`, WAKE_CAN[w.hold]!, { session: w.recipient });
   }
   // A wake-up that may or may not have arrived is never sent again, and a session gets one at a time: nothing more is

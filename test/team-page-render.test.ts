@@ -794,16 +794,16 @@ test("the whole room: who is in the team, the one conversation with its composer
       // The left column: a filter over the one conversation, each workstream on one line with how many of its tasks are
       // done and how many items need the owner at the line's end (the whole note is the row's tooltip).
       // Under each workstream are its sessions, each with its part and what it does now: one tree, with a search over it.
-      /^Project \| Sample project \| Search workstreams and sessions \| Workstreams \| # \| All workstreams \| 1\/7, 1 blocked \| 7 \| Login fixes \| 0\/3 \| 3 \| Hide the sessions of Login fixes \| Codex \| Codex · \| Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code \| Claude Code · \| Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| 0\/3, 1 blocked \| 4 \| Hide the sessions of Mobile app \| Codex \| Codex · \| Mobile \| Waiting \| · Worker · Working on “Retry failed uploads” \| Docs cleanup \| 1\/1 \| # \| Pricing ideas \| hidden from agents \| /,
+      /^Project \| Sample project \| Search workstreams and sessions \| Workstreams \| # \| All workstreams \| 1\/7, 1 blocked \| 7 \| Login fixes \| 0\/3 \| 3 \| Hide the sessions of Login fixes \| Codex \| Codex · \| Auth \| Worker · Working on “Fix the reset email bug” \| Claude Code \| Claude Code · \| Docs and reviews \| Reviewer · Reviewing “Fix the reset email bug” · also in Mobile app \| Mobile app \| 0\/3, 1 blocked \| 4 \| Hide the sessions of Mobile app \| Codex \| Codex · \| Mobile \| Waiting \| · Worker · Has “Retry failed uploads” \| Docs cleanup \| 1\/1 \| # \| Pricing ideas \| hidden from agents \| /,
       // Then the sessions with a part in the whole project: the leader.
       / \| Whole project \| Claude Code \| Claude Code · \| Lead the login work \| Leader · Available · also in Docs cleanup \| What leaders can read \| /,
       // The centre: the conversation, with the plan and the tasks one press away, and the leader chosen in its header.
       // How many work is said of the project, apart from how the run stands.
       // What was sent and done without the owner is one press away too.
-      /Team chat \| Sample project · Running · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Activity \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
+      /Team chat \| Sample project · Working · 7 wait for you · Across the project: 4 agents, 1 working \| Made-up data \| Conversation \| Plan \| Tasks and rubrics \| Activity \| Leader · Claude Code · Lead the login work \| .*You wrote \| /,
       // The composer stays under it, names the one session a message goes to over its field, and says that writing isn't approving.
       // The overview begins with the one pause that covers every project, named so, and with who leads what is shown.
-      /To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| Quick prompts \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Running \| Pause all projects \| Leader \| Claude Code · Lead the login work \| Claude Code · Whole project \| Ready \| Change leader \| Needs you \(7\) \| /,
+      /To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| Quick prompts \| Enter to send · Shift\+Enter for a new line \| Send \| A plan waits for your approval\. Writing here doesn't approve it\. \| Overview \| Working \| Pause all projects \| Codex · Auth is in a turn\. \| Leader \| Claude Code · Lead the login work \| Claude Code · Whole project \| Ready \| Change leader \| Needs you \(7\) \| /,
       // Every kind of item that needs the owner has its card.
       /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Progress \| /,
       // Progress for all of it and for each workstream, with its tasks on request, then the run.
@@ -815,10 +815,11 @@ test("the whole room: who is in the team, the one conversation with its composer
     const states = {
       // Nobody to write to: the header and the composer both lead to choosing one, and the run's card says what it waits for.
       "no-leader":
-        /Running · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Activity \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| Running \| Pause all projects \| Needs you \(8\) \| Choose who leads this run \| No leader \| /,
+        /Working · 8 wait for you · No leader · Across the project: [^|]* \| .*Tasks and rubrics \| Activity \| Choose a leader \| .*Nobody leads yet\. Choose a leader to write to\. \| Choose a leader \| Overview \| Working \| Pause all projects \| Codex · Auth is in a turn\. \| Needs you \(8\) \| Choose who leads this run \| No leader \| /,
       "leader-closed":
-        /Running · Leader closed · Across the project: [^|]* \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
-      "subscription-only": /Overview \| Running \| Pause all projects \| Billing holds some agents \| .*Subscription Only/,
+        /Working · 8 wait for you · Leader closed · Across the project: [^|]* \| .*Claude Code · Lead the login work is closed\. Agent Connector doesn't open it[^|]* \| Choose a leader \| Overview/,
+      "subscription-only":
+        /Overview \| Waits for you \| Pause all projects \| A plan waits for your approval\. 6 more under Needs you\. \| Billing holds some agents \| .*Subscription Only/,
       paused: /Overview \| Run paused \| Pause all projects \| This run is paused \| .*Resume this run \| Stop run/,
       "paused-all": /Overview \| Everything paused \| Resume all projects \| Everything is paused \| /,
       limit: /Overview \| Turn limit reached \| Pause all projects \| The turn limit is reached \| /,
@@ -827,7 +828,7 @@ test("the whole room: who is in the team, the one conversation with its composer
       "no-run":
         /Team chat \| Sample project · No Team run · Across the project: 3 agents, 1 working \| .*No Team run \| · No Team assignments \| .*To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| A message is ordinary chat and gives nobody a task\.[^|]* \| Overview \| No Team run \| .*Run status \| Start a run…/,
       ended:
-        /Run ended · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| [^|]* \| Overview \| Run ended \| Pause all projects \| This run has ended \| /,
+        /Run completed · Across the project: 3 agents \| .*The run ended\.[^|]* \| .*To \| Claude Code · Lead the login work \| · sample-l… \| Leader · Whole project \| Change \| .*Start a team run… \| Send \| [^|]* \| Overview \| Run completed \| Pause all projects \| This run has ended \| /,
     } as const;
     for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
   } finally {

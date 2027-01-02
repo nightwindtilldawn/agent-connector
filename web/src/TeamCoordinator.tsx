@@ -39,6 +39,7 @@ import {
   FieldMessage,
   GearIcon,
   Identity,
+  Notice,
   NumberField,
   ProgressBar,
   Select,
@@ -66,7 +67,10 @@ export const namesOf = (data: TeamPageData): Names => ({
 /** The open escalations: what the coordinator asks of the owner now. */
 export const coordinatorAsks = (data: TeamPageData) => (data.coordination?.escalations ?? []).filter((e) => e.state === "open");
 
-/** What the coordinator asks, in "Needs you": each with the coordinator's own words and the owner's decision. */
+/**
+ * What the coordinator asks, in "Needs you": each with the coordinator's own words and the owner's decision. Where its
+ * requests couldn't be read that is said, since one may wait.
+ */
 export function CoordinatorRequests(shared: Shared) {
   const { data, control, outcome } = shared;
   const names = namesOf(data);
@@ -74,6 +78,11 @@ export function CoordinatorRequests(shared: Shared) {
   const total = data.turnsTotal ?? null;
   return (
     <>
+      {data.coordinationUnread && (
+        <Notice tone="warning" title="The coordinator's requests couldn't be read" live={false}>
+          It may wait for a decision of yours. They are read again by themselves.
+        </Notice>
+      )}
       {coordinatorAsks(data).map((e) => {
         const id = `escalation:${e.id}`;
         const run = runs.find((r) => r.id === e.run) ?? null;

@@ -325,6 +325,11 @@ app
       await require("./autonomy.cjs")({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, fits, fitsDialog, seeInDialog, pressable, click, type, button, labelled, field, says, row, sleep, THEMES, pictures });
       return done();
     }
+    // How a run stands, and a Workbench over a failed read (standing.cjs).
+    if (process.env.TEAM_PREVIEW_ROOM === "standing") {
+      await require("./standing.cjs")({ ask, open, load, room, run, wait, check, shot, size, fits, click, says, sleep, THEMES });
+      return done();
+    }
     // Adoption by the leader (adoption.cjs), a task's review rounds (rounds.cjs) and the unattended check (overnight.cjs).
     if (["adoption", "rounds", "overnight"].includes(process.env.TEAM_PREVIEW_ROOM)) {
       const pictures = Boolean(process.env.TEAM_PREVIEW_PICTURES);

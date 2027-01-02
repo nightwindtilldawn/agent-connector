@@ -8,7 +8,7 @@
 //
 // Nobody is named. A reviewer isn't told who holds or held the task, and a holder isn't told who reviewed it: a round
 // says only whether it was the reader's own.
-import type { CompletionReport, Review, ReviewFinding, TaskEvidence } from "./api-types.ts";
+import type { CompletionReport, Review, ReviewFinding, ReviewFindings, TaskEvidence } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { storedCompletionReport } from "./working-reports.ts";
 import { storedReview } from "./working-reviews.ts";
@@ -203,4 +203,38 @@ export function reviewHistory(
         },
       }),
   };
+}
+
+/**
+ * What became of the blocking findings of a task's verdicts, in the order they were given: a count for the report
+ * (src/team-report.ts), read from the verdicts themselves. A finding has no identity, so it is followed by what it
+ * names, as the count of rounds without progress does (src/team-review-rounds.ts): of the findings that name one
+ * criterion, or none, as many are closed as a later verdict raises fewer of them, and as many are new as it raises more.
+ * An approval closes all that are open. A change request that names no blocking finding says nothing of them. Null
+ * where none was ever raised.
+ */
+export function findingsOf(db: Db, task: string, verdicts: ReadonlyArray<{ id: string; review: string | null }>): ReviewFindings | null {
+  const open = new Map<number | null, number>();
+  const count: ReviewFindings = { raised: 0, closed: 0, dismissed: 0 };
+  const now = (of: number | null, n: number) => {
+    const before = open.get(of) ?? 0;
+    count.raised += Math.max(0, n - before);
+    count.closed += Math.max(0, before - n);
+    open.set(of, n);
+  };
+  for (const v of verdicts) {
+    const review = storedReview(v.review);
+    if (!review) continue;
+    const blocking = review.findings.flatMap((f, at) => (f.blocking ? [{ at, of: f.criterion ?? null }] : []));
+    if (!blocking.length && review.verdict !== "approved") continue;
+    for (const of of new Set([...open.keys(), ...blocking.map((f) => f.of)])) now(of, blocking.filter((f) => f.of === of).length);
+    if (!blocking.length) continue;
+    const dismissed = new Set((rulingOn(db, task, v.id).ruling?.findings ?? []).flatMap((f) => (f.ruling === "dismissed" ? [f.finding] : [])));
+    for (const f of blocking)
+      if (dismissed.has(f.at)) {
+        count.dismissed++;
+        open.set(f.of, open.get(f.of)! - 1);
+      }
+  }
+  return count.raised ? count : null;
 }

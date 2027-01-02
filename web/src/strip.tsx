@@ -5,7 +5,7 @@ import { subscribe, type Session } from "./api.ts";
 import { useCurrentQuotas } from "./currentQuotas.ts";
 import { getFinished, noteFinished, setFinished, useFinished } from "./finished.ts";
 import { useNotificationDrag } from "./notification-drag.ts";
-import { stripReads } from "./strip-reads.ts";
+import { NOT_READ, readAfter, stripReads } from "./strip-reads.ts";
 import { quietAt, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
 import {
   groupActivity,
@@ -119,7 +119,8 @@ theme();
 const empty: Snapshot = { sessions: [], requests: [], quotas: null };
 function Strip() {
   const prefs = useStripPrefs();
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [reading, setReading] = useState(NOT_READ);
+  const { data: snapshot, stale } = reading;
   const [events, setEvents] = useState<Activity[]>([]);
   const [room, setRoom] = useState<Room>({ height: 520, width: 640 });
   const [now, tick] = useState(Date.now);
@@ -142,14 +143,14 @@ function Strip() {
     let connected = false;
     let frame: number | undefined;
     const changes = recent.current;
+    // What was last read stays and says that it isn't updated. What happened since isn't known: no turn is taken for
+    // finished across the gap, and nothing that was on its way is drawn.
     function invalidate() {
       connected = false;
       seen = null;
       changes.clear();
-      setSnapshot(null);
+      setReading((last) => readAfter(last, null));
       setEvents([]);
-      hovering(false);
-      focusing(false);
     }
     function read() {
       return stripReads((data) => {
@@ -160,7 +161,7 @@ function Strip() {
         if (seen) setFinished(noteFinished(seen, data.sessions, getFinished()));
         seen = new Map(data.sessions.map((s) => [s.key, s.state]));
         connected = true;
-        setSnapshot(data);
+        setReading((last) => readAfter(last, data));
         tick(Date.now());
       });
     }
@@ -238,8 +239,8 @@ function Strip() {
   const vertical = prefs.orientation === "auto" ? room.edge === "left" || room.edge === "right" : prefs.orientation === "vertical";
   const names = useMemo(() => sessionLabels(model, traffic, prefs.privacy), [model, traffic, prefs.privacy]);
   const props = useMemo<DockProps>(
-    () => ({ names, model, prefs, stable, now, vertical, horizontal, width, height, events: traffic, edge: room.edge, anchor: room.anchor }),
-    [names, model, prefs, stable, now, vertical, horizontal, width, height, traffic, room],
+    () => ({ names, model, stale, prefs, stable, now, vertical, horizontal, width, height, events: traffic, edge: room.edge, anchor: room.anchor }),
+    [names, model, stale, prefs, stable, now, vertical, horizontal, width, height, traffic, room],
   );
   useLayoutEffect(() => {
     window.stripFirst = waiting[0]?.key ?? null;
@@ -314,9 +315,9 @@ function Strip() {
   useEffect(() => {
     const keys = waiting.map((r) => r.key);
     const last = previous.current;
-    previous.current = snapshot ? new Set(keys) : null;
+    previous.current = snapshot && !stale ? new Set(keys) : null;
     if (last && prefs.sounds && visible && !quiet && keys.some((key) => !last.has(key))) window.strip?.chime?.();
-  }, [snapshot, waiting, prefs.sounds, visible, quiet]);
+  }, [snapshot, stale, waiting, prefs.sounds, visible, quiet]);
 
   if (!visible) return null;
   return (

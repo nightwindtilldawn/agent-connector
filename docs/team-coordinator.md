@@ -59,6 +59,9 @@ list. Left out on purpose:
   that an act happened, on which task and when, and the engine's own fixed reason for it.
 - Which session has a part in several runs. It reads which runs share one.
 - A worker's own note on what it waits for. It reads the kind and the time.
+- What else stops a run now (`stops`), and what a run's sessions used (`tokens`): both are the owner's. With no task
+  and no held run to list, its text doesn't say that nothing waits for the owner. It says that the rest is in the
+  owner's own report only.
 - Every run for a workstream the owner marked **Hide from agents**, whole.
 
 Leaving a field out isn't enough where people write. A name, a goal or a title may name a session by its key. Every

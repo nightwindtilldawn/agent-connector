@@ -12,8 +12,11 @@ import {
   overnightRead,
   overnightRows,
   overnightShown,
+  overnightTold,
   overnightVerdict,
 } from "../web/src/team-overnight-view.ts";
+import type { TeamPageData } from "../web/src/team-contract.ts";
+import { teamSample } from "../web/src/team-sample.ts";
 
 const AT = Date.UTC(2026, 11, 29, 22, 0, 0);
 const line = (when: OvernightLine["when"], id: string, more: Partial<OvernightLine> = {}): OvernightLine => ({
@@ -110,7 +113,8 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   panel = overnightRead(panel, { type: "answered", check: fine });
   assert.deepEqual(
     [panel.stale, says(panel)],
-    [false, { meta: "Nothing stops it now", badge: { tone: "success", text: "Nothing stops it now at 22:00" }, kept: null }],
+    [false, { meta: "Nothing stops it now · read at 22:00", badge: { tone: "success", text: "Nothing stops it now at 22:00" }, kept: null }],
+    "the title alone, which is all that shows while the section is closed, says when",
   );
 
   // "Check again" fails. The answer is kept, and neither the title, which is all that is in view while the section
@@ -131,7 +135,7 @@ test("Unattended check on the page: after a read that failed, an earlier answer 
   panel = overnightRead(overnightRead(panel, { type: "asked" }), { type: "answered", check: stops });
   assert.deepEqual(
     [panel.stale, panel.error, says(panel)],
-    [false, "", { meta: "Stops now", badge: { tone: "danger", text: "Stops now at 22:00" }, kept: null }],
+    [false, "", { meta: "Stops now · read at 22:00", badge: { tone: "danger", text: "Stops now at 22:00" }, kept: null }],
   );
   // An earlier "stops now" is no more the state of now than an earlier "nothing stops it".
   panel = overnightRead(panel, { type: "failed", message: "no" });
@@ -181,5 +185,40 @@ test("Unattended check on the page: the panel is made of the shared components, 
   assert.deepEqual(panel.match(/\bapi\.\w+\(/g), ["api.teamOvernight("]);
   assert.match(panel, /from "\.\/ui\/index\.ts"/);
   const client = readFileSync(new URL("../web/src/api.ts", import.meta.url), "utf8");
-  assert.match(client, /teamOvernight: \(run: string\) => get<[^>]+OvernightReadiness>\(`\/api\/v1\/working-state\/overnight\?run=/);
+  assert.match(
+    client,
+    /teamOvernight: \(run: string\) =>\s+bounded\(\(signal\) => get<[^>]+OvernightReadiness>\(`\/api\/v1\/working-state\/overnight\?run=/,
+    "and isn't waited for forever",
+  );
+});
+
+test("Unattended check on the page: it is read again when something it goes by changes, and by itself while it is open and the run goes on", () => {
+  const data = teamSample("run");
+  const before = overnightTold(data);
+  const after = (change: Partial<TeamPageData>) => overnightTold({ ...data, ...change });
+  const run = data.run!;
+  assert.equal(after({}), before, "the same is the same");
+  assert.equal(after({ run: { ...run, turnsUsed: run.turnsUsed + 1 } }), before, "a turn alone isn't read for");
+  const [first, ...others] = data.sessions;
+  for (const [what, change] of Object.entries({
+    "the run is paused": { run: { ...run, state: "paused" } },
+    "the limit is reached": { run: { ...run, turnsUsed: run.turnLimit } },
+    "everything is paused": { pausedAll: true },
+    "messaging is turned off": { messaging: false },
+    "nobody leads": { leader: null },
+    "a session closes": { sessions: [{ ...first!, open: !first!.open }, ...others] },
+    "a task moves on": { tasks: data.tasks.map((t, i) => (i ? t : { ...t, column: "done" as const, holder: null })) },
+    "a prompt opens": { permissions: [{ id: "p", session: first!.session, kind: "permission", title: "Bash" }] },
+    "the policy is withdrawn": { run: { ...run, autonomy: { why: "withdrawn", revision: 2, until: AT, actsUsed: 0, actsMax: 1 } } },
+  } satisfies Record<string, Partial<TeamPageData>>))
+    assert.notEqual(after(change as Partial<TeamPageData>), before, what);
+  const panel = readFileSync(new URL("../web/src/TeamOvernight.tsx", import.meta.url), "utf8");
+  assert.match(panel, /\}, \[run, data\]\);/);
+  assert.match(panel, /if \(!open \|\| !running\) return;\s+const timer = setInterval\(\(\) => void latest\.current\(false\), REREAD\);/);
+  assert.match(panel, /const REREAD = 30_000;/);
+  // A read by itself never makes the owner's button busy, and gives way to the one they asked for.
+  assert.match(panel, /if \(!own && reading\) return;/);
+  assert.match(panel, /if \(own\) after\(\{ type: "asked" \}\);/);
+  const page = readFileSync(new URL("../web/src/TeamPage.tsx", import.meta.url), "utf8");
+  assert.match(page, /running=\{data\.run\.state === "running" && !data\.pausedAll\}\s+told=\{overnightTold\(data\)\}/);
 });

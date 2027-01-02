@@ -185,7 +185,13 @@ test("each state the page must show is told apart, with what the owner is told a
       ["paused-all", "paused-all"],
       ["limit", "limit"],
       ["nothing", "nothing"],
+      // What one that goes on waits for is told apart too (test/team-standing.test.ts).
+      ["waits-agent", "running"],
+      ["waits-ci", "running"],
+      ["waits-memory", "running"],
+      ["recovering", "running"],
       ["ended", "ended"],
+      ["stopped", "ended"],
       ["same-names", "running"],
     ],
   );

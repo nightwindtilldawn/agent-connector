@@ -34,12 +34,13 @@ import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/te
 import { type OvernightFor, teamOvernight } from "../src/team-overnight.ts";
 import { TeamRecipients } from "../src/team-recipient.ts";
 import { TeamPlans } from "../src/team-plans.ts";
-import { type ReportFor, teamReport } from "../src/team-report.ts";
+import { type ReportFor, stopsNow, teamReport } from "../src/team-report.ts";
 import { openArbitration, ReviewRounds, standingHold } from "../src/team-review-rounds.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { runWaits } from "../src/team-waits.ts";
 import { TeamWakes } from "../src/team-wakes.ts";
-import { REVIEWER_ROUND } from "../src/team-review-history.ts";
+import { findingsOf, REVIEWER_ROUND } from "../src/team-review-history.ts";
+import { tokensBetween, unfinishedCounts } from "../src/turn-records.ts";
 import { workerDelegations } from "../src/team-workers.ts";
 import { type TeamFolders, teamShows, teamStands, type TurnLogs } from "../src/team-work.ts";
 import { WorkClaims } from "../src/working-claims.ts";
@@ -435,8 +436,9 @@ export function teamWorld(
     onChange: changed,
     clock: () => Date.now() + ahead,
   });
-  const report = (at: string, hours?: number, reader: ReportFor = {}) =>
-    teamReport(
+  const report = async (at: string, hours?: number, reader: ReportFor = {}) => {
+    const stops = await stopsNow(runs.list(at), (run) => overnight(run, reader));
+    return teamReport(
       db,
       {
         runs: (of) => runs.list(of),
@@ -446,12 +448,17 @@ export function teamWorld(
         autonomy: (run) => autonomy.view(run),
         acts: (run, from, to) => autonomy.actsIn(run, from, to),
         dependencies: (task) => state.task(task)?.dependencies ?? [],
+        findings: (task) => findingsOf(db, task, claims.verdicts(task)),
+        unfinished: (sessions, from, to) => unfinishedCounts(db, sessions, from, to),
+        tokens: (sessions, from, to) => tokensBetween(db, sessions, from, to),
+        stops: (run) => stops.get(run) ?? null,
         clock: () => Date.now(),
       },
       at,
       hours,
       reader,
     );
+  };
   // Who a message from the Team page is for (src/team-recipient.ts), by the same listing the claims read.
   /** Whether a session's own source can say at once that it is open: where it can't, the listing a message was held by counts. */
   let tellsAtOnce = true;
@@ -531,6 +538,7 @@ export function teamWorld(
           return led?.scope ? { id: led.scope, name: plans.workstreams(led.project).find((w) => w.id === led.scope)?.name ?? null } : null;
         },
         pausedAll: () => runs.pausedAll().paused,
+        messaging: () => policy.get().enabled,
         equipped: async (id, session, known) => {
           const led = leadership.targetOf(id);
           return led && leadership.equipped(led, session, known);

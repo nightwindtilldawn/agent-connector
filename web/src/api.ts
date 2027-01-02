@@ -14,6 +14,7 @@ import type { Stats } from "./statsModel.ts";
 import type { PlanView } from "../../src/run-plan.ts";
 import { planViewFromEngine } from "./plan-view.ts";
 import type { EvidenceMatch } from "../../src/evidence-terms.ts";
+import { bounded } from "./watchQuery.ts";
 export type {
   Decision,
   HeldMessageView as HeldMessage,
@@ -496,8 +497,9 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
-  /** What a run may do without asking, and what was done under it (docs/team-autonomy.md). */
-  teamAutonomy: (run: string) => get<import("../../src/api-types.ts").AutonomyView>(`/api/v1/working-state/autonomy?run=${encodeURIComponent(run)}`),
+  /** What a run may do without asking, and what was done under it (docs/team-autonomy.md). It isn't waited for forever. */
+  teamAutonomy: (run: string) =>
+    bounded((signal) => get<import("../../src/api-types.ts").AutonomyView>(`/api/v1/working-state/autonomy?run=${encodeURIComponent(run)}`, signal)),
   /**
    * Whether a session could lead a run now, what it lacks, and who could instead (docs/team-autonomy.md, "Who can
    * lead"). For a run that goes on, or for the part of a project where one would be started. It reads only.
@@ -516,11 +518,17 @@ export const api = {
   /** Writes or withdraws the authority, or decides an escalation. Writing one is refused outside the desktop app. */
   changeTeamCoordination: (body: Record<string, unknown>) =>
     post<{ ok: true; result: import("../../src/api-types.ts").CoordinationView }>("/api/v1/working-state/coordination", body),
-  /** The readiness check for leaving a run unattended (docs/team-overnight.md). It reads only. */
-  teamOvernight: (run: string) => get<import("../../src/api-types.ts").OvernightReadiness>(`/api/v1/working-state/overnight?run=${encodeURIComponent(run)}`),
-  /** A project's runs over the last hours, across its workstreams (docs/team-report.md). */
+  /** The readiness check for leaving a run unattended (docs/team-overnight.md). It reads only, and isn't waited for forever. */
+  teamOvernight: (run: string) =>
+    bounded((signal) => get<import("../../src/api-types.ts").OvernightReadiness>(`/api/v1/working-state/overnight?run=${encodeURIComponent(run)}`, signal)),
+  /** A project's runs over the last hours, across its workstreams (docs/team-report.md). A long stretch takes longer to read. */
   teamReport: (project: string, hours: number) =>
-    get<import("../../src/api-types.ts").TeamReport>(`/api/v1/working-state/report?project=${encodeURIComponent(project)}&hours=${hours}`),
+    bounded(
+      (signal) =>
+        get<import("../../src/api-types.ts").TeamReport>(`/api/v1/working-state/report?project=${encodeURIComponent(project)}&hours=${hours}`, signal),
+      undefined,
+      30_000,
+    ),
   teamWorkers: (body: import("../../src/team-worker-api.ts").WorkerOwner) =>
     post<import("../../src/team-worker-api.ts").WorkerView>("/api/v1/workbench/team-workers", body),
   nativeOptions: (project: string) =>
@@ -568,7 +576,7 @@ export const api = {
     if (!res.ok) throw new Error(`Session lookup failed (${res.status})`);
     return res.json();
   },
-  summary: (since?: number) => get<Summary>(since === undefined ? "/api/summary" : `/api/summary?since=${since}`),
+  summary: (since?: number, signal?: AbortSignal) => get<Summary>(since === undefined ? "/api/summary" : `/api/summary?since=${since}`, signal),
   changes: (key: string) => get<TurnChanges[]>(`/api/sessions/${encodeURIComponent(key)}/changes`),
   /** Usage per period, session and model (Statistics): `edges` are the periods' bounds, increasing. */
   agentUsage: (edges: number[], signal?: AbortSignal) =>
@@ -595,7 +603,7 @@ export const api = {
   requests: (signal?: AbortSignal) => get<PendingRequest[]>("/api/requests", signal),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */
-  held: () => get<HeldMessage[]>("/api/v1/messages/held"),
+  held: (signal?: AbortSignal) => get<HeldMessage[]>("/api/v1/messages/held", signal),
   decideHeld: (id: string, choice: "approve" | "decline", decisionKey?: string) =>
     post<{ id: string | null; state: string; reason?: string; pairApproved: boolean }>(`/api/v1/messages/${id}/${choice}`, { decisionKey }),
   /**
@@ -615,7 +623,7 @@ export const api = {
   /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */
   stop: (key: string) => post<{ id: string }>(`/api/v1/sessions/${encodeURIComponent(key)}/stop`, {}),
   stopStatus: (key: string, id: string) => get<StopStatus>(`/api/v1/sessions/${encodeURIComponent(key)}/stop/${id}`),
-  hooks: () => get<Hooks>("/api/hooks"),
+  hooks: (signal?: AbortSignal) => get<Hooks>("/api/hooks", signal),
   integrations: () => get<Integrations>("/api/integrations"),
   quotas: (signal?: AbortSignal) => get<QuotaReading[]>("/api/quotas", signal),
   registry: (signal?: AbortSignal) => get<import("../../src/api-types.ts").RegistryView>("/api/registry", signal),

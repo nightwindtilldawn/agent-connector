@@ -613,6 +613,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   if (scoped) {
     for (const t of execution.targets) if (t.session) named.add(t.session);
     for (const r of answers.runs.runs) for (const task of r.tasks) for (const key of [task.agent, task.reviewer]) if (key) named.add(key);
+    // A workstream's row names who works on it, and that can be a session its plan doesn't name.
+    for (const r of answers.runs.runs) for (const key of r.sessions?.now ?? []) named.add(key);
   }
   for (const p of plans) {
     if (p.author !== "owner") named.add(p.author.session);
@@ -645,9 +647,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   // A wake-up of another run that isn't finished holds later ones to its session, whichever run they are for. An uncertain
   // one is the owner's until they dismiss it or that session reads its tasks (docs/adr/0007-team-coordination-loop.md,
   // "Sent at most once").
-  const elsewhere = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].filter((w) => w.run !== run?.id).map((w) => [w.id, w]));
-  const earlierWakes = [...elsewhere.values()]
-    .filter((w) => w.settledAt === null && (!scoped || history.some((r) => r.id === w.run) || inRun.includes(w.recipient)))
+  const projectWakes = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].map((w) => [w.id, w]));
+  const earlierWakes = [...projectWakes.values()]
+    .filter((w) => w.run !== run?.id && w.settledAt === null && (!scoped || history.some((r) => r.id === w.run) || inRun.includes(w.recipient)))
     .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
   for (const w of earlierWakes) named.add(w.recipient);
   const asking = new Set([...inRun, ...wereIn]);
@@ -669,9 +671,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       replies: s?.replies ?? null,
     };
   };
-  const permissions = unanswered(context.requests)
-    .map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, kind: r.kind, title: r.toolName }))
-    .filter((r) => open && asking.has(r.session));
+  const asks = unanswered(context.requests).map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, kind: r.kind, title: r.toolName }));
+  const permissions = asks.filter((r) => open && asking.has(r.session));
   for (const p of permissions) named.add(p.session);
   const sessions = [...named].sort().map(sessionAs);
   // The list is newest first. An open run always wins over ended history for this workstream.
@@ -712,7 +713,15 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
           // An engine that doesn't say where a run's tasks stand: what was set aside or changed is the owner's to look at.
           const untold = latest && latest.state !== "ended" && !latest.work && runProgress(latest, scopeTasks).exceptions;
           if (kinds.size || untold) attention.push("Task decision");
-          return { scope: id, run: latest, tasks: scopeTasks, attention };
+          const going = latest && latest.state !== "ended" ? latest : null;
+          return {
+            scope: id,
+            run: latest,
+            tasks: scopeTasks,
+            attention,
+            wakes: answers.wakes && [...projectWakes.values()].filter((w) => w.run === going?.id),
+            permissions: asks.filter((p) => going?.sessions?.now.includes(p.session)),
+          };
         })
       : undefined,
     project,
@@ -735,6 +744,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     // owner writes to about the project as a whole.
     coordinator: coordination?.coordinator ? { session: coordination.coordinator.session, designation: coordination.coordinator.designation } : null,
     coordination,
+    ...(answers.coordinationUnread && { coordinationUnread: true as const }),
     candidates: answers.candidates?.map((c) => c.session) ?? null,
     recipients: answers.recipients ?? null,
     holders: rolesHeld(board, project),

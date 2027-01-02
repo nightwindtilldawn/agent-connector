@@ -3903,6 +3903,11 @@ export class WorkClaims {
     return during ? confirmed.session : null;
   }
 
+  /** The verdicts on a run's task that count for the run's rule, in the order they were given. */
+  verdicts(task: string): Array<{ id: string; review: string | null }> {
+    return this.team.verdicts(task);
+  }
+
   /** Each task of a run as the owner's page shows it. */
   runTasks(run: string): TeamTaskView[] {
     return this.team.tasks(run);

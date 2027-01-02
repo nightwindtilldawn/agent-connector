@@ -116,6 +116,13 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     await h.owner.resumeRun(run.id);
     assert.equal(lineOf(await check(h, run.id), "run-paused"), undefined);
 
+    // Agent messaging turned off in Settings: nobody can be woken. Said until it is on again.
+    await h.owner.messagingPolicy({ enabled: false });
+    c = await check(h, run.id);
+    assert.deepEqual([c.goesOn, c.first?.id, ids(c, "now")], ["no", "messaging-off", ["messaging-off"]]);
+    await h.owner.messagingPolicy({ enabled: true });
+    assert.equal(lineOf(await check(h, run.id), "messaging-off"), undefined);
+
     // The standby closed: nobody would pass today, and the same session can stand in for nobody.
     h.agents.close(standby);
     await h.tick();
@@ -197,6 +204,14 @@ test("Unattended check: what stops a run is said in the words the morning report
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false, worker: { runsTests: { a: 60 } } });
     const { run, approve } = await begin(h, team, { minutes: 600 });
+    // A plan that waits, and agent messaging turned off: neither is a task or a pause, and the report says both.
+    await h.owner.messagingPolicy({ enabled: false });
+    const before = await check(h, run.id);
+    assert.deepEqual(ids(before, "now"), ["messaging-off", "plan-waits"]);
+    const early = await report(h, team.project);
+    assert.match(early, /## Waits for you\n\n- Project run: Messages between agents are off/);
+    for (const l of before.lines.filter((x) => x.when === "now")) assert.ok(early.includes(`\n- Project run: ${l.says} ${l.can}\n`), l.says);
+    await h.owner.messagingPolicy({ enabled: true });
     // The worker is gone before its first task is offered: nobody may stand in, so the task comes to the owner.
     h.agents.close(team.worker);
     await approve();

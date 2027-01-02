@@ -101,8 +101,6 @@ import {
   type PagePart,
   isShort,
   pageParts,
-  type PageState,
-  pageState,
   partName,
   planBy,
   planTarget,
@@ -138,6 +136,7 @@ import {
   whyYours,
   workOf,
 } from "./team-view.ts";
+import { standing } from "./team-standing.ts";
 import { messageKey, recipientKey, unsaved, usedDraft } from "./team-unsaved.ts";
 import { ReportedChecks, ReportView } from "./ReportView.tsx";
 import { verificationLines } from "./report-view.ts";
@@ -181,6 +180,7 @@ import { CanLead, TeamAutonomy } from "./TeamAutonomy.tsx";
 import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamActivity } from "./TeamActivity.tsx";
 import { TeamOvernight } from "./TeamOvernight.tsx";
+import { overnightTold } from "./team-overnight-view.ts";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -218,7 +218,7 @@ import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
 import { ClaimsChange } from "./TeamSetting.tsx";
 import { CLAIMS_OFF_IN_ROOM } from "./team-setup.ts";
 import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
-import { watchQuery } from "./watchQuery.ts";
+import { askAgain, watchQuery } from "./watchQuery.ts";
 import "./team.css";
 
 type Props = {
@@ -272,18 +272,6 @@ const browser = (): Storage | undefined => {
 
 /** How long one read of the team is waited for. One that takes longer counts as not answered, and the page says so. */
 const READ_PATIENCE = 30_000;
-/** How often the team is read again by itself while the last read wasn't answered: nothing is sent or changed until one is. */
-const STALE_RETRY = 5_000;
-
-const STATE: Record<PageState, string> = {
-  "no-run": "No Team run",
-  ended: "Run ended",
-  "paused-all": "Everything paused",
-  paused: "Run paused",
-  limit: "Turn limit reached",
-  nothing: "Nothing to do",
-  running: "Running",
-};
 
 /**
  * The room's columns that stand side by side at its width now, measured before anything is painted. The others open
@@ -757,12 +745,10 @@ export function TeamPage({
       stop();
     };
   }, [changes, project.id, refresh]);
-  // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself.
-  useEffect(() => {
-    if (fresh !== "stale") return;
-    const timer = setInterval(() => refresh.dispatchEvent(new Event("change")), STALE_RETRY);
-    return () => clearInterval(timer);
-  }, [fresh, refresh]);
+  // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself. So it
+  // does while only what the coordinator asks the owner couldn't be read.
+  const unanswered = fresh === "stale" || data?.coordinationUnread === true;
+  useEffect(() => (unanswered ? askAgain(() => refresh.dispatchEvent(new Event("change"))) : undefined), [unanswered, refresh]);
 
   /** Whatever the answer, the page reads its data again: it shows what is true now. */
   const send = useCallback(
@@ -834,7 +820,7 @@ export function TeamPage({
         )}
       </div>
     );
-  const state = pageState(data);
+  const stands = standing(data);
   const waiting = needs(data, shown);
   // What session organization asks: every question, or those about the workstream or the session that is shown.
   const organization = data.organization ?? null;
@@ -1024,7 +1010,9 @@ export function TeamPage({
   // How many work in the project is no word on the run, nor on what was asked of the leader: it is said apart, as the project's.
   const about = [
     sample ? "Sample project" : project.name,
-    overview ? "Independent runs" : STATE[state],
+    overview ? "Independent runs" : stands.label,
+    // Somebody works, and something waits for the owner all the same: one word can't say both.
+    !overview && stands.state === "working" && owed ? `${owed} ${owed === 1 ? "waits" : "wait"} for you` : "",
     // A leader that can't lead as things stand is said where the leader is chosen.
     overview || lead.state === "ready" ? "" : lead.label,
     `Across the project: ${team.sessions.length === 1 ? "1 agent" : `${team.sessions.length} agents`}${working ? `, ${working} working` : ""}`,
@@ -1136,7 +1124,7 @@ export function TeamPage({
       className="team"
       key={workspace}
       ref={roomRef}
-      data-state={state}
+      data-state={stands.state}
       data-sample={sample || undefined}
       data-short={short || undefined}
       data-rail={railInline ? "inline" : drawer === "rail" ? "open" : "closed"}
@@ -1492,8 +1480,8 @@ export function TeamPage({
         )}
         <div className="team-side-head">
           <h2>Overview</h2>
-          <Badge tone={state === "running" ? "success" : state === "limit" ? "warning" : "neutral"} icon={state === "limit"}>
-            {overview ? "Project" : STATE[state]}
+          <Badge tone={overview ? "neutral" : stands.tone} icon={!overview && stands.tone === "warning"}>
+            {overview ? "Project" : stands.label}
           </Badge>
           <PressButton
             size="sm"
@@ -1509,6 +1497,8 @@ export function TeamPage({
           {drawn === "side" && <PressIcon label="Close" icon={<CloseIcon />} subject="side-close" onPress={() => setDrawer(null)} />}
         </div>
         {shared.outcome("pause-all")}
+        {/* What the badge is about. An ended run has a notice that says it. */}
+        {!overview && live && stands.why && <p className="team-meta">{stands.why}</p>}
         {/* Pause all is said at the top of every view (PausedNotice.tsx). A sample's isn't the app's, so it is said here. */}
         {!overview &&
           notices(data)
@@ -1549,7 +1539,7 @@ export function TeamPage({
         )}
         <section aria-label="Needs you">
           <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
-          {owed === 0 && !asking.said ? (
+          {owed === 0 && !asking.said && !(overview && data.coordinationUnread) ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
@@ -1626,7 +1616,15 @@ export function TeamPage({
           />
         )}
         {/* What would stop the run if nobody were there, read beside what the run may do without asking. */}
-        {data.run && data.run.state !== "ended" && !sample && <TeamOvernight key={`overnight:${data.run.id}`} run={data.run.id} nameOf={nameOf} />}
+        {data.run && data.run.state !== "ended" && !sample && (
+          <TeamOvernight
+            key={`overnight:${data.run.id}`}
+            run={data.run.id}
+            running={data.run.state === "running" && !data.pausedAll}
+            told={overnightTold(data)}
+            nameOf={nameOf}
+          />
+        )}
         {/* The project's report stays after a run ends: that is when a night's run is read. */}
         {data.run && !sample && <TeamReport key={`report:${data.project}`} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}

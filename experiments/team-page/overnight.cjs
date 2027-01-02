@@ -26,7 +26,10 @@ module.exports = async (tools) => {
   const SECTION = details("Before you leave");
   /** The check's own box: its section, a refusal under it, and the lines that are always in view. */
   const ROOT = `${SECTION}?.parentElement`;
-  const meta = () => run(`${SECTION}?.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() ?? null`);
+  /** The state in the section's title, and the time it was read at, which every answer has. */
+  const META = `(${SECTION}?.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() ?? null)`;
+  const meta = () => run(`${META}?.replace(/ · read at .+$/, "") ?? null`);
+  const titled = (state) => `${META}?.startsWith(${JSON.stringify(`${state} · read at `)})`;
   const lines = (inside) =>
     run(`[...(${inside}?.querySelectorAll(":scope > .ui-status-list > li") ?? [])].map((li) => ({ label: li.querySelector(".ui-status-label")?.textContent.trim(), value: li.querySelector(".ui-status-value")?.textContent.trim(), note: li.querySelector(".ui-status-note")?.textContent.trim() ?? "", tone: [...(li.querySelector(".ui-dot")?.classList ?? [])].find((c) => c.startsWith("ui-dot--"))?.slice(8) ?? "neutral" }))`);
   const part = (text) => `[...(${SECTION}?.querySelectorAll("details") ?? [])].find((d) => d.querySelector(":scope > summary")?.textContent.includes(${JSON.stringify(text)}))`;
@@ -133,11 +136,11 @@ module.exports = async (tools) => {
   await ask({ step: "overnight-change", run: RUN, develops: { mode: "observe", wake: false, github: false } });
   const written = await ask({ step: "policy-writes", run: RUN, change: { workers: [second], standby: [keys.docs], succession: "familiar", reviewRounds: 2, endGoneClaims: true } });
   check(typeof written.revision === "number", `The policy wasn't written: ${JSON.stringify(written)}`);
-  // The page reads nothing by itself: it says what it read until the owner asks again.
-  await sleep(700);
-  same(await meta(), "Stops now", "The section's state after the run changed, before the owner asked again");
+  // Nobody asks: the page learns that the policy is another one, and reads the check again by itself.
+  await wait(titled("Nothing stops it now"), "a run that nothing stops now, read by the page itself");
+  // And once more when the owner asks, with the keyboard.
   await again(true);
-  await wait(`${SECTION}.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() === "Nothing stops it now"`, "a run that nothing stops now");
+  await wait(titled("Nothing stops it now"), "a run that nothing stops now");
   const ready = await agrees(RUN, "A policy that stands");
   same(ready.goesOn, "yes", "The engine's answer with a policy that stands");
   same(await badge(), ["Nothing stops it now", "success", true], "The state beside Check again once nothing stops the run");
@@ -166,7 +169,7 @@ module.exports = async (tools) => {
   // ---- something couldn't be determined: said as that, never as fine ----
   await ask({ step: "overnight-change", run: RUN, untold: ["docs"] });
   await again();
-  await wait(`${SECTION}.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() === "Not all known"`, "a check that couldn't determine everything");
+  await wait(titled("Not all known"), "a check that couldn't determine everything");
   const unknown = await agrees(RUN, "A session of which nothing can be told");
   same(unknown.goesOn, "unknown", "The engine's answer when a session's presence can't be told");
   same(await badge(), ["Not all known", "warning", true], "The state beside Check again when something couldn't be determined");
@@ -179,7 +182,7 @@ module.exports = async (tools) => {
   await ask({ step: "overnight-change", run: RUN, told: ["docs"], pause: true, close: ["auth", "second"] });
   await ask({ step: "task-edited", run: RUN, key: "rates", title: LONG.replace("list each rate", "name each rate") });
   await again();
-  await wait(`${SECTION}.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() === "Stops now"`, "a run that several things stop");
+  await wait(titled("Stops now"), "a run that several things stop");
   const many = await agrees(RUN, "Several things that stop the run");
   const stops = many.lines.filter((l) => l.when === "now").map((l) => l.id);
   check(["run-paused", "leader-gone", "task-waits", "session-gone"].every((id) => stops.includes(id)), `The engine doesn't name each thing that stops the run: ${JSON.stringify(stops)}`);
@@ -250,7 +253,7 @@ module.exports = async (tools) => {
   // ---- read again by the engine, and gone with the run ----
   await answers("engine");
   await again();
-  await wait(`${SECTION}.querySelector(":scope > summary .ui-disclosure-meta")?.textContent.trim() === "Stops now"`, "the check, read again");
+  await wait(titled("Stops now"), "the check, read again");
   check(!(await run(`Boolean(${refusal})`)), "The refusal is still shown after the check was read");
   await ask({ step: "overnight-change", run: RUN, ends: true });
   await wait(`!${SECTION}`, "no check for a run that has ended");

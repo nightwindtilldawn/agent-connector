@@ -290,7 +290,8 @@ export function rosterInput(data: TeamPageData, kept: ReadonlySet<string> = NONE
       state === "closed" || state === "unknown"
         ? presenceName(state)
         : doing
-          ? `${doing.column === "blocked" ? "Blocked on" : reported(doing.id) ? "Working on" : "Claimed"} “${doing.title}”`
+          ? // One that is open with no turn on isn't at it now: what it has is said, and no more.
+            `${doing.column === "blocked" ? "Blocked on" : !reported(doing.id) ? "Claimed" : state === "open" ? "Has" : "Working on"} “${doing.title}”`
           : reviewing
             ? `Reviewing “${reviewing.title}”`
             : offered

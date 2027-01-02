@@ -163,7 +163,7 @@ test("the left column: every workstream with its progress and what needs the own
           [DOCS, "Reviewer", "Reviewing “Fix the reset email bug”", "open"],
         ],
       ],
-      ["Mobile app", [[MOBILE, "Worker", "Working on “Retry failed uploads”", "open"]]],
+      ["Mobile app", [[MOBILE, "Worker", "Has “Retry failed uploads”", "open"]]],
     ],
   );
   // Each session has one row, wherever else it has work: that is said on its row.
