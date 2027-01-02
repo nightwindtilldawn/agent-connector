@@ -429,8 +429,7 @@ export function startServer({
   for (const name of ["message", "exchange", "policy"]) messaging?.messenger.on(name, domainEvent);
   quotas?.on("change", notify);
   // Grok Bot's cache is read directly, not by the engine: say when it changes.
-  let botSig: string | undefined;
-  setInterval(() => {
+  function cacheSignature() {
     let sig = "";
     try {
       const dir = grokBotDir();
@@ -445,9 +444,16 @@ export function startServer({
         sig += `${file}:${st.size}:${st.mtimeMs};`;
       } catch {} // Antigravity or its WAL may be absent.
     }
+    return sig;
+  }
+  // Establish the baseline before the first desktop read. A rewrite before
+  // the first timer tick must invalidate the UI just like any later change.
+  let botSig = cacheSignature();
+  const cacheWatch = setInterval(() => {
+    const sig = cacheSignature();
     if (sig !== botSig) {
-      if (botSig !== undefined) notify();
       botSig = sig;
+      notify();
     }
   }, 3000).unref();
 
@@ -502,6 +508,7 @@ export function startServer({
   }
 
   const server = boundServer ?? createServer();
+  server.once("close", () => clearInterval(cacheWatch));
   server.on("request", async (req, res) => {
     if (!hosts.has(req.headers.host ?? "")) return json(res, 403, { error: "unknown host" });
     const url = new URL(req.url ?? "/", "http://localhost");

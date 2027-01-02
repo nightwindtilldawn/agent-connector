@@ -221,6 +221,50 @@ test("the watcher skips unopened slots, detects upgrades, coalesces checks and d
   assert.deepEqual(events, ["one", "two"]);
 });
 
+test("a failed check names the client and our own reason, never a path, a command or its output", async (t) => {
+  const f = fixture(t);
+  await f.lifecycle.refresh(f.candidate());
+  const slot = installationQuery(f.candidate().profile);
+  const lines: string[] = [];
+  t.mock.method(console, "error", (line: string) => lines.push(line));
+  const secret = "C:\\Users\\Someone\\private";
+  const failures: [unknown, string][] = [
+    [Error("Unqualified native directory."), "Unqualified native directory."],
+    [Object.assign(Error(`EPERM: operation not permitted, open '${secret}'`), { code: "EPERM" }), "Unexpected failure (EPERM)."],
+    [Object.assign(Error(`Command failed: powershell.exe -Command ${secret}`), { code: 1, stderr: secret }), "Unexpected failure."],
+    [new SyntaxError(`Unexpected token 'x', "${secret}" is not valid JSON`), "Unexpected failure."],
+    [Object.assign(Error("unrecognized"), { code: "ERR_SQLITE_ERROR" }), "Unexpected failure (ERR_SQLITE_ERROR)."],
+    // Text with the shape of a reason or a code is still not one of ours.
+    [Error("Private project plan."), "Unexpected failure."],
+    [Object.assign(Error("unrecognized"), { code: "PRIVATE_PROJECT" }), "Unexpected failure."],
+    [Object.assign(Error("unrecognized"), { code: "toString" }), "Unexpected failure."],
+    [Object.assign(Error("Plain sentence."), { code: secret }), "Unexpected failure."],
+    [secret, "Unexpected failure."],
+  ];
+  for (const [error, reason] of failures) {
+    for (const [mode, name, shown] of [
+      ["enrolled", undefined, "claude-native (enrolled check)"],
+      ["passive", "public-name", "public-name (passive check)"],
+    ] as const) {
+      const close = watchDiagnostics(
+        f.db,
+        slot,
+        () => "file",
+        async () => {
+          throw error;
+        },
+        mode,
+        name,
+      );
+      await settle();
+      await close();
+      assert.deepEqual(lines.splice(0), [
+        `[diagnostics] Offline verification unavailable for ${shown}: ${reason} Check the installation and review changed builds.`,
+      ]);
+    }
+  }
+});
+
 test("a changed usage contract retires only that capability, including on rollback", async (t) => {
   const f = fixture(t);
   const a = await f.lifecycle.refresh(f.candidate());

@@ -6,6 +6,7 @@ import { antigravityClient, separateAntigravityFolders } from "../antigravity-cl
 import { acpInput } from "../acp-profile.ts";
 import { museClient, initMuse } from "./muse-acp.ts";
 import { antigravitySettings, plainAntigravityProfile, profileFolders } from "../antigravity-cli-policy.ts";
+import { reviewEnd } from "../native-policy.ts";
 import { stagedPipes } from "../native-process.ts";
 import { directoryPin, installationFileIdentity, temporaryDirectory } from "../windows-installation.ts";
 import { listAcpModels, singleAcpExchange, ranAnyway, declinedChecks } from "../messaging/integrations/acp-session.ts";
@@ -125,7 +126,7 @@ export function acpOnboarding(agent: SetupAgent, image: Pick<CompatibilityReport
     check();
     if (!policy.conversations.includes(t.mode) || !models.some((m) => m.id === t.model)) throw Error();
     const { mode, ...rest } = t;
-    const input = { ...rest, home, workspace, version, installation: image.executable, build: image.sha256, expires: Date.now() + 7 * 86400000 };
+    const input = { ...rest, home, workspace, version, installation: image.executable, build: image.sha256, expires: reviewEnd(policy, mode) };
     const draft = await prepareRelease(input, mode, policy);
     return { input, draft, subject: policy.subject(draft.release) };
   }

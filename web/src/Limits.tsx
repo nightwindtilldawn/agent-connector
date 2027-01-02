@@ -5,7 +5,7 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow, type Session } from "./api.ts";
 import { useCurrentQuotas } from "./currentQuotas.ts";
 import { formatMoney, shownBalances } from "./money.ts";
-import { percentText, remainingOf } from "./ring.ts";
+import { lastReading, percentText, remainingOf } from "./ring.ts";
 import { Disclosure, RefreshButton, Notice, ProgressBar, Spinner } from "./ui/index.ts";
 import { useUsage, type UsageRead } from "./usageRead.ts";
 
@@ -164,6 +164,7 @@ function PlanReading({ q, unavailable }: { q: QuotaReading; unavailable: boolean
         <strong>{quotaName(q.agent)}</strong>
         {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
       </div>
+      {q.lastUsedPercent != null && <strong>{lastReading(q)?.label}</strong>}
       <LimitRows windows={q.windows} stale={unavailable || !!q.error} />
       {!!q.balances?.length && <small className="muted">Balance</small>}
       {shownBalances(q).map((b) => (
@@ -177,7 +178,8 @@ function PlanReading({ q, unavailable }: { q: QuotaReading; unavailable: boolean
       {!q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
       {q.observedAt != null && (
         <p className="muted small" title={q.source}>
-          Checked {new Date(q.observedAt).toLocaleString()}
+          {q.freshUntil !== undefined ? q.source + " · " : "Checked "}
+          {new Date(q.observedAt).toLocaleString()}
         </p>
       )}
     </div>

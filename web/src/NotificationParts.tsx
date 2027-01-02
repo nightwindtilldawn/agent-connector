@@ -1,9 +1,9 @@
 import { Fragment, createContext, useContext, useRef, useLayoutEffect } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS } from "./api.ts";
+import { AGENTS, timeAgo } from "./api.ts";
 import { clearFinished } from "./finished.ts";
 import { slots, type Activity, type Notifications, type Row } from "./notification-model.ts";
-import { ringPercent, percentText, remainingOf } from "./ring.ts";
+import { lastReading, ringPercent, percentText, remainingOf } from "./ring.ts";
 import { resetsIn } from "./activity.ts";
 import type { StripPrefs } from "./stripPrefs.ts";
 import { shortAge } from "./waiting.ts";
@@ -175,9 +175,10 @@ export function Allowances({ readings, compact }: { readings: Notifications["rea
       {readings.map(({ q, state }) => {
         const windows = q.windows.filter((w) => !w.id.startsWith("product:"));
         const available = state && state.kind !== "unmeasured";
+        const last = lastReading(q);
         return (
           <div key={q.agent}>
-            {(!compact || !available || state.kind === "balance") && (
+            {(!compact || (!available && !last) || state?.kind === "balance") && (
               <div className="notify-between">
                 <AgentLogo agent={q.agent} />
                 <strong>{name(q.agent)}</strong>
@@ -185,6 +186,22 @@ export function Allowances({ readings, compact }: { readings: Notifications["rea
               </div>
             )}
             {state && state.kind === "balance" && <div>Balance against reference</div>}
+            {q.freshUntil !== undefined && q.observedAt != null && (
+              <div className="notify-reset">
+                {last ? (
+                  <>
+                    <strong>{last.label}</strong>
+                    <div>
+                      {last.date} · {q.source}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {q.source} · {timeAgo(q.observedAt)}
+                  </>
+                )}
+              </div>
+            )}
             {available &&
               windows.map((w) => (
                 <div className="notify-window" key={w.id}>

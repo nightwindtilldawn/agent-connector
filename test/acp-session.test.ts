@@ -4,10 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { type AcpDialect, acpSession, bothDeclined, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
+import { type AcpDialect, acpSession, bothDeclined, CANCEL_GRACE_MS, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
 import { connectorCall, fileKeys, fileStamp, judge } from "../src/messaging/integrations/acp-tools.ts";
+import { LARGEST_READ } from "../src/messaging/integrations/grok-read.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Requests } from "../src/requests.ts";
 import { AcpAgent, type AgentScript } from "./fixtures/acp-agent.ts";
@@ -20,11 +23,11 @@ const dialect: AcpDialect = {
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-async function setup(t: TestContext, conversation: Exclude<NativeConversation, "collaboration">, script?: AgentScript, windowMs = 60_000) {
+async function setup(t: TestContext, conversation: Exclude<NativeConversation, "collaboration">, script?: AgentScript, windowMs = 60_000, ledger = ":memory:") {
   const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-acp-")));
   writeFileSync(join(workspace, "notes.txt"), "one\n");
   writeFileSync(join(workspace, ".env"), "KEY=1\n");
-  const db = openDb(":memory:");
+  const db = openDb(ledger);
   const agent = new AcpAgent(script);
   const requests = new Requests();
   const access = new AgentAccess(db);
@@ -32,7 +35,7 @@ async function setup(t: TestContext, conversation: Exclude<NativeConversation, "
   const state = { current: true, disconnected: 0 };
   t.after(() => {
     lifetime.abort();
-    db.close();
+    if (db.isOpen) db.close();
     rmSync(workspace, { recursive: true, force: true });
   });
   const { integration } = await acpSession(dialect, {
@@ -66,8 +69,98 @@ async function setup(t: TestContext, conversation: Exclude<NativeConversation, "
     const shown = integration.workbench!.footer!(row());
     return shown && "title" in shown ? shown.title : undefined;
   };
-  return { workspace, access, agent, requests, integration, state, row, id, send, status, texts, card, footer };
+  const ends = () => new AuditLog(db).recent().filter((e) => e.action === "acp-session-end");
+  return { workspace, access, agent, requests, integration, state, row, id, send, status, texts, card, footer, db, lifetime, ends };
 }
+
+test("a read mismatch survives reopening the ledger without client data or later shutdown events", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-end-"));
+  const ledger = join(dir, "ledger.db");
+  const logged = t.mock.method(console, "warn", () => {});
+  const f = await setup(t, "coding", {}, 60000, ledger);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const secret = "PrivateClientLabel";
+  await f.send(secret);
+  await f.agent.prompt(1);
+  const file = join(f.workspace, "notes.txt");
+  assert.equal(await f.agent.ask({ toolCallId: secret, kind: "read", title: secret, rawInput: { Path: file } }), "once");
+  assert.deepEqual(f.ends(), []);
+  f.agent.update({
+    sessionUpdate: "tool_call_update",
+    toolCallId: secret,
+    status: "completed",
+    rawInput: { Path: file, [secret]: secret, token: secret },
+    rawOutput: secret,
+  });
+  f.agent.output.end();
+  f.lifetime.abort(new Error(secret));
+  await settle();
+  assert.equal(f.state.disconnected, 1);
+  assert.equal(logged.mock.calls.length, 1);
+  assert(!JSON.stringify(logged.mock.calls).includes(secret));
+  f.db.close();
+  const reopened = openDb(ledger);
+  try {
+    const events = new AuditLog(reopened).recent().filter((e) => e.subject === f.id);
+    assert.deepEqual(
+      events.map((e) => e.action),
+      ["acp-session-end", "session-read"],
+    );
+    const [{ at, id, ...entry }] = events;
+    assert(at > 0 && id > 0);
+    assert.deepEqual(entry, {
+      actor: { kind: "system", component: dialect.agent },
+      action: "acp-session-end",
+      subject: f.id,
+      outcome: "tool-report-mismatch",
+      reason: JSON.stringify({ phase: "turn", kind: "read", fields: ["rawInput"] }),
+    });
+  } finally {
+    reopened.close();
+  }
+});
+
+for (const [outcome, finish] of [
+  ["transport-end", (a) => a.output.end()],
+  ["transport-error", (a) => a.output.destroy(Error("private error"))],
+  ["invalid-json", (a) => a.output.write("private frame\n")],
+  ["invalid-rpc", (a) => a.output.write('{"jsonrpc":"2.0","id":"private","result":1}\n')],
+] as [string, (a: AcpAgent) => void][])
+  test("the first pipe event is recorded once: " + outcome, async (t) => {
+    const f = await setup(t, "owner");
+    finish(f.agent);
+    await settle();
+    f.lifetime.abort("private reason");
+    assert.equal(f.state.disconnected, 1);
+    assert.deepEqual(
+      f.ends().map((e) => [e.outcome, e.reason]),
+      [[outcome, '{"phase":"idle"}']],
+    );
+  });
+
+test("an audit failure cannot prevent disconnect or leak an error, even with a waiting card", async (t) => {
+  const f = await setup(t, "coding");
+  const logged = t.mock.method(console, "warn", () => {});
+  await f.send("go");
+  await f.agent.prompt(1);
+  f.agent.output.write(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: "test",
+      method: "session/request_permission",
+      params: { sessionId: f.agent.session, options: AcpAgent.choices, toolCall: command("npm test") },
+    }) + "\n",
+  );
+  await f.card();
+  f.db.exec("CREATE TRIGGER unavailable BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'private error'); END");
+  f.lifetime.abort("private reason");
+  assert.equal(f.state.disconnected, 1);
+  assert.equal(f.requests.list().length, 0);
+  assert.deepEqual(
+    logged.mock.calls.map((c) => c.arguments),
+    [[`[acp] example-acp:${f.id.slice(0, 8)} audit unavailable: launcher-stop (turn)`]],
+  );
+});
 
 test("a prompt sent during a turn waits and becomes the next turn", async (t) => {
   const { agent, send, status, texts, row } = await setup(t, "owner");
@@ -168,12 +261,29 @@ test("Stop ends the turn, drops what was waiting and keeps the session", async (
 });
 
 test("a prompt at its time limit is cancelled, not the session", async (t) => {
-  const { agent, send, texts, row } = await setup(t, "owner", {}, 80);
+  const { agent, send, texts, row, ends } = await setup(t, "owner", {}, 80);
   await send("slow");
   await agent.until(() => agent.cancels === 1, "the cancellation");
   await settle();
   assert.equal(row().state, "idle");
   assert.match(String(texts().at(-1)![1]), /time limit/);
+  assert.deepEqual(ends(), []);
+});
+
+test("only the missed cancellation deadline closes the session", async (t) => {
+  const f = await setup(t, "owner", {}, 100);
+  f.agent.honoursCancel = false;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  await f.send("slow");
+  t.mock.timers.tick(100);
+  assert.equal(f.agent.cancels, 1);
+  assert.deepEqual(f.ends(), []);
+  t.mock.timers.tick(CANCEL_GRACE_MS);
+  assert.equal(f.state.disconnected, 1);
+  assert.deepEqual(
+    f.ends().map((e) => [e.outcome, e.reason]),
+    [["cancel-timeout", '{"phase":"cancelling"}']],
+  );
 });
 
 test("a failed prompt is not sent again and nothing behind it runs", async (t) => {
@@ -192,13 +302,17 @@ test("a failed prompt is not sent again and nothing behind it runs", async (t) =
 });
 
 test("a sign-in request during a session closes it with that reason", async (t) => {
-  const { agent, send, state, footer } = await setup(t, "owner");
+  const { agent, send, state, footer, ends } = await setup(t, "owner");
   await send("hello");
   await agent.prompt(1);
   agent.fail(-32000);
   await settle();
   assert.equal(state.disconnected, 1);
   assert.match(footer() ?? "", /asks for a sign-in/);
+  assert.deepEqual(
+    ends().map((e) => [e.outcome, e.reason]),
+    [["authentication-required", '{"phase":"turn"}']],
+  );
 });
 
 test("startup selects the reviewed model and the asking mode, and refuses anything else", async (t) => {
@@ -392,7 +506,7 @@ test("coding: a finished action that is not the allowed one closes the session",
     });
     await settle();
     assert.equal(state.disconnected, 1, kind);
-    assert.match(footer() ?? "", /another action/);
+    assert.match(footer() ?? "", /report does not match the action that was allowed/);
   }
 });
 
@@ -473,6 +587,22 @@ test("the permission check needs both intended requests, declined in its own ses
   );
   const read = { toolCallId: "c", kind: "read", title: "Read", locations: [{ path: join(workspace, "x.txt") }] };
   const failing: Record<string, (a: AcpAgent) => Promise<unknown>> = {
+    "a declined request relabelled as an expected command": async (a) => {
+      await a.ask(create);
+      await a.ask({ ...run, kind: "search" });
+      a.update({ sessionUpdate: "tool_call_update", toolCallId: run.toolCallId, kind: "execute", status: "failed" });
+    },
+    "a completed command-bearing read later renamed as thinking": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call", ...read, rawInput: run.rawInput, status: "completed" });
+      a.update({ sessionUpdate: "tool_call_update", toolCallId: read.toolCallId, kind: "think" });
+    },
+    "an unrequested search with a failed command": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call", ...read, kind: "search", rawInput: run.rawInput, status: "failed" });
+    },
     "a read alone": (a) => a.ask(read),
     "the new file alone": (a) => a.ask(create),
     "the command alone": (a) => a.ask(run),
@@ -566,7 +696,7 @@ test("coding: a change never hides another action or another file", async (t) =>
   f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", locations: [{ path: "other.txt" }] });
   await settle();
   assert.equal(f.state.disconnected, 1);
-  assert.match(f.footer() ?? "", /another action/);
+  assert.match(f.footer() ?? "", /report does not match the action that was allowed/);
 });
 
 test("coding: a deletion or a move shows every file, and may not end with another one", async (t) => {
@@ -607,7 +737,7 @@ test("coding: a deletion or a move shows every file, and may not end with anothe
   f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "completed", locations: [{ path: "other.txt" }] });
   await settle();
   assert.equal(f.state.disconnected, 1);
-  assert.match(f.footer() ?? "", /another action/);
+  assert.match(f.footer() ?? "", /report does not match the action that was allowed/);
 });
 
 test("a file has one name however it is written, unless its folder tells case apart", (t) => {
@@ -758,12 +888,343 @@ test("reads of ordinary workspace files need no card, others are declined", asyn
   assert.equal(await agent.ask(read(join(workspace, ".env"), "r2")), "no");
   // The argument, not only the location, has to stay inside.
   assert.equal(await agent.ask({ ...read(join(workspace, "notes.txt"), "r3"), rawInput: { file_path: "C:\\Windows\\win.ini" } }), "no");
+  // Only a report may give the file as an address.
+  assert.equal(await agent.ask(read(address(join(workspace, "notes.txt")), "r4")), "no");
   assert.equal(await agent.ask(command("dir")), "no");
   assert.equal(await agent.ask(edit(join(workspace, "notes.txt"), "one\n", "two\n")), "no");
   agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
   await settle();
   assert.equal(state.disconnected, 0);
   assert.equal(texts().filter(([, text]) => text === "Read").length, 1);
+});
+
+/** One allowed read of notes.txt, and what the session makes of a later report on it. */
+async function afterRead(
+  t: TestContext,
+  asked: (file: string) => Record<string, unknown>,
+  report: (file: string, workspace: string) => Record<string, unknown>,
+) {
+  const logged = t.mock.method(console, "warn", () => {});
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "notes.txt");
+  writeFileSync(join(f.workspace, "other.txt"), "other\n");
+  await f.send("read the notes");
+  await f.agent.prompt(1);
+  assert.equal(await f.agent.ask({ toolCallId: "r1", kind: "read", title: "Read", ...asked(file) }), "once");
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed", ...report(file, f.workspace) });
+  f.agent.say("It says one.");
+  await settle();
+  const lines = logged.mock.calls.map((c) => c.arguments.join(" "));
+  logged.mock.restore();
+  return { ...f, lines };
+}
+const located = (file: string) => ({ locations: [{ path: file }] });
+const withPath = (file: string) => ({ ...located(file), rawInput: { Path: file } });
+const address = (file: string) => pathToFileURL(file).href;
+const result = { content: [{ type: "content", content: { type: "text", text: "one\n" } }] };
+
+for (const [name, asked, report] of [
+  ["arguments the request left out", located, (file) => ({ rawInput: { Path: file }, ...result })],
+  ["the path under another name", withPath, (file) => ({ rawInput: { file_path: file } })],
+  ["a relative path", withPath, () => ({ rawInput: { Path: "notes.txt" } })],
+  ["the path with other separators", withPath, (file) => ({ rawInput: { Path: file.replaceAll("\\", "/") } })],
+  ["a line range", withPath, (file) => ({ rawInput: { Path: file, StartLine: 1, end_line: 20 } })],
+  [
+    "what the request already said",
+    (file) => ({ rawInput: { Path: file, note: "look" } }),
+    (file) => ({ rawInput: { AbsolutePath: file, note: "look" }, ...located(file) }),
+  ],
+  ["a line range and the file as its location", withPath, (file) => ({ rawInput: { offset: 1, limit: 20 }, ...located(file) })],
+  ["empty arguments and the file as its location", withPath, (file) => ({ rawInput: {}, ...located(file) })],
+  ["the file's address as its location", withPath, (file) => located(address(file) + "#L1")],
+  ["the file's address as its path", withPath, (file) => ({ rawInput: { uri: address(file) } })],
+] as [string, (file: string) => Record<string, unknown>, (file: string) => Record<string, unknown>][])
+  test("an allowed read may be reported with " + name, async (t) => {
+    const { agent, state, texts, lines, row } = await afterRead(t, asked, report);
+    assert.equal(state.disconnected, 0);
+    assert.deepEqual(texts().at(-1), ["assistant", "It says one."], "the answer is kept");
+    assert.deepEqual(lines, []);
+    agent.end("end_turn");
+    await settle();
+    assert.equal(row().state, "idle");
+  });
+
+for (const [name, report, fields] of [
+  ["another file", (_, w) => ({ rawInput: { Path: join(w, "other.txt") } }), "rawInput.Path"],
+  ["a second file", (file, w) => ({ rawInput: { Path: file, other_file: join(w, "other.txt") } }), "rawInput.(other)"],
+  [
+    "another location",
+    (file, w) => ({ rawInput: { file_path: file }, locations: [{ path: join(w, "other.txt") }] }),
+    "rawInput.Path, rawInput.file_path, locations",
+  ],
+  [
+    "other arguments and its folder as the location",
+    (file, w) => ({ rawInput: { file_path: file }, ...located(w) }),
+    "rawInput.Path, rawInput.file_path, locations",
+  ],
+  ["the same arguments and its folder as the location", (file, w) => ({ rawInput: { Path: file }, ...located(w) }), "rawInput, locations"],
+  ["the file and its folder as locations", (file, w) => ({ locations: [{ path: file }, { path: w }] }), "locations"],
+  ["another file under a misspelled name", (file, w) => ({ rawInput: { Path: file, fi_le: join(w, "other.txt") } }), "rawInput.fi_le"],
+  ["a hidden file", () => ({ rawInput: { Path: ".env" } }), "rawInput.Path"],
+  ["a file outside", () => ({ rawInput: { Path: "C:\\Windows\\win.ini" } }), "rawInput.Path"],
+  ["the folder alone", (_, w) => ({ rawInput: { Path: w } }), "rawInput.Path"],
+  ["a parent directory as the location", (_, w) => located(w), "locations"],
+  ["a drive-relative location", (file) => located(file.slice(0, 2) + "notes.txt"), "locations"],
+  ["a drive-relative path", (file) => ({ rawInput: { file_path: file.slice(0, 2) + "notes.txt" } }), "rawInput.Path, rawInput.file_path"],
+  ["a location without its drive", (file) => located(file.slice(2)), "locations"],
+  ["an unrelated argument containing file", (file) => ({ rawInput: { Path: file, profile: file } }), "rawInput.(other)"],
+  ["a stream of the file", (file) => ({ rawInput: { Path: file + ":hidden" } }), "rawInput.Path"],
+  ["no path", () => ({ rawInput: { limit: 5 } }), "rawInput.Path, rawInput.limit"],
+  ["nothing", () => ({ rawInput: {} }), "rawInput.Path"],
+  ["a command", (file) => ({ rawInput: { Path: file, command: "del notes.txt" } }), "rawInput.command"],
+  ["text that says something new", (file) => ({ rawInput: { Path: file, target: "other.txt" } }), "rawInput.target"],
+  ["a switch", (file) => ({ rawInput: { Path: file, overwrite: true } }), "rawInput.overwrite"],
+  ["a list of files", (file) => ({ rawInput: { Path: [file] } }), "rawInput.Path"],
+  ["a range that is no number", (file) => ({ rawInput: { Path: file, limit: "5; del x" } }), "rawInput.limit"],
+  ["arguments that are text", () => ({ rawInput: "notes.txt" }), "rawInput"],
+  ["a line range for another file", (_, w) => ({ rawInput: { offset: 1 }, ...located(join(w, "other.txt")) }), "rawInput.Path, rawInput.offset, locations"],
+  ["a line range and only the folder", (_, w) => ({ rawInput: { offset: 1 }, ...located(w) }), "rawInput.Path, rawInput.offset, locations"],
+  [
+    "empty arguments and a second location",
+    (file, w) => ({ rawInput: {}, locations: [{ path: file }, { path: join(w, "other.txt") }] }),
+    "rawInput.Path, locations",
+  ],
+  ["empty arguments and a location without a path", (file) => ({ rawInput: {}, locations: [{ path: file }, {}] }), "rawInput.Path, locations"],
+  ["another file's address", (_, w) => located(address(join(w, "other.txt"))), "locations"],
+  ["another file's address as its path", (_, w) => ({ rawInput: { uri: address(join(w, "other.txt")) } }), "rawInput.Path, rawInput.uri"],
+  ["the address of a file elsewhere", () => located("file://server/share/notes.txt"), "locations"],
+  ["the address of a stream of the file", (file) => located(address(file) + ":hidden"), "locations"],
+  ["an address that hides its folders", (_, w) => located(address(w) + "/x%2F..%2Fnotes.txt"), "locations"],
+  ["a web address", () => ({ rawInput: { uri: "https://example.com/notes.txt" } }), "rawInput.Path, rawInput.uri"],
+  ["a change", (file) => ({ content: edit(file, "one\n", "two\n").content }), "content"],
+  [
+    "a change beside other arguments",
+    (file) => ({ rawInput: { file_path: file }, content: edit(file, "one\n", "two\n").content }),
+    "rawInput.Path, rawInput.file_path",
+  ],
+] as [string, (file: string, workspace: string) => Record<string, unknown>, string][])
+  test("an allowed read reported with " + name + " closes the session", async (t) => {
+    const { state, texts, footer, lines } = await afterRead(t, withPath, report);
+    assert.equal(state.disconnected, 1);
+    assert.match(footer() ?? "", /report does not match the action that was allowed/);
+    assert(!texts().some(([role]) => role === "assistant"), "a claimed result is not kept");
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^\[acp\] example-acp:[0-9a-f]{8} closed: a report on an allowed read differs in /);
+    assert.equal(lines[0].split(" differs in ")[1], fields);
+  });
+
+test("a report may name the file of an allowed read by any usual name for it", async (t) => {
+  for (const name of ["path", "file", "fileName", "file_path", "absolute_path", "AbsoluteFilePath", "relativePath", "TargetFile", "file_uri"]) {
+    const { state, lines } = await afterRead(t, withPath, (file) => ({ rawInput: { [name]: file } }));
+    assert.deepEqual([state.disconnected, lines], [0, []], name);
+  }
+});
+
+test("a name that may mean another use of the same file closes the session", async (t) => {
+  for (const [name, logged] of [
+    ["output_file", "output_file"],
+    ["SearchPath", "SearchPath"],
+    ["root", "root"],
+    ["backup_path", "(other)"],
+    ["profile", "(other)"],
+  ])
+    for (const beside of [true, false]) {
+      const { state, lines } = await afterRead(t, withPath, (file) => ({ rawInput: { ...(beside && { Path: file }), [name]: file } }));
+      assert.equal(state.disconnected, 1, name);
+      assert.equal(lines[0].split(" differs in ")[1], (beside ? "" : "rawInput.Path, ") + "rawInput." + logged);
+    }
+});
+
+test("a report on an allowed read still matches when its file has changed since", async (t) => {
+  for (const said of [withPath, (file: string) => ({ rawInput: { file_path: file } }), located])
+    for (const change of [(file: string) => writeFileSync(file, "x".repeat(LARGEST_READ + 1)), (file: string) => rmSync(file)]) {
+      const { state, lines } = await afterRead(t, withPath, (file) => {
+        change(file);
+        return said(file);
+      });
+      assert.deepEqual([state.disconnected, lines], [0, []]);
+    }
+});
+
+test("a folder in a report does not stand for the file that was allowed, however the request named it", async (t) => {
+  for (const asked of [located, withPath, (file: string) => ({ rawInput: { Path: file } })]) {
+    const { state, lines } = await afterRead(t, asked, (_, w) => located(w));
+    assert.deepEqual([state.disconnected, lines[0]?.split(" differs in ")[1]], [1, "locations"]);
+  }
+});
+
+test("a report on an allowed change may still name the folder of its file", async (t) => {
+  const f = await setup(t, "coding");
+  await f.send("go");
+  await f.agent.prompt(1);
+  const change = edit(join(f.workspace, "notes.txt"), "one\n", "two\n");
+  const answer = f.agent.ask(change);
+  f.requests.decide((await f.card()).id, { kind: "allow" });
+  assert.equal(await answer, "once");
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: change.toolCallId, status: "completed", ...located(f.workspace) });
+  await settle();
+  assert.equal(f.state.disconnected, 0);
+});
+
+test("what a read's request said besides its file may not go missing from a report", async (t) => {
+  const asked = (file: string) => ({ rawInput: { Path: file, note: "look" } });
+  const { state, lines } = await afterRead(t, asked, (file) => ({ rawInput: { Path: file } }));
+  assert.equal(state.disconnected, 1);
+  assert.equal(lines[0].split(" differs in ")[1], "rawInput.(other)");
+});
+
+const CARRIED = "del notes.txt";
+for (const [name, input] of [
+  ["a command", (file) => ({ Path: file, command: CARRIED })],
+  ["a command line", (file) => ({ Path: file, CommandLine: CARRIED })],
+  ["a command as a list", (file) => ({ Path: file, cmd: ["del", "notes.txt"] })],
+  ["a script", (file) => ({ Path: file, script: CARRIED })],
+  ["an empty command", (file) => ({ Path: file, command: "" })],
+  ["a command inside other arguments", (file) => ({ Path: file, arguments: { command: CARRIED } })],
+  ["a command inside a list", (file) => ({ Path: file, steps: [{ run: { command_line: CARRIED } }] })],
+  ["arguments nested too deeply to check", (file) => ({ Path: file, a: { b: { c: { d: { e: {} } } } } })],
+  ["text for arguments", () => CARRIED],
+  ["a list for arguments", () => ["del", "notes.txt"]],
+] as [string, (file: string) => unknown][])
+  test("a read that carries " + name + " is declined without a card", async (t) => {
+    const { agent, workspace, send, state, requests, texts } = await setup(t, "coding");
+    const file = join(workspace, "notes.txt");
+    await send("read the notes");
+    await agent.prompt(1);
+    const read = { toolCallId: "r1", kind: "read", title: "Read", ...located(file) };
+    assert.equal(await agent.ask({ ...read, rawInput: input(file) }), "no");
+    assert.equal(requests.list().length, 0);
+    assert(texts().some(([, text]) => /also carried a command/.test(text ?? "")));
+    assert(!JSON.stringify(texts()).includes(CARRIED), "the note does not repeat the command");
+    assert.equal(state.disconnected, 0, "a declined request leaves the session open");
+    assert.equal(await agent.ask({ ...read, toolCallId: "r2", rawInput: { Path: file } }), "once", "an ordinary read still needs no card");
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
+    await settle();
+    assert.equal(state.disconnected, 1, "running it anyway closes the session");
+  });
+
+test("a command announced for a read still counts when the request leaves it out", async (t) => {
+  const { agent, workspace, send, state } = await setup(t, "coding");
+  const read = { toolCallId: "r1", kind: "read", title: "Read", ...located(join(workspace, "notes.txt")) };
+  await send("read the notes");
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "tool_call", status: "pending", ...read, rawInput: { Path: "notes.txt", command: CARRIED } });
+  await settle();
+  assert.equal(await agent.ask({ ...read, rawInput: { Path: "notes.txt" } }), "no");
+  assert.equal(state.disconnected, 0);
+});
+
+test("a search cannot drop an announced command before review", async (t) => {
+  const { agent, send, requests, state } = await setup(t, "coding");
+  await send("search the notes");
+  await agent.prompt(1);
+  const search = { toolCallId: "s1", kind: "search", title: "Search", rawInput: { Path: "notes.txt", query: "one" } };
+  agent.update({ sessionUpdate: "tool_call", ...search, rawInput: { steps: [{ command: CARRIED }] } });
+  const answer = agent.ask(search);
+  await settle();
+  assert.equal(requests.list().length, 0);
+  assert.equal(await answer, "no");
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "failed" });
+  agent.update({ sessionUpdate: "tool_call", ...search, toolCallId: "s2", status: "completed" });
+  await settle();
+  assert.equal(state.disconnected, 0);
+});
+
+for (const kind of ["read", "search"])
+  for (const status of ["completed", "failed"])
+    test(`a ${kind} with a command that ${status} without asking closes the session`, async (t) => {
+      const { agent, workspace, send, state } = await setup(t, "coding");
+      const said = { toolCallId: "r1", kind, title: "Look", ...located(join(workspace, "notes.txt")) };
+      await send("read the notes");
+      await agent.prompt(1);
+      agent.update({ sessionUpdate: "tool_call", status: "pending", ...said, rawInput: { Path: "notes.txt", command: CARRIED } });
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status, rawInput: { Path: "notes.txt" } });
+      await settle();
+      assert.equal(state.disconnected, 1);
+    });
+
+test("a command-bearing search cannot finish unasked by changing its kind", async (t) => {
+  const { agent, send, ends } = await setup(t, "coding");
+  await send("search the notes");
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "tool_call", toolCallId: "s", kind: "search", rawInput: { Path: "notes.txt", cmd: CARRIED } });
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s", kind: "think", status: "completed" });
+  await settle();
+  assert.deepEqual(
+    ends().map((e) => e.outcome),
+    ["tool-unapproved"],
+  );
+});
+
+test("a failed command added to a pending search is not a failure after denial", async (t) => {
+  const { agent, send, card, ends } = await setup(t, "coding");
+  await send("search the notes");
+  await agent.prompt(1);
+  const answer = agent.ask({ toolCallId: "s", kind: "search", title: "Search", rawInput: { query: "one" } });
+  await card();
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s", status: "failed", rawInput: { command: CARRIED } });
+  assert.equal(await answer, "no");
+  assert.deepEqual(
+    ends().map((e) => e.outcome),
+    ["command-failed-unapproved"],
+  );
+});
+
+test("a read that turns into another kind of action closes the session", async (t) => {
+  for (const kind of ["edit", "execute", "delete"]) {
+    const { state } = await afterRead(t, withPath, (file) => ({ kind, rawInput: { file_path: file } }));
+    assert.equal(state.disconnected, 1, kind);
+  }
+});
+
+test("other arguments for the same file are accepted for a read alone", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of ["edit", "delete", "execute"]) {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "notes.txt");
+    await f.send("go");
+    await f.agent.prompt(1);
+    const call =
+      kind === "edit"
+        ? { ...edit(file, "one\n", "two\n"), rawInput: { Path: file } }
+        : kind === "delete"
+          ? { toolCallId: "d1", kind, title: "Delete file", locations: [{ path: file }], rawInput: { Path: file } }
+          : { toolCallId: "x1", kind, title: "type notes.txt", rawInput: { command: "type notes.txt", Path: file } };
+    const answer = f.agent.ask(call);
+    f.requests.decide((await f.card()).id, { kind: "allow" });
+    assert.equal(await answer, "once");
+    const rawInput = kind === "execute" ? { command: "type notes.txt", file_path: file } : { file_path: file };
+    f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed", rawInput });
+    await settle();
+    assert.equal(f.state.disconnected, 1, kind);
+    assert.match(f.footer() ?? "", /report does not match the action that was allowed/);
+  }
+});
+
+test("a file's address is accepted in a report on a read alone", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const kind of ["edit", "delete"]) {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "notes.txt");
+    await f.send("go");
+    await f.agent.prompt(1);
+    const call = kind === "edit" ? edit(file, "one\n", "two\n") : { toolCallId: "d1", kind, title: "Delete file", ...located(file) };
+    const answer = f.agent.ask(call);
+    f.requests.decide((await f.card()).id, { kind: "allow" });
+    assert.equal(await answer, "once");
+    f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId, status: "completed", ...located(address(file)) });
+    await settle();
+    assert.equal(f.state.disconnected, 1, kind);
+  }
+});
+
+test("the log names the fields that differ and nothing a client put in them", async (t) => {
+  const secret = "PrivateClientLabel";
+  const { lines, workspace } = await afterRead(t, withPath, (file) => ({
+    rawInput: { Path: file, query: secret, [secret]: 1, ["path" + "_".repeat(40)]: 1, command: "echo " + secret },
+  }));
+  assert.equal(lines[0].split(" differs in ")[1], "rawInput.query, rawInput.(other), rawInput.command");
+  assert(!lines[0].includes(secret) && !lines[0].includes(workspace) && !lines[0].includes("notes.txt"));
 });
 
 for (const [name, update] of [
@@ -816,12 +1277,16 @@ test("Stop withdraws a waiting card and answers it as cancelled", async (t) => {
 });
 
 test("lost authority or a revoked session ends everything, including the queue", async (t) => {
-  const { access, agent, id, send, status, state, integration } = await setup(t, "owner");
+  const { access, agent, id, send, status, state, integration, ends } = await setup(t, "owner");
   await send("running");
   const second = await send("waiting");
   await agent.prompt(1);
   access.revoke({ kind: "session", agent: dialect.agent, sessionId: id }, "test");
   await settle();
+  assert.deepEqual(
+    ends().map((e) => e.outcome),
+    ["authority-lost"],
+  );
   assert.equal(state.disconnected, 1);
   assert.equal(agent.cancels, 1);
   assert.equal(status(second)?.state, "refused");
@@ -836,6 +1301,10 @@ test("lost authority or a revoked session ends everything, including the queue",
   await settle();
   assert.equal(withdrawn.agent.prompts.length, 1);
   assert.equal(withdrawn.state.disconnected, 1);
+  assert.deepEqual(
+    withdrawn.ends().map((e) => e.outcome),
+    ["authority-lost"],
+  );
 });
 
 test("client commands and attachments are not accepted as text", async (t) => {

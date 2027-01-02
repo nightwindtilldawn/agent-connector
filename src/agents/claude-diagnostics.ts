@@ -104,7 +104,7 @@ export function signedOutResult(operation: DiagnosticOperation, { code, output }
 export function claudeCandidate(image: WindowsImage, probe = isolatedCheck): DiagnosticCandidate {
   const { exe, identity, sha256, publisher, product, version, current } = image;
   if (exe !== claudeSlot().installation || publisher !== "Anthropic, PBC" || product !== "Claude Code" || !/^\d+\.\d+\.\d+\.0$/.test(version))
-    throw Error("Unapproved Claude installation.");
+    throw Error("Unverified installation.");
   async function noPlugins(bound: WindowsImage) {
     const { code, output } = await probe(bound, diagnosticEnvironment, [...flags, "plugin", "list", "--json"]);
     if (code !== 0) return false;

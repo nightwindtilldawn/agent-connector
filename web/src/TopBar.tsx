@@ -139,7 +139,9 @@ function BalancePopover({
   const target = prefs.to ?? toolbar?.currency ?? currencies[0];
   const ring = ringOf(q);
   const legend =
-    ring.kind === "unmeasured" && ring.why === "none" ? (q.notice ?? "Usage unavailable. No limit or balance was reported.") : ringSummary(q).legend;
+    ring.kind === "unmeasured" && ring.why === "none" && q.lastUsedPercent == null
+      ? (q.notice ?? "Usage unavailable. No limit or balance was reported.")
+      : ringSummary(q).legend;
 
   // Rates only when the user asked for conversion; a failure leaves every native amount as it is.
   useEffect(() => {
@@ -392,7 +394,8 @@ function BalancePopover({
         )}
         {q.observedAt ? (
           <span className="hc-muted" title={`${new Date(q.observedAt).toLocaleString()}${q.source ? ` · ${q.source}` : ""}`}>
-            Checked {timeAgo(q.observedAt)}
+            {q.freshUntil !== undefined ? q.source + " · " : "Checked "}
+            {timeAgo(q.observedAt)}
           </span>
         ) : (
           <span className="hc-muted">Not checked yet</span>

@@ -173,8 +173,9 @@ export interface AgentUsage {
 }
 
 export interface NativeReleaseView {
-  /** Desktop display only. A shared allowance for the reviewed account. */
-  weeklyAllowance?: { observedAt: number; validUntil: number; resetAt: number; usedPercent: number };
+  /** Desktop display only. validUntil limits use of the measurement.
+   * historyUntil independently limits display of the dated observation. */
+  weeklyAllowance?: { observedAt: number; validUntil: number; historyUntil?: number; resetAt: number; usedPercent: number };
   provider: string;
   /** Only the desktop owner can manage startup. The binding is for the settings currently on screen. */
   startup?: { enabled: boolean | null; target?: string; binding?: string; warning?: string; integration: string };

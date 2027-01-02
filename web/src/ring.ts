@@ -104,6 +104,13 @@ export function percentText(remaining: number | null): string {
 /** The ring's own percentage. */
 export const ringPercent = (state: RingState) => percentText(remainingOfState(state));
 
+/** Keep historical usage in words, never in the ring or any progress bar. */
+export function lastReading(q: QuotaReading) {
+  if (q.lastUsedPercent == null || !q.observedAt) return;
+  const date = new Date(q.observedAt).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return { label: `Stale · ${percentText(q.lastUsedPercent)} used`, date };
+}
+
 export interface RingSummary {
   /** The tooltip, a line each: the metric and what's remaining, how it was chosen, when it resets, and how fresh it is. */
   lines: string[];
@@ -141,8 +148,11 @@ export function ringSummary(q: QuotaReading): RingSummary {
   else lines.push(q.notice ?? "No plan limit or prepaid balance");
 
   const hasNumbers = q.windows.length > 0 || (q.balances?.length ?? 0) > 0;
-  const ago = q.observedAt ? `Updated ${timeAgo(q.observedAt)}` : null;
+  const last = lastReading(q);
+  if (last) lines.unshift(last.label, last.date);
+  const ago = q.observedAt ? `${q.freshUntil !== undefined ? q.source + " ·" : "Updated"} ${timeAgo(q.observedAt)}` : null;
   if (q.error) lines.push(hasNumbers ? `${ago ?? "Not updated"} · couldn't refresh` : "Couldn't check");
+  else if (last) lines.push(q.source);
   else if (ago) lines.push(ago);
   else if (s.kind !== "unmeasured" || s.why !== "none") lines.push("Not checked yet");
 
@@ -154,7 +164,7 @@ export function ringSummary(q: QuotaReading): RingSummary {
       s.of > 1
         ? `The ring and percentage show what's remaining of the most limiting of ${s.of}: the lowest. Now that's ${s.kind === "balance" ? `the ${s.balance.currency} balance` : s.window.name}.`
         : `The ring and percentage show ${what}.`;
-  } else legend = UNMEASURED_LEGEND[s.why](s.balance);
+  } else legend = last ? [last.label, last.date, q.notice].filter(Boolean).join(" · ") : UNMEASURED_LEGEND[s.why](s.balance);
   return { lines, legend };
 }
 

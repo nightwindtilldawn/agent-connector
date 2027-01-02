@@ -66,6 +66,12 @@ export interface NativePolicy {
   measure(input: unknown, dataDir: string | undefined, maxAge: number): Promise<{ selection: NativeRelease; valid(): boolean }>;
 }
 
+/**
+ * When a conversation review made now ends: an hour before the longest the policy allows, so that the steps from
+ * measuring to recording it can't reach that limit.
+ */
+export const reviewEnd = (policy: Pick<NativePolicy, "maxAge">, conversation: NativeConversation) => Date.now() + policy.maxAge(conversation) - 3_600_000;
+
 export function selectionFor(policy: Pick<NativePolicy, "id" | "protocol">, release: NativeRelease, mode?: NativeConversation) {
   const id = policy.id(release);
   return mode ? fingerprint([policy.protocol, id, mode]) : id;

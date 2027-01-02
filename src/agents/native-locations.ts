@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { installationFileIdentity } from "../windows-installation.ts";
@@ -15,8 +15,23 @@ export const dedicatedClaude = () => join(homedir(), ".local", "bin", "claude.ex
 export const interactiveClaude = () => onPath("claude.exe");
 export const antigravityConfigDir = () => process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), ".gemini", "config");
 export const antigravityHelper = () => join(antigravityConfigDir(), "sidecars", "agent-connector-replies", "replies.mjs");
-export const antigravityDesktopServer = () =>
-  join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe");
+// Windows ignores letter case, but the installation checks compare the exact path, and an installed copy was
+// found in "antigravity". Take this one entry's name from its parent's list. Nothing is resolved here: a link
+// keeps its own path, so those checks still refuse it. Two entries that differ in case only are ambiguous.
+function desktopFolder(programs: string) {
+  const name = "Antigravity";
+  if (!/^[a-z]:\\/i.test(programs)) return name;
+  try {
+    const found = readdirSync(programs).filter((entry) => entry.toLowerCase() === name.toLowerCase());
+    return found.length === 1 ? found[0] : name;
+  } catch {
+    return name;
+  }
+}
+export const antigravityDesktopServer = () => {
+  const programs = join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs");
+  return join(programs, desktopFolder(programs), "resources", "bin", "language_server.exe");
+};
 // The installer's own folder, or a drive-path PATH entry. The Desktop app ships a different program.
 export const antigravityCli = () => {
   const own = join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "agy", "bin", "agy.exe");

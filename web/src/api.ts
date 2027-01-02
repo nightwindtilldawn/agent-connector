@@ -86,6 +86,11 @@ export interface QuotaWindow {
 export interface QuotaReading {
   /** A display-only reading can expire before its plan resets. */
   validUntil?: number;
+  /** Stop showing percentages before the evidence itself expires. */
+  freshUntil?: number;
+  staleNotice?: string;
+  /** Historical only. Never an input to a remaining percentage or alert. */
+  lastUsedPercent?: number;
   agent: string;
   account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];

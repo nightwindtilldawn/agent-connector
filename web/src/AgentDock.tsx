@@ -4,7 +4,7 @@ import { AGENTS, defaultAgents, importedGrok } from "./api.ts";
 import { labels } from "./message-labels.ts";
 import { FLIGHT_MS, groupActivity, slots, type Notifications } from "./notification-model.ts";
 import { Allowances, Grip, NOT_UPDATED, NotUpdated, Rows, type DockProps } from "./NotificationParts.tsx";
-import { ringPercent, type RingState } from "./ring.ts";
+import { lastReading, ringPercent, type RingState } from "./ring.ts";
 import { setStripPrefs } from "./stripPrefs.ts";
 import { Actions, Badge, Button, CloseIcon, EmptyState, IconButton, MinusIcon, ProgressRing, tooltipOpen, WarningIcon } from "./ui/index.ts";
 import "./agent-dock.css";
@@ -212,7 +212,9 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
           <div className="hud-track" style={{ width: vertical ? cross : extent, height: vertical ? extent : cross }}>
             {agents.map((agent) => {
               const count = counts.get(agent);
-              const state = model.readings.find((r) => r.q.agent === agent)?.state;
+              const reading = model.readings.find((r) => r.q.agent === agent);
+              const state = reading?.state;
+              const last = reading && lastReading(reading.q);
               const remaining = !prefs.indicators
                 ? ""
                 : !state || state.kind === "unmeasured"
@@ -222,6 +224,7 @@ export function AgentDock(props: DockProps & { movingCard: boolean }) {
               const tip =
                 name(agent) +
                 remaining +
+                (prefs.indicators && reading?.q.freshUntil !== undefined ? " (" + (last ? last.label + " · " + last.date : reading.q.source) + ")" : "") +
                 ", " +
                 (count?.waiting ?? 0) +
                 " waiting" +

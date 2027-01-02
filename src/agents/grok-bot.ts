@@ -229,14 +229,20 @@ export function grokBuildAllowance(view: NativeReleaseView, dir = grokBotDir()):
     usedPercent < 0 ||
     usedPercent > 100 ||
     !Number.isSafeInteger(observedAt) ||
+    observedAt <= 0 ||
     observedAt > now ||
     !Number.isSafeInteger(resetAt) ||
+    resetAt <= observedAt ||
     resetAt > observedAt + 7 * 86_400_000 ||
-    !Number.isSafeInteger(v.expiresAtMs)
+    !Number.isSafeInteger(v.expiresAtMs) ||
+    v.expiresAtMs <= observedAt
   )
     return;
-  const validUntil = Math.min(v.expiresAtMs, resetAt, observedAt + 86_400_000, Math.max(...choices.filter((c) => c.mode && c.qualified).map((c) => c.expires)));
-  if (validUntil > now && grokBotAccount(dir) === account) return { observedAt, validUntil, resetAt, usedPercent };
+  // Expired usage remains a dated observation only while the account and
+  // reviewed setup still match. Never keep a second cache across sign-outs.
+  const historyUntil = Math.max(...choices.filter((c) => c.mode && c.qualified && Number.isSafeInteger(c.expires)).map((c) => c.expires));
+  const validUntil = Math.min(v.expiresAtMs, resetAt, observedAt + 86_400_000, historyUntil);
+  if (historyUntil > now && grokBotAccount(dir) === account) return { observedAt, validUntil, historyUntil, resetAt, usedPercent };
 }
 
 /** Grok Bot's personal weekly quota, as the app last read it. */
