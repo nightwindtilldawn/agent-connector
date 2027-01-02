@@ -75,7 +75,7 @@ export const MEASURED: Record<Scenario, Record<Leader, Outcome>> = {
     patient: { end: "done", minutes: 13, turns: 6, switches: 0, refused: 2, why: "wait-open", lostTurns: 0 },
   },
   stalled: {
-    keeps: { end: "open", minutes: 40, turns: 5, switches: 0, refused: 0, why: null, lostTurns: 0 },
+    keeps: { end: "open", minutes: 40, turns: 6, switches: 0, refused: 0, why: null, lostTurns: 0 },
     impatient: { end: "done", minutes: 13, turns: 10, switches: 1, refused: 0, why: null, lostTurns: 0 },
     patient: { end: "done", minutes: 14, turns: 11, switches: 1, refused: 0, why: null, lostTurns: 0 },
   },

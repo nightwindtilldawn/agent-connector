@@ -758,7 +758,16 @@ function thirdNight(variant: ThirdNight = {}) {
 }
 
 /** What the check read before the third night says would stop the run if it happened, in its order. */
-const IF_LINES = ["turns-run-out", "policy-steps", "workers-off", "reviewer-none", "arbiter-own-turn", "delegation-leaders", "coordinator-request"];
+const IF_LINES = [
+  "turns-run-out",
+  "policy-steps",
+  "workers-off",
+  "reviewer-none",
+  "arbiter-own-turn",
+  "delegation-leaders",
+  "stopped-kept",
+  "coordinator-request",
+];
 const DONE = ["a:done", "b:done", "c:done", "d:done", "e:done"];
 /** The owner's one turn limit for the third night's run. */
 const LIMIT3 = 160;

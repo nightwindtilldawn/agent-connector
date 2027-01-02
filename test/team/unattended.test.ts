@@ -91,7 +91,7 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     const policy = (await h.owner.autonomy(run.id)).policy!;
     assert.deepEqual([c.goesOn, c.first?.id, c.first?.at, c.open, c.window], ["yes", "policy-ends", policy.until, 3, policy.until]);
     assert.deepEqual(ids(c, "now"), []);
-    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept", "reviewer-none", "arbiter-none"]);
+    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept", "reviewer-none", "arbiter-none", "stopped-kept"]);
     assert.deepEqual(ids(c, "unknown"), []);
     assert.deepEqual(
       [lineOf(c, "succession-ready")?.session, lineOf(c, "reviewer-none")?.keys, lineOf(c, "arbiter-none")?.keys],
@@ -104,10 +104,10 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     // is true of any arbiter: nothing gives it a turn. Nothing else moved.
     await another(h, team, THIRD, "Third", ["reviewer", ARBITER]);
     c = await check(h, run.id);
-    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept", "arbiter-own-turn"]);
+    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept", "arbiter-own-turn", "stopped-kept"]);
     // And lets a gone worker's claim be ended.
     await h.owner.setAutonomy(run.id, 1, { minutes: 600, workers: [standby], reviewers: "any", standby: [standby], reviewRounds: 2, endGoneClaims: true });
-    assert.deepEqual(ids(await check(h, run.id), "if"), ["turns-run-out", "policy-steps", "arbiter-own-turn"]);
+    assert.deepEqual(ids(await check(h, run.id), "if"), ["turns-run-out", "policy-steps", "arbiter-own-turn", "stopped-kept"]);
 
     // Paused: said first, and no longer once the owner resumed it.
     await h.owner.pauseRun(run.id);
@@ -120,7 +120,7 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     h.agents.close(standby);
     await h.tick();
     c = await check(h, run.id);
-    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "succession-nobody", "worker-no-replacement", "arbiter-own-turn"]);
+    assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "succession-nobody", "worker-no-replacement", "arbiter-own-turn", "stopped-kept"]);
     assert.equal(lineOf(c, "succession-ready"), undefined);
 
     // The policy withdrawn: nothing is done without asking, which is one line, and none of what a policy would find.

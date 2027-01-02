@@ -332,7 +332,7 @@ early.
 | quiet-with-a-wait | keeps | done | 13 | 6 | 0 | 0 | 0 | 0 |
 | quiet-with-a-wait | impatient | done | 13 | 6 | 0 | 0 | 0 | 6 (wait-open) |
 | quiet-with-a-wait | patient | done | 13 | 6 | 0 | 0 | 0 | 2 (wait-open) |
-| stalled | keeps | open after 40 | – | 5 | 0 | 0 | 0 | 0 |
+| stalled | keeps | open after 40 | – | 6 | 0 | 0 | 0 | 0 |
 | stalled | impatient | done | 13 | 10 | 1 | 0 | 0 | 0 |
 | stalled | patient | done | 14 | 11 | 1 | 0 | 0 | 0 |
 
