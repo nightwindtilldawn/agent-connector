@@ -30,6 +30,7 @@ import { ledgerOwners } from "../../src/session-hierarchy.ts";
 import type { PlanCard } from "../../src/team-plans.ts";
 import { ensureWorkbenchKey } from "../../src/workbench-auth.ts";
 import { TestAgents, type TestAgentSpec } from "./agents.ts";
+import { measuredEnd } from "./scenarios-evidence.ts";
 
 /** The two test agents every rehearsal has: one the engine can corroborate, as Claude Code, and one it can only route, as Codex. */
 export const STEADY: TestAgentSpec = { id: "test-steady", name: "Steady", identity: "corroborated" };
@@ -114,6 +115,8 @@ export class Harness {
   private readonly instance: string;
   private readonly workbenchKey: string;
   private current: EngineParts | null = null;
+  /** How many engines this rehearsal has started, for the record of a scenario (test/team/scenarios-evidence.ts). */
+  private engines = 0;
   /**
    * Every request any engine of this rehearsal's was sent that isn't an agent's own (its relay's, under
    * /api/v1/agent/), by path, counted at the server itself. Each is a page's or the owner's: a stretch in which
@@ -237,6 +240,7 @@ export class Harness {
   async start() {
     if (this.current) throw new Error("The rehearsal's engine is already running.");
     this.current = await this.compose();
+    this.engines++;
     // A new engine knows nothing of what the agents' relays reported to the last one: each reports again.
     await this.agents.heartbeat(true);
     await this.read();
@@ -264,6 +268,7 @@ export class Harness {
    * test runs inside a turn, is thrown: the turn it was in ended as an agent's own error does, and the run went on.
    */
   async close() {
+    measuredEnd(this.current?.db ?? null, this.engines, this.owner.runActions);
     await this.stop();
     this.releaseClock();
     // The folder of a harness someone named is theirs to keep: only this engine's own server file goes.
