@@ -134,7 +134,7 @@ export const SCENARIOS: readonly Scenario[] = [
     title: "A worker crashes during implementation",
     initial: "A worker holds a task and is in a turn when its process ends.",
     expected:
-      "The task isn't lost. The same session goes on when it is there again, or, where the owner allowed it, its claim ends after the grace time and another session does the task.",
+      "The task isn't lost. The same session goes on when it is there again, or, where the owner allowed it, its claim ends after the grace time and another session does the task. Where its client goes on saying that it is at work, the leader and the owner are told after an hour, and the rest of the run goes on.",
     recovery: "A wake-up for the unfinished claim, or the engine's replacement of the worker under the policy.",
     final: "The task is done once, and the run completes.",
     tests: [
@@ -148,8 +148,21 @@ export const SCENARIOS: readonly Scenario[] = [
         "Team autonomy: where the owner allowed it, the claim of a worker that is gone is ended and another session does the task",
         "After the grace time the engine ends the claim, names the owner's spare worker, and the run completes.",
       ),
+      proof(
+        "test/team-quiet-turns-engine.test.ts",
+        "a turn that shows no sign of work for an hour has its task listed, for the owner and once for the leader, also over a restart",
+        "A client can go on saying that it is at work. After an hour without a sign of it the task is listed, and nothing is done to the session.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 04: a worker whose turn shows no sign of work for hours is the owner's to see while the other tasks are done, and its own goes on once that turn ends",
+        "With everything a policy can allow, the turn and its claim are left alone, the other worker finishes its tasks, and the run completes once the turn is over.",
+      ),
     ],
-    missing: [{ gap: "G10", what: "A worker whose client stays busy for hours without an end of its turn is never listed or replaced." }],
+    limits: [
+      "Nobody can tell a turn that hangs from one that works in silence. So its session is never replaced for that, whatever a policy allows (docs/team.md, Unfinished work).",
+      "A session that shares the folder of an open turn waits up to half an hour before each of its own turns there.",
+    ],
   },
   {
     n: 5,
@@ -164,8 +177,17 @@ export const SCENARIOS: readonly Scenario[] = [
         "Team autonomy: a worker that is gone is replaced from the owner's list, and the run finishes without the owner",
         "Not before the grace time, then once for each task, only by a listed session that doesn't review it, and the run completes.",
       ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 05: a worker that is there and never takes its offer is asked twice, and under the owner's policy a listed session does the task instead",
+        "One that is open and does nothing is replaced as well, where the owner allowed that, and the run completes. Without that term its task is listed.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: a worker that went away with a message that may have reached it is replaced, and the session named in its place does the task in the same folder",
+        "So is one that went away with its offer on the way, and the run completes.",
+      ),
     ],
-    missing: [{ gap: "G4", what: "A worker whose session is open and never takes its offer is listed for the owner and not replaced." }],
   },
   {
     n: 6,
@@ -181,10 +203,21 @@ export const SCENARIOS: readonly Scenario[] = [
         "One handoff to the owner's standby after the grace time. The plan, tasks and history are unchanged, and the run completes.",
       ),
       proof(`${T}succession.test.ts`, SUCCESSOR, "Without a standby the run goes to a session that took part in it, with its turns and deadline as they were."),
-    ],
-    missing: [
-      { gap: "G2", what: "A leader that ends with an uncertain wake-up open isn't replaced until the owner settles that wake-up." },
-      { gap: "G3", what: "A leader that is told of something once and ends its turn without acting on it isn't told again." },
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 06: a leader that went away with a message that may have reached it is replaced by the owner's standby, which answers what waited, and nothing is sent to the first one again",
+        "The uncertain wake-up doesn't hold the run: the standby is told of the same blocker, answers it, and the run completes.",
+      ),
+      proof(
+        "test/team-provider-stops.test.ts",
+        "a leader that leaves a blocked worker waiting is told once more while the run is unattended, and only then counts as stopped",
+        "One that is there and does nothing is told twice, and is then replaced where the owner allowed that. Its successor is told of the same worker.",
+      ),
+      proof(
+        "test/team-provider-stops.test.ts",
+        "a run is handed on from a leader its provider stops only with the term for it, and the handoff that waits says that it stopped",
+        "The same for one whose provider stops it, and only with the owner's term for it.",
+      ),
     ],
   },
   {
@@ -489,7 +522,8 @@ export const SCENARIOS: readonly Scenario[] = [
     n: 17,
     title: "The engine restarts during message delivery",
     initial: "The engine stops after something was handed to an agent's client and before the result is recorded.",
-    expected: "It is never sent again while its arrival is uncertain. The session's own log settles it where it arrived.",
+    expected:
+      "It is never sent again while its arrival is uncertain. The session's own log settles it where it arrived. Where nothing does, a session that is there waits for the owner, who is told, and the others work on. One that is gone is replaced under the policy. News of a check goes to the leader instead.",
     recovery: "The session's log, or the owner, who is shown the uncertain delivery.",
     final: "The run goes on without a second copy.",
     tests: [
@@ -513,10 +547,20 @@ export const SCENARIOS: readonly Scenario[] = [
         "the engine stopping right after a delivery was handed over: nothing is sent again, and the session's own log settles it",
         "The same for an ordinary message, without Team.",
       ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: a wake-up that may not have reached a session that is there is named to the owner and never sent again, and the work of the others goes on meanwhile",
+        "The unattended check names the session and its task. The two tasks of the other worker are completed in the same folder, and the owner's word lets the third go on.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: a worker that went away with a message that may have reached it is replaced, and the session named in its place does the task in the same folder",
+        "Where the session is gone nothing waits for the owner, and the run completes.",
+      ),
+      proof(`${T}background.test.ts`, UNHEARD, "News of a failed check isn't sent to the worker again either. An hour later the leader is woken for it, once."),
     ],
-    missing: [
-      { gap: "G2", what: "A wake-up that never arrived holds its session until the owner acts, also when nobody is there." },
-      { gap: "G13", what: "A notice of a CI result or a conflict whose delivery is uncertain is told to nobody afterwards." },
+    limits: [
+      "Only the owner can say that a wake-up to a session that is there never arrived (docs/team.md, States and holds). Until then that session gets no other.",
     ],
   },
   {
@@ -933,9 +977,33 @@ export const SCENARIOS: readonly Scenario[] = [
     initial: "A run is under way, and the disk has too little space left.",
     expected: "Nothing new is started, the reason is shown, nothing on record is damaged, and work goes on once there is space.",
     recovery: "Space becomes available.",
-    final: "The run completes.",
-    tests: [],
-    missing: [{ gap: "G15", what: "Free disk space isn't looked at while a run is under way." }],
+    final: "The run completes. A task whose turn couldn't be measured meanwhile needs the owner's confirmation.",
+    tests: [
+      proof(
+        "test/team-provider-stops.test.ts",
+        LOW_DISK,
+        "With little space left no turn is started, the wake-up says why, and the task is done once there is space.",
+      ),
+      ...[20, 35, 50, 65].map((commit) =>
+        proof(
+          `${T}scenarios-disk.test.ts`,
+          `Scenario 31: the disk is full for a quarter of an hour from the run's commit ${commit} on: nothing is sent, what is on record stays whole, and the run goes on by itself once there is space`,
+          "Every write is refused meanwhile. Nothing leaves, no message is sent or paid for twice, each task is completed once, and the ledger passes SQLite's own check.",
+        ),
+      ),
+      proof(
+        `${T}scenarios-disk.test.ts`,
+        "Scenario 31: the disk is full between the record of a wake-up and its handoff: it never leaves, it counts as uncertain and is named to the owner, and the run goes on once the owner dismisses it",
+        "The one moment that leaves the owner something: a wake-up that was recorded and couldn't be handed over.",
+      ),
+    ],
+    missing: [
+      {
+        gap: null,
+        what: "With no space at all the engine's process ends: src/main.ts runs the messages' follower, the search for new logs and two usage readers on timers that catch no failed write.",
+      },
+    ],
+    limits: ["The full disk is the ledger's: its commits are refused as SQLite refuses them. What the engine writes to other files isn't tested."],
   },
   {
     n: 32,
@@ -950,11 +1018,21 @@ export const SCENARIOS: readonly Scenario[] = [
       readsOnly("named reviewer"),
       proof(`${T}review-rounds.test.ts`, TWO_ROUNDS, "Review rounds without progress are counted, and hold the task for its leader."),
       blockedForGood("its leader answers every time, and it always names another reason", "Three turns at most, then it is the owner's."),
-    ],
-    missing: [
-      { gap: "G4", what: "A session that is there and only ever reads is listed, and never replaced, whatever the policy allows." },
-      { gap: "G8", what: "After 50 notes on a claim the worker can't even propose its finished work." },
-      { gap: "G9", what: "Any report counts as progress, also one that says the same as the one before." },
+      proof(
+        "test/team-reports-only-engine.test.ts",
+        "a worker that only reports is asked a fixed number of times, then its task is listed as stalled and the leader is told once, also over a restart",
+        "Reports with nothing to show count as no progress, also where each says something else. After five the task is listed.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 32: a worker that only ever reports is asked a bounded number of times, and under the owner's policy its claim ends and a listed session does the task",
+        "With the owner's terms for it the task goes on another way, the run completes, and what the first worker still reports is refused.",
+      ),
+      proof(
+        "test/team-owes-engine.test.ts",
+        "at its note cap a claim still takes what blocks it, its return to work and the end of a wait, a few of them, and its completion after those",
+        "A claim with every note it may have can still be completed or blocked, a few times. After that the task is listed with that reason.",
+      ),
     ],
   },
   {
@@ -1028,7 +1106,11 @@ export const SCENARIOS: readonly Scenario[] = [
         "with nobody doing anything the run stops by itself: each session is woken a fixed number of times, whatever time passes",
         "The turns spent on sessions that do nothing are bounded.",
       ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 36: a worker and a leader that do nothing with the owner away: each is asked twice, the other task is done, and the rest stands listed without another turn",
+        "Under a policy the leader is told of the stalled task a second time. Then it is the owner's, and eight hours cost no further turn.",
+      ),
     ],
-    missing: [{ gap: "G3", what: "A leader that is told once of a stalled task and does nothing isn't told again." }],
   },
 ];
