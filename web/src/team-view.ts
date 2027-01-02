@@ -18,7 +18,7 @@ import type {
   WakeHold,
   WakeReason,
 } from "../../src/api-types.ts";
-import { DESKTOP_ONLY_SESSION } from "../../src/api-types.ts";
+import { DESKTOP_ONLY_SESSION, WAKE_LOOK_AFTER_MS } from "../../src/api-types.ts";
 import { confirmationNeed } from "./confirmation.ts";
 import { completionReportView, progressReportView } from "./report-view.ts";
 import { shortIds } from "./short-ids.ts";
@@ -1440,8 +1440,6 @@ export const WAKE_HOLD: Record<WakeHold, string> = {
 export const wakeHold = (hold: string): string => (WAKE_HOLD as Record<string, string>)[hold] ?? "Waits, for a reason this page has no words for";
 /** Holds the owner may have to lift: `not-permitted` may pass by itself too. The others do, or are the owner's own pause or limit. */
 const YOURS_TO_LIFT = new Set<string>(["closed", "not-ready", "billing", "not-permitted"]);
-/** How long a wake-up that can't be sent, for a reason that may pass by itself, waits before the owner is asked to look: as long as an offer that can't be made does. */
-const LOOK_AFTER_MS = 10 * 60_000;
 /** Whether a waiting wake-up is only about what its leader can't be told now: the tasks' own cards say so, and why. */
 const untold = (data: TeamPageData, w: Pick<TeamWake, "causes">): boolean =>
   w.causes.length > 0 && w.causes.every((c) => c.reason === "task-stalled" && c.task !== null && leaderUntold(data, { id: c.task }) !== null);
@@ -1449,7 +1447,7 @@ const untold = (data: TeamPageData, w: Pick<TeamWake, "causes">): boolean =>
 const forOwner = (data: TeamPageData, w: TeamWake): boolean =>
   w.state === "waiting" &&
   !untold(data, w) &&
-  (w.hold === "closed" || w.hold === "not-ready" || (w.hold === "not-permitted" && !messagingOff(data) && data.at - w.createdAt >= LOOK_AFTER_MS));
+  (w.hold === "closed" || w.hold === "not-ready" || (w.hold === "not-permitted" && !messagingOff(data) && data.at - w.createdAt >= WAKE_LOOK_AFTER_MS));
 const LOAD_TOOLS = "Start that session again in its agent, so that its client loads them.";
 
 /** Why a wake-up waits for the owner to do something about its session, with what else would let the run go on. */

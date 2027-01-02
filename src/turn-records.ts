@@ -89,7 +89,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { TurnMark } from "./agents/types.ts";
-import type { TurnEnding, TurnRecord } from "./api-types.ts";
+import type { AgentTokens, TurnEnding, TurnRecord } from "./api-types.ts";
 import { HELD_TURNS, TURN_CHANGES_KEEP_MS, type Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
 import { isArchive, readText } from "./files.ts";
@@ -1599,6 +1599,50 @@ export function unfinishedTurns(db: Db, sessions: readonly string[], from: numbe
   const rows = db.prepare(`SELECT * FROM turn_records WHERE ${where} ORDER BY started_at DESC, id DESC LIMIT ?`).all(...about, limit) as unknown as Row[];
   const all = Number((db.prepare(`SELECT count(*) AS n FROM turn_records WHERE ${where}`).get(...about) as { n: number }).n);
   return { turns: rows.map((r) => view(db, r)), more: all - rows.length };
+}
+
+/** How many of those turns there are, by how each ended: every one is counted. */
+export function unfinishedCounts(db: Db, sessions: readonly string[], from: number, to: number): Partial<Record<TurnEnding, number>> {
+  const rows = db
+    .prepare(
+      `SELECT ended, count(*) AS n FROM turn_records
+        WHERE ended IN ('error', 'usage-limit', 'interrupted', 'unknown') AND ended_at >= ? AND started_at <= ?
+          AND session IN (SELECT value FROM json_each(?)) GROUP BY ended`,
+    )
+    .all(from, to, JSON.stringify(sessions)) as Array<{ ended: TurnEnding; n: number }>;
+  return Object.fromEntries(rows.map((r) => [r.ended, Number(r.n)]));
+}
+
+/**
+ * What these sessions reported to have used between two times, by agent, and how many of each agent's took a turn then
+ * and reported nothing: what those used isn't known. A session with neither is in no count.
+ */
+export function tokensBetween(db: Db, sessions: readonly string[], from: number, to: number): AgentTokens[] {
+  const about = JSON.stringify(sessions);
+  const used = db
+    .prepare(
+      `SELECT session, sum(input + cache_write) AS input, sum(cache_read) AS cached, sum(output) AS output FROM events
+        WHERE session IN (SELECT value FROM json_each(?)) AND at >= ? AND at <= ? GROUP BY session`,
+    )
+    .all(about, from, to) as Array<{ session: string; input: number; cached: number; output: number }>;
+  const worked = db
+    .prepare(
+      `SELECT DISTINCT session FROM turn_records
+        WHERE session IN (SELECT value FROM json_each(?)) AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?)`,
+    )
+    .all(about, to, from) as Array<{ session: string }>;
+  const told = new Map(used.map((u) => [u.session, u]));
+  const out = new Map<string, AgentTokens>();
+  for (const session of [...new Set([...told.keys(), ...worked.map((w) => w.session)])].sort()) {
+    const agent = session.slice(0, session.indexOf(":"));
+    const of = out.get(agent) ?? { agent, sessions: 0, unmeasured: 0, input: 0, cached: 0, output: 0 };
+    const u = told.get(session);
+    of.sessions++;
+    if (u) for (const k of ["input", "cached", "output"] as const) of[k] += Number(u[k]);
+    else of.unmeasured++;
+    out.set(agent, of);
+  }
+  return [...out.values()];
 }
 
 /**

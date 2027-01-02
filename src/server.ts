@@ -240,7 +240,7 @@ export interface ServerOptions {
   /** Sessions a command ran by itself (docs/team-headless-runs.md); without it, its route is off. */
   headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
   /** The consolidated report of a project's runs (docs/team-report.md); without it, its route is off. */
-  report?: (project: string, hours?: number, reader?: import("./team-report.ts").ReportFor) => import("./api-types.ts").TeamReport;
+  report?: (project: string, hours?: number, reader?: import("./team-report.ts").ReportFor) => Promise<import("./api-types.ts").TeamReport>;
   /** The readiness check for leaving a run unattended (docs/team-overnight.md); without it, its route is off. */
   overnight?: (run: string, reader?: import("./team-overnight.ts").OvernightFor) => Promise<import("./api-types.ts").OvernightReadiness | null>;
   /** Branches, CI and integrations, and which versions ran (docs/adr/0010-development-coordination.md); without them, their routes are off. */
@@ -1001,7 +1001,7 @@ export function startServer({
               res,
               200,
               // A browser is told of no session only the desktop app shows: not by name anywhere in the report.
-              report(project, hours, { visible: toldOf(desktopOwner) }),
+              await report(project, hours, { visible: toldOf(desktopOwner), prompting: () => requests.waitingSessions() }),
             );
           }
           if (organizer && path === "/api/v1/working-state/organization" && method === "POST") {

@@ -1718,6 +1718,12 @@ export class TeamWork {
       .map(({ r }) => r);
   }
 
+  /** The task's counting verdicts, as they were given and in that order, for what the report counts of them. */
+  verdicts(task: string): Array<{ id: string; review: string | null }> {
+    const project = this.host.task(task)?.project;
+    return project ? this.counting(task, this.host.settings(project)).map(({ id, review }) => ({ id, review })) : [];
+  }
+
   /**
    * Every time two counting verdicts in a row on one claim of the task each requested changes, over all the proposals
    * the claim made and at whatever revision each was given, in the order the ledger recorded them. Worked out from the

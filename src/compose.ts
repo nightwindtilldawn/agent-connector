@@ -13,7 +13,7 @@ import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
 import { Registry } from "./registry/registry.ts";
 import { recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
-import { followTurns, type TurnMeasurer, TurnRecords } from "./turn-records.ts";
+import { followTurns, tokensBetween, type TurnMeasurer, TurnRecords, unfinishedCounts } from "./turn-records.ts";
 import { ownCalls, TurnChanges } from "./turn-changes.ts";
 import { WorkspaceSnapshots } from "./workspace-snapshots.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
@@ -52,7 +52,8 @@ import { type ChecksSource, runWaits } from "./team-waits.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
-import { type ReportFor, teamReport } from "./team-report.ts";
+import { type ReportFor, stopsNow, teamReport } from "./team-report.ts";
+import { findingsOf } from "./team-review-history.ts";
 import { type SessionKeys, TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
@@ -686,6 +687,7 @@ export function composeEngine({
         readiness: (sessions) => readinessOf(readinessDeps, sessions),
         coordination: (project) => teamCoordination.view(project),
         asking: (id) => teamAttention.of(id),
+        messaging: () => policy.get().enabled,
         clock: () => Date.now(),
       },
       run,
@@ -775,9 +777,10 @@ export function composeEngine({
     );
   /**
    * The consolidated report (docs/team-report.md): what a project's runs did over the last hours, across its
-   * workstreams. `reader` says who it is put together for: a browser's sessions, or an agent.
+   * workstreams. `reader` says who it is put together for: a browser's sessions, or an agent. `stops`: what the
+   * unattended check says stops each open run now, for the owner.
    */
-  const report = (project: string, hours?: number, reader: ReportFor = {}) =>
+  const reportOf = (project: string, hours?: number, reader: ReportFor = {}, stops?: Awaited<ReturnType<typeof stopsNow>>) =>
     teamReport(
       db,
       {
@@ -796,19 +799,26 @@ export function composeEngine({
         dependencies: (task) => workingState.task(task)?.dependencies ?? [],
         // By the checks a run's leader is shown a completion by: the confirmation still stands, and was made in this run.
         doneBy: (task, run) => workClaims.doneBy(run, task),
+        findings: (task) => findingsOf(db, task, workClaims.verdicts(task)),
+        unfinished: (sessions, from, to) => unfinishedCounts(db, sessions, from, to),
+        tokens: (sessions, from, to) => tokensBetween(db, sessions, from, to),
+        // A run that started since the check was read has no answer in it, which isn't that nothing stops it.
+        ...(stops && { stops: (run) => stops.get(run) ?? null }),
         clock: () => Date.now(),
       },
       project,
       hours,
       reader,
     );
+  const report = async (project: string, hours?: number, reader: ReportFor = {}) =>
+    reportOf(project, hours, reader, reader.agents ? undefined : await stopsNow(teamRuns.list(project, -1), (run) => overnight(run, reader)));
   // The project coordinator's read of it (docs/team-coordinator.md). In no list until an owner designates one.
   tools.register(
     teamReportTool({
       any: () => workClaims.teamAnywhere() && workClaims.grantedAnywhere("coordinate"),
       coordinates: (caller) => workClaims.coordinates(caller),
       // An agent's read: no run of a workstream the owner hides from agents.
-      report: (project, hours) => report(project, hours, { agents: true }),
+      report: (project, hours) => reportOf(project, hours, { agents: true }),
       sessions: sessionKeys,
     }),
   );

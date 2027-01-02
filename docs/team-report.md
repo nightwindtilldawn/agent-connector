@@ -20,11 +20,23 @@ GET /api/v1/working-state/report?project=<project id>&hours=12
   shows. Also, in the owner's report only, each task a run's leader asked to adopt that stays where it is, with why
   ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)). It is no run's task, so its `key` is
   `not adopted`.
+- **`stops`**: what else stops a run that hasn't ended now. These are the [unattended check](team-overnight.md)'s own
+  `now` lines, read when the report is, not a second list: a plan that waits for approval, a pause of everything, agent
+  messaging that is off, a client's prompt that waits for an answer, a wake-up that may not have arrived or that
+  can't be sent, a session that is gone with nobody for its work, a coordinator's request. What `held`, `forOwner`
+  and the run's policy line say already isn't repeated. A run's `lines` are null where the check failed or didn't
+  answer within 10 seconds, and the text says that it couldn't be read. Null as a whole in an agent's report.
 - **`runs`**: every run that was open at any time in the stretch, newest first, at most 20 (`moreRuns` counts the rest).
   For each: its workstream (none for a project's run), the goal as it was written and whose words it is (`goalBy`:
   `owner`, or `delegated` where the project's coordinator started the run under its authority), its state and why it ended, who
   led it and when, turns used and the limit, its autonomy policy and whether it still stands, each task as the Team
-  page shows it, what was done without asking under the policy, and how many stalls were recorded.
+  page shows it, what was done without asking under the policy, and how many stalls were recorded. Also:
+  - `unfinished`: how many turns of its sessions ended with an error, at a usage limit, interrupted, or in a way
+    nobody can tell, while the run was open in the stretch.
+  - each task's `findings`: how many blocking findings its counting reviews raised, how many a later verdict no
+    longer raised, and how many an arbiter dismissed. The rest is open.
+  - `tokens`, in the owner's report only: what its sessions reported to have used while the run was open in the
+    stretch, by agent. An agent whose sessions took a turn and reported nothing is "not known", never zero.
 - **`shared`**: where runs that haven't ended touch each other. A task that waits for a task of another run, from
   the tasks' own dependencies. A session with a part in more than one of them, as the leader or as the session named
   to do or to review a task that isn't done.
@@ -107,7 +119,7 @@ the stretch ended isn't counted in it.
 ```
 # Team report, 2026-12-23T07:49Z to 2026-12-23T09:49Z
 
-2 runs, 1 ended. 3 of 6 tasks done. 0 reviews asked for changes. 21 turns used. 1 act under a policy. 0 stalls.
+2 runs, 1 ended. 3 of 6 tasks done. 1 review asked for changes. 21 turns used. 1 act under a policy. 0 stalls.
 
 ## Waits for you
 
@@ -117,9 +129,11 @@ the stretch ended isn't counted in it.
 
 Goal (the owner's words): "Make search find a, b and c."
 Turns: 15 of 16.
+Turns of its sessions that didn't finish: 1 ended with an error.
+Tokens its sessions reported, all their work in this time counted: claude 41,200 input, 1,900,300 cached input and 22,100 output; muse not known.
 Policy: doesn't stand (run-ended), 1 act used.
 
-- a "Task a": done by the review rule
+- a "Task a": done by the review rule, sent back 1 time, 2 blocking findings raised, 2 closed
 …
 
 Done without asking, under your policy:
@@ -142,12 +156,19 @@ Done without asking, under your policy:
 
 [The unattended check](team-overnight.md) is the report's counterpart for the evening: what would stop a run if
 nobody were there. A cause both name has one text, from the same functions in `src/team-report.ts`: a run that is
-held, a task that waits for the owner, and what a policy allows.
+held, a task that waits for the owner, and what a policy allows. What else the check says stops a run now is in the
+report as the check says it (`stops`).
 
 ## Limits
 
 - The Team page shows the report's text for the last 12 hours, from a run that hasn't ended. With no open run the
   owner reads the route. The page draws no figures of its own from it.
-- A run's turns are those the run counted. The report has no cost or token figures: those stay with Usage & Billing.
+- "Nothing" under "Waits for you" is said only where the unattended check read every open run and found nothing that
+  stops it now. What may pass by itself, as a wake-up that was refused a minute ago, is in the check and not here.
+- A run's turns are those the run counted. The report has no cost figures: those stay with Usage & Billing.
+- The tokens are all that a run's sessions reported in that time, their other work included, and a session in two
+  runs is in the figures of both. They are what the agents' own logs say. Nothing is estimated where a log says nothing.
+- A finding has no identity of its own. Two that name the same criterion, or none, are told apart by their number
+  only: one that was corrected while another of the same criterion came up reads as one that is still open.
 - A stall is counted from the stall records. One that was noticed and cleared in the same pass of the engine isn't one.
 - A run that ended before the stretch began isn't listed, whatever it left open.

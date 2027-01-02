@@ -178,11 +178,11 @@ test("Team coordinator: any number of newer runs it isn't shown stands in the wa
 
     // The report as the engine puts it together for an agent, from its real sources: Search's run is in it, and
     // nothing of Billing is, by a count or by a word.
-    const agents = h.parts.report(s.project, 12, { agents: true });
+    const agents = await h.parts.report(s.project, 12, { agents: true });
     assert.deepEqual([agents.runs.map((r) => r.run), agents.moreRuns, agents.totals.runs], [[first.id], 0, 1]);
     assert.equal(/Bill|Billing/.test(JSON.stringify(agents)), false);
     // The owner's own covers them all: the newest listed, the rest counted, none lost to a page.
-    const owners = h.parts.report(s.project, 12);
+    const owners = await h.parts.report(s.project, 12);
     assert.equal(owners.runs.length + owners.moreRuns, PAGE + 2);
   }));
 

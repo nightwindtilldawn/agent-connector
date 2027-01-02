@@ -24,6 +24,7 @@ import {
   type TeamRun,
   type TeamTaskView,
   type TeamWake,
+  WAKE_LOOK_AFTER_MS,
 } from "./api-types.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { Presence, TeamAutonomy } from "./team-autonomy.ts";
@@ -69,6 +70,8 @@ export interface OvernightDeps {
   coordination?: (project: string) => CoordinationView | null;
   /** What the run's leader asked the coordinator (TeamAttention.of). */
   asking?: (run: string) => { requests?: Array<{ kind: string; state: string }> };
+  /** Whether the owner lets agents be sent messages at all: a wake-up is one. Absent: it isn't asked. */
+  messaging?: () => boolean;
   clock: () => number;
 }
 
@@ -105,14 +108,16 @@ const POLICY_CAN: Record<string, string> = {
 };
 /**
  * What the owner can do about a wake-up that waits, by why it waits. The why itself is said in the journal's words.
- * Only the holds that last until somebody acts: one that waits for a turn to end, for the rest of what it is for, or
- * for something that can't be read at this moment passes by itself and is no line.
+ * Only the holds that may last until somebody acts: one that waits for a turn to end or for the rest of what it is for
+ * passes by itself and is no line. `not-permitted` is one word for several things, and some of them pass by themselves:
+ * it is the owner's to look at once it has lasted as long as the Team page waits with it (WAKE_LOOK_AFTER_MS).
  */
 const WAKE_CAN: Partial<Record<NonNullable<TeamWake["hold"]>, string>> = {
   closed: "Open the session, or name another for its work.",
   "not-ready": "Connect the session's client to Agent Connector.",
   billing: "Look at Usage & Billing for its provider.",
   "low-memory": "Free memory on this computer.",
+  "not-permitted": "It is tried again by itself. Look at the session in its agent and at its access on the Team page, or name another for its work.",
 };
 /** "a", "a and b", "a, b and c". */
 const listed = (words: readonly string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
@@ -164,6 +169,8 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   // ---- the run ----
   if (deps.pausedAll())
     line("run", "now", "everything-paused", "You paused everything agents start: nothing is sent in any run.", "It goes on when you resume everything.");
+  if (deps.messaging && !deps.messaging())
+    line("run", "now", "messaging-off", "Messages between agents are off: no session of the run can be woken.", "Turn agent messaging on in Settings.");
   if (run.state === "paused") line("run", "now", "run-paused", heldWords(where, "paused", turns).says, heldWords(where, "paused", turns).can);
   if (deps.planWaits(run.id)) line("run", "now", "plan-waits", "A plan of the run waits for your approval.", "Approve it, change it or decline it.");
   if (!open.length) line("run", "holds", "nothing-open", "No task of the run is open.", "");
@@ -681,6 +688,9 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   const waiting = unsettled.filter((w) => w.run === run.id && w.state === "waiting");
   for (const w of waiting) {
     if (!w.hold || !(w.hold in WAKE_CAN)) continue;
+    // While messaging is off every wake-up is held so, and why was said above, once.
+    // A young one is no line either: a run that goes well holds wake-ups so for a moment.
+    if (w.hold === "not-permitted" && (deps.messaging?.() === false || now - w.createdAt < WAKE_LOOK_AFTER_MS)) continue;
     line("sessions", "now", `wake-${w.hold}`, `A wake-up for this session waits: ${STOPPED[w.hold]}.`, WAKE_CAN[w.hold]!, { session: w.recipient });
   }
   // A wake-up that may or may not have arrived is never sent again, and a session gets one at a time: nothing more is

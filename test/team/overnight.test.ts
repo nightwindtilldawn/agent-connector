@@ -215,8 +215,8 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     assert.doesNotMatch(report.text, /raised the turn limit/);
 
     // Who did each task, from the engine's own records: the session whose proposal was confirmed in this run.
-    const credit = () => h.parts.report(team.project, hours).runs[0].tasks.map((t) => [t.key, t.status, t.worker]);
-    assert.deepEqual(credit(), [
+    const credit = async () => (await h.parts.report(team.project, hours)).runs[0].tasks.map((t) => [t.key, t.status, t.worker]);
+    assert.deepEqual(await credit(), [
       ["a", "done", team.worker],
       ["b", "done", team.worker],
       ["c", "done", spare],
@@ -230,9 +230,9 @@ test("Overnight: one goal and one approved plan, and the run ends by itself with
     };
     edit("open");
     // Open again, it names who the run names for it, as any open work does.
-    assert.deepEqual(credit()[0], ["a", "open", team.worker]);
+    assert.deepEqual((await credit())[0], ["a", "open", team.worker]);
     edit("done");
-    assert.deepEqual(credit(), [
+    assert.deepEqual(await credit(), [
       ["a", "done", null],
       ["b", "done", team.worker],
       ["c", "done", spare],

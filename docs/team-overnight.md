@@ -44,7 +44,7 @@ check holds no rule of its own.
 
 | Part          | What is read                                                                                                                                                                                                                                                                              |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run`         | Whether the run has ended, is paused, or waits for a plan's approval, and whether everything is paused.                                                                                                                                                                                   |
+| `run`         | Whether the run has ended, is paused, or waits for a plan's approval, whether everything is paused, and whether agent messaging is on. |
 | `turns`       | The owner's turn limit and what is left of it. Nobody but the owner raises it.                                                                                                                                                                                                            |
 | `policy`      | Whether a policy stands, why not, when it ends, and how many steps it has left.                                                                                                                                                                                                           |
 | `leading`     | Whether the leader's session is there, and who would take over today under the policy's succession: the same choice the engine makes when the leader is gone ([Team autonomy](team-autonomy.md), "When the leader is gone").                                                              |
@@ -89,6 +89,15 @@ to the session.
 The owner dismisses such a wake-up on the Team page, under "Needs you". A wake-up that was sent and taken is no
 line: it ends by itself, answered or not. Neither is one that is settled or was dismissed.
 
+### A wake-up that isn't allowed
+
+The engine has one word, `not-permitted`, for several things that keep a wake-up from being sent: the session lost its
+access, is in another folder or in one that can't be read, refused the last one, or has used its task writes for this
+minute. Some pass by themselves and the wake-up is tried again either way. Once it has waited ten minutes, as long as
+the Team page waits before it asks the owner to look, the line (`wake-not-permitted`) stops the run now. Before that
+it is no line: a run that goes well holds wake-ups so for a moment. While agent messaging is off every wake-up is held
+so, and the check says only why, once (`messaging-off`).
+
 ### A gone worker's claim
 
 Under a policy that doesn't allow ending a gone worker's claim, nobody is named for a task while its holder's claim
@@ -105,6 +114,9 @@ stands, whoever the policy lists ([Team autonomy](team-autonomy.md)). The check 
 A cause that the check names and the [morning report](team-report.md) names too has one text. Both take it from
 the same functions in `src/team-report.ts`: a paused run, a used turn limit, a policy that no longer stands, and a
 task that waits for the owner each read the same in the check before the night and in the report after it.
+
+The report also lists every other line of the check that stops a run now, as the check says it
+([`stops`](team-report.md#what-it-holds)). It reads the check at the moment it is put together.
 
 ## Who reads it
 

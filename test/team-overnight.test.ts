@@ -4,15 +4,16 @@
 // check from a real engine.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type {
-  AutonomyPolicy,
-  AutonomyView,
-  CoordinationView,
-  OvernightReadiness,
-  SessionReadiness,
-  TeamRun,
-  TeamTaskView,
-  TeamWake,
+import {
+  type AutonomyPolicy,
+  type AutonomyView,
+  type CoordinationView,
+  type OvernightReadiness,
+  type SessionReadiness,
+  type TeamRun,
+  type TeamTaskView,
+  type TeamWake,
+  WAKE_LOOK_AFTER_MS,
 } from "../src/api-types.ts";
 import type { Unattended } from "../src/team-autonomy.ts";
 import type { WorkerDelegation } from "../src/team-workers.ts";
@@ -72,6 +73,7 @@ interface World {
   run: TeamRun;
   workstream: { id: string; name: string | null } | null;
   pausedAll: boolean;
+  messaging: boolean;
   tasks: TeamTaskView[];
   planWaits: boolean;
   view: AutonomyView;
@@ -128,6 +130,7 @@ const world = (): World => ({
   },
   workstream: null,
   pausedAll: false,
+  messaging: true,
   tasks: [task("a")],
   planWaits: false,
   view: { run: "r", policy: policy(), stands: true, why: null, actsUsed: 3, acts: [] },
@@ -154,6 +157,7 @@ const depsOf = (w: World): OvernightDeps => ({
   run: (id) => (id === w.run.id ? w.run : null),
   workstream: () => w.workstream,
   pausedAll: () => w.pausedAll,
+  messaging: () => w.messaging,
   tasks: () => w.tasks,
   planWaits: () => w.planWaits,
   autonomy: { view: () => w.view, unattended: async () => w.unattended },
@@ -273,6 +277,7 @@ test("Unattended check: a run that nothing stops says so, with the policy's end 
 const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = [
   ["a run that ended", (w) => void (w.run = { ...w.run, state: "ended" }), "now:run-ended"],
   ["everything paused", (w) => void (w.pausedAll = true), "now:everything-paused"],
+  ["agent messaging that is off", (w) => void (w.messaging = false), "now:messaging-off"],
   ["a paused run", (w) => void (w.run = { ...w.run, state: "paused" }), "now:run-paused"],
   ["a plan that waits for approval", (w) => void (w.planWaits = true), "now:plan-waits"],
   ["a turn limit that is used", (w) => void (w.run = { ...w.run, turnsUsed: 40 }), "now:turn-limit"],
@@ -509,7 +514,7 @@ test("Unattended check: each cause gives its own line at its time, and none of t
 });
 
 test("Unattended check: a wake-up that waits for a turn to end, or for something that passes by itself, is no line", async () => {
-  for (const hold of ["busy", "grouping", "outstanding", "folder-busy", "sessions-working", "not-permitted"] as const) {
+  for (const hold of ["busy", "grouping", "outstanding", "folder-busy", "sessions-working"] as const) {
     const check = await read(
       (w) =>
         void (w.wakes = [
@@ -534,6 +539,26 @@ test("Unattended check: a wake-up that waits for a turn to end, or for something
       hold,
     );
   }
+});
+
+test("Unattended check: a wake-up that isn't allowed stops the run once it has lasted, is no line before, and is said once with agent messaging off", async () => {
+  const held = (age: number, messaging = true) =>
+    read((w) => {
+      w.messaging = messaging;
+      w.wakes = [wake({ hold: "not-permitted", createdAt: NOW - age })];
+    });
+  // What holds it may pass by itself, and does for a moment in a run that goes well: it is no line until the Team page
+  // asks the owner to look too.
+  const young = await held(WAKE_LOOK_AFTER_MS - 1);
+  assert.deepEqual([young.goesOn, lineOf(young, "wake-not-permitted")], ["yes", undefined]);
+  const old = await held(WAKE_LOOK_AFTER_MS);
+  const line = lineOf(old, "wake-not-permitted")!;
+  assert.deepEqual([old.goesOn, old.first?.id, line.when, line.session], ["no", "wake-not-permitted", "now", WORK]);
+  assert.match(line.can, /^It is tried again by itself\. Look at the session/);
+  // With messaging off every wake-up is held so: why is said once, and not as something wrong with a session.
+  const off = await held(WAKE_LOOK_AFTER_MS, false);
+  assert.deepEqual([off.goesOn, off.first?.id, lineOf(off, "wake-not-permitted")], ["no", "messaging-off", undefined]);
+  assert.equal(lineOf(off, "messaging-off")!.can, "Turn agent messaging on in Settings.");
 });
 
 test("Unattended check: a wake-up that was taken, or one that is settled or dismissed, is no line, and another run's is named by nothing of that run", async () => {

@@ -2321,6 +2321,11 @@ export const WAKE_HOLDS = [
   "folder-busy",
 ] as const;
 export type WakeHold = (typeof WAKE_HOLDS)[number];
+/**
+ * How long a wake-up held as `not-permitted` waits before the owner is asked to look: what holds it may pass by
+ * itself, and an offer that can't be made waits as long. The Team page's "Needs you" and the unattended check go by it.
+ */
+export const WAKE_LOOK_AFTER_MS = 10 * 60_000;
 
 /** One wake-up: a short fixed message with this id. It never carries another agent's words. */
 export interface TeamWake {
@@ -2892,7 +2897,25 @@ export interface TeamReportTask {
   listed: { reason: string; at: number } | null;
   /** Whose step a held task waits for (TeamTaskView.hold): only `with-owner` waits for the owner. */
   heldWith?: HeldWith;
+  /** The blocking findings its counting reviews raised, and what became of them. Left out where none was raised. */
+  findings?: ReviewFindings;
   background?: { kind: string; note: string; until: number };
+}
+/**
+ * How many blocking findings a task's reviews raised, how many a later verdict no longer raised, and how many an
+ * arbiter dismissed. What is left of them is open. A finding has no identity of its own, so those that name the same
+ * criterion, or none, are told apart by their number only.
+ */
+export interface ReviewFindings {
+  raised: number;
+  closed: number;
+  dismissed: number;
+}
+/** What the sessions of one agent reported to have used. `unmeasured`: how many of them took a turn and reported nothing. */
+export interface AgentTokens extends TurnTokens {
+  agent: string;
+  sessions: number;
+  unmeasured: number;
 }
 export interface TeamReportRun {
   run: string;
@@ -2916,6 +2939,13 @@ export interface TeamReportRun {
    */
   acts: Array<{ kind: string; task: string | null; reason: string; detail: Record<string, unknown>; at: number }>;
   stalls: number;
+  /** The turns of its sessions in the stretch that neither finished nor were stopped by you, by how they ended. */
+  unfinished?: Partial<Record<TurnEnding, number>>;
+  /**
+   * What its sessions reported to have used while it was open in the stretch, by agent: all their work in that time,
+   * the run's or not. Not in an agent's report.
+   */
+  tokens?: AgentTokens[];
 }
 export interface TeamReport {
   schema: typeof TEAM_REPORT_SCHEMA;
@@ -2930,6 +2960,12 @@ export interface TeamReport {
   forOwner: Array<{ run: string; task: string; key: string; title: string; reasons: string[] }>;
   /** Runs that go no further until the owner acts: paused, or with every turn of their limit used and work left. */
   held: Array<{ run: string; why: "turn-limit" | "paused" }>;
+  /**
+   * What else stops a run that hasn't ended now: the unattended check's own lines (OvernightLine), without those that
+   * `held`, `forOwner` and the run's policy line say already. `lines` is null where the check couldn't be read. The
+   * whole is null in an agent's report: no agent is told of it.
+   */
+  stops: Array<{ run: string; lines: Array<Pick<OvernightLine, "id" | "says" | "can" | "keys" | "session">> | null }> | null;
   /**
    * Where runs that haven't ended touch each other. `sessions`: a session with a part in more than one of them, as the
    * leader or as the session named to do or to review a task that isn't done. `dependencies`: a task that waits for a
