@@ -3,10 +3,10 @@
 // files left the folder, were called deleted, and both tasks waited for the owner.
 // Real repositories, snapshots and logs in temporary folders. No agent is started.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { wentWithBranch } from "../src/branch-files.ts";
+import { headMark, leftBehind } from "../src/branch-files.ts";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
 import { folder, found, git, setup, WORKER, wait } from "./team-baselines-setup.ts";
 
@@ -31,12 +31,13 @@ function world(t: TestContext) {
   write("old.txt", "old\n");
   commit("first");
   const shots = new WorkspaceSnapshots(join(root, "data"));
-  /** What `then` does to the folder's files, as the store tells it: those that are gone, and of them those that went with their branch. */
+  /** What `then` does to the folder's files: those that are gone, of them those that went with their branch, and what was committed on a branch it left. */
   const after = async (then: () => void) => {
-    const before = await shots.snapshot(project);
+    const [before, from] = [await shots.snapshot(project), headMark(project)];
     then();
     const gone = (await shots.changed(project, before, await shots.snapshot(project))).filter((f) => f.status === "D").map((f) => f.path);
-    return { gone, went: [...(await shots.wentWithBranch(project, before, gone))].sort() };
+    const left = await shots.leftBehind(project, before, { from, to: headMark(project) }, gone);
+    return { gone, went: [...left.went].sort(), committed: left.committed.map((f) => `${f.status} ${f.old ? `${f.old} > ` : ""}${f.path}`) };
   };
   return { project, write, on, commit, after };
 }
@@ -50,6 +51,7 @@ test("a file that is committed on a branch leaves the folder with it, and wasn't
   assert.deepEqual(await w.after(() => w.on("switch", "-q", "main")), {
     gone: ["docs/with space é.md", "src/one.js"],
     went: ["docs/with space é.md", "src/one.js"],
+    committed: [],
   });
   // Back, and on to another branch from `main`, as a worker with two tasks goes. The next one's branch has commits of its own.
   w.on("switch", "-q", "one");
@@ -69,16 +71,32 @@ test("a file seen before it was committed counts by what it held then", async (t
     w.commit("one");
     w.on("switch", "-q", "main");
   });
-  assert.deepEqual(went, { gone: ["src/one.js"], went: ["src/one.js"] });
-  // Changed after the look and before its commit: what the folder held isn't anywhere now.
+  assert.deepEqual(went, { gone: ["src/one.js"], went: ["src/one.js"], committed: [] });
+  // Changed after the look and before its commit: nobody deleted it, and that it was changed is told.
   w.on("switch", "-qc", "two");
   w.write("src/two.js", "two\n");
-  const lost = await w.after(() => {
+  const changed = await w.after(() => {
     w.write("src/two.js", "two, otherwise\n");
     w.commit("two");
     w.on("switch", "-q", "main");
   });
-  assert.deepEqual(lost, { gone: ["src/two.js"], went: [] });
+  assert.deepEqual(changed, { gone: ["src/two.js"], went: ["src/two.js"], committed: ["A src/two.js"] });
+  // Changed and never committed, and the change dropped with the branch: what the folder held isn't anywhere now.
+  w.on("switch", "-q", "two");
+  w.write("src/two.js", "two, a third way\n");
+  assert.deepEqual(await w.after(() => w.on("switch", "-qf", "main")), { gone: ["src/two.js"], went: [], committed: [] });
+});
+
+test("what was committed on a branch before it was left is told, with a file no look ever saw", async (t) => {
+  const w = world(t);
+  const seen = await w.after(() => {
+    w.on("switch", "-qc", "one");
+    w.write("billing/prices.js", "1\n");
+    w.on("rm", "-q", "old.txt");
+    w.commit("one");
+    w.on("switch", "-qc", "two", "main");
+  });
+  assert.deepEqual(seen, { gone: [], went: [], committed: ["A billing/prices.js", "D old.txt"] });
 });
 
 test("a deletion stays one: of a file nothing else has, by a commit, of a file from the line that is checked out, and with the branch that had it", async (t) => {
@@ -94,7 +112,7 @@ test("a deletion stays one: of a file nothing else has, by a commit, of a file f
     w.on("rm", "-q", "src/one.js");
     w.on("commit", "-qm", "away");
   });
-  assert.deepEqual(removed, { gone: ["src/one.js"], went: [] }, "deleted by a commit, though a branch's history has it");
+  assert.deepEqual(removed, { gone: ["src/one.js"], went: [], committed: [] }, "deleted by a commit, though a branch's history has it");
   w.on("revert", "--no-edit", "HEAD");
   // A branch from `main` that deletes a file `main` has: `one` still has it, and it is a deletion all the same.
   const other = await w.after(() => {
@@ -102,7 +120,7 @@ test("a deletion stays one: of a file nothing else has, by a commit, of a file f
     w.on("rm", "-q", "old.txt");
     w.on("commit", "-qm", "two");
   });
-  assert.deepEqual(other, { gone: ["old.txt", "src/one.js"], went: ["src/one.js"] });
+  assert.deepEqual(other, { gone: ["old.txt", "src/one.js"], went: ["src/one.js"], committed: [] });
   w.on("switch", "-q", "one");
   const dropped = await w.after(() => {
     w.on("switch", "-q", "main");
@@ -111,44 +129,166 @@ test("a deletion stays one: of a file nothing else has, by a commit, of a file f
   assert.deepEqual(dropped.went, [], "the branch went too, and with it all that had the file");
 });
 
-test("where git can't say, a file that is gone is gone", async (t) => {
-  const plain = folder(t, "ac-branch-files-none-");
-  assert.deepEqual([...(await wentWithBranch(plain, [{ path: "a.txt", ids: ["0"] }]))], [], "no repository");
+// Both found by the independent review of 2 January 2027: the same content somewhere in a branch's history is no proof.
+test("a deletion stays one where a branch's history has the very same file", async (t) => {
+  const w = world(t);
+  w.on("switch", "-qc", "other");
+  w.write("src/one.js", "one\n");
+  w.commit("one");
+  w.on("branch", "kept");
+  const left = await w.after(() => {
+    w.on("rm", "-q", "src/one.js");
+    w.on("commit", "-qm", "away");
+    w.on("switch", "-q", "main");
+  });
+  assert.deepEqual(left, { gone: ["src/one.js"], went: [], committed: ["D src/one.js"] }, "deleted on its branch by a commit, and the branch left then");
+  w.write("src/one.js", "one\n");
+  const copy = await w.after(() => rmSync(join(w.project, "src/one.js")));
+  assert.deepEqual(copy, { gone: ["src/one.js"], went: [], committed: [] }, "a copy nobody committed here");
+  w.write("src/one.js", "one\n");
+  const around = await w.after(() => {
+    rmSync(join(w.project, "src/one.js"));
+    w.on("switch", "-q", "kept");
+    w.on("switch", "-q", "main");
+  });
+  assert.deepEqual(around, { gone: ["src/one.js"], went: [], committed: [] }, "the same copy, with a visit to the branch that has the file");
+  w.on("switch", "-q", "kept");
+  const between = await w.after(() => {
+    w.on("switch", "-qc", "third");
+    w.on("rm", "-q", "src/one.js");
+    w.on("commit", "-qm", "away");
+    w.on("switch", "-q", "main");
+  });
+  assert.deepEqual(between.committed, ["D src/one.js"], "deleted on a branch in between: its own kept it, and the deletion is told");
+});
+
+test("a branch that is moved onto another, or takes one in, before it is left shows no deletion", async (t) => {
   const w = world(t);
   w.on("switch", "-qc", "one");
   w.write("src/one.js", "one\n");
   w.commit("one");
-  const before = { path: "src/one.js", ids: [String(git(w.project, "rev-parse", "one:src/one.js")).trim()] };
   w.on("switch", "-q", "main");
-  assert.deepEqual([...(await wentWithBranch(w.project, [before]))], ["src/one.js"]);
-  assert.deepEqual([...(await wentWithBranch(w.project, [before], 1))], [], "not in time");
-  assert.deepEqual([...(await wentWithBranch(w.project, [{ ...before, path: "src/one.js\nreadme.txt" }]))], [], "a name that can't be asked about");
+  w.write("main.txt", "main\n");
+  w.commit("main");
+  w.on("switch", "-q", "one");
+  const rebased = await w.after(() => {
+    w.on("rebase", "-q", "main");
+    w.on("switch", "-q", "main");
+  });
+  assert.deepEqual(rebased, { gone: ["src/one.js"], went: ["src/one.js"], committed: ["A main.txt"] });
 });
 
-test("a worker that goes from its task's branch to another completes the task without the owner, and one that deletes a file there doesn't", async (t) => {
-  for (const deletes of [false, true]) {
-    const s = await setup(folder(t, "ac-team-branches-"), { files: { "kept.txt": "kept\n" }, repository: "project", tree: true });
-    const main = String(git(s.project, "branch", "--show-current")).trim();
-    const claim = await s.claim();
-    await s.baseline();
-    s.log(WORKER, "start");
-    await s.poll();
-    git(s.project, "switch", "-qc", "task-one");
-    s.write("src/one.js", "one\n");
-    git(s.project, "add", "src/one.js");
-    git(s.project, "commit", "-qm", "one");
-    // Its folder is looked at now, as it is when a session reports a task as done or is offered another.
-    await s.baseline();
-    git(s.project, "switch", "-qc", "task-two", main);
-    if (deletes) {
-      git(s.project, "rm", "-q", "kept.txt");
-      git(s.project, "commit", "-qm", "two");
-    }
-    await wait(2);
-    s.log(WORKER, "end");
-    await s.poll();
-    assert.equal(await s.finish(claim), deletes ? "open" : "done", JSON.stringify(s.view().found));
-    assert.deepEqual(found(s), deletes ? [["sensitive-change", "files", "D kept.txt deleted"]] : []);
+test("where git can't say what happened nothing is said to have gone with a branch", async (t) => {
+  const plain = folder(t, "ac-branch-files-none-");
+  const held = async (paths: readonly string[]) => new Map(paths.map((p) => [p, ["0"]] as const));
+  assert.equal(headMark(plain), null, "no repository");
+  const w = world(t);
+  const other = world(t);
+  w.on("switch", "-qc", "one");
+  w.write("src/one.js", "one\n");
+  w.commit("one");
+  const ids = new Map([["src/one.js", [String(git(w.project, "rev-parse", "one:src/one.js")).trim()]]]);
+  const from = headMark(w.project);
+  w.on("switch", "-q", "main");
+  const marks = { from, to: headMark(w.project) };
+  const went = async (of: typeof marks, gone = ["src/one.js"], ms?: number) => [...(await leftBehind(w.project, of, gone, async () => ids, ms)).went];
+  assert.deepEqual(await went(marks), ["src/one.js"]);
+  for (const unknown of [
+    { from: null, to: marks.to },
+    { from, to: null },
+  ])
+    assert.deepEqual(await went(unknown), [], "one of the looks knows of no record");
+  assert.deepEqual(await went(marks, ["src/one.js\nreadme.txt"]), [], "a name that can't be asked about");
+  await assert.rejects(went(marks, undefined, 1), "not in time");
+  await assert.rejects(leftBehind(other.project, marks, [], held), /written anew/, "another checkout's record");
+  // Git's record is written anew, as when its old lines are cleared away: what happened between the looks isn't known.
+  const log = join(w.project, ".git", "logs", "HEAD");
+  const text = readFileSync(log, "utf8");
+  writeFileSync(log, text.slice(text.indexOf("\n") + 1));
+  await assert.rejects(leftBehind(w.project, { from, to: headMark(w.project) }, [], held), /written anew|followed/);
+  writeFileSync(log, text);
+  appendFileSync(log, "something else\n");
+  assert.equal(headMark(w.project), null, "a line that is none of git's");
+});
+
+test("a linked worktree is judged by its own record, in a folder of it too", async (t) => {
+  const w = world(t);
+  const tree = join(dirname(w.project), "tree");
+  w.on("worktree", "add", "-q", "-b", "one", tree);
+  mkdirSync(join(tree, "part"));
+  writeFileSync(join(tree, "part", "one.js"), "one\n");
+  git(tree, "add", "-A");
+  git(tree, "commit", "-qm", "one");
+  const from = headMark(join(tree, "part"));
+  const ids = new Map([["one.js", [String(git(tree, "rev-parse", "one:part/one.js")).trim()]]]);
+  w.on("switch", "-qc", "elsewhere");
+  assert.equal(headMark(tree), from, "what the main checkout does isn't the worktree's");
+  mkdirSync(join(tree, "part", "kept"));
+  git(tree, "switch", "-q", "--detach", "main");
+  const left = await leftBehind(join(tree, "part"), { from, to: headMark(tree) }, ["one.js"], async () => ids);
+  assert.deepEqual([...left.went], ["one.js"]);
+});
+
+/** A worker's task, seen on its branch, and then the next one's branch from `main`. `before`: what it does on the first before it goes. */
+async function goesOn(t: TestContext, how: { before?: (s: World) => void; after?: (s: World) => void; restart?: true }) {
+  const s = await setup(folder(t, "ac-team-branches-"), { files: { "kept.txt": "kept\n" }, repository: "project", tree: true });
+  const main = String(git(s.project, "branch", "--show-current")).trim();
+  const claim = await s.claim();
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  git(s.project, "switch", "-qc", "task-one");
+  s.write("src/one.js", "one\n");
+  git(s.project, "add", "src/one.js");
+  git(s.project, "commit", "-qm", "one");
+  // Its folder is looked at now, as it is when a session is offered another task.
+  await s.baseline();
+  if (how.restart) {
+    // The turn goes on meanwhile. Its own measurement is lost with the engine, and the looks at the folder aren't.
     await s.stop();
+    await s.start();
   }
+  how.before?.(s);
+  git(s.project, "switch", "-qc", "task-two", main);
+  how.after?.(s);
+  await wait(2);
+  if (how.restart) {
+    await s.baseline();
+    const strays = s.parts.db.prepare("SELECT files FROM team_task_strays ORDER BY id").all() as Array<{ files: string | null }>;
+    await s.stop();
+    return strays.map((r) => (JSON.parse(r.files ?? "[]") as Array<{ status: string; path: string }>).map((f) => `${f.status} ${f.path}`));
+  }
+  s.log(WORKER, "end");
+  await s.poll();
+  const end = await s.finish(claim);
+  const its = found(s);
+  await s.stop();
+  return [end, its];
+}
+type World = Awaited<ReturnType<typeof setup>>;
+const away =
+  (path: string, said = "away") =>
+  (s: World) => {
+    git(s.project, "rm", "-q", path);
+    git(s.project, "commit", "-qm", said);
+  };
+
+test("a worker that goes from its task's branch to another completes the task without the owner", async (t) => {
+  assert.deepEqual(await goesOn(t, {}), ["done", []]);
+});
+
+test("what it deleted on either branch, or changed on the first that is the owner's to see, still waits for the owner", async (t) => {
+  assert.deepEqual(await goesOn(t, { after: away("kept.txt") }), ["open", [["sensitive-change", "files", "D kept.txt deleted"]]]);
+  assert.deepEqual(await goesOn(t, { before: away("src/one.js") }), ["open", [["sensitive-change", "files", "D src/one.js deleted"]]]);
+  const pays = (s: World) => {
+    s.write("billing/prices.js", "1\n");
+    git(s.project, "add", "billing/prices.js");
+    git(s.project, "commit", "-qm", "prices");
+  };
+  assert.deepEqual(await goesOn(t, { before: pays }), ["open", [["sensitive-change", "files", "A billing/prices.js billing"]]]);
+});
+
+test("the looks on both sides of an engine restart are compared by where git's record stood at each", async (t) => {
+  assert.deepEqual(await goesOn(t, { restart: true }), [], "left with its branch");
+  assert.deepEqual(await goesOn(t, { restart: true, before: away("src/one.js") }), [["D src/one.js"]], "deleted there first");
 });

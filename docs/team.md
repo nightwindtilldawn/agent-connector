@@ -498,11 +498,11 @@ A turn that ends at a usage limit, or at a provider's error, says nothing of its
 | The turn ended at | First wait | Each further one in a row |
 |---|---|---|
 | A usage limit, its reset not known | 5 minutes | Twice as long, up to 1 hour |
-| A usage limit, and the account's reset is known | Until a minute after the reset, 6 hours at the most | The same |
+| A usage limit, and the account's reset is known | Until a minute after the reset, 6 hours at the most. That stays so once the reset has come | The same |
 | A provider's error | 1 minute | Twice as long, up to 1 hour |
 
-- **What it goes by.** How the session's last turns ended, by their records. No provider is named in this rule, and nothing else is kept, so a restart changes nothing. A turn that ends by itself ends it.
-- **The reset is a hint for when to ask.** It comes from the usage the agent's account shows. It allows no turn, and it changes no limit, account or payment. The session may be signed in to another account, so the wait has an end.
+- **What it goes by.** How the session's last turns ended, by their records. No provider is named in this rule. Beside the records only the reset that was known for the last stop is kept (`team_provider_resets`), since the account is read anew once it has come and doesn't say it any more. So a restart changes nothing. A turn that ends by itself ends it.
+- **The reset is a hint for when to ask.** It comes from the usage the agent's account shows. It allows no turn, and it changes no limit, account or payment. The session may be signed in to another account, so the wait has an end. If the account is no longer used up before the reset comes, the reset isn't waited for.
 - **After 12 such turns in a row** the session isn't asked again by itself, and its work is listed as stalled. Each of them was a turn of its run.
 - **Meanwhile** its wake-up shows `usage-limit` or `provider-error`, and when it is asked at the earliest. Other sessions of the run go on.
 - **Replacing it** takes the owner's word in the run's policy ([Team autonomy](team-autonomy.md), "A session that has stopped").
@@ -1167,11 +1167,15 @@ A turn's check begins at the latest look finished before its own start mark and 
 
 **A turn whose first call was quicker.** An agent can answer its prompt within a second, before the engine has read the folder for the turn's own measurement, and a short turn can be over by then. Such a turn was measured late, or not at all, and its task waited for the owner. Where Team's own look was finished in the 10 seconds before the turn began, and no other session was at work in the folder, the turn is measured from that look (`TurnChanges.earlier`, `TeamBaselines.rightBefore`): all it changed is then in its record. An earlier look, another session in the folder, or a session that works in a folder inside its checkout leaves the turn `measured-late` or `not-measured` as before.
 
-**A file that leaves with its branch.** A worker with two tasks in one worktree commits the first on a branch and begins the next one's branch from `main`. The first task's files leave the folder, and nobody deleted them. Such a file is no change of the turn's or the task's (`src/branch-files.ts`) where Git shows both:
-- The history of what is checked out now never had a file by that path. A file somebody deleted there, in the folder or by a commit, stood in that history.
-- A branch of the repository, local or remote, still has the file in its own history with the very content it had in the folder. So nothing of it is lost.
+**A file that leaves with its branch.** A worker with two tasks in one worktree commits the first on a branch and begins the next one's branch from `main`. The first task's files leave the folder, and nobody deleted them. That the same file stands somewhere in a branch's history shows nothing. What shows it is Git's own record of where this checkout's HEAD went (its reflog, `src/branch-files.ts`). With each look the engine notes how far that record reaches. Between two looks it then says at which commit each branch was left. A file that is gone is no change of the turn's or the task's where all of this holds:
+- The branch the checkout was on at the first look was left, and **the commit it was left at still has the file**. So nobody had deleted it there.
+- It is there with the content the folder held at the first look. Or it was changed in a commit before the branch was left, and then that change counts as one of the turn's.
+- A branch of the repository, local or remote, still has that commit. So nothing of the file is lost.
+- The commit the checkout came to its present branch at doesn't have the file. So nobody took it out of this branch.
 
-Every other file that is gone counts as deleted: one that was never committed, one changed since without a commit, one on `main` that the next branch deletes, one whose branch was deleted too, and one the snapshots leave out. So does every one of them where Git can't say, takes more than 10 seconds, or more than 1,000 files are gone at once. In the record of a turn's changes these files keep the status `D`, with `branch: true`.
+**What was committed on a branch before it was left counts,** though the folder doesn't show it any more: a file added, changed or deleted there is judged as one changed in the folder would be, also one that no look ever saw.
+
+Every other file that is gone counts as deleted: one that was never committed, one changed since without a commit, one deleted on its branch before that was left, a copy of a file another branch has, one on `main` that the next branch deletes, one whose branch was deleted too, and one the snapshots leave out. So does every one of them where more than 1,000 files are gone at once, or where Git keeps no such record. Where the record was written anew between two looks, or Git takes more than 10 seconds, what changed in between isn't known, and the task waits for the owner (`folder-gap`). In the record of a turn's changes these files keep the status `D`, with `branch: true`.
 
 **Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no dependencies or build output, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists two kinds of file:
 - **A file whose path is on the owner's list**, by its size and modified time alone.
@@ -1184,7 +1188,6 @@ Still not watched:
 - a change to a left-out file whose path isn't on the list, such as a log or a database, and its deletion where git doesn't track it;
 - ordinary files in a repository nested in the folder that isn't its submodule;
 - a file the snapshots hold that was only taken out of git (`git rm --cached`) and is still in its place;
-- a file that was written, committed on a branch and left behind with it before any look saw it: only its branch has it, which the reviewer reads;
 - a file changed and changed back before any look saw it, or changed with its size and modified time kept;
 - files outside the checkout the session works in: in another worktree of the repository, in a project registered around it, or anywhere else on the computer.
 

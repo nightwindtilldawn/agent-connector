@@ -13,7 +13,7 @@ import { teamCirclesSchema } from "./team-circles-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
 import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
-import { teamProviderStopsSchema } from "./team-provider-stops-schema.ts";
+import { teamProviderResetsSchema, teamProviderStopsSchema } from "./team-provider-stops-schema.ts";
 import { teamQuietTurnsSchema } from "./team-quiet-turns-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
@@ -3602,6 +3602,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 67,
     description: "Team: a worker delegation may go on with the leader the run's own policy names, where the owner ticked it",
     up: teamWorkerPassingSchema,
+  },
+  {
+    version: 68,
+    description:
+      "Team: with the last look at each folder, where git's record of its checkout's branches stood, and the reset a session stopped by a usage limit waits for",
+    up: (db) => {
+      db.exec("ALTER TABLE team_folder_looks ADD COLUMN head TEXT");
+      teamProviderResetsSchema(db);
+    },
   },
 ];
 

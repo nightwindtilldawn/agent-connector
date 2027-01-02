@@ -287,6 +287,26 @@ export function followed(source: ChecksSource, claim: { session: string; project
 }
 
 /**
+ * The checks that still run for the branch a claim's session registered for its task, at the commit it is at, or null:
+ * none does, or that can't be told by what is on record (`followed`, `lookedAt`).
+ */
+export function stillRunning(source: ChecksSource, claim: { session: string; project: string; task: string }): (Followed & { running: number }) | null {
+  const on = followed(source, claim);
+  const found = on && source.found(claim.project, on.head, on.branch);
+  return found?.read && !found.unattributed && found.checks && found.checks.pending > 0 ? { ...on!, running: found.checks.pending } : null;
+}
+
+/** What a holder is told with a report that names no wait while its branch's checks still run. */
+export const CHECKS_RUNNING =
+  'Checks of your branch still run at this commit. If the task leaves you nothing else to do until they end, call report_progress with waitingOn {"kind": "ci", "minutes": 30} and end your turn: you are woken when they end. There is no need to look at them meanwhile.';
+
+/**
+ * The wait that the engine notes for a holder whose turn had nothing to show while its branch's checks still run
+ * (TeamOwed.raise): as if it had reported one. It is the time until it is asked all the same, should they never end.
+ */
+export const NOTED_WAIT = { kind: "ci", minutes: 60, note: "Noted by Agent Connector: the checks of its branch were still running." } as const;
+
+/**
  * What the checks a wait is on came to (`seen`), or why that isn't known (`unknown`). Neither for a wait that isn't on a
  * CI check, or whose claim has ended. A result only for a wait that says which branch and commit it is on (`followed`),
  * where the owner lets findings wake sessions in the claim's project, and only while all of this is so:

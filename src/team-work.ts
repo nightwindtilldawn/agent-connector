@@ -315,6 +315,11 @@ export interface TeamWorkHost {
    * null, nothing was seen and a wait is due when its time has come.
    */
   checks?: (wait: Wait) => ChecksSeen | null;
+  /**
+   * Notes that a claim's holder waits for the checks of its branch, where they still run: as its own report of such a
+   * wait would (NOTED_WAIT, src/team-waits.ts). False where none runs, or that can't be told. Inside the caller's transaction.
+   */
+  waitsOnChecks?: (claim: string, at: number) => boolean;
   causes?: TeamCauses;
 }
 

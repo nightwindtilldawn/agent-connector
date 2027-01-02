@@ -9,7 +9,7 @@
 // no agent's words and no owner's words are ever part of them.
 
 /** Raised whenever a skill's text changes, so a session that read an earlier one reads again. */
-export const TEAM_SKILLS_VERSION = 3;
+export const TEAM_SKILLS_VERSION = 4;
 const MEMORY_CHECKPOINT = [
   "After verified work, a reproduced discovery or a resolved incident, share at most one reusable lesson. Follow the owner's rules. Only if project_memory_status shows read and contribute, call project_memory_contribute with checkpoint task, discovery or incident. Give the condition and effect with grounds 'named check: observed result'. Skip private details, status and repeats. Never seek access or retry a skip.",
   "Example only, never submit it. A useful finding explains why the retry timer must stop when a stream closes. Give the observation, e.g. 'Disconnect test: two requests before the fix, one after'.",
@@ -100,7 +100,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "If list_tasks shows earlierReviews on a task you hold or are offered, another round found those things before you. Start from them.",
       ],
       recovery: [
-        "When you start something that finishes later, such as a test run, a build or a CI check, report that you are waiting on it with report_progress and how long it should take, then end your turn. You are woken when it is due. Use the wait for other independent work you hold.",
+        "When you start something that finishes later, such as a test run, a build or a CI check, report that you are waiting on it: report_progress with waitingOn, its kind (tests, build, ci or other) and the minutes it should take. Then end your turn. You are woken when it is due, and a note that only says you wait doesn't do that. Use the wait for other independent work you hold.",
         "A wait that is due asks you to look. It says nothing of how the thing you started came out. If it still runs, report the wait again. Never start it a second time because time passed. A check result shown with your wait is evidence for your report and completes nothing. A wait on a CI check is on one commit: after another, register the branch and report the wait again.",
         "After an interruption, read list_tasks, look at what your earlier turn left in the folder, and continue. Do not redo finished steps and do not send the same proposal twice.",
         "If you cannot finish, release the task with release_task and a reason rather than holding it.",

@@ -16,7 +16,7 @@ import {
   WAKE_LOOK_AFTER_MS,
 } from "../src/api-types.ts";
 import type { Unattended } from "../src/team-autonomy.ts";
-import type { ProviderStop, UsageWindow } from "../src/team-provider-stops.ts";
+import { PROVIDER_TRIES, type ProviderStop, type UsageWindow } from "../src/team-provider-stops.ts";
 import type { WorkerDelegation } from "../src/team-workers.ts";
 import { leadersPart, type OvernightDeps, type OvernightFor, overnightText, teamOvernight } from "../src/team-overnight.ts";
 
@@ -660,6 +660,7 @@ test("Unattended check: a usage limit that stopped a session, or is near, is sai
     turns,
     since: NOW - 30 * MINUTE,
     last: NOW - 5 * MINUTE,
+    reset: null,
     wait: 20 * MINUTE,
   });
   // The run goes on all the same: what is stopped is asked again by itself.
@@ -678,6 +679,27 @@ test("Unattended check: a usage limit that stopped a session, or is near, is sai
   assert.match(lineOf(kept, "session-stopped")!.can, /replacing a session that has stopped/);
   assert.equal(lineOf(kept, "stopped-kept")?.when, "if");
   assert.equal(lineOf(replaced, "stopped-kept"), undefined);
+  // After so many in a row it is asked no more: nothing is promised, and what can be done is said. Under a policy that
+  // replaces such a session the run may go on without the owner. Otherwise it waits for them now.
+  const spent = async (replaceStopped: boolean) => {
+    const of = await read((w) => {
+      w.view.policy = policy({ replaceStopped });
+      w.stops = { [WORK]: stop("usage-limit", PROVIDER_TRIES) };
+    });
+    assert.equal(lineOf(of, "session-stopped"), undefined);
+    return lineOf(of, "session-tries-spent")!;
+  };
+  const [waits, goes] = [await spent(false), await spent(true)];
+  assert.deepEqual([waits.when, waits.session, goes.when, goes.session], ["now", WORK, "if", WORK]);
+  for (const said of [waits, goes]) {
+    assert.match(
+      said.says,
+      /^This session's last 12 turns all ended at a usage limit\. It isn't asked again by itself, and what it was asked for is listed as stalled\./,
+    );
+    assert.doesNotMatch(said.says, /at the earliest/);
+    assert.match(said.can, /^Once its provider lets it work again, open the session and tell it to go on\./);
+  }
+  assert.match(waits.can, /Or name another session for its task/);
 
   // One that is near: the agent's account, once, however many of its sessions take part. Not one that has reset since
   // it was read, or whose reset nobody knows.

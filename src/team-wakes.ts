@@ -66,7 +66,7 @@ import type { LedgerPlace, ToldCause } from "./team-work.ts";
 import { sameFolder } from "./turn-changes.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn, type TurnEvidence } from "./turn-records.ts";
-import { providerStop, type ProviderStop, type UsageResets } from "./team-provider-stops.ts";
+import { keepReset, providerStop, type ProviderStop, type UsageResets } from "./team-provider-stops.ts";
 import { COORDINATE_TOOL, checkoutHeld, executionMode, participantRuns, participationEpoch, settleStarted, TEAM_RUN_TOOL } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 
@@ -1038,6 +1038,8 @@ export class TeamWakes {
     // (One that is being handed over is asked about without itself, so nothing is forgotten meanwhile.)
     if (!this.inFlight.size) for (const about of this.word.keys()) if (!maybe.some((u) => u.about === about)) this.word.delete(about);
     await this.ask(maybe);
+    // Before the first of them is decided, and before any reset comes: the account doesn't say it any more afterwards.
+    for (const recipient of this.recipients()) keepReset(this.db, recipient, now, this.deps.resets);
     const sends: Array<Promise<boolean>> = [];
     const start = (recipient: string, admitted?: () => void, payer?: string) => {
       this.deciding.add(recipient);

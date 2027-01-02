@@ -160,9 +160,32 @@ export class TeamOwed {
     if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall, at);
     if (!turns) return;
-    const worked = told === null || told.turn === null || this.stoppedByProvider(o.session, turns.last, at) || this.worked(run.id, o, told.after);
+    const provider = this.stoppedByProvider(o.session, turns.last, at);
+    const worked = told === null || told.turn === null || provider || this.worked(run.id, o, told.after);
+    if (o.reason === "work-open" && told !== null && !provider && worked !== null) {
+      const waits = this.waitsOnChecks(run.id, o, told.after, at);
+      if (waits !== false) return;
+    }
     if (worked) arise(turns);
     else if (worked !== null && !stall) this.stop(run, o, turns.last, at);
+  }
+
+  /**
+   * Whether a holder has nothing to do for its task but wait for the checks of its branch: since it was last asked for
+   * it, its turns moved nothing and changed no file, and a check of the commit its branch is at still runs. To ask it
+   * every minute would spend the run's turns, and to list the task would tell the owner of a session that does what it
+   * should. So the wait is noted for it, as if it had reported one, and it is woken when the checks end. Null: whether
+   * its turns changed a file isn't known yet, and the next pass decides.
+   */
+  private waitsOnChecks(run: string, o: Owed, after: LedgerPlace, at: number): boolean | null {
+    if (!this.host.waitsOnChecks || this.moved(run, o.session, after)) return false;
+    const turns = this.rows<{ id: number; measured: number }>(
+      "SELECT id, ended_at IS NULL OR changes <> 'pending' AS measured FROM turn_records WHERE session = ? AND id > ? AND late = 0",
+      o.session,
+      after.turn,
+    );
+    if (turns.some((t) => this.changed(Number(t.id)))) return false;
+    return turns.every((t) => t.measured) ? this.host.waitsOnChecks(o.record, at) : null;
   }
 
   /**

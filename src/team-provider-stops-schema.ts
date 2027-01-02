@@ -44,3 +44,8 @@ export function teamProviderStopsSchema(db: Db, redefine: (db: Db, table: string
       BEGIN SELECT RAISE(ABORT, 'A cause is renewed only by what its recipient itself did.'); END;
   `);
 }
+
+/** The reset that was known for a session's last stop, before it came (keepReset, src/team-provider-stops.ts): one for each session. */
+export function teamProviderResetsSchema(db: Db) {
+  db.exec("CREATE TABLE team_provider_resets (session TEXT PRIMARY KEY, turn INTEGER NOT NULL, reset_at INTEGER NOT NULL) WITHOUT ROWID");
+}

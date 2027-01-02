@@ -298,7 +298,7 @@ export function composeEngine({
     freeMemoryMb,
     // What a turn writes to: the ledger, the temporary folder and its project.
     freeDiskMb: (project) => freeDiskMb([dataDir, tmpdir(), ...(project ? [project] : [])]),
-    ...(usage && { resets: (agent) => usedUpUntil(usage(agent), Date.now()) }),
+    ...(usage && { resets: (agent, at) => usedUpUntil(usage(agent), at) }),
     ...(teamLimits && { limits: () => teamLimits }),
     onChange: () => engine.emit("change"),
   });

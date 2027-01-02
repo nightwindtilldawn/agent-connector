@@ -70,7 +70,7 @@ test("off: no engine an owner starts is told the behaviour is qualified, nothing
 
 test("the page says in so many words that it is off, and shows the evaluation's table as the rehearsals measured it", () => {
   const page = text("docs/team-reassignment.md").replaceAll("\r\n", "\n");
-  assert.match(page, /\*\*Status: built on `claude\/team-proactive-reassignment`, and off\./);
+  assert.match(page, /\*\*Status: built on `claude\/[\w-]+`( \(PR #\d+\))?, and off\./);
   assert.match(page, /No owner can turn it on/);
   assert.match(page, /\*\*None of it has been independently reviewed yet\.\*\*/);
   assert.match(page, /## What remains before it can be on/);

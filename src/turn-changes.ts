@@ -17,6 +17,7 @@
 //   are listed as changed during the turn, not attributed.
 // Edits a person makes in the folder during a turn can't be told apart from
 // the agent's; the page words a complete result as changes "during this turn".
+import { headMark } from "./branch-files.ts";
 import type { Db } from "./db.ts";
 import type { Engine, TurnEvent } from "./engine.ts";
 import { conversation } from "./queries.ts";
@@ -43,6 +44,8 @@ interface Open {
   name?: string | number;
   baselineAt: number;
   base: Promise<string>;
+  /** Where the checkout's HEAD stood right after that snapshot (src/branch-files.ts). */
+  head?: string | null;
   /**
    * When the first snapshot had been taken; undefined until it has. `at` is the latest time the computer's clock can
    * have shown until then, also if it was set back meanwhile; `ticks` is by a clock that nobody sets.
@@ -102,7 +105,7 @@ export class TurnChanges {
    * A snapshot of the folder from right before a recorded turn began, with no other session at work there since, where
    * something took one (src/team-baselines.ts). It is only the baseline of a turn whose own came late.
    */
-  earlier?: (record: number, folder: string) => string | undefined;
+  earlier?: (record: number, folder: string) => { tree: string; head: string | null } | undefined;
   private open = new Map<string, Open>();
   private finishing = new Map<Promise<void>, Open>();
 
@@ -194,6 +197,7 @@ export class TurnChanges {
     const turn: Open = { cwd, turnAt, name: e.turn, baselineAt: began.at, base, record, cut: e.cut === true, loose };
     base.then(
       () => {
+        turn.head = headMark(cwd);
         const ticks = this.ticks();
         turn.took = { at: Math.max(this.now(), began.at + ticks - began.ticks), ticks };
       },
@@ -306,9 +310,15 @@ export class TurnChanges {
    * `its`: the end is the one its record has, so what comes of it can be the measurement of that record. It is where the
    * turn was still running once its baseline had been taken (`ran`), or is measured from `earlier`.
    */
-  private async finish(key: string, turn: Open, endAt: number, { its, ran, earlier }: { its: boolean; ran: boolean; earlier?: string }) {
-    let from = await turn.base;
+  private async finish(
+    key: string,
+    turn: Open,
+    endAt: number,
+    { its, ran, earlier }: { its: boolean; ran: boolean; earlier?: { tree: string; head: string | null } },
+  ) {
+    let from = { tree: await turn.base, head: turn.head ?? null };
     const to = await this.shots.snapshot(turn.cwd);
+    const head = headMark(turn.cwd);
 
     // Late baseline: a model call of this turn finished before it was taken. Only calls after the turn's start
     // count: the previous turn's last reply often lands milliseconds before the next prompt (a queued or injected
@@ -318,9 +328,9 @@ export class TurnChanges {
     };
     // Its own baseline came too late, or nobody knows that it didn't: then it is measured from right before the turn
     // began, if something was seen there, and nothing of it is missing.
-    const before = earlier && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier, to).catch(() => null) : null;
+    const before = earlier && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier.tree, to).catch(() => null) : null;
     if (before) from = earlier!;
-    const changed = before ?? (await this.shots.diff(turn.cwd, from, to));
+    const changed = before ?? (await this.shots.diff(turn.cwd, from.tree, to));
     const late = early.n > 0 && !before;
     const measured = its && (ran || before !== null);
     // Other sessions in the same folder that did something during the turn.
@@ -339,8 +349,8 @@ export class TurnChanges {
     // What this turn's own tool calls named, for attribution when the folder was shared.
     const named = shared ? ownCalls(this.db, this.engine, key, turn.turnAt, endAt) : "";
     const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
-    const elsewhere = gone.length ? await this.shots.wentWithBranch(turn.cwd, from, gone) : new Set<string>();
-    const files: StoredFile[] = changed.map((f) => ({ ...f, ...(elsewhere.has(f.path) && { branch: true }), attributed: !shared || callsName(named, f) }));
+    const left = gone.length ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, gone).catch(() => null) : null;
+    const files: StoredFile[] = changed.map((f) => ({ ...f, ...(left?.went.has(f.path) && { branch: true }), attributed: !shared || callsName(named, f) }));
 
     const status: TurnStatus = late ? "partial" : shared ? "shared" : "complete";
     const note =

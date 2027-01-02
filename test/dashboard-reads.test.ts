@@ -31,6 +31,12 @@ after(() => {
 /** What the engine answers at each address: a value, `"hangs"` (not even an abort ends it) or `"fails"`. */
 const answers = new Map<string, unknown>();
 const asked: string[] = [];
+/** A response whose text is there at once. A real one's is read as a stream, which takes a slow machine as long as it takes. */
+const said = (value: unknown, status = 200) =>
+  Object.defineProperties(Response.json(value, { status }), {
+    json: { value: async () => structuredClone(value) },
+    text: { value: async () => JSON.stringify(value) },
+  });
 beforeEach(() => {
   answers.clear();
   asked.length = 0;
@@ -40,7 +46,7 @@ beforeEach(() => {
     const answer = answers.get(path);
     if (answer === "hangs") return new Promise<Response>(() => {});
     if (answer === "fails") throw new TypeError("Failed to fetch");
-    return answer === undefined ? new Response("{}", { status: 404 }) : Response.json(answer);
+    return answer === undefined ? said({}, 404) : said(answer);
   };
 });
 /** Everything that can be answered without time passing has been. */

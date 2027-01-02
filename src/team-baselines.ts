@@ -44,6 +44,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import type { TeamFinding, TeamFolderBlocker } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
+import { headMark } from "./branch-files.ts";
 import { isArchive } from "./files.ts";
 import { checkoutRoot } from "./messaging/git-project.ts";
 import { canonicalPath, type FolderPlace } from "./messaging/projects.ts";
@@ -67,6 +68,8 @@ interface Look {
   end: number;
   tree: string;
   left: ReadonlyMap<string, string>;
+  /** Where its checkout's HEAD stood in git's record right after it (src/branch-files.ts), or null where that isn't known. */
+  head: string | null;
   finished: number;
   /** What differs from the look before it at the folder and needs the owner. Null where that couldn't be told, or there was none. */
   since: File[] | null;
@@ -489,9 +492,10 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    */
   private takeUp() {
     try {
-      const rows = this.db.prepare("SELECT folder, tree, left_out, logs, at FROM team_folder_looks").all() as Array<{
+      const rows = this.db.prepare("SELECT folder, tree, left_out, head, logs, at FROM team_folder_looks").all() as Array<{
         folder: string;
         tree: string;
+        head: string | null;
         left_out: string;
         logs: string;
         at: number;
@@ -501,7 +505,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
         const lengths = Object.entries(JSON.parse(row.logs) as Record<string, number>);
         const past = lengths.filter(([path, length]) => Number((read.get(path) as { offset: number } | undefined)?.offset ?? -1) >= length);
         const left = new Map(Object.entries(JSON.parse(row.left_out) as Record<string, string>));
-        const look = { n: 0, end: 0, tree: row.tree, left, finished: Number(row.at), since: null, readTo: new Set(past.map(([path]) => path)) };
+        const look = { n: 0, end: 0, tree: row.tree, left, head: row.head, finished: Number(row.at), since: null, readTo: new Set(past.map(([path]) => path)) };
         this.looks.set(row.folder, [look]);
         this.deps.snapshots.keep(row.folder, [row.tree]);
       }
@@ -909,9 +913,9 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * session was at work around the turn: what had changed since might be anybody's. Nor for a turn in a folder inside
    * its checkout, whose snapshots are kept apart.
    */
-  rightBefore(record: number, folder: string): string | undefined {
+  rightBefore(record: number, folder: string): { tree: string; head: string | null } | undefined {
     const turn = this.open.get(record);
-    return turn?.early === "soon" && folderKey(folder) === turn.key ? turn.before?.tree : undefined;
+    return turn?.early === "soon" && folderKey(folder) === turn.key ? turn.before : undefined;
   }
 
   /**
@@ -1225,7 +1229,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     const finished = [...this.closing].filter((t) => t.at.has(key));
     return this.reach(folder, key, async (tree, left) => {
       // The logs after the clock: what is beyond these lengths was written after both.
-      const look: Look = { n, end: this.begun, tree, left, finished: this.clock(), since: null };
+      const look: Look = { n, end: this.begun, tree, left, head: headMark(folder), finished: this.clock(), since: null };
       const logs = this.logsOf(key);
       const last = this.looks.get(key)?.at(-1);
       if (last)
@@ -1346,10 +1350,10 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       for (const h of ended) this.db.prepare("UPDATE team_hold_folders SET closed = 1 WHERE hold = ? AND folder = ?").run(h.hold, h.folder);
       this.db
         .prepare(
-          `INSERT INTO team_folder_looks(folder, tree, left_out, logs, at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(folder) DO UPDATE SET tree = excluded.tree, left_out = excluded.left_out, logs = excluded.logs, at = excluded.at`,
+          `INSERT INTO team_folder_looks(folder, tree, left_out, head, logs, at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(folder) DO UPDATE SET tree = excluded.tree, left_out = excluded.left_out, head = excluded.head, logs = excluded.logs, at = excluded.at`,
         )
-        .run(key, look.tree, JSON.stringify(Object.fromEntries(look.left)), JSON.stringify(logs), look.finished);
+        .run(key, look.tree, JSON.stringify(Object.fromEntries(look.left)), look.head, JSON.stringify(logs), look.finished);
       this.db
         .prepare("DELETE FROM team_folder_looks WHERE folder NOT IN (SELECT folder FROM team_folder_looks ORDER BY at DESC, folder = ? DESC LIMIT ?)")
         .run(key, FOLDERS_KEPT);
@@ -1391,17 +1395,18 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   /**
    * What differs between two looks at a folder that always needs the owner: any file that is gone, and any with a
    * sensitive path. Named, as it is judged, by its path from the repository's root. A file that left the folder with
-   * its branch, when the session went on to another, isn't gone (src/branch-files.ts).
+   * its branch, when the session went on to another, isn't gone, and what was committed on that branch before counts
+   * though the folder doesn't show it any more (src/branch-files.ts).
    */
   private async between(folder: string, from: Look, to: Look): Promise<File[]> {
     const place = this.placeIn(folderKey(folder));
     const files: File[] = [];
     const changed = await this.deps.snapshots.changed(folder, from.tree, to.tree);
     const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
-    const elsewhere = gone.length ? await this.deps.snapshots.wentWithBranch(folder, from.tree, gone) : new Set<string>();
-    for (const f of changed) {
-      const file = changedFile({ ...f, branch: elsewhere.has(f.path) }, place);
-      if (file.concern) files.push(file);
+    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, gone);
+    for (const f of [...changed.map((f) => ({ ...f, branch: went.has(f.path) })), ...committed]) {
+      const file = changedFile(f, place);
+      if (file.concern && !files.some((other) => other.path === file.path && other.status === file.status)) files.push(file);
     }
     // A checkout of its own inside the folder is passed by, so a look holds no file of it, and none is compared. Where
     // a folder became one between two looks, the files seen in it before read as gone, which asks the owner: making

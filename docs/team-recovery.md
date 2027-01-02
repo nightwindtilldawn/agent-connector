@@ -133,6 +133,19 @@ So a wait that began with **Follow GitHub Actions** off is told a result once th
 is read. A wait that began with waking off is not. With either off, a wait on CI is the time its holder gave, as it
 was before.
 
+#### A holder that says in words that it waits
+
+Some agents don't report `waitingOn`. They write in a note that they wait for the checks, and end the turn. Such a
+session was asked again every minute, until its task was listed as stalled, and then nobody told it of the result. Two
+things prevent that, for the one branch the holder registered for the task, while a check of its commit still runs:
+
+- **The report's answer says how to wait.** It carries `checksRunning` with the branch, the commit, how many checks
+  run and the `waitingOn` to report. That costs no turn.
+- **The engine notes the wait itself** once a turn had nothing to show: the holder was asked for the task, moved
+  nothing and changed no file. It is a wait like any other (`ci`, 60 minutes), and its note begins with "Noted by Agent
+  Connector". The holder is woken when the checks end. A turn that changed a file begins no such wait, and the holder
+  is asked a minute after it as before.
+
 #### When no result is shown
 
 A holder that is asked at its time and sees no `checks` is told why, in one fixed word, so that it can tell checks

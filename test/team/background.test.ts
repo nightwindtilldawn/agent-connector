@@ -13,7 +13,7 @@ import type { Runner } from "../../src/development/command.ts";
 import { RESULT_NOTED } from "../../src/team-waits.ts";
 import type { AgentTask, OwnWait } from "../../src/working-claims.ts";
 import { FakeGithub, fails, type Job, passes } from "../development-github.ts";
-import type { Script } from "./agents.ts";
+import type { Script, TurnContext } from "./agents.ts";
 import { SECOND, wakes } from "./checks.ts";
 import { type Harness, rehearse } from "./harness.ts";
 import { worker } from "./scripts.ts";
@@ -70,13 +70,15 @@ interface Options {
   /** The minutes the worker says its CI check takes. */
   minutes?: number;
   plan?: TeamOptions["plan"];
+  /** It never reports a wait: it says in its note that it waits for the checks, turn after turn, until it is shown their result. */
+  inWords?: boolean;
 }
 
 /**
  * Team and development coordination on in one project, both as the owner sets them. The worker does task a on a branch
  * of its own: it commits, the commit's checks begin, it registers the branch for the task and reports that it waits.
  */
-async function world(h: Harness, github: FakeGithub, { minutes = 180, plan }: Options = {}) {
+async function world(h: Harness, github: FakeGithub, { minutes = 180, plan, inWords = false }: Options = {}) {
   const repo = repository(h);
   const { owner } = h;
   // What setUpTeam does, for a project that is its repository: development coordination is for those, and a folder the
@@ -101,27 +103,28 @@ async function world(h: Harness, github: FakeGithub, { minutes = 180, plan }: Op
   const runs: Array<ReturnType<typeof push>> = [];
   /** Every wait of its own the worker was shown, turn by turn. */
   const seen: OwnWait[] = [];
-  const does = worker({
-    sloppyFirst: ["b"],
-    starts: {
-      a: {
-        kind: "ci",
-        minutes,
-        begin: async (turn, task) => {
-          folder = repo.branch(BRANCH);
-          runs.push(push([{ name: "tests" }]));
-          const answer = await turn.call("development", { action: "register", branch: BRANCH, task: task.id });
-          assert.ok(answer.ok && answer.result.ok, JSON.stringify(answer.result));
-        },
-      },
-    },
-  });
+  /** What each report that only says so was answered. */
+  const told: Array<Record<string, any>> = [];
+  const starts = async (turn: TurnContext, task: AgentTask) => {
+    folder = repo.branch(BRANCH);
+    runs.push(push([{ name: "tests" }]));
+    const answer = await turn.call("development", { action: "register", branch: BRANCH, task: task.id });
+    assert.ok(answer.ok && answer.result.ok, JSON.stringify(answer.result));
+  };
+  const does = worker({ sloppyFirst: ["b"], ...(!inWords && { starts: { a: { kind: "ci", minutes, begin: starts } } }) });
   const script: Script = async (turn) => {
     const view = (await turn.call("list_tasks")).result as { tasks?: AgentTask[] };
     for (const t of view.tasks ?? []) {
       const claim = t.claim && "id" in t.claim ? t.claim : null;
+      if (claim?.waitingOn) seen.push(claim.waitingOn);
+      if (inWords && t.id.endsWith("-a") && (claim ? !claim.proposal && !claim.waitingOn?.checks : t.offer)) {
+        const id = claim?.id ?? (await turn.call("claim_task", { task: t.id, offer: t.offer!.id })).result.claim;
+        if (!folder) await starts(turn, t);
+        const note = "Still waiting for the checks of my branch.";
+        told.push((await turn.call("report_progress", { claim: id, progress: "in_progress", note })).result);
+        return;
+      }
       if (!claim?.waitingOn) continue;
-      seen.push(claim.waitingOn);
       if (claim.waitingOn.checks?.state !== "failed" || claim.waitingOn.due) continue;
       // A check of its commit failed. It corrects that, and waits again: on the new commit, which it registers first.
       runs.push(push([{ name: "tests" }]));
@@ -135,7 +138,7 @@ async function world(h: Harness, github: FakeGithub, { minutes = 180, plan }: Op
   };
   h.agents.script(team.worker, script);
   return {
-    ...{ team, repo, github, push, seen, settings, script },
+    ...{ team, repo, github, push, seen, settings, script, told },
     /** The run of the commit the worker first waited on, and of the one it waits on now. */
     first: () => runs[0]!,
     last: () => runs.at(-1)!,
@@ -245,6 +248,47 @@ test("Team background: a worker that waits on its branch's CI is woken once when
     await wait(h, 30);
     assert.deepEqual(problems(await finish(h, team.project)), []);
     assert.deepEqual([completions(h, "a"), sentForWaits(h), noted(h)], [1, [team.worker], ["passed"]]);
+  }));
+
+// Seen with real sessions on 2 January 2027: a worker said only in words that it waited for its branch's checks. It was
+// asked again every minute, five times, its task was listed as stalled, and nobody would have told it that they passed.
+test("Team background: a worker that only says that it waits for its branch's checks is told how to, and is asked once more at the most until they end", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { inWords: true });
+    const { team } = w;
+    await begin(h, team);
+    const commit = w.repo.head(BRANCH);
+    for (let i = 0; i < 5; i++) await w.pass();
+    // No check of its new commit had been read when it reported first. The next time one runs, and it is told so.
+    assert.deepEqual([w.told[0]!.ok, w.told[0]!.checksRunning], [true, undefined]);
+    const { says, ...running } = w.told[1]!.checksRunning;
+    assert.deepEqual(running, { branch: BRANCH, commit, running: 1 });
+    assert.match(says, /waitingOn.*"ci"/);
+    const at = await shown(h, team);
+    assert.deepEqual([w.told.length, at.work("a").waits, at.work("a").background?.kind, at.work("a").listed], [2, "background", "ci", null]);
+    assert.match(at.work("a").background!.note, /^Noted by Agent Connector: /);
+
+    w.ends(w.first(), [passes()]);
+    await w.pass();
+    assert.deepEqual([sentForWaits(h), noted(h), w.told.length], [[team.worker], ["passed"], 2], "it is woken once, for the result");
+    assert.deepEqual([w.seen.at(-1)?.checks?.state, w.seen.at(-1)?.checks?.commit], ["passed", commit]);
+    await wait(h, 30);
+    assert.deepEqual(problems(await finish(h, team.project)), []);
+  }));
+
+test("Team background: a worker that goes on working while its branch's checks run is asked as ever", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { inWords: true });
+    const { team } = w;
+    let n = 0;
+    h.agents.script(team.worker, async (turn) => {
+      turn.write("docs/part.md", `part ${++n}\n`);
+      await w.script(turn);
+    });
+    await begin(h, team);
+    for (let i = 0; i < 5; i++) await w.pass();
+    assert.ok(w.told.length >= 4, `${w.told.length} turns`);
+    assert.deepEqual([(await shown(h, team)).work("a").waits, waitsOf(h)], [null, []], "each of its turns changed a file: nothing says that it waits");
   }));
 
 test("Team background: a one-minute wait whose checks pass at once is told at the result, not at the end of its minute", () =>

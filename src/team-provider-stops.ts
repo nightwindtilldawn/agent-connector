@@ -5,9 +5,10 @@
 // asked again after a while that grows with each such turn in a row, until the provider lets a turn end by itself.
 //
 // Everything here is read from the turn records (src/turn-records.ts), which every agent's own adapter fills with how a
-// turn ended: no provider is named, and nothing is kept beside them, so a restart changes nothing. A reset time that is
-// known for the agent's account is a hint for when to ask, and no more: the session may be signed in to another one. It
-// never allows a turn, changes an account or a limit, or sends anything.
+// turn ended: no provider is named, and a restart changes nothing. A reset time that is known for the agent's account is
+// a hint for when to ask, and no more: the session may be signed in to another one. It never allows a turn, changes an
+// account or a limit, or sends anything. The one that was known for a stop is the only thing kept beside the records:
+// once it has come, the account is read anew and no longer says it.
 import type { Db } from "./db.ts";
 
 const MINUTE = 60_000;
@@ -30,6 +31,8 @@ export interface ProviderStop {
   /** When the first of them ended, and the last. */
   since: number;
   last: number;
+  /** When its account may be used again, where that is known for this stop: also once that time has come. */
+  reset: number | null;
   /** How long after `last` the session isn't asked. */
   wait: number;
 }
@@ -42,20 +45,54 @@ export interface UsageWindow {
   resetAt: number | null;
 }
 
-/** When the agent's account may be used again, as its provider says, or null: nothing is used up, or it isn't known. */
-export type UsageResets = (agent: string) => number | null;
+/** When the agent's account, used up at that time, may be used again, as its provider says, or null: nothing is used up, or it isn't known. */
+export type UsageResets = (agent: string, at: number) => number | null;
 
 /**
- * That time from an account's windows. With more than one used up, the first: which of them stopped a session isn't
- * known, and asking early costs one turn, not a night.
+ * That time from an account's windows: a reset after `at`, also one that has come since. With more than one used up,
+ * the first: which of them stopped a session isn't known, and asking early costs one turn, not a night.
  */
-export function usedUpUntil(windows: readonly UsageWindow[], now: number): number | null {
-  const resets = windows.flatMap((w) => (w.usedPercent >= 100 && w.resetAt !== null && w.resetAt > now ? [w.resetAt] : []));
+export function usedUpUntil(windows: readonly UsageWindow[], at: number): number | null {
+  const resets = windows.flatMap((w) => (w.usedPercent >= 100 && w.resetAt !== null && w.resetAt > at ? [w.resetAt] : []));
   return resets.length ? Math.min(...resets) : null;
 }
 
 const whyOf = (ended: string): ProviderStop["why"] | null => (ended === "usage-limit" ? "usage-limit" : ended === "error" ? "provider-error" : null);
 const agentOf = (session: string) => session.slice(0, session.indexOf(":"));
+
+const keeps = new WeakSet<Db>();
+/** The reset kept for that stop, or null. A ledger opened at an earlier version has no place for one. */
+function kept(db: Db, session: string, turn: number): number | null {
+  if (!keeps.has(db)) {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'team_provider_resets'").get()) return null;
+    keeps.add(db);
+  }
+  const row = db.prepare("SELECT reset_at FROM team_provider_resets WHERE session = ? AND turn = ?").get(session, turn) as { reset_at: number } | undefined;
+  return row ? Number(row.reset_at) : null;
+}
+
+/**
+ * The reset that a stop is waited for, or null. One that was known while it was to come and has come since stays that,
+ * whatever the account says by then. Until it comes the account has the word: what is no longer used up isn't waited for.
+ */
+function resetOf(db: Db, session: string, stop: { turn: number; at: number }, now: number, resets?: UsageResets): number | null {
+  const known = kept(db, session, stop.turn);
+  if (known !== null && known <= now) return known;
+  const reset = resets?.(agentOf(session), stop.at) ?? null;
+  return reset !== null && reset > stop.at ? reset : null;
+}
+
+/**
+ * Keeps what is known now of the reset that a session's last stop is waited for, before it comes. Asked at each pass
+ * over what waits for the session. It writes only what is new.
+ */
+export function keepReset(db: Db, session: string, now: number, resets?: UsageResets): void {
+  const stop = resets ? providerStop(db, session, now, resets) : null;
+  if (!stop || stop.reset === null || kept(db, session, stop.turn) === stop.reset || !keeps.has(db)) return;
+  db.prepare(
+    "INSERT INTO team_provider_resets(session, turn, reset_at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET turn = excluded.turn, reset_at = excluded.reset_at",
+  ).run(session, stop.turn, stop.reset);
+}
 
 /** What the session's last turns say of its provider: null unless the last one that ended was stopped by it. */
 export function providerStop(db: Db, session: string, now: number, resets?: UsageResets): ProviderStop | null {
@@ -68,15 +105,15 @@ export function providerStop(db: Db, session: string, now: number, resets?: Usag
   if (!last) return null;
   const why = whyOf(last.ended)!;
   const at = Number(last.at);
-  const reset = why === "usage-limit" ? (resets?.(agentOf(session)) ?? null) : null;
+  const reset = why === "usage-limit" ? resetOf(db, session, { turn: Number(last.id), at }, now, resets) : null;
   return {
     why,
     turn: Number(last.id),
     turns: stopped.length,
     since: Number(stopped.at(-1)!.at),
     last: at,
-    wait:
-      reset !== null && reset > now ? Math.min(reset + RESET.after - at, RESET.most) : Math.min(WAITS[why] * 2 ** Math.min(stopped.length - 1, 10), WAITS.most),
+    reset,
+    wait: reset !== null ? Math.min(reset + RESET.after - at, RESET.most) : Math.min(WAITS[why] * 2 ** Math.min(stopped.length - 1, 10), WAITS.most),
   };
 }
 

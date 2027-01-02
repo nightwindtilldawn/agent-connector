@@ -133,8 +133,11 @@ test("the time until a stopped session is asked again grows with each such turn 
     assert.deepEqual(
       wait(() => at - 1),
       ["usage-limit", PROVIDER_TRIES, 60],
-      "one that is over says nothing",
+      "one from before the stop says nothing",
     );
+    // Once it has come it is still what this stop is waited for.
+    const then = providerStop(db, "a:one", at + 11 * MINUTE, () => at + 10 * MINUTE);
+    assert.equal(then?.wait, 11 * MINUTE);
     // Once one ended by itself, or was cut off, its provider is no reason any more.
     for (const other of ["finished", "interrupted", "unknown"]) {
       turn(other);
@@ -232,6 +235,59 @@ test("a known reset is waited for, and a limit that outlasts every try is listed
     assert.equal(await nextTurn(s, WORKER, s.read, 300), null);
   }));
 let resetAt: number | null = null;
+
+// Found by the independent review of 2 January 2027: once the reset had come, it was no longer known, and the session
+// waited as long as it does without one. With a reset after 10 minutes that was an hour, and with one after 3 hours it
+// was asked before the minute was over.
+test("a reset stays what its stop is waited for once it has come, whatever the usage says by then, and after a restart", async () => {
+  for (const [minutes, tries] of [
+    [10, 5],
+    [180, 1],
+  ] as const)
+    for (const after of ["stale", "fresh", "restart"] as const) {
+      let windows = [{ label: "5h", usedPercent: 100, resetAt: null as number | null }];
+      await within({ usage: () => windows }, async (s) => {
+        await begun(s);
+        s.endings.set(WORKER, "usage-limit");
+        for (let i = 0; i < tries; i++) await nextTurn(s, WORKER);
+        const reset = Date.now() + minutes * MINUTE;
+        windows = [{ label: "5h", usedPercent: 100, resetAt: reset }];
+        const due = reset + MINUTE;
+        const what = `a reset after ${minutes} minutes, then a ${after} reading`;
+        for (let i = 0; i < minutes; i++) {
+          await s.timers();
+          s.pass(MINUTE);
+        }
+        assert.ok(Date.now() >= reset && Date.now() < due, what);
+        // The account is read anew right after its reset: nothing of the next window is used yet.
+        if (after !== "stale") windows = [{ label: "5h", usedPercent: 0, resetAt: reset + 300 * MINUTE }];
+        if (after === "restart") await s.restart();
+        await s.timers();
+        assert.deepEqual([waitOf(s, WORKER)?.hold, waitOf(s, WORKER)?.askAgainAt, s.waiting.length], ["usage-limit", due, 0], what);
+        s.pass(MINUTE);
+        await s.timers();
+        assert.ok(
+          s.waiting.some((w) => w.to === WORKER),
+          `${what}: it is asked a minute after the reset`,
+        );
+      });
+    }
+});
+
+test("a reset that is no longer said before it came isn't waited for", () =>
+  within({ usage: () => [{ label: "5h", usedPercent: used, resetAt }] }, async (s) => {
+    await begun(s);
+    s.endings.set(WORKER, "usage-limit");
+    await nextTurn(s, WORKER);
+    resetAt = Date.now() + 180 * MINUTE;
+    await passes(s, 2);
+    assert.equal(waitOf(s, WORKER)?.askAgainAt, resetAt + MINUTE);
+    // The account may be used again sooner: its plan was changed, or the session signed in to another one.
+    used = 12;
+    const asked = await nextTurn(s, WORKER);
+    assert.ok(asked! <= 6, `asked ${asked} minutes after its last turn`);
+  }));
+let used = 100;
 
 test("a worker that is there but stopped keeps its task unless the policy says otherwise; then a listed one is named after the grace time, and not one the same provider stops", () =>
   within({ peer: ["list_tasks", "claim_task", "report_progress", "release_task"] }, async (s) => {

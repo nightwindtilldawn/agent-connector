@@ -28,7 +28,7 @@ import {
 } from "./api-types.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { Presence, TeamAutonomy } from "./team-autonomy.ts";
-import type { ProviderStop, UsageWindow } from "./team-provider-stops.ts";
+import { PROVIDER_TRIES, type ProviderStop, type UsageWindow } from "./team-provider-stops.ts";
 import { heldWords, ownerReasons, ownerWaitWords, policyWords, waitsForOwner, whereWords } from "./team-report.ts";
 import type { Hold } from "./team-review-rounds.ts";
 import type { Wait } from "./team-waits.ts";
@@ -730,6 +730,18 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     if (!stop) continue;
     stopped.add(agentOf(session));
     const why = stop.why === "usage-limit" ? "a usage limit" : "an error of its provider";
+    if (stop.turns >= PROVIDER_TRIES) {
+      const other = policy?.replaceStopped;
+      line(
+        "sessions",
+        other ? "if" : "now",
+        "session-tries-spent",
+        `This session's last ${stop.turns} turns all ended at ${why}. It isn't asked again by itself, and what it was asked for is listed as stalled.${other ? " Its work goes on only where the policy lists a session that may take its place." : ""}`,
+        `Once its provider lets it work again, open the session and tell it to go on.${other ? "" : " Or name another session for its task."}`,
+        { session },
+      );
+      continue;
+    }
     line(
       "sessions",
       "if",

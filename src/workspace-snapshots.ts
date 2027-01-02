@@ -13,7 +13,7 @@
 // whole workspaces that are a drive, a home folder or one of its top folders,
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
-import { ASKED_MOST, contentId, type GoneFile, wentWithBranch } from "./branch-files.ts";
+import { contentId, type LeftBehind, leftBehind } from "./branch-files.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -560,12 +560,17 @@ export class WorkspaceSnapshots {
   }
 
   /**
-   * Of files a snapshot held that are gone from the workspace since, those that went with the branch they are on and
-   * weren't deleted (src/branch-files.ts). Asked right after the later snapshot, as the checkout is now.
+   * Of the files that are gone from a workspace since a snapshot, those that went with a branch it left and weren't
+   * deleted, and what was committed there before (src/branch-files.ts). `marks`: where its HEAD stood right after that
+   * snapshot, and after the later one.
    */
-  async wentWithBranch(cwd: string, tree: string, paths: readonly string[]): Promise<ReadonlySet<string>> {
-    if (!paths.length || paths.length > ASKED_MOST) return new Set();
-    const held = await this.serial(cwd, async () => {
+  leftBehind(cwd: string, tree: string, marks: { from: string | null; to: string | null }, gone: readonly string[]): Promise<LeftBehind> {
+    return leftBehind(cwd, marks, gone, (paths) => this.heldIds(cwd, tree, paths));
+  }
+
+  /** For each of these files a snapshot holds, the ids git would give it: as it is there, and with the line endings a repository may keep. */
+  private heldIds(cwd: string, tree: string, paths: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    return this.serial(cwd, async () => {
       const { env } = this.store(cwd);
       const wanted = new Set(paths);
       const ids = new Map<string, string>();
@@ -574,15 +579,14 @@ export class WorkspaceSnapshots {
         const [mode, , id] = entry.slice(0, at).split(" ");
         if (mode?.startsWith("100") && wanted.has(entry.slice(at + 1))) ids.set(entry.slice(at + 1), id);
       }
-      const gone: GoneFile[] = [];
+      const held = new Map<string, readonly string[]>();
       for (const [path, id] of ids) {
         // A repository can keep a text with other line endings than its checkout has.
         const text = await run(["cat-file", "blob", id], env).catch(() => null);
-        gone.push({ path, ids: text?.includes("\r\n") ? [id, contentId(Buffer.from(text.replaceAll("\r\n", "\n")))] : [id] });
+        held.set(path, text?.includes("\r\n") ? [id, contentId(Buffer.from(text.replaceAll("\r\n", "\n")))] : [id]);
       }
-      return gone;
-    }).catch((): GoneFile[] => []);
-    return wentWithBranch(cwd, held);
+      return held;
+    });
   }
 
   /** The earlier states of a workspace that are still compared with, in place of those named before: tidy leaves them. */

@@ -88,6 +88,7 @@ import { type HandoffReading, handedOver } from "./team-handoffs.ts";
 import { type ReviewHistory, reviewHistory, rulingOn, type VerdictRuling } from "./team-review-history.ts";
 import {
   beginWait,
+  CHECKS_RUNNING,
   type ChecksSeen,
   type ChecksSource,
   type ChecksUnknown,
@@ -95,8 +96,10 @@ import {
   endWait,
   followed,
   lookedAt,
+  NOTED_WAIT,
   openWait,
   seenChecks,
+  stillRunning,
   WAIT_KINDS,
   WAIT_LIMITS,
   type WaitKind,
@@ -927,6 +930,18 @@ export class WorkClaims {
       checks: (wait) => {
         const source = deps.teamWork?.checks?.();
         return source ? seenChecks(db, source, wait) : null;
+      },
+      waitsOnChecks: (claim, at) => {
+        const source = deps.teamWork?.checks?.();
+        const held = this.row<{ session: string; project: string; task: string }>(
+          "SELECT session, project, task FROM work_claims WHERE id = ? AND state = 'active'",
+          claim,
+        );
+        const on = source && held ? stillRunning(source, held) : null;
+        if (!on || waitsOf(db, claim) >= WAIT_LIMITS.perClaim) return false;
+        beginWait(db, { claim, task: held!.task, ...NOTED_WAIT, on: { branch: on.branch, head: on.head } }, at);
+        this.team.waitsInBackground(held!.task, at);
+        return true;
       },
       causes: deps.teamWork?.causes,
     };
@@ -2366,12 +2381,16 @@ export class WorkClaims {
       const wait = waiting ? beginWait(this.db, { claim: claim.id, task: task.id, ...waiting, on }, at) : null;
       if (!wait) endWait(this.db, claim.id, "reported", at);
       if (wait) this.team.waitsInBackground(task.id, at);
+      // A holder that says in words that it waits isn't taken by them. Where its branch's checks run, it is told how to.
+      const source = !wait && !proposalId && progress !== "blocked" && this.team.named(task.id) !== null ? this.deps.teamWork?.checks?.() : undefined;
+      const running = source ? stillRunning(source, { session: claim.session, project: claim.project, task: task.id }) : null;
       return {
         ok: true,
         claim: claim.id,
         note: seq,
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
         ...(wait && { waitingUntil: iso(wait.until), ...(wait.on && { follows: { branch: wait.on.branch, commit: wait.on.head } }) }),
+        ...(running && { checksRunning: { branch: running.branch, commit: running.head, running: running.running, says: CHECKS_RUNNING } }),
         ...(proposalId && {
           proposal: proposalId,
           awaiting: !this.team.byRule(task.id)

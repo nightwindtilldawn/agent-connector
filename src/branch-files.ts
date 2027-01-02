@@ -2,75 +2,217 @@
 // session that finishes one task on its branch and begins the next one's branch from `main` leaves the first task's
 // files behind: they are gone from the folder and stand in the repository as they were. Without this every such file was
 // called deleted, and a deletion is the owner's, so a worker with more than one branch couldn't finish a task by itself.
-import { execFile } from "node:child_process";
+//
+// That a branch has such a file somewhere in its history shows nothing: somebody may have deleted it there, or have
+// deleted a copy of it here. What shows it is git's own record of where this checkout's HEAD went (its reflog). Between
+// two looks at a folder it says at which commit each branch was left, and that commit says whether the file was still
+// there. What was committed on a branch before it was left is told too: the folder doesn't show it any more.
+import { execFile, type ExecFileException } from "node:child_process";
 import { createHash } from "node:crypto";
-
-/** A file that is gone from a folder, by its path from there, with what it held by then. */
-export interface GoneFile {
-  path: string;
-  /** The ids git would give what it held: as it stood there, and with the line endings a repository may keep. */
-  ids: readonly string[];
-}
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { checkoutRoot, headFolderOf } from "./messaging/git-project.ts";
 
 /** How many files are asked about at once. With more gone than that nothing is said of any. */
 export const ASKED_MOST = 1000;
+/** More than this was never written to a checkout's record between two looks. */
+const LOG_MOST = 4 * 1024 * 1024;
 
 /** The id git gives a file with this text. */
 export const contentId = (text: Buffer) => createHash("sha1").update(`blob ${text.length}\0`).update(text).digest("hex");
 
-/** Each time a file of these was written or removed in the history of `revs`, by its path from the folder, and the id of what it held then. */
-function history(folder: string, revs: readonly string[], paths: readonly string[], ms: number): Promise<Map<string, Set<string>>> {
-  // The folder's own repository answers. Nothing is fetched, and no program is run that a repository or its owner named.
+/** What changed, as git names it: `old` is the path a renamed file had before. */
+export interface Changed {
+  status: "A" | "M" | "D" | "R";
+  path: string;
+  old?: string;
+}
+
+/** What the branches that a checkout left between two looks at it show. */
+export interface LeftBehind {
+  /** Of the files that are gone, those that went with a branch which still has them. */
+  went: ReadonlySet<string>;
+  /** What was committed on a branch before it was left, and differs from what the folder held at the first look. */
+  committed: readonly Changed[];
+}
+const NOTHING: LeftBehind = { went: new Set(), committed: [] };
+
+interface Move {
+  from: string;
+  to: string;
+  said: string;
+}
+
+function checkoutOf(folder: string): string | null {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    if (checkoutRoot(dir)) return dir;
+    if (dirname(dir) === dir) return null;
+  }
+}
+
+/** A part of the record of a checkout's HEAD, from `at` on and a line more before it, or null where there is none. */
+function record(folder: string, at?: number): { text: string; size: number } | null {
+  const root = checkoutOf(folder);
+  const place = root && headFolderOf(root);
+  if (!place) return null;
+  let file: number;
+  try {
+    file = openSync(join(place, "logs", "HEAD"), "r");
+  } catch {
+    return null;
+  }
+  try {
+    const { size } = fstatSync(file);
+    const start = Math.max(0, (at ?? size) - 8192);
+    if (size - start > LOG_MOST) throw new Error("the record of the checkout's branches grew too much");
+    const bytes = Buffer.alloc(Math.max(0, size - start));
+    readSync(file, bytes, 0, bytes.length, start);
+    return { text: bytes.toString("latin1"), size };
+  } finally {
+    closeSync(file);
+  }
+}
+
+const moveOf = (line: string): Move | null => {
+  const m = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) [^\t]*(?:\t(.*))?$/.exec(line);
+  return m && { from: m[1], to: m[2], said: m[3] ?? "" };
+};
+
+/**
+ * Where a folder's checkout stands in git's record of its HEAD: how long that is, and the commit it ends at. Read right
+ * after a look at the folder, so that whatever it says later happened after the look. Null where there is no checkout,
+ * or git keeps no such record for it: then nothing is ever said to have gone with a branch.
+ */
+export function headMark(folder: string): string | null {
+  try {
+    const found = record(folder);
+    const last = found && moveOf(found.text.trimEnd().split("\n").at(-1)!);
+    return last ? `${found.size} ${last.to}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where HEAD went between two marks. It throws where the record isn't the one they were taken from any more. */
+function moves(folder: string, from: string, to: string): Move[] {
+  const [[start, commit], [end, last]] = [from, to].map((mark) => mark.split(" "));
+  const length = Number(end) - Number(start);
+  const found = length < 0 ? null : record(folder, Number(start));
+  if (!found || found.size < Number(end)) throw new Error("git's record of the checkout's branches was written anew");
+  const text = found.text.slice(0, found.text.length - (found.size - Number(end)));
+  const lines = (part: string) => part.split("\n").filter(Boolean).map(moveOf);
+  const before = lines(text.slice(0, text.length - length)).at(-1);
+  const since = length ? lines(text.slice(text.length - length)) : [];
+  let at = commit;
+  for (const move of since) {
+    if (move?.from !== at) throw new Error("git's record of the checkout's branches can't be followed");
+    at = move.to;
+  }
+  if (before?.to !== commit || at !== last) throw new Error("git's record of the checkout's branches was written anew");
+  return since as Move[];
+}
+
+/** One answer of the folder's own repository. Nothing is fetched, and no program is run that a repository or its owner named. */
+function ask(folder: string, args: readonly string[], ms: number, stdin = ""): Promise<string> {
   const env = {
     ...process.env,
     ...{ GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_COMMON_DIR: undefined },
     GIT_NO_LAZY_FETCH: "1",
     GIT_OPTIONAL_LOCKS: "0",
   };
-  const args = [
-    "--literal-pathspecs",
-    ...["-c", "core.fsmonitor=false", "-c", "core.quotepath=off", "-c", "log.showRoot=true"],
-    ...["log", "--full-history", "-m", "--no-renames", "--no-ext-diff", "--no-show-signature", "--no-color"],
-    ...["--relative", "--raw", "--no-abbrev", "--format=", "-z", ...revs, "--stdin"],
-  ];
+  const safe = ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=off"];
   return new Promise((done, fail) => {
-    const child = execFile("git", args, { cwd: folder, env, maxBuffer: 50 * 1024 * 1024, timeout: ms, windowsHide: true }, (error, out) => {
-      if (error) return fail(error);
-      const found = new Map<string, Set<string>>();
-      const parts = out.split("\0");
-      // ":<mode> <mode> <id before> <id after> <letter>", then the path.
-      for (let i = 0; i + 1 < parts.length; i++) {
-        const head = /^\s*:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*$/.exec(parts[i]);
-        if (!head) continue;
-        const path = parts[++i];
-        found.set(path, (found.get(path) ?? new Set()).add(head[1]));
-      }
-      done(found);
-    });
+    const ended = (error: ExecFileException | null, out: string) => (error ? fail(error) : done(out));
+    const child = execFile("git", [...safe, ...args], { cwd: folder, env, maxBuffer: 50 * 1024 * 1024, timeout: ms, windowsHide: true }, ended);
     child.stdin?.on("error", () => {}); // git may be gone before it has read it all: its own failure says so
-    child.stdin?.end(["--", ...paths, ""].join("\n"));
+    child.stdin?.end(stdin);
   });
 }
 
+/** The id of what each commit has at each path of the folder, or null where it has no file there. */
+async function filesAt(
+  folder: string,
+  commits: readonly string[],
+  paths: readonly string[],
+  ms: number,
+): Promise<(commit: string, path: string) => string | null> {
+  const inside = relative(checkoutOf(folder) ?? folder, folder).replaceAll("\\", "/");
+  const names = [...new Set(commits)].flatMap((c) => paths.map((p) => [c, p] as const));
+  const asked = names.map(([c, p]) => `${c}:${inside ? `${inside}/` : ""}${p}\n`).join("");
+  const said = names.length ? (await ask(folder, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], ms, asked)).split("\n") : [];
+  const ids = new Map(names.map(([c, p], i) => [`${c}:${p}`, /^blob ([0-9a-f]{40,64})$/.exec(said[i] ?? "")?.[1] ?? null]));
+  return (commit, path) => ids.get(`${commit}:${path}`) ?? null;
+}
+
 /**
- * Which of these files went with a branch. For each of them both must hold:
- * - The history of what the folder has checked out now never had a file by that path. So nobody removed it there: a file
- *   that was deleted, in the folder or by a commit, stood in that history before.
- * - A branch still has it in its own history, with what it held in the folder. So nothing of it is lost.
+ * What the branches show that a checkout left between two looks at its folder (`headMark`, taken after each).
+ * `held`: the ids git would give what the folder held at the first look at each of these paths.
  *
- * Any other file is gone for all anybody can tell, and so is each of them where git can't say, or not in time.
+ * A file that is gone went with its branch only where all of this holds:
+ * - The commit at which the branch of the first look was left has it. So nobody had taken it out of that branch.
+ * - It is there as the folder held it, or what was committed since is told (`committed`). So nothing of it was dropped.
+ * - A branch of the repository still has that commit.
+ * - The commit at which the checkout came to its present branch doesn't have it. So it wasn't taken out of this one.
+ *
+ * It throws where git can't say what happened between the looks, or not in time.
  */
-export async function wentWithBranch(folder: string, gone: readonly GoneFile[], ms = 10_000): Promise<ReadonlySet<string>> {
-  const asked = gone.filter((f) => !/[\r\n]/.test(f.path));
-  if (!asked.length || gone.length > ASKED_MOST) return new Set();
-  const paths = asked.map((f) => f.path);
-  try {
-    const [here, elsewhere] = await Promise.all([
-      history(folder, ["HEAD"], paths, ms),
-      history(folder, ["--branches", "--remotes", "--not", "HEAD"], paths, ms),
-    ]);
-    return new Set(asked.filter((f) => !here.has(f.path) && f.ids.some((id) => elsewhere.get(f.path)?.has(id))).map((f) => f.path));
-  } catch {
-    return new Set();
+export async function leftBehind(
+  folder: string,
+  marks: { from: string | null; to: string | null },
+  gone: readonly string[],
+  held: (paths: readonly string[]) => Promise<ReadonlyMap<string, readonly string[]>>,
+  ms = 10_000,
+): Promise<LeftBehind> {
+  const { from, to } = marks;
+  if (from === null || to === null || from === to) return NOTHING;
+  // Each stay on a branch: the commit it began at, and the one it was left at.
+  const stays = [{ start: from.split(" ")[1], end: from.split(" ")[1] }];
+  for (const move of moves(folder, from, to))
+    if (/^checkout: moving from /.test(move.said)) stays.push({ start: move.to, end: move.to });
+    else stays.at(-1)!.end = move.to;
+  const last = stays.pop()!;
+  if (!stays.length) return NOTHING;
+  const [first] = stays;
+
+  const committed: Changed[] = [];
+  for (const stay of stays) {
+    if (stay.start === stay.end) continue;
+    const args = ["diff-tree", "-r", "-M", "-z", "--no-ext-diff", "--relative", "--name-status", stay.start, stay.end];
+    const parts = (await ask(folder, args, ms)).split("\0");
+    const its: Changed[] = [];
+    for (let i = 0; i + 1 < parts.length; ) {
+      const letter = parts[i++][0];
+      if (letter === "R" || letter === "C") its.push({ status: "R", old: parts[i++], path: parts[i++] });
+      else its.push({ status: letter === "A" || letter === "D" ? letter : "M", path: parts[i++] });
+    }
+    if (stay !== first) {
+      committed.push(...its);
+      continue;
+    }
+    // What the folder held at the first look and was only committed since didn't change.
+    const there = its.filter((f) => f.status !== "D" && !/[\r\n]/.test(f.path)).slice(0, ASKED_MOST);
+    const [had, now] = [
+      await held(there.map((f) => f.path)),
+      await filesAt(
+        folder,
+        [stay.end],
+        there.map((f) => f.path),
+        ms,
+      ),
+    ];
+    const same = new Set(there.filter((f) => had.get(f.path)?.includes(now(stay.end, f.path) ?? "")));
+    committed.push(...its.filter((f) => !same.has(f)));
   }
+
+  const asked = gone.length > ASKED_MOST ? [] : gone.filter((path) => !/[\r\n]/.test(path));
+  const went = new Set<string>();
+  if (asked.length && (await ask(folder, ["for-each-ref", "--count=1", "--contains", first.end, "refs/heads", "refs/remotes"], ms)).trim()) {
+    const [had, at] = [await held(asked), await filesAt(folder, [first.start, first.end, last.start], asked, ms)];
+    for (const path of asked) {
+      const left = at(first.end, path);
+      if (left === null || at(last.start, path) !== null) continue;
+      if (had.get(path)?.includes(left) || left !== at(first.start, path)) went.add(path);
+    }
+  }
+  return { went, committed };
 }
