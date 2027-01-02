@@ -114,7 +114,7 @@ function Activity({
   const { value: current, updatedAt, request, loading, failure } = useUsage(changes, read);
   const usage = current?.usage;
   const total = usage && aggregate(usage.models);
-  const coverage = cursorCoverage(usage?.availability?.["grok-acp"], !!usage?.cursorReading);
+  const coverage = cursorCoverage(usage?.availability?.["grok-acp"]);
   const [metric, pick] = useState<Metric>("tokens");
   return (
     <UsageContext.Provider

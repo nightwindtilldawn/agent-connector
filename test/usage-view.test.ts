@@ -326,8 +326,9 @@ test("Statistics and Usage represent partial Cursor measurements without treatin
       createElement(UsageSummary, { agent: "grok-acp", onOpen() {} }),
     ),
   );
-  assert.match(html, /15/);
-  assert.match(html, /Recorded tokens/);
+  assert.match(html, /15<small> tokens<\/small><\/div><span>Grok models · Last 7 days/);
+  // What is missing could be a third-party model's, so no use is claimed.
+  assert.match(html, /None recorded<\/div><span>Third-party models · Last 7 days/);
   assert.match(html, /Some Cursor desktop token counts are missing. Recorded totals are incomplete/);
   assert.doesNotMatch(html, /No recorded usage/);
 });
@@ -390,33 +391,75 @@ test("Cursor report and summary agree, and the warning does not leak to other in
   }
 });
 
-test("Cursor desktop snapshot stays labeled, does not inflate totals, and respects the model and provider", () => {
-  const render = (agent: string, filter = "", historic = false) => {
-    const usage = {
-      models: historic ? [{ agent: "grok-acp", period: 0, model: "grok-4.7", input: 10, output: 5, requests: null }] : [],
-      charges: [],
-      availability: { "grok-acp": "unavailable" },
-      cursorReading: { at: checked, model: "grok-4.7", input: 120, output: 18, cacheRead: 90, cacheWrite: 10 },
-    };
-    const value = { usage, edges: usageEdges(7), days: 7 };
-    return renderToStaticMarkup(
+test("Cursor's logged desktop calls are counted as its usage, under each model and as desktop sessions", () => {
+  const row = { agent: "grok-acp", period: 0, requests: 2, origin: "cursor-log" };
+  const usage = {
+    models: [
+      { ...row, model: "grok-4.7", input: 120_000, output: 5_000 },
+      { ...row, model: "claude-opus-5.6", input: 30_000, output: 1_000 },
+    ],
+    charges: [],
+  };
+  const render = (filter = "") =>
+    renderToStaticMarkup(
       createElement(
         UsageContext.Provider,
-        { value },
-        filter ? null : createElement(UsageSummary, { agent }),
-        createElement(SourceReport, { agent, filter, setFilter() {} }),
+        { value: { usage, edges: usageEdges(7), days: 7 } },
+        filter ? null : createElement(UsageSummary, { agent: "grok-acp" }),
+        createElement(SourceReport, { agent: "grok-acp", filter, setFilter() {} }),
       ),
     );
-  };
-  const only = render("grok-acp");
-  assert.match(only, /Latest desktop reading/);
-  assert.match(only, /138/);
-  assert.doesNotMatch(only, /238|No recorded tokens|Recorded tokens ·/);
-  const both = render("grok-acp", "", true);
-  assert.match(both, /15/);
-  assert.match(both, /Recorded tokens/);
-  assert.match(both, /Single reading, excluded from totals/);
-  assert.doesNotMatch(both, /153 tokens/);
-  assert.doesNotMatch(render("grok-acp", "other"), /Latest desktop reading/);
-  assert.doesNotMatch(render("codex"), /Latest desktop reading/);
+  const all = render();
+  assert.match(all, /<strong>156K<\/strong>/);
+  assert.match(all, /Desktop session/);
+  assert.match(all, /Claude Opus 5\.6<\/strong><small>Third party/);
+  assert.doesNotMatch(all, /Latest desktop reading|excluded from totals|unavailable for Cursor desktop/);
+  assert.match(render("claude-opus-5.6"), /31K/);
+});
+
+test("Cursor has one meter for Grok models and one for third-party models, in the summary and the report", () => {
+  const row = { agent: "grok-acp", period: 0, requests: 2, input: 0, output: 0 };
+  const models = [
+    { ...row, model: "grok-4.7", origin: "cursor-log", input: 120_000 },
+    { ...row, model: "grok-4.7-build", origin: "grok", output: 5_000 },
+    { ...row, model: "gemini-4-neon", origin: "cursor-log", input: 30_000 },
+    { ...row, model: "claude-opus-5.6", origin: "cursor-log", output: 1_000 },
+    { ...row, model: "Unknown", origin: "cursor-cloud", input: 7_000 },
+    // Another agent's own use of the same model is no part of either.
+    { ...row, agent: "claude", model: "claude-opus-5.6", input: 900_000 },
+  ];
+  type Shown = { usage?: object; failed?: boolean; filter?: string };
+  const render = ({ usage = { models, charges: [] }, failed, filter = "" }: Shown, kind: "summary" | "report") =>
+    renderToStaticMarkup(
+      createElement(
+        UsageContext.Provider,
+        { value: { usage, failed, edges: usageEdges(7), days: 7 } },
+        kind === "summary" ? createElement(UsageSummary, { agent: "grok-acp" }) : createElement(SourceReport, { agent: "grok-acp", filter, setFilter() {} }),
+      ),
+    );
+  const summary = render({}, "summary");
+  assert.match(summary, /125K<small> tokens<\/small><\/div><span>Grok models · Last 7 days/);
+  assert.match(summary, /31K<small> tokens<\/small><\/div><span>Third-party models · Last 7 days/);
+  assert.match(summary, /Other or unnamed models · 7K tokens/);
+  // The report's model filter is for its chart. The meters stay whole.
+  for (const filter of ["", "gemini-4-neon"]) {
+    const report = render({ filter }, "report");
+    assert.match(report, /Grok models · Last 7 days<\/small><strong>125K tokens/);
+    assert.match(report, /Third-party models · Last 7 days<\/small><strong>31K tokens/);
+    assert.match(report, /Other or unnamed models · 7K tokens/);
+  }
+  const grokOnly = { models: models.slice(0, 2), charges: [] };
+  assert.match(render({ usage: grokOnly }, "report"), /Third-party models · Last 7 days<\/small><strong>None recorded/);
+  assert.doesNotMatch(render({ usage: grokOnly }, "report"), /Other or unnamed/);
+  const unavailable = { ...grokOnly, availability: { "grok-acp": "unavailable" } };
+  assert.match(render({ usage: unavailable }, "report"), /Third-party models · Last 7 days<\/small><strong>Unavailable/);
+  for (const [failed, text] of [
+    [true, "Unavailable"],
+    [false, "Reading…"],
+  ] as const) {
+    const html = renderToStaticMarkup(
+      createElement(UsageContext.Provider, { value: { failed, edges: usageEdges(7), days: 7 } }, createElement(UsageSummary, { agent: "grok-acp" })),
+    );
+    assert.equal(html.split(`<div class="manage-stat">${text}</div>`).length, 3, text);
+  }
 });

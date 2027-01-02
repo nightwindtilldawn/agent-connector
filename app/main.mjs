@@ -258,30 +258,12 @@ function main() {
     const result = await summary;
     return allowed() ? result : null;
   });
-  ipcMain.handle("api-setup:open", async (event, provider, workspace = false, intent) => {
-    if (
-      typeof workspace !== "boolean" ||
-      (intent !== undefined && intent !== (workspace ? "reporting" : "limits")) ||
-      (workspace && !["openai-api", "claude-agent"].includes(provider)) ||
-      setupOpen ||
-      !fromWorkbench(event) ||
-      !win.isFocused() ||
-      !sameOrigin(event.senderFrame.url) ||
-      process.platform !== "win32"
-    )
-      return false;
+  /** Opens one private window over the workbench, and answers once it's closed. */
+  async function openPrivate(event, options) {
+    if (setupOpen || !fromWorkbench(event) || !win.isFocused() || !sameOrigin(event.senderFrame.url) || process.platform !== "win32") return false;
     setupOpen = true;
     try {
-      const editor = await setupWindow({
-        parent: win,
-        provider,
-        workspace,
-        limitsOnly: intent === "limits",
-        reporting: intent === "reporting",
-        node: findNode().file,
-        theme: windowTheme,
-        root: process.env.LOCALAPPDATA,
-      });
+      const editor = await setupWindow({ parent: win, node: findNode().file, theme: windowTheme, ...options });
       if (!editor.isDestroyed()) await new Promise((done) => editor.once("closed", done));
       return true;
     } catch {
@@ -289,7 +271,25 @@ function main() {
     } finally {
       setupOpen = false;
     }
+  }
+  ipcMain.handle("api-setup:open", (event, provider, workspace = false, intent) => {
+    if (
+      typeof workspace !== "boolean" ||
+      (intent !== undefined && intent !== (workspace ? "reporting" : "limits")) ||
+      (workspace && !["openai-api", "claude-agent"].includes(provider)) ||
+      provider === "cursor-cloud"
+    )
+      return false;
+    return openPrivate(event, {
+      provider,
+      workspace,
+      limitsOnly: intent === "limits",
+      reporting: intent === "reporting",
+      root: process.env.LOCALAPPDATA,
+    });
   });
+  // The key for reading cloud usage belongs to this engine's data folder.
+  ipcMain.handle("usage-key:open", (event, source) => source === "cursor-cloud" && openPrivate(event, { provider: source, root: dataDir }));
   // The page's theme (light or dark, System already resolved): the title bar's controls follow it at once.
   ipcMain.on("theme:set", (event, value) => {
     const theme = themeName(value);

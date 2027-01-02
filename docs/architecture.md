@@ -18,7 +18,7 @@ functional boundaries, the infrastructure shared between them, and its security 
   - Messaging: [pull replies](pull-replies-design.md), [Grok CLI](grok-cli-integration.md),
     [MCP readiness](mcp-readiness.md).
   - Billing and owner decisions: [billing choices](subscription-only.md), [what was tested](billing-qualification.md),
-    [owner-only operations](operation-authorization.md).
+    [owner-only operations](operation-authorization.md), [Cursor cloud usage](cursor-cloud-usage.md).
   - Installed clients: [checks and upgrades](client-qualification.md), [Claude diagnostic](diagnostic-compatibility.md),
     [its ledger](diagnostic-ledger.md), [Claude builds for memory tasks](claude-compatibility.md),
     [Capability Registry](provider-capability-registry.md), [model selection](model-selection.md).

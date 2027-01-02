@@ -99,7 +99,6 @@ export function ReleaseFields({
             const ids = names.filter((id) => modelGroup(id) === key);
             if (key === "unknown" && !ids.length) return null;
             const stats = aggregate(rows.filter((r) => modelGroup(r.model) === key));
-            const latest = usage?.cursorReading;
             return (
               <Button
                 key={key}
@@ -121,15 +120,7 @@ export function ReleaseFields({
                 )}
                 <span>
                   <strong>{sources[key]}</strong>
-                  <small>
-                    {stats
-                      ? amount(stats.tokens) + " tokens"
-                      : !ids.length
-                        ? "No models loaded"
-                        : latest && modelGroup(latest.model) === key
-                          ? "Latest · " + amount(latest.input + latest.output) + " tokens"
-                          : "Usage unavailable"}
-                  </small>
+                  <small>{stats ? amount(stats.tokens) + " tokens" : !ids.length ? "No models loaded" : "Usage unavailable"}</small>
                 </span>
                 <span className="agent-check">{key === source && <CheckIcon />}</span>
               </Button>

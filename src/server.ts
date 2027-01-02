@@ -204,7 +204,8 @@ export interface ServerOptions {
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
   nativeUsage?: () => NativeBuildAvailability;
-  cursorReading?: () => import("./api-types.ts").CursorReading | undefined;
+  /** What is known of each agent's runs on the provider's own computers, for the desktop app. */
+  cloudUsage?: () => NonNullable<import("./api-types.ts").AgentUsage["cloud"]>;
   /** The Provider Capability Registry, for its read-only Settings page. */
   registry?: Registry;
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
@@ -267,7 +268,7 @@ export function startServer({
   claudeQualification,
   boundServer,
   nativeUsage = nativeBuildAvailability,
-  cursorReading,
+  cloudUsage,
   externalShutdown = false,
   claudeReadPilot,
   sessionMemory,
@@ -1400,8 +1401,7 @@ export function startServer({
           if (!edges) return json(res, 400, { error: "edges: 2 to 400 increasing times" });
           const agents = url.searchParams.get("view") === "agents";
           const report = agents ? agentUsage(db, edges, desktopOwner) : stats(db, edges);
-          const reading = desktopOwner && agents && cursorReading?.();
-          if (reading && reading.at >= edges[0] && reading.at < edges[edges.length - 1]) Object.assign(report, { cursorReading: reading });
+          if (desktopOwner && agents && cloudUsage) Object.assign(report, { cloud: cloudUsage() });
           const availability = cursorAvailability(nativeUsage());
           if (availability) report.availability = availability;
           return json(res, 200, report);

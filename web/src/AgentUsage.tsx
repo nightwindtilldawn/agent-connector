@@ -6,8 +6,9 @@ import type { AgentUsage as Usage, ModelUsage, NativeReleaseView } from "../../s
 import { AGENTS, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
-import { aggregate, amount, cursorCoverage, series } from "./agent-usage.ts";
+import { aggregate, amount, cursorCoverage, cursorMeters, series } from "./agent-usage.ts";
 import { originLabel } from "../../src/grok-usage.ts";
+import { CloudUsage } from "./CloudUsage.tsx";
 import { Button, ChevronRightIcon, Picker, Disclosure, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
 export const UsageContext = createContext<{
@@ -109,42 +110,13 @@ export function UsageModel({ models, filter, setFilter }: { models: string[] } &
   );
 }
 
-export function CursorSnapshot({ reading, prominent = false }: { reading: NonNullable<Usage["cursorReading"]>; prominent?: boolean }) {
-  const tokens = amount(reading.input + reading.output, true);
-  const when = new Date(reading.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  return (
-    <>
-      {prominent && (
-        <div className="manage-stat">
-          {tokens} <small>tokens</small>
-        </div>
-      )}
-      <div>Latest desktop reading{!prominent && " · " + tokens + " tokens"}</div>
-      <CardHelp>
-        {modelName(reading.model)} · {when} · Single reading, excluded from totals.
-      </CardHelp>
-      <Disclosure summary="Token details">
-        <CardHelp>
-          {amount(reading.input, true)} input (including {amount(reading.cacheRead, true)} cache read and {amount(reading.cacheWrite, true)} cache write) ·{" "}
-          {amount(reading.output, true)} output.
-        </CardHelp>
-        <CardHelp>
-          From this device’s Cursor log. The reading has no account, session or request ID. Readings may overlap, so they can’t establish total usage or
-          charges.
-        </CardHelp>
-      </Disclosure>
-    </>
-  );
-}
-
 function useReport(agent: string, filter: string) {
   const context = useContext(UsageContext);
   const { usage, failed, refreshing } = context;
   const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
   const charges = context.chargesBySource ? (context.chargesBySource.get(agent) ?? []) : costsFor(usage, agent);
-  const snapshot = agent === "grok-acp" && (!filter || filter === usage?.cursorReading?.model) ? usage?.cursorReading : undefined;
-  const coverage = agent === "grok-acp" ? cursorCoverage(usage?.availability?.[agent], !!snapshot) : null;
+  const coverage = agent === "grok-acp" ? cursorCoverage(usage?.availability?.[agent]) : null;
   const missing = usage ? (coverage && !total ? "Unavailable" : "Unreported") : failed ? "Unavailable" : "Reading…";
   const status = failed
     ? usage
@@ -152,8 +124,8 @@ function useReport(agent: string, filter: string) {
       : "Usage unavailable. Refresh to retry."
     : refreshing || !usage
       ? "Reading usage…"
-      : (coverage ?? (total || snapshot ? null : filter ? "No recorded tokens for this model in this period." : "No recorded tokens in this period."));
-  return { ...context, rows, total, missing, status, charges, snapshot };
+      : (coverage ?? (total ? null : filter ? "No recorded tokens for this model in this period." : "No recorded tokens in this period."));
+  return { ...context, rows, total, missing, status, charges };
 }
 
 export function UsageCard({
@@ -169,7 +141,7 @@ export function UsageCard({
   trigger?: RefObject<HTMLButtonElement | null>;
   onOpen: () => void;
 }) {
-  const { rows, total, missing, charges, status, usage, failed, snapshot } = useReport(agent, filter);
+  const { rows, total, missing, charges, status, usage, failed } = useReport(agent, filter);
   return (
     <>
       <Button className="agent-usage" data-usage-source={sourceLabel ? agent : undefined} ref={trigger} onClick={onOpen}>
@@ -183,8 +155,8 @@ export function UsageCard({
           <strong>{total?.requests == null ? missing : amount(total.requests)}</strong>
         </span>
         <span>
-          <small>{!total && snapshot ? "Latest reading" : "Tokens"}</small>
-          <strong>{total ? amount(total.tokens) : snapshot ? amount(snapshot.input + snapshot.output) + " tokens" : missing}</strong>
+          <small>Tokens</small>
+          <strong>{total ? amount(total.tokens) : missing}</strong>
         </span>
         <span>
           <small>Extra cost{filter ? " · All models" : ""}</small>
@@ -228,12 +200,13 @@ export function UsageReport(props: ReportProps) {
 }
 
 export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: ReportProps) {
-  const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed, snapshot } = useReport(agent, filter);
+  const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed } = useReport(agent, filter);
   const [metric, pick] = useState<Metric>("tokens");
   const [exact, toggle] = useState(false);
   const [group, setGroup] = useState("model");
   const models = usageModels(usage, agent, filter);
   const profile = profileFor(agent);
+  const cloud = usage?.cloud?.[agent];
   const byType = group === "type";
   const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => (row.origin ? row.model + "\0" + row.origin : row.model)))];
   return (
@@ -245,6 +218,8 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
         failed={quotaFailed}
         charges={charges}
         missing={usage ? undefined : missing}
+        meters={agent === "grok-acp" ? cursorMeters(usage, failed) : undefined}
+        days={days}
       />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
@@ -253,7 +228,7 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}
           <Period />
         </div>
-        {snapshot && <CursorSnapshot reading={snapshot} />}
+        {cloud && <CloudUsage status={cloud} provider={AGENTS[agent]?.short ?? agent} />}
         {total && (
           <>
             <UsageChart metric={metric} pick={pick} rows={rows} total={total} edges={edges} hourly={days === 1} exact={exact} />
@@ -326,7 +301,10 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
         <Disclosure summary="How usage is counted">
           {agent === "grok-acp" && (
             <CardHelp>
-              Cursor combines measured sessions, managed turns and earlier Grok CLI Build transcripts. Sessions without measurements are excluded.
+              Cursor combines desktop sessions, managed turns, cloud agents and earlier Grok CLI Build transcripts. Desktop counts come from Cursor’s log on
+              this computer, one per model call, or from a session’s own usage file once that is complete. When several sessions work at once, a call can be
+              listed under the wrong one. It still counts once. Turns that Cursor moved to its own servers aren’t in the log. Cloud counts come from Cursor, one
+              per run, without a model.
             </CardHelp>
           )}
           <CardHelp>

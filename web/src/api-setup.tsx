@@ -16,7 +16,8 @@ import { apiLabel } from "./ApiSetupLink.tsx";
 import { ClaudeConversation } from "./ClaudeConversation.tsx";
 import type { ClaudeView, ClaudeAction } from "../../src/api-routes/workbench.ts";
 import { ApiPreview } from "./ApiPreview.tsx";
-import type { PreviewCommand, PreviewView, OpenGPT, OpenClaude } from "../../src/api-routes/provider-catalog.ts";
+import { CloudUsageKey } from "./CloudUsageKey.tsx";
+import type { PreviewCommand, PreviewView, OpenGPT, OpenClaude, UsageKeyAction, UsageKeyView } from "../../src/api-routes/provider-catalog.ts";
 import { Dialog, Actions, Badge, Button, Card, CardHelp, CardSection, Confirm, Disclosure, Notice, StatusList, StatusItem, TextField } from "./ui/index.ts";
 import "./styles.css";
 import "./ui/tokens.css";
@@ -25,11 +26,13 @@ import "./agent-workspace.css";
 import "./api-setup.css";
 
 type Reply = { view: ApiSetupView; theme: string; reporting: boolean; limitsOnly: boolean; workspace: boolean } | null;
+type UsageReply = { usageKey: UsageKeyView; theme: string } | null;
 declare global {
   interface Window {
     privateApiSetup?: {
-      read(): Promise<Reply>;
+      read(): Promise<Reply | UsageReply>;
       save(input: ApiSetupAction): Promise<Reply>;
+      save(input: UsageKeyAction): Promise<UsageReply>;
       claude(input: OpenClaude | ClaudeAction | null): Promise<{ claude: ClaudeView; declined?: boolean } | null>;
       preview(input: PreviewCommand | OpenGPT | { action: "open"; revision: string } | null): Promise<PreviewView | null>;
     };
@@ -471,6 +474,8 @@ async function start() {
   const result = await window.privateApiSetup?.read();
   if (!result) throw Error();
   document.documentElement.dataset.theme = result.theme === "dark" ? "dark" : "light";
+  if ("usageKey" in result)
+    return root.render(<CloudUsageKey initial={result.usageKey} save={async (input) => (await window.privateApiSetup!.save(input))?.usageKey} />);
   root.render(<Editor initial={result.view} workspace={result.workspace} limitsOnly={result.limitsOnly} reporting={result.reporting} />);
 }
 // Slow encrypted storage must never leave an invisible modal blocking Settings.

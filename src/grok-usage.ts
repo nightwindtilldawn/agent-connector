@@ -5,6 +5,10 @@
 import type { NativeReleaseView } from "./api-types.ts";
 
 export const CURSOR_AGENT = "grok-acp";
+/** Cursor's cloud agents, in ledger keys and as an origin (src/agents/cursor-cloud-usage.ts). */
+export const CURSOR_CLOUD = "cursor-cloud";
+/** Model calls Cursor's desktop host logs on this computer, likewise (src/agents/grok-token-ring.ts). */
+export const CURSOR_LOG = "cursor-log";
 
 // A locally cached percentage loses its usefulness well before the account
 // evidence expires. Reopening Settings must not restart this interval.
@@ -42,6 +46,8 @@ export function displayUsageAgent(agent: string, model: string) {
 export function usageOrigin(agent: string, model: string, key = "") {
   if (agent === "grok" && isBuildCliModel(model)) return "grok";
   if (key.startsWith("grok-native:")) return "grok-native";
+  if (key.startsWith(CURSOR_CLOUD + ":")) return CURSOR_CLOUD;
+  if (key.startsWith(CURSOR_LOG + ":")) return CURSOR_LOG;
   return agent;
 }
 
@@ -49,5 +55,7 @@ export function originLabel(origin: string | undefined) {
   if (origin === "grok") return "CLI transcript";
   if (origin === "grok-native") return "Host usage file";
   if (origin === CURSOR_AGENT) return "Managed session";
+  if (origin === CURSOR_CLOUD) return "Cloud agent";
+  if (origin === CURSOR_LOG) return "Desktop session";
   return undefined;
 }

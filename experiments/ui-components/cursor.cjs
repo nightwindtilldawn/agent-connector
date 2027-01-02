@@ -39,7 +39,7 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
     else await wait(panel+"?.innerText.includes('75% remaining') && "+panel+".innerText.includes('Shared weekly')");
     if(stale && await run(panel+".querySelectorAll('[role=progressbar],progress').length"))throw Error("Historical usage has a meter");
     if(stale||process.env.UI_PREVIEW_CURSOR==="fresh"){
-      await wait(panel+"?.innerText.includes('Grok Bot cache') && document.body.innerText.includes('Third-party model credits')");
+      await wait(panel+"?.innerText.includes('Grok Bot cache') && document.body.innerText.includes('Third-party models')");
       if(await run("document.documentElement.scrollWidth>window.innerWidth+1"))throw Error("Usage overflow");
     }
     await shot(name+"-usage");

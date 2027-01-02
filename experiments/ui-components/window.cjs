@@ -134,6 +134,10 @@ app
       await require("./cursor.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);
     }
+    if (process.env.UI_PREVIEW_CLOUD) {
+      await require("./cloud-usage.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_USAGE) {
       await require("./usage.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);

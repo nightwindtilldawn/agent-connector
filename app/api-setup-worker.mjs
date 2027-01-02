@@ -3,19 +3,28 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { readSpending } from "../src/api-routes/spending.ts";
 import { providerSetup } from "../src/api-routes/accounts.ts";
+import { usageKeySetup } from "../src/api-routes/usage-key.ts";
+import { CLOUD_USAGE_SOURCES } from "../src/agents/cloud-usage-sources.ts";
 
 process.once("message", (input) => {
+  const [what, id] = process.argv.slice(2);
   let settings,
     result = null;
   try {
-    if (process.argv[2] === "summary" && input === null) {
+    if (what === "summary" && input === null) {
       result = readSpending(process.env.LOCALAPPDATA);
+    } else if (what === "usage-key") {
+      // Kept with the engine's data, apart from every key that can pay for a request.
+      settings = usageKeySetup(
+        CLOUD_USAGE_SOURCES.find((s) => s.id === id),
+        process.env.AGENT_CONNECTOR_DATA,
+      );
+      result = input === null ? settings.view() : settings.change(input);
     } else {
       const root = join(process.env.LOCALAPPDATA, "AgentConnector-API-Setup");
       mkdirSync(root, { recursive: true });
       settings = providerSetup(root);
-      const provider = process.argv[2];
-      result = input === null ? settings.view(provider) : settings.change(provider, input);
+      result = input === null ? settings.view(what) : settings.change(what, input);
     }
   } catch {
     /* Never forward exceptions or key material. */

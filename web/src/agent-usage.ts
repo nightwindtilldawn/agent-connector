@@ -1,7 +1,33 @@
-import type { AgentUsage, ModelUsage } from "../../src/api-types.ts";
+import type { AgentUsage, CloudUsageStatus, ModelUsage } from "../../src/api-types.ts";
+import { modelGroup } from "../../src/grok-model-info.ts";
 
-export function cursorCoverage(state?: "unavailable" | "partial", snapshot = false) {
-  if (snapshot && state) return "Cursor session totals are incomplete.";
+const runs = (n: number) => n.toLocaleString() + (n === 1 ? " run" : " runs");
+
+/** One line on an agent's cloud runs: whether they are read, and how far. */
+export function cloudSummary({ state, readAt, measured, waiting }: CloudUsageStatus) {
+  const read = readAt && "read " + new Date(readAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  switch (state) {
+    case "off":
+      return measured ? runs(measured) + " recorded · Not connected" : "Not connected";
+    case "refused":
+      return "The saved key was refused";
+    case "failed":
+      return ["Couldn’t be read", read && "Last " + read].filter(Boolean).join(" · ");
+    case "reading":
+      return measured ? "Reading past runs · " + runs(measured) + " so far" : "Reading past runs…";
+    case "ready":
+      return [runs(measured) + " measured", waiting && waiting.toLocaleString() + " pending", read && "Last " + read].filter(Boolean).join(" · ");
+  }
+}
+
+/** Runs the provider gives no usable count for. A zero would hide them, so the page says how many. */
+export function cloudMissing({ missing }: CloudUsageStatus, provider: string) {
+  return missing
+    ? `${provider} gives no usable token count for ${missing === 1 ? "1 cloud run" : missing.toLocaleString() + " cloud runs"}. Totals leave them out.`
+    : null;
+}
+
+export function cursorCoverage(state?: "unavailable" | "partial") {
   if (!state) return null;
   return state === "unavailable"
     ? "Token counts are unavailable for Cursor desktop sessions. Totals include only recorded usage."
@@ -33,6 +59,27 @@ export function aggregate(rows: ModelUsage[]) {
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumSignificantDigits: 4 });
 export function amount(n?: number | null, exact = false) {
   return n == null ? "Unavailable" : exact ? n.toLocaleString() : compact.format(n);
+}
+
+export const periodName = (days: number) => (days === 1 ? "Today" : "Last " + days + " days");
+
+/**
+ * Cursor's two meters: models the Grok plan can cover, and third-party ones, which are billed separately.
+ * `other` has the models nobody named or that are neither. `none` says why a meter has no count.
+ */
+export function cursorMeters(usage: AgentUsage | undefined, failed?: boolean) {
+  const rows = usage?.models.filter((row) => row.agent === "grok-acp") ?? [];
+  const tokens = (group: ReturnType<typeof modelGroup>) => {
+    const total = aggregate(rows.filter((row) => modelGroup(row.model) === group));
+    return total ? amount(total.tokens) : undefined;
+  };
+  const unavailable = usage ? usage.availability?.["grok-acp"] === "unavailable" : failed;
+  return {
+    grok: tokens("grok"),
+    external: tokens("external"),
+    other: tokens("unknown"),
+    none: unavailable ? "Unavailable" : usage ? "None recorded" : "Reading…",
+  };
 }
 
 export function series(rows: ModelUsage[], edges: number[]) {

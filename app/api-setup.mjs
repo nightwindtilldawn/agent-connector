@@ -8,15 +8,22 @@ import { join, extname } from "node:path";
 // The ordinary workbench may read numeric spend and setup status. No keys or account identifiers
 // passes through its renderer, browser APIs, engine, request logs or history.
 const providers = new Set(["claude-agent", "openai-api", "deepseek-api", "xai-api", "gemini-api"]);
+// Keys that only read usage (src/api-routes/usage-key.ts). They have no budget, chat or preview.
+const usageSources = new Set(["cursor-cloud"]);
 const origin = "https://api-setup.invalid";
 const page = origin + "/api-setup.html";
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 function command(node, root, provider, input) {
+  const usage = usageSources.has(provider);
   return new Promise((resolve) => {
-    const child = spawn(node, [join(import.meta.dirname, "api-setup-worker.mjs"), provider], {
+    const child = spawn(node, [join(import.meta.dirname, "api-setup-worker.mjs"), ...(usage ? ["usage-key"] : []), provider], {
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],
-      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, PATH: join(process.env.SystemRoot, "System32") },
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        [usage ? "AGENT_CONNECTOR_DATA" : "LOCALAPPDATA"]: root,
+        PATH: join(process.env.SystemRoot, "System32"),
+      },
       timeout: 30000,
     });
     let result = null;
@@ -35,8 +42,10 @@ export const spendingSummary = (node, root) => command(node, root, "summary", nu
 
 // A new nonpersistent partition serves only built assets from disk. Even the
 // top-level document uses no sockets, bearer, service worker or external URLs.
+// `root` is the user's local app data, or the engine's data folder for a key that only reads usage.
 export async function setupWindow({ parent, provider, node, theme, root, workspace = false, limitsOnly = false, reporting = false, check = false }) {
-  if (!providers.has(provider) || process.platform !== "win32" || !root || !node) throw Error("Unavailable.");
+  const usageKey = usageSources.has(provider);
+  if ((!usageKey && !providers.has(provider)) || process.platform !== "win32" || !root || !node) throw Error("Unavailable.");
   const local = session.fromPartition("api-setup-" + randomUUID(), { cache: false });
   local.setPermissionCheckHandler(() => false);
   local.setPermissionRequestHandler((_wc, _perm, answer) => answer(false));
@@ -64,11 +73,17 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
   });
   // A limits edit stays over Settings. Keep the existing private renderer and native
   // modality so the workbench never receives a credential, revision or write channel.
-  const overlay = limitsOnly && parent;
+  const overlay = (limitsOnly || usageKey) && parent;
   const win = new BrowserWindow({
     parent,
     modal: !!parent,
-    title: limitsOnly ? "Agent Connector · Spending limits" : workspace ? "Agent Connector · API conversation" : "Agent Connector · API account",
+    title: usageKey
+      ? "Agent Connector · Cloud usage"
+      : limitsOnly
+        ? "Agent Connector · Spending limits"
+        : workspace
+          ? "Agent Connector · API conversation"
+          : "Agent Connector · API account",
     ...(overlay
       ? {
           ...parent.getContentBounds(),
@@ -125,7 +140,7 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
     paid = false;
   }
   wc.ipc.handle("provider-preview", async (event, input) => {
-    if (!current(event) || busy || (input !== null && !check && !win.isFocused())) return null;
+    if (usageKey || !current(event) || busy || (input !== null && !check && !win.isFocused())) return null;
     busy = true;
     try {
       let starting = false;
@@ -200,11 +215,13 @@ export async function setupWindow({ parent, provider, node, theme, root, workspa
     }
   });
   wc.ipc.handle("provider-setup", async (event, input) => {
-    if (!current(event) || preview || busy || (input !== null && ((!check && !win.isFocused()) || input?.provider !== provider))) return null;
+    const named = usageKey ? input?.source : input?.provider;
+    if (!current(event) || preview || busy || (input !== null && ((!check && !win.isFocused()) || named !== provider))) return null;
     busy = true;
     try {
       const view = await command(node, root, provider, input);
-      return current(event) && view ? { view, theme, workspace, limitsOnly, reporting } : null;
+      if (!current(event) || !view) return null;
+      return usageKey ? { usageKey: view, theme } : { view, theme, workspace, limitsOnly, reporting };
     } catch {
       return null;
     } finally {

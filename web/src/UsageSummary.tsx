@@ -3,8 +3,8 @@ import { useContext } from "react";
 import type { NativeReleaseView } from "../../src/api-types.ts";
 import { SettingsLinks } from "./SettingsLinks.tsx";
 import { SettingsGroup, Button, useTooltip, ChevronRightIcon, CardHelp } from "./ui/index.ts";
-import { UsageContext, Trend, CursorSnapshot } from "./AgentUsage.tsx";
-import { amount, aggregate, cursorCoverage } from "./agent-usage.ts";
+import { UsageContext, Trend } from "./AgentUsage.tsx";
+import { amount, aggregate, cursorCoverage, cursorMeters, periodName } from "./agent-usage.ts";
 import { LimitRows } from "./Limits.tsx";
 import { costText, costsFor, BuildAllowance } from "./UsageAccount.tsx";
 
@@ -25,8 +25,8 @@ export function UsageSummary({
   const q = readings?.length === 1 ? readings[0] : undefined;
   const limits = q?.windows.length ? q.windows : undefined;
   const build = agent === "grok-acp";
-  const snapshot = build && usage?.cursorReading;
-  const coverage = build && cursorCoverage(usage?.availability?.[agent], !!snapshot);
+  const coverage = build && cursorCoverage(usage?.availability?.[agent]);
+  const meters = cursorMeters(usage, failed);
   const { triggerProps, tooltip } = useTooltip(days === 1 ? "Reported tokens per hour today" : "Reported tokens per day over the last " + days + " days", {
     describes: true,
   });
@@ -37,17 +37,19 @@ export function UsageSummary({
         {build ? (
           <>
             <BuildAllowance reading={quotaFailed ? undefined : weeklyAllowance} />
-            {(!snapshot || total) && (
-              <>
+            {(["grok", "external"] as const).map((source) => (
+              <div key={source}>
                 <div className="manage-stat">
-                  {total ? amount(total.tokens) : usage ? (coverage ? "Unavailable" : "No recorded usage") : failed ? "Unavailable" : "Reading…"}
-                  {total && <small> tokens</small>}
+                  {meters[source] ?? meters.none}
+                  {meters[source] && <small> tokens</small>}
                 </div>
-                <span>Recorded tokens · {days === 1 ? "Today" : "Last " + days + " days"}</span>
-                {coverage && <CardHelp>{coverage}</CardHelp>}
-              </>
-            )}
-            {snapshot && <CursorSnapshot reading={snapshot} prominent={!total} />}
+                <span>
+                  {source === "grok" ? "Grok models" : "Third-party models"} · {periodName(days)}
+                </span>
+              </div>
+            ))}
+            {meters.other && <span>Other or unnamed models · {meters.other} tokens</span>}
+            {coverage && <CardHelp>{coverage}</CardHelp>}
           </>
         ) : limits ? (
           <LimitRows windows={limits} compact stale={stale} />
@@ -57,7 +59,7 @@ export function UsageSummary({
               {total ? amount(total.tokens) : usage ? "No recorded usage" : failed ? "Unavailable" : "Reading…"}
               {total && <small> tokens</small>}
             </div>
-            <span>{days === 1 ? "Today" : "Last " + days + " days"}</span>
+            <span>{periodName(days)}</span>
           </>
         )}
         {!build && q?.notice && <CardHelp>{q.notice}</CardHelp>}
@@ -75,13 +77,7 @@ export function UsageSummary({
             ? "View usage · Requests " +
               (total?.requests == null ? "unreported" : amount(total.requests)) +
               " · Tokens " +
-              (total
-                ? amount(total.tokens)
-                : snapshot
-                  ? "latest reading " + amount(snapshot.input + snapshot.output)
-                  : coverage
-                    ? "unavailable"
-                    : "unreported") +
+              (total ? amount(total.tokens) : coverage ? "unavailable" : "unreported") +
               " · Extra cost " +
               costText(costsFor(usage, agent))
             : "View usage"
