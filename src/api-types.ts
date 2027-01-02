@@ -2624,6 +2624,8 @@ export interface CoordinationView {
   turns: { revision: number; authorized: number; used: number };
   /** What waking the coordinator came to. Absent where the engine has no such wake-ups. */
   wakeups?: CoordinatorWakeups;
+  /** Whether whoever reads this could write an authority: the desktop app's owner alone. The engine checks every write itself. */
+  canGrant?: boolean;
 }
 
 /** Tokens one turn used, as its client's own log counts them. */

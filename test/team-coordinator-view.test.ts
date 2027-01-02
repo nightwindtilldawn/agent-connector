@@ -22,8 +22,11 @@ import { COORDINATION_LIMITS, PLANS_CONSEQUENCE } from "../src/team-coordination
 import {
   type AuthorityDraft,
   actSaid,
+  appointmentWrite,
   authorityAllows,
   authorityDraft,
+  authorityMoved,
+  authorityOver,
   authorityWrite,
   COORDINATION_FORM,
   coordinationStatus,
@@ -89,7 +92,7 @@ test("what the form sends is what the engine takes, and the view it answers read
     hours: "2",
     acts: "7",
   };
-  const write = authorityWrite(draft, before, ROLE.lead);
+  const write = authorityWrite(draft, before, ROLE.lead, authorityOver(before));
   assert.ok("body" in write, JSON.stringify(write));
   const after = w.coordination.grant(w.project, write.body.authority);
   assert.equal(after.stands, true);
@@ -114,7 +117,7 @@ test("what the form sends is what the engine takes, and the view it answers read
   // A form opened before that write names the revision it was opened over, and the engine refuses it.
   assert.throws(() => w.coordination.grant(w.project, write.body.authority), /changed since you opened this/);
   // Saved over the new one it names the new revision.
-  const next = authorityWrite({ ...again, hours: "1" }, after, ROLE.lead);
+  const next = authorityWrite({ ...again, hours: "1" }, after, ROLE.lead, authorityOver(after));
   assert.ok("body" in next);
   assert.equal(next.body.authority.expected, after.authority?.revision);
   assert.equal(w.coordination.grant(w.project, next.body.authority).authority?.revision, (after.authority?.revision ?? 0) + 1);
@@ -127,7 +130,7 @@ test("a form that can't be saved says what is missing, and sends nothing", async
   const view = w.coordination.view(w.project);
   const full: AuthorityDraft = { ...authorityDraft(view), objective: "Ship.", scope: [a.scope], powers: ["turns"] };
   const error = (part: Partial<typeof full>, role: string | null = ROLE.lead) => {
-    const write = authorityWrite({ ...full, ...part }, view, role);
+    const write = authorityWrite({ ...full, ...part }, view, role, authorityOver(view));
     return "error" in write ? write.error : null;
   };
   assert.equal(error({}), null);
@@ -143,8 +146,83 @@ test("a form that can't be saved says what is missing, and sends nothing", async
   assert.match(error({ powers: ["leaders"], leaders: ["alpha:coord"] }) ?? "", /can't name itself/);
   assert.match(error({ powers: ["leaders"], leaders: ["beta:l3"] }, null) ?? "", /no role that leads/);
   // Without a coordinator that can be given authority there is nothing to write.
-  assert.ok("error" in authorityWrite(full, { ...view, coordinator: null }, ROLE.lead));
-  assert.ok("error" in authorityWrite(full, { ...view, coordinator: { ...view.coordinator!, directs: false } }, ROLE.lead));
+  assert.ok("error" in authorityWrite(full, { ...view, coordinator: null }, ROLE.lead, authorityOver(view)));
+  assert.ok("error" in authorityWrite(full, { ...view, coordinator: { ...view.coordinator!, directs: false } }, ROLE.lead, authorityOver(view)));
+});
+
+test("a form for an authority stays the coordinator's it was opened for: for another one it says so, and the engine refuses it", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const first = await w.appoint("alpha:coord");
+  const shown = w.coordination.view(w.project);
+  const opened = authorityOver(shown);
+  assert.deepEqual(opened, { designation: first, version: 0 });
+  assert.equal(authorityMoved(opened, shown), null);
+  const draft: AuthorityDraft = { ...authorityDraft(shown), objective: "Written for the first one.", scope: [a.scope], powers: ["turns"] };
+  // Another session, and then the same one again, coordinates before the page is read again: neither has an authority,
+  // so the version is what it was.
+  for (const session of ["beta:spare", "alpha:coord"]) {
+    w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+    const next = await w.appoint(session);
+    const now = w.coordination.view(w.project);
+    assert.deepEqual([now.coordinator?.session, now.version, now.coordinator?.designation], [session, opened.version, next]);
+    assert.match(authorityMoved(opened, now) ?? "", /^The coordinator changed since you opened this\./);
+    const write = authorityWrite(draft, now, ROLE.lead, opened);
+    assert.ok("body" in write);
+    assert.equal(write.body.authority.designation, first, "what is sent names who it was written for");
+    assert.throws(() => w.coordination.grant(w.project, write.body.authority), /Appoint a coordinator with authority/);
+    assert.deepEqual([w.coordination.view(w.project).stands, w.coordination.view(w.project).authority], [false, null]);
+  }
+  // The same coordinator with another authority by now is said as that.
+  const before = w.coordination.view(w.project);
+  w.grant([a.scope], { turns: {} });
+  assert.match(authorityMoved(authorityOver(before), w.coordination.view(w.project)) ?? "", /^The authority changed since you opened this\./);
+  // A window opened over nobody isn't over whoever was appointed since.
+  assert.deepEqual(authorityOver(null), { designation: null, version: 0 });
+});
+
+test("the window that appoints a coordinator sends it with its authority as one change, or without one as a role that allows nothing", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const view = { ...w.coordination.view(w.project), canGrant: true };
+  const roles = { direct: ROLE.directs, lead: ROLE.lead };
+  // It opens with nothing chosen and nothing allowed.
+  const authority = authorityDraft(null);
+  assert.deepEqual([authority.objective, authority.scope, authority.powers, authority.leaders, authority.endOpen], ["", [], [], [], false]);
+  const full: AuthorityDraft = { ...authority, objective: " Ship. ", scope: [a.scope], powers: ["turns"], hours: "2", acts: "7" };
+  const write = (
+    part: Partial<Parameters<typeof appointmentWrite>[0]> = {},
+    seen: typeof view = view,
+    offered: Parameters<typeof appointmentWrite>[2] = roles,
+  ) => appointmentWrite({ session: "alpha:coord", decides: true, authority: full, ...part }, seen, offered);
+  const error = (...of: Parameters<typeof write>) => {
+    const written = write(...of);
+    return "error" in written ? written.error : null;
+  };
+  assert.match(error({ session: "" }) ?? "", /Choose the session/);
+  assert.match(error({ authority }) ?? "", /objective/);
+  assert.match(error({ authority: { ...full, powers: [] } }) ?? "", /at least one thing it may do, or let it read and report only/);
+  assert.match(error({ authority: { ...full, powers: ["leaders"], leaders: ["alpha:coord"] } }) ?? "", /can't name itself/);
+  assert.match(error({}, view, { direct: null, lead: ROLE.lead }) ?? "", /no coordinator role/);
+  // Where the engine doesn't say that this page may write one, it isn't asked to: a browser page, or an engine before this.
+  assert.match(error({}, { ...view, canGrant: false }) ?? "", /desktop app/);
+  assert.match(error({}, w.coordination.view(w.project) as typeof view) ?? "", /desktop app/);
+
+  // Without an authority it is the role alone, also from a browser page, whatever was typed before.
+  const reads = { to: "designate", project: w.project, session: "alpha:coord", role: ROLE.directs, run: null, vacant: true };
+  assert.deepEqual(write({ decides: false }), { action: reads });
+  assert.deepEqual(write({ decides: false, authority }, { ...view, canGrant: false }), { action: reads });
+
+  // With one, what is sent is what the engine takes.
+  const sent = write();
+  assert.ok("action" in sent && sent.action.to === "coordination" && sent.action.change.action === "appoint", JSON.stringify(sent));
+  const { project, session, role, authority: terms } = sent.action.change;
+  const after = await w.coordination.appoint(project, session, role, terms);
+  assert.deepEqual([after.coordinator?.session, after.stands, after.authority?.objective, after.authority?.actsMax], ["alpha:coord", true, "Ship.", 7]);
+  assert.equal(after.authority?.until, (after.authority?.writtenAt ?? 0) + 2 * 3_600_000);
+  // The window was opened over nobody: sent again over who coordinates now, it changes nothing.
+  await assert.rejects(w.coordination.appoint(project, "beta:spare", role, terms), /Another session got this role after you opened this/);
+  assert.equal(w.coordination.view(w.project).coordinator?.session, "alpha:coord");
 });
 
 test("every reason an authority allows nothing has words of its own", () => {

@@ -258,7 +258,7 @@ async function send(a: TeamAction): Promise<TeamResult> {
     if (!Number.isSafeInteger(result.done) || result.done < 0) throw new Error("Missing organization outcome");
     const said = organizationSaid(result);
     if (said) return result.done ? { ok: true, note: said } : { ok: false, message: said };
-  } else acknowledged(await api.designate(a.project, a.session, a.role, a.run ?? undefined));
+  } else acknowledged(await api.designate(a.project, a.session, a.role, a.run ?? undefined, a.vacant));
   return { ok: true };
 }
 

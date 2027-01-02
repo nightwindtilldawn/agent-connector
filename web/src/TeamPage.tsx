@@ -175,7 +175,7 @@ import {
   writeOf,
 } from "./team-autonomy-view.ts";
 import { CanLead, TeamAutonomy } from "./TeamAutonomy.tsx";
-import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
+import { CoordinatorNote, CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamActivity } from "./TeamActivity.tsx";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
@@ -1599,6 +1599,8 @@ export function TeamPage({
         {overview && <ProjectTurns {...shared} />}
         {!overview && <Progress data={data} rows={rows} seeTask={seeTask} />}
         {!overview && <RunStatus {...shared} openMessaging={openMessaging} start={() => setSheet("start")} />}
+        {/* Nobody is appointed here, so it comes after what waits for the owner and how the run stands. */}
+        {!overview && <CoordinatorNote {...shared} seeAll={() => setPlace({ stream: null, session: null })} />}
         {!sample && <Development project={project.id} name={project.name} changes={changes} nameOf={nameOf} openSession={openSession} />}
         {data.target?.run && (
           <TeamWorkers
@@ -1623,7 +1625,7 @@ export function TeamPage({
         {/* The project's report stays after a run ends: that is when a night's run is read. */}
         {data.run && !sample && <TeamReport key={`report:${data.project}`} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}
-        {(!independent || overview) && <ExecutionSetting {...shared} />}
+        {overview && <ExecutionSetting {...shared} />}
       </aside>
 
       {leaderRequest && <LeaderPreview {...shared} request={leaderRequest} close={() => preview(undefined)} />}
