@@ -281,13 +281,13 @@ export function authorityDraft(view: CoordinationView | null): AuthorityDraft {
 const whole = (typed: string): number | null => (/^\d+$/.test(typed.trim()) ? Number(typed.trim()) : null);
 
 /**
- * The terms the form holds, or what is missing from them. `coordinator`: who would decide by them. `otherwise`: what
+ * The terms the form holds, or what is missing from them. `decider`: who would decide by them. `otherwise`: what
  * the owner can do who wants it to decide nothing. `leadRole`: the role a leader of a team run is named with, as the
  * engine offers it. The engine checks all of it again: this only keeps a form that can't be saved from asking.
  */
 function termsOf(
   draft: AuthorityDraft,
-  coordinator: string,
+  decider: string,
   leadRole: string | null,
   otherwise: string,
 ): { error: string } | { terms: { objective: string; scope: string[]; powers: Record<string, unknown>; minutes: number; actsMax: number } } {
@@ -309,7 +309,7 @@ function termsOf(
       if (!leadRole) return { error: "This engine offers no role that leads a team run here." };
       if (!draft.leaders.length) return { error: "Tick the sessions it may name as leaders." };
       if (draft.leaders.length > COORDINATION_FORM.sessions) return { error: `Tick at most ${COORDINATION_FORM.sessions} sessions.` };
-      if (draft.leaders.includes(coordinator)) return { error: "The coordinator can't name itself as a leader." };
+      if (draft.leaders.includes(decider)) return { error: "The coordinator can't name itself as a leader." };
       powers.leaders = { role: leadRole, sessions: draft.leaders, endOpen: draft.endOpen };
     } else if (p === "plans") powers.plans = { claimsWithoutAsking: true };
     else powers[p] = true;
