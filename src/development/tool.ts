@@ -37,6 +37,8 @@ const NOBODYS =
 /** Of news that was for another session, for those who lead. */
 const UNHEARD =
   "This was sent to the session in notHeardBy. Nobody can say whether it arrived, and that session hasn't read it. It isn't sent there again. Whoever leads sees to it that the session goes on, or that another one takes the task.";
+/** With the checks of a branch whose commit has runs that name no branch. */
+const UNATTRIBUTED = "Other checks ran of this commit, and their service doesn't say for which branch. They aren't counted here, and may be this branch's.";
 const next = ({ kind, facts, notHeardBy }: NoticeView) => (notHeardBy ? UNHEARD : facts.heldBy === null ? NOBODYS : NEXT[kind]);
 
 const short = (b: BranchView) => ({
@@ -65,20 +67,29 @@ export function developmentTool(development: Development, refused: (call: Pick<T
 
   /**
    * What concerns the caller: its own branches with what they meet and are combined in, and for a session that leads, all
-   * of what it leads. One that has a review open reads the branch of that task and its checks too, and no more of it.
+   * of what it leads. One that has a review open reads the branch of that task and its hosted checks too, and no more of
+   * it: not whose it is, since a review is of work by nobody in particular, and nothing of the owner's own checks.
    */
   const status = (project: string, session: string) => {
     const view = development.view(project);
     const concerns = branches.concerns(project, session);
     const reviews = branches.reviews(project, session);
-    const reads = (refs: readonly string[]) => concerns(refs) || reviews(refs);
-    // Which of its checks passed, run and failed, by name. One that failed only because another did isn't among the failures.
-    const checks = ({ ci }: BranchView) => {
-      if (!ci) return null;
+    const onlyReviews = (ref: string) => !concerns([ref]) && reviews([ref]);
+    // Which of its hosted checks passed, run and failed, by name. Two branches can be at one commit: only what ran for this one is told.
+    // And one that has no work of its own yet is at the target's commit, whose checks say nothing of it.
+    const checksOf = (b: BranchView) => (b.ci === null ? null : development.ci.named(project, b.ci.commit, b.ref));
+    const checks = (b: BranchView) => {
+      const found = checksOf(b);
+      if (!found) return null;
       // The counts are of all of them, the names of so many at the most.
-      const of = (count: number, state: "passed" | "pending" | "failed") => ({ count, names: development.ci.names(project, ci.commit, state).slice(0, 30) });
-      const [passed, running, failed] = [of(ci.passed, "passed"), of(ci.pending, "pending"), of(ci.failed, "failed")];
-      return { checks: { commit: ci.commit, passed, running, failed, excused: ci.excused } };
+      const of = (names: string[]) => ({ count: names.length, names: names.slice(0, 30) });
+      const { passed, pending, failed, excused, unattributed } = found;
+      const told = { commit: b.commit, passed: of(passed), running: of(pending), failed: of(failed), excused };
+      return { checks: { ...told, ...(unattributed && { unattributed: UNATTRIBUTED }) } };
+    };
+    const reviewed = (b: BranchView) => {
+      const { session: _s, attribution: _a, passedTo: _p, ...rest } = short(b);
+      return { ...rest, ci: checksOf(b)?.state ?? "none", reviewing: true };
     };
     const named = new Map(view.branches.map((b) => [b.id, b]));
     const refsOf = (...ids: Array<string | null>) => ids.flatMap((id) => (id === null ? [] : (named.get(id)?.ref ?? [])));
@@ -93,7 +104,9 @@ export function developmentTool(development: Development, refused: (call: Pick<T
       lookedAt: view.lookedAt,
       trouble: view.trouble,
       leads: branches.leads(project, session),
-      branches: view.branches.filter((b) => reads([b.ref])).map((b) => ({ ...short(b), ...checks(b), ...(!concerns([b.ref]) && { reviewing: true }) })),
+      branches: view.branches
+        .filter((b) => concerns([b.ref]) || reviews([b.ref]))
+        .map((b) => ({ ...(onlyReviews(b.ref) ? reviewed(b) : short(b)), ...checks(b) })),
       ...(toTakeOver.length && { toTakeOver, takeOver: TAKE_OVER }),
       meets: view.overlaps.filter(meets).map((o) => ({
         kind: o.kind,
@@ -103,9 +116,10 @@ export function developmentTool(development: Development, refused: (call: Pick<T
         order: { first: o.first === null ? (view.target?.ref ?? null) : (named.get(o.first)?.ref ?? null), why: o.why },
       })),
       failures: view.failures
-        .filter((f) => reads(refsOf(f.branch)) && f.state !== "superseded")
+        .filter((f) => f.state !== "superseded")
+        .filter((f) => refsOf(f.branch).some((ref) => concerns([ref]) || (reviews([ref]) && development.ci.hosted(f.id, ref))))
         .map((f) => ({ ...f, branch: named.get(f.branch)?.ref ?? null })),
-      silentChecks: view.silent.filter((s) => reads([s.ref])).map(({ ref, branch: _, ...s }) => ({ branch: ref, ...s })),
+      silentChecks: view.silent.filter((s) => concerns([s.ref])).map(({ ref, branch: _, ...s }) => ({ branch: ref, ...s })),
       integrations: view.integrations
         .filter((i) => concerns(i.inputs.map((x) => x.ref)))
         .slice(0, 3)

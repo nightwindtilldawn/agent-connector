@@ -710,7 +710,9 @@ test("the engine's own wake-up is held back while the look before it takes too l
   t.after(() => db.close());
   db.prepare("INSERT INTO sessions (key, agent, session_id, cwd, updated_at) VALUES (?, 'test', 'worker', ?, 1)").run(WORKER, project);
   let slow = true;
+  let later = 0;
   const looks = new TeamBaselines(db, {
+    steady: () => performance.now() + later,
     snapshots: { snapshot: async () => (slow && (await wait(60)), "tree"), keep: () => {}, settled: async () => {} } as never,
     placeNow: (at) => ({ project: "project", folder: at, root: at, repository: null }),
     teamOn: () => true,
@@ -719,6 +721,8 @@ test("the engine's own wake-up is held back while the look before it takes too l
   const sends = async () => {
     assert.equal(looks.unseen(WORKER), false, "nothing is known before a look");
     await looks.beforeHandoff(WORKER);
+    // Its client takes half a minute to be ready: what the look said still holds (the fourth independent review).
+    later += 30_000;
     return [looks.unseen(WORKER), looks.unseen(WORKER)];
   };
   const held = [true, false];

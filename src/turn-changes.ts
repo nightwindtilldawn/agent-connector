@@ -418,11 +418,11 @@ export class TurnChanges {
     let stood: ReadonlySet<string> | undefined;
     const saw = !before && (early.n > 0 || !ran) && after ? await after.saw : null;
     if (saw && !this.beside(key, turn.cwd, after!.turnAt, endAt).length) {
-      const [both, since] = await Promise.all([this.shots.diff(turn.cwd, saw.tree, to), this.shots.changed(turn.cwd, saw.to, to)]).catch(() => [null, null]);
+      const [both, since] = await Promise.all([this.shots.diff(turn.cwd, saw.tree, to), this.shots.diff(turn.cwd, saw.to, to)]).catch(() => [null, null]);
       if (both && since) {
-        [before, from] = [both, saw];
+        [before, from] = [together(both, since), saw];
         const own = new Set(since.map((f) => f.path));
-        stood = new Set(both.flatMap((f) => (own.has(f.path) ? [] : [f.path])));
+        stood = new Set(before.flatMap((f) => (own.has(f.path) ? [] : [f.path])));
       }
     }
     const changed = before ?? (await this.shots.diff(turn.cwd, from.tree, to));
@@ -507,6 +507,17 @@ export class TurnChanges {
         .all(key, cwd, from, to + 2000) as Array<{ key: string }>
     ).map((r) => r.key);
   }
+}
+
+/**
+ * What two turns changed, `both`, with what the second alone did, `since`: taken from before the first, a file that the
+ * first made and the second deleted or renamed, or one that the second put back, would be nothing at all.
+ */
+export function together(both: readonly FileChange[], since: readonly FileChange[]): FileChange[] {
+  const shown = new Set(both.flatMap((f) => [f.path, ...(f.old ? [f.old] : [])]));
+  const only = since.filter((f) => !shown.has(f.path) || (f.old !== undefined && !shown.has(f.old)));
+  const again = new Set(only.map((f) => f.path));
+  return [...both.filter((f) => !again.has(f.path)), ...only];
 }
 
 /** A session's measured turns, oldest first, for the page. */

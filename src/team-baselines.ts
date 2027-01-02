@@ -486,8 +486,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   private readonly outcomes = new Map<string, { at: number; ms: number; blocker: LookBlocker | null }>();
   /** Per checkout, by its key: an offer waited for a look there longer than it may (for so many ms), and none has been made on a look there since. */
   private readonly waitedLong = new Map<string, number>();
-  /** Per session: when a look before a message to it last took too long, and how often in a row a wake-up was held back for that (`unseen`). */
-  private readonly slow = new Map<string, number>();
+  /** The sessions whose look before the last message to them took too long, and how often in a row a wake-up was held back for that (`unseen`). */
+  private readonly slow = new Set<string>();
   private readonly heldFor = new Map<string, number>();
   /** Per folder: how many had been begun when a turn there last ended. */
   private readonly lastEnded = new Map<string, number>();
@@ -642,7 +642,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       await this.within(this.look(this.rootOf(folder)));
       return true;
     } catch (error) {
-      if (error instanceof TookTooLong) this.slow.set(session, this.steady());
+      if (error instanceof TookTooLong) this.slow.add(session);
       this.say(session, "no look at the folder before a message", error);
       return false;
     }
@@ -779,11 +779,11 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * once and with nothing to wait for, where Team is off or no folder is known.
    */
   beforeHandoff(session: string): Promise<unknown> | undefined {
+    this.slow.delete(session);
     try {
       if (!this.deps.teamOn()) return undefined;
       const folders = this.setOf(session).filter((folder) => this.teamOn(folder));
       if (!folders.length) return undefined;
-      this.slow.delete(session);
       return Promise.all(folders.map((folder) => this.baselineFor(session, folder))).then((made) => {
         if (!this.slow.has(session)) this.heldFor.delete(session);
         return made;
@@ -797,13 +797,11 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * Whether the engine's own wake-up of a session, about to be handed over, is better held back: the look before it has
    * just taken too long, so the turn it starts could count as `unassessed`, and its task would wait for the owner. Such
    * a wake-up isn't urgent and is tried again a little later, LOOK_TRIES times in a row at the most: a folder that
-   * always takes long stops nobody. Asked once for each such look, which settles it. Somebody's own message goes on
-   * without the look.
+   * always takes long stops nobody. Asked once for each such look, which settles it, however long the client took to be
+   * ready in between: the next message begins with a look of its own. Somebody's own message goes on without the look.
    */
   unseen(session: string): boolean {
-    const at = this.slow.get(session);
-    this.slow.delete(session);
-    if (at === undefined || this.steady() - at > SOON_MS) return false;
+    if (!this.slow.delete(session)) return false;
     const held = (this.heldFor.get(session) ?? 0) + 1;
     if (held > LOOK_TRIES) this.heldFor.delete(session);
     else this.heldFor.set(session, held);

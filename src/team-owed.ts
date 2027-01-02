@@ -50,6 +50,12 @@ const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
 
 /** How long a question to the project's coordinator that nobody answers keeps the leader that asked from being told again. */
 const ASKED_MS = 60 * 60_000;
+/** Whether words name a task by its whole id. One id can begin another: `r1-sort` and `r1-sort-command`. */
+const names = (words: string, id: string) => {
+  for (let at = words.indexOf(id); at >= 0; at = words.indexOf(id, at + 1))
+    if (!/[\w-]/.test(words[at - 1] ?? " ") && !/^-?\w/.test(words.slice(at + id.length, at + id.length + 2))) return true;
+  return false;
+};
 
 /** Whether the session's provider stopped it so often in a row that it isn't asked again by itself. */
 const givenUp = (stop: ProviderStop | null) => stop !== null && stop.turns >= PROVIDER_TRIES;
@@ -448,23 +454,43 @@ export class TeamOwed {
    * Since when what is wrong with a task is its leader's again, after it asked the project's coordinator about it, or
    * null while it is somebody else's: the coordinator's while the question is open, for an hour at the most, and the
    * owner's while what the coordinator asked them because of it waits for them. 0 where it asked nothing. A question
-   * that names other tasks of the run and not this one isn't about it.
+   * that names other tasks of the run and not this one isn't about it. What the coordinator asks the owner is because of
+   * it only by its own words: they name the task, or the answer to the leader names it, or they the leader's question, and
+   * they name no other task of the run alone. That both came at one time says nothing: a coordinator asks for several runs.
    */
   private handedOn(run: string, leader: string, task: string, from: number, now: number): number | null {
-    const asked = this.rows<{ at: number; settled: number | null; open: number; decided: number | null }>(
-      `SELECT q.created_at AS at, q.settled_at AS settled, count(e.id) - count(e.decided_at) AS open, max(e.decided_at) AS decided
-         FROM team_coordination_requests q LEFT JOIN team_escalations e
-           ON e.project = q.project AND e.session = q.answered_session AND e.created_at BETWEEN q.created_at AND q.settled_at
-        WHERE q.run = ?1 AND q.session = ?2 AND q.state IN ('open', 'answered') AND q.created_at >= ?4
-          AND (instr(q.words, ?3) > 0 OR NOT EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = ?1 AND instr(q.words, t.task) > 0))
-        GROUP BY q.id`,
+    const asked = this.rows<{ id: string; words: string; answer: string | null; by: string | null; at: number; settled: number | null }>(
+      `SELECT id, words, answer, answered_session AS "by", created_at AS at, settled_at AS settled FROM team_coordination_requests
+        WHERE run = ? AND session = ? AND state IN ('open', 'answered') AND created_at >= ?`,
       run,
       leader,
-      task,
       from,
     );
-    if (asked.some((q) => (q.settled === null ? now < q.at + ASKED_MS : q.open > 0))) return null;
-    return Math.max(0, ...asked.map((q) => q.decided ?? q.settled ?? q.at + ASKED_MS));
+    if (!asked.length) return 0;
+    const others = this.rows<{ task: string }>("SELECT task FROM team_run_tasks WHERE run = ? AND task <> ?", run, task).map((t) => t.task);
+    const elsewhere = (words: string) => !names(words, task) && others.some((id) => names(words, id));
+    let since = 0;
+    for (const q of asked) {
+      if (elsewhere(q.words)) continue;
+      if (q.settled === null) {
+        if (now < q.at + ASKED_MS) return null;
+        since = Math.max(since, q.at + ASKED_MS);
+        continue;
+      }
+      since = Math.max(since, q.settled);
+      const passed = this.rows<{ id: string; words: string; decided: number | null }>(
+        `SELECT e.id, e.words, e.decided_at AS decided FROM team_escalations e JOIN team_runs r ON r.project = e.project
+          WHERE r.id = ? AND e.session = ? AND e.created_at BETWEEN ? AND ? AND (e.run IS NULL OR e.run = r.id)`,
+        ...[run, q.by ?? "", q.at, q.settled],
+      );
+      for (const e of passed) {
+        const named = (q.answer ?? "").includes(e.id.slice(0, 8)) || e.words.includes(q.id);
+        if (!names(e.words, task) && (!named || elsewhere(e.words))) continue;
+        if (e.decided === null) return null;
+        since = Math.max(since, e.decided);
+      }
+    }
+    return since;
   }
 
   /**

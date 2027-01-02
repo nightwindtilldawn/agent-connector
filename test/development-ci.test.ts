@@ -48,7 +48,14 @@ test("while a session reviews a task it reads that task's branch and its checks 
   w.repo.branch("elsewhere", { "one.txt": "another\n" });
   await w.branches.register(w.caller("claude:other"), { branch: "elsewhere" });
   w.github.run(w.main(), [passes()]);
-  w.github.run(w.head(), [passes("lint"), fails("tests", "adds two numbers")]);
+  w.github.run(w.head(), [passes("lint"), fails("tests", "adds two numbers")], "feature");
+  // Of the same commit too, and not for this branch: a run for another one, and the owner's own check here. Found by the
+  // fourth independent review, where the reviewer was shown both as this branch's, and whose branch it is.
+  w.repo.git(["branch", "twin", "feature"]);
+  w.github.run(w.head(), [passes("docs"), fails("windows", "only the twin's")], "twin");
+  w.ci.local(w.repo.path, "an integration", [
+    { check: "the owner's own", commit: w.head(), passed: false, tail: "Error: C:/Users/owner/private.txt is missing" },
+  ]);
   await w.pass();
   const tool = developmentTool(w.development, () => {});
   const REVIEWER = "codex:reviewer";
@@ -59,6 +66,8 @@ test("while a session reviews a task it reads that task's branch and its checks 
   assert.deepEqual((await status()).branches, [], "nothing of it before it reviews the task");
   w.reviews("task-1", REVIEWER);
   const seen = await status();
+  const said = JSON.stringify(seen);
+  for (const not of [WORKER, "twin", "private.txt", "owner's own", "CI / docs", "CI / windows"]) assert.ok(!said.includes(not), `${not} in ${said}`);
   const checks = {
     commit: w.head(),
     passed: { count: 1, names: ["CI / lint"] },
@@ -71,8 +80,19 @@ test("while a session reviews a task it reads that task's branch and its checks 
     [["feature", "task-1", true, "failed", checks]],
   );
   assert.deepEqual([seen.failures.map((f: any) => [f.branch, f.check]), seen.meets, seen.news, seen.leads], [[["feature", "CI / tests"]], [], [], false]);
-  const own = (await status(WORKER)).branches[0];
-  assert.deepEqual([own.reviewing, own.checks], [undefined, checks]);
+  const its = await status(WORKER);
+  const [own] = its.branches;
+  assert.deepEqual([own.reviewing, own.session, own.checks], [undefined, WORKER, checks]);
+  // Whose work it is hears of everything that failed at its commit, as before.
+  assert.ok(
+    its.failures.some((f: any) => f.evidence.join().includes("private.txt")),
+    JSON.stringify(its.failures),
+  );
+  // A service that doesn't say for which branch its checks ran leaves that open, and they aren't counted as this one's.
+  w.db.prepare("UPDATE development_runs SET branch = NULL WHERE name = 'CI / docs'").run();
+  const open = (await status()).branches[0].checks;
+  assert.match(open.unattributed, /doesn't say for which branch/);
+  assert.deepEqual({ ...open, unattributed: undefined }, { ...checks, unattributed: undefined });
   // It decides nothing about it: the branch is as little its own as before, and nobody is told of it in its place.
   const { principal, integration } = w.caller(REVIEWER);
   const complete = { action: "complete", branch: "feature", commit: w.head() };

@@ -708,9 +708,41 @@ export class CiMonitor {
     return this.summed(project, commit, this.latest(project, commit));
   }
 
-  /** The names of a commit's checks in one state. A failed one that only failed because another did has no failure of its own to correct (`follows`), and is among them. */
-  names(project: string, commit: string, state: CiRun["state"]): string[] {
-    return [...this.latest(project, commit).values()].filter((r) => r.state === state).map((r) => r.name);
+  /**
+   * The checks a service ran for this very branch at one commit, by name (`found`), or null with none. One that ran
+   * twice and ended differently is named in both. A failed one that only failed because another did has no failure of its
+   * own to correct (`follows`), and is among them. `unattributed`: others ran of the commit, and nobody says for which branch.
+   */
+  named(
+    project: string,
+    commit: string,
+    branch: string,
+  ): { state: CiSummary["state"]; unattributed: boolean; passed: string[]; pending: string[]; failed: string[]; excused: number } | null {
+    const all = this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ? AND source <> ?").all(project, commit, LOCAL);
+    const rows = all as unknown as RunRow[];
+    const latest = this.latestOf(
+      rows.filter((r) => r.branch === branch),
+      true,
+    );
+    const summary = this.summed(project, commit, latest);
+    const unattributed = rows.some((r) => r.branch === null);
+    if (!summary && !unattributed) return null;
+    const of = (state: CiRun["state"]) => [...new Set([...latest.values()].filter((r) => r.state === state).map((r) => r.name))].sort();
+    return {
+      ...{ state: summary?.state ?? "none", unattributed, excused: summary?.excused ?? 0 },
+      ...{ passed: of("passed"), pending: of("pending"), failed: of("failed") },
+    };
+  }
+
+  /** Whether a failure is of a check that a service ran for this very branch, and not one of the owner's own. */
+  hosted(failure: string, branch: string): boolean {
+    const f = this.failure(failure);
+    if (!f || f.source === LOCAL) return false;
+    return (
+      this.db
+        .prepare("SELECT 1 FROM development_runs WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ? AND commit_id = ? AND branch = ?")
+        .get(f.project, f.source, f.run, f.attempt, f.name, f.commit_id, branch) !== undefined
+    );
   }
 
   /** What these runs of a commit say together. */

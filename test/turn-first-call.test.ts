@@ -3,6 +3,8 @@
 // So half of all turns were measured "only from partway through", and every task they were part of waited for the owner.
 // Team had looked at the folder right before the message, and the turn is measured from there.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { TOGETHER_NOTE } from "../src/turn-changes.ts";
 import { folder, found, LEAD, setup, wait, WORKER } from "./team-baselines-setup.ts";
@@ -103,6 +105,49 @@ test("a turn that began right at the end of its session's last one and was over 
     await s.stop();
   }
 });
+
+// Found by the fourth independent review: what the second turn undid of the first was in neither look the two were
+// compared by, and a file the first had made was gone without a word.
+test("a turn measured with the one before it tells also what it undid of that one's: a file deleted, renamed or put back", async (t) => {
+  for (const [name, does, files, held] of [
+    ["deleted", (s: Ready) => s.delete("src/made.js"), ["D src/made.js", "before M src/work.js"], "open"],
+    ["renamed", (s: Ready) => (s.delete("src/made.js"), s.write("src/moved.js", MADE)), ["R src/moved.js", "before M src/work.js"], null],
+    ["put back", (s: Ready) => writeFileSync(join(s.project, "src/work.js"), "zero\n"), ["M src/work.js", "before A src/made.js"], null],
+  ] as const) {
+    const s = await setup(folder(t, "ac-right-after-undone-"), { files: { "src/work.js": "zero\n" } });
+    const claim = await s.claim();
+    await s.baseline();
+    s.turns.turnChanges.earlier = () => undefined;
+    s.log(WORKER, "start");
+    await s.poll();
+    await s.settled();
+    await wait(2);
+    writeFileSync(join(s.project, "src/work.js"), "one\n");
+    s.write("src/made.js", MADE);
+    s.log(WORKER, undefined, { used: true });
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    await s.settled();
+    await wait(2);
+    s.log(WORKER, "start");
+    does(s);
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    await s.settled();
+    const row = s.parts.db.prepare("SELECT note, files FROM turn_changes WHERE session = ? ORDER BY id DESC LIMIT 1").get(WORKER) as {
+      note: string;
+      files: string;
+    };
+    const told = JSON.parse(row.files) as Array<{ path: string; status: string; before?: true }>;
+    assert.deepEqual([row.note, told.map((f) => `${f.before ? "before " : ""}${f.status} ${f.path}`).sort()], [TOGETHER_NOTE, files], name);
+    if (held) assert.equal(await s.finish(claim), held, JSON.stringify(s.view().found));
+    await s.stop();
+  }
+});
+type Ready = Awaited<ReturnType<typeof setup>>;
+const MADE = Array.from({ length: 12 }, (_, i) => `line ${i}\n`).join("");
 
 test("a turn right after another that somebody worked beside, or that wasn't measured in full, isn't measured with it", async (t) => {
   for (const how of ["beside", "late"] as const) {

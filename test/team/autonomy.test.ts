@@ -258,6 +258,37 @@ test("Team autonomy: where the owner allowed it, the claim of a worker that is g
     assert.equal(h.owner.runActions.filter((a) => a !== "start-run" && a !== "approve-plan").length, 0);
   }));
 
+// Found by the fourth independent review: the claim the engine had ended once stood for a grace time that a later absence never had.
+test("Team autonomy: a worker that was seen again after its claim was ended has a whole grace time when it goes once more", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const spare = await another(h, team, ROUTED, SECOND, "Spare worker", worker());
+    const run = await h.owner.startRun(team.project, GOAL, team.leads, undefined, { minutes: 600, workers: [spare], graceMinutes: 3, endGoneClaims: true });
+    await h.settle();
+    h.agents.script(team.worker, async (turn) => {
+      const view = (await turn.call("list_tasks")).result;
+      for (const task of view.tasks) if (task.offer && task.id.endsWith("-a")) await turn.call("claim_task", { task: task.id, offer: task.offer.id });
+      h.agents.close(team.worker);
+    });
+    // Nobody can take its place for now.
+    h.agents.close(spare);
+    await approveNow(h, run);
+    const acts = async () => kinds((await h.owner.autonomy(run.id)).acts).filter((k) => k.endsWith(":a"));
+    for (let i = 0; i < 20 && !(await acts()).length; i++) await wait(h, 1);
+    assert.deepEqual(await acts(), ["end-claim:a"]);
+    await wait(h, 6);
+    // It is there again for a moment, takes up nothing, and goes. Now somebody could take its place.
+    h.agents.script(team.worker, async () => {});
+    h.agents.reopen(team.worker);
+    await wait(h, 1);
+    h.agents.close(team.worker);
+    h.agents.reopen(spare);
+    await wait(h, 2);
+    assert.deepEqual(await acts(), ["end-claim:a"], "not before it was gone for the whole time again");
+    await wait(h, 4);
+    assert.deepEqual(await acts(), ["end-claim:a", "replace-worker:a"]);
+  }));
+
 test("Team autonomy: a worker that started its tests and went keeps its claim while they run, and loses it only once they were due", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, { firstContactApproval: false });

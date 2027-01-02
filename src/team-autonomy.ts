@@ -922,6 +922,14 @@ export class TeamAutonomy {
     return now - since;
   }
 
+  /** What has held for one thing goes on for another that it now holds for, with the time it has lasted. A pass that finds it otherwise, or doesn't ask, ends it as ever. */
+  private lastsOn(run: string, was: string, is: string) {
+    const since = this.lastingSince.get(`${run}\n${was}`);
+    if (since === undefined) return;
+    this.lastingSince.set(`${run}\n${is}`, since);
+    this.asked.add(`${run}\n${is}`);
+  }
+
   /**
    * How long `session` has been gone for `what`, by its integration's own verdict given now and at every pass since
    * the first: a session that closed a moment ago, however long something waited for it while it was busy, has been
@@ -1155,14 +1163,13 @@ export class TeamAutonomy {
     const gone = waits(shown, wakes) ? await this.goneFor(run.id, `worker\n${shown.task}`, named) : null;
     // Or it is there and has stopped, and the owner has that replaced too: since its provider stopped it, or since the
     // task was listed for what it left. One whose claim on this task was ended for that has had its grace time.
-    const ended = this.endedFor(run.id, shown, named);
     const since = (t: TeamTaskView, w: TeamWake[]) => {
-      const left = t.listed && workerStopped(t.listed) ? (ended ? 0 : t.listed.at) : null;
+      const left = t.listed && workerStopped(t.listed) ? (this.endedFor(run.id, t, named) ? 0 : t.listed.at) : null;
       return this.stoppedSince(run.id, policy, w, named, left, t.task, ASKED_OF_WORKER);
     };
     const stopped = gone === null ? since(shown, wakes) : null;
     const lasted = gone ?? (stopped === null ? null : this.clock() - stopped);
-    if (lasted === null || (lasted < policy.graceMs && !(gone !== null && ended))) return false;
+    if (lasted === null || lasted < policy.graceMs) return false;
     // In the owner's order. One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
     for (const to of await this.workerPool(run, policy, shown, named)) {
       if ((await this.deps.presence(to)) !== "here") continue;
@@ -1196,12 +1203,13 @@ export class TeamAutonomy {
     return false;
   }
 
-  /** Whether the task is listed because the engine itself ended this session's claim on it, which it does after the grace time. */
+  /** Whether the task is listed because the engine itself ended this session's claim on it, which it does after the grace time: the last claim there was, not one from before. */
   private endedFor(run: string, t: TeamTaskView, session: string): boolean {
     return (
       !!t.listed?.reason.startsWith("claim-") &&
       this.db
-        .prepare("SELECT 1 FROM team_autonomy_acts WHERE run = ? AND task = ? AND kind = 'end-claim' AND json_extract(detail, '$.from') = ? AND at <= ?")
+        .prepare(`SELECT 1 FROM team_autonomy_acts WHERE run = ?1 AND task = ?2 AND kind = 'end-claim' AND json_extract(detail, '$.from') = ?3 AND at <= ?4
+             AND json_extract(detail, '$.claim') = (SELECT id FROM work_claims WHERE task = ?2 ORDER BY acquired_at DESC LIMIT 1)`)
         .get(run, t.task, session, t.listed.at) !== undefined
     );
   }
@@ -1261,6 +1269,8 @@ export class TeamAutonomy {
           this.record(run.id, policy.revision, "end-claim", shown.task, { from: holder, claim: claim.id, listed }, reason, at);
         },
       });
+      // Gone all this time, it is gone for the next pass too, which names another: that is one absence and one grace time.
+      if (ended.state === "revoked" && gone !== null) this.lastsOn(run.id, `holder\n${shown.task}\n${holder}`, `worker\n${shown.task}\n${holder}`);
       return ended.state === "revoked";
     } catch (error) {
       if (error instanceof ClaimError) return false;

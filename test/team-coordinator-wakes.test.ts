@@ -882,14 +882,23 @@ test("a leader that asks the coordinator about a blocked task left nothing: it i
   // It is the coordinator's now, and the leader isn't told of it again.
   assert.deepEqual([await told(8), stalled()], [1, false]);
   // The coordinator can't decide it either: it asks the owner, and says so. Then it is the owner's.
+  // Meanwhile it asks the owner other things too, which have nothing to do with that and stay open: found by the fourth
+  // independent review, where one of another run held this leader's reminder and its replacement for good.
+  let about = "";
   await g.comes(async () => {
-    await g.act("escalate", { words: "May Auth drop old clients?" });
-    await g.act("answer", { asked, words: "I asked the owner." });
+    await g.act("escalate", { run: g.b.run, limit: 300, words: "Mobile needs more turns." });
+    await g.act("escalate", { words: "May Mobile change its colours?" });
+    // Another task, whose id begins with this one's.
+    await g.act("escalate", { words: `May ${one}-later wait?` });
+    const { escalation, says } = await g.act("escalate", { words: "May Auth drop old clients?" });
+    about = escalation;
+    assert.match(says, /name this escalation/);
+    await g.act("answer", { asked, words: `I asked the owner (${escalation.slice(0, 8)}).` });
   });
   assert.deepEqual([await told(20), stalled()], [1, false]);
   // The owner decides. From here on the leader has what only it can do: it is told once more, and counts as stopped after that.
-  const view = s.teamCoordination.view(s.project);
-  s.teamCoordination.decide(s.project, { escalation: view.escalations[0]!.id, decision: "close" });
+  s.teamCoordination.decide(s.project, { escalation: about, decision: "close" });
+  assert.equal(s.teamCoordination.view(s.project).escalations.filter((e) => e.state === "open").length, 3);
   s.pass(1000);
   await s.turn(AUTH, s.read);
   assert.equal(await told(6), 2);
