@@ -2245,7 +2245,9 @@ export class TeamWork {
         : (this.db
             .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
             .get(turn.changesId, turn.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
-    const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
+    const all = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean }> | null>(measured.files, null);
+    // (A file that left the folder with its branch is as it was: no change of anybody's.)
+    const list = Array.isArray(all) ? all.filter((f) => !f.branch) : all;
     const others = this.besides(turn, when, judged);
     // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
     const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
@@ -2569,7 +2571,7 @@ export class TeamWork {
           place: string | null;
         }
       | undefined;
-    const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(row?.files ?? null, null);
+    const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean }> | null>(row?.files ?? null, null);
     const beside = parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(row?.beside ?? null, null);
     const files = new Map<string, { path: string; status: string; concern?: string; around?: true }>();
     const add = ({ path, status, concern }: TeamFinding["files"][number], its: boolean) => {
@@ -2580,6 +2582,7 @@ export class TeamWork {
     const others = row && this.besides(row, "later");
     for (const f of beside ?? []) add(f, !f.early && (!others?.may(f.path) || others.named(f)));
     for (const f of own ?? []) {
+      if (f.branch) continue;
       const file = changedFile(f, row?.place ?? "");
       add(file, (shared || f.attributed !== false) && (!others?.may(file.path) || (shared ? f.attributed === true : others.named(f))));
     }

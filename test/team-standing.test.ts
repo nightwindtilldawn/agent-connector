@@ -94,7 +94,7 @@ test("a run is at work only while a session whose move it is has a turn: another
 });
 
 test("what is short is named: billing, a usage limit, a free place. Billing isn't an agent's turn", () => {
-  const held = (hold: "billing" | "sessions-working" | "busy") => {
+  const held = (hold: "billing" | "sessions-working" | "busy" | "low-disk" | "usage-limit" | "provider-error") => {
     const data = teamSample("waits-memory");
     return standing({ ...data, wakes: data.wakes!.map((w) => ({ ...w, hold })) });
   };

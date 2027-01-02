@@ -13,6 +13,7 @@
 // whole workspaces that are a drive, a home folder or one of its top folders,
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
+import { ASKED_MOST, contentId, type GoneFile, wentWithBranch } from "./branch-files.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -105,6 +106,8 @@ export interface FileChange {
   old?: string;
   /** Added, Modified, Deleted, Renamed (git's letters). */
   status: "A" | "M" | "D" | "R";
+  /** On a file that is gone: it wasn't deleted. The checkout moved to another branch, and the one it was on still has it. */
+  branch?: true;
   /** Exact line counts; undefined for a binary file. */
   added?: number;
   removed?: number;
@@ -554,6 +557,32 @@ export class WorkspaceSnapshots {
   /** The path of every file in a snapshot. */
   paths(cwd: string, tree: string): Promise<string[]> {
     return this.serial(cwd, async () => (await run(["ls-tree", "-r", "-z", "--name-only", tree], this.store(cwd).env)).split("\0").filter(Boolean));
+  }
+
+  /**
+   * Of files a snapshot held that are gone from the workspace since, those that went with the branch they are on and
+   * weren't deleted (src/branch-files.ts). Asked right after the later snapshot, as the checkout is now.
+   */
+  async wentWithBranch(cwd: string, tree: string, paths: readonly string[]): Promise<ReadonlySet<string>> {
+    if (!paths.length || paths.length > ASKED_MOST) return new Set();
+    const held = await this.serial(cwd, async () => {
+      const { env } = this.store(cwd);
+      const wanted = new Set(paths);
+      const ids = new Map<string, string>();
+      for (const entry of (await run(["ls-tree", "-r", "-z", tree], env)).split("\0")) {
+        const at = entry.indexOf("\t");
+        const [mode, , id] = entry.slice(0, at).split(" ");
+        if (mode?.startsWith("100") && wanted.has(entry.slice(at + 1))) ids.set(entry.slice(at + 1), id);
+      }
+      const gone: GoneFile[] = [];
+      for (const [path, id] of ids) {
+        // A repository can keep a text with other line endings than its checkout has.
+        const text = await run(["cat-file", "blob", id], env).catch(() => null);
+        gone.push({ path, ids: text?.includes("\r\n") ? [id, contentId(Buffer.from(text.replaceAll("\r\n", "\n")))] : [id] });
+      }
+      return gone;
+    }).catch((): GoneFile[] => []);
+    return wentWithBranch(cwd, held);
   }
 
   /** The earlier states of a workspace that are still compared with, in place of those named before: tidy leaves them. */

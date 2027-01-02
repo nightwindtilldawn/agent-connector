@@ -1379,13 +1379,17 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
 
   /**
    * What differs between two looks at a folder that always needs the owner: any file that is gone, and any with a
-   * sensitive path. Named, as it is judged, by its path from the repository's root.
+   * sensitive path. Named, as it is judged, by its path from the repository's root. A file that left the folder with
+   * its branch, when the session went on to another, isn't gone (src/branch-files.ts).
    */
   private async between(folder: string, from: Look, to: Look): Promise<File[]> {
     const place = this.placeIn(folderKey(folder));
     const files: File[] = [];
-    for (const f of await this.deps.snapshots.changed(folder, from.tree, to.tree)) {
-      const file = changedFile(f, place);
+    const changed = await this.deps.snapshots.changed(folder, from.tree, to.tree);
+    const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
+    const elsewhere = gone.length ? await this.deps.snapshots.wentWithBranch(folder, from.tree, gone) : new Set<string>();
+    for (const f of changed) {
+      const file = changedFile({ ...f, branch: elsewhere.has(f.path) }, place);
       if (file.concern) files.push(file);
     }
     // A checkout of its own inside the folder is passed by, so a look holds no file of it, and none is compared. Where

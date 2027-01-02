@@ -320,7 +320,9 @@ export class TurnChanges {
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
     const named = shared ? ownCalls(this.db, this.engine, key, turn.turnAt, endAt) : "";
-    const files: StoredFile[] = changed.map((f) => ({ ...f, attributed: !shared || callsName(named, f) }));
+    const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
+    const elsewhere = gone.length ? await this.shots.wentWithBranch(turn.cwd, from, gone) : new Set<string>();
+    const files: StoredFile[] = changed.map((f) => ({ ...f, ...(elsewhere.has(f.path) && { branch: true }), attributed: !shared || callsName(named, f) }));
 
     const status: TurnStatus = early.n > 0 ? "partial" : shared ? "shared" : "complete";
     const note =

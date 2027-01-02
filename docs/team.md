@@ -1140,6 +1140,12 @@ A turn's check begins at the latest look finished before its own start mark and 
 
 **After a restart.** The last look at each folder is in the ledger (`team_folder_looks`), for the 100 folders looked at last. It names a state in the snapshot store, and holds what the next paragraph lists and the length of each log of the folder's sessions. The next engine compares clocks with nothing: a turn began after that look if its log had been read past that length when the engine started, because all it reads there was then written later. A log it hadn't read that far shows no order, and the turn is `no-baseline`. A turn the engine stopped in can't be measured, and is `not-measured`, once.
 
+**A file that leaves with its branch.** A worker with two tasks in one worktree commits the first on a branch and begins the next one's branch from `main`. The first task's files leave the folder, and nobody deleted them. Such a file is no change of the turn's or the task's (`src/branch-files.ts`) where Git shows both:
+- The history of what is checked out now never had a file by that path. A file somebody deleted there, in the folder or by a commit, stood in that history.
+- A branch of the repository, local or remote, still has the file in its own history with the very content it had in the folder. So nothing of it is lost.
+
+Every other file that is gone counts as deleted: one that was never committed, one changed since without a commit, one on `main` that the next branch deletes, one whose branch was deleted too, and one the snapshots leave out. So does every one of them where Git can't say, takes more than 10 seconds, or more than 1,000 files are gone at once. In the record of a turn's changes these files keep the status `D`, with `branch: true`.
+
 **Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no dependencies or build output, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists two kinds of file:
 - **A file whose path is on the owner's list**, by its size and modified time alone.
 - **Every other file git tracks and the snapshot doesn't hold**, only as being there. The deletion of a file under version control goes to the owner whatever kind of file it is: a database, a committed `dist/app.js`, a file in a submodule. So does one that was committed, and a file git no longer tracks counts as deleted. A rename or a move of such a file counts as a deletion, because only its name is known. A changed database is not reported.
@@ -1151,6 +1157,7 @@ Still not watched:
 - a change to a left-out file whose path isn't on the list, such as a log or a database, and its deletion where git doesn't track it;
 - ordinary files in a repository nested in the folder that isn't its submodule;
 - a file the snapshots hold that was only taken out of git (`git rm --cached`) and is still in its place;
+- a file that was written, committed on a branch and left behind with it before any look saw it: only its branch has it, which the reviewer reads;
 - a file changed and changed back before any look saw it, or changed with its size and modified time kept;
 - files outside the checkout the session works in: in another worktree of the repository, in a project registered around it, or anywhere else on the computer.
 
@@ -1165,7 +1172,7 @@ A mark on the task, with one or more reasons. While there is any, no review comp
 | Reason | Set when |
 |---|---|
 | `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided. Marked as well for a task the run's leader adopted under the owner's policy: its completion is the owner's ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)) |
-| `sensitive-change` | While the task was offered or held, a file in its folder was deleted, or one changed that is on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
+| `sensitive-change` | While the task was offered or held, a file in its folder was deleted (not one that left with its branch, "A file that leaves with its branch" above), or one changed that is on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
 | `unassessed` | What was changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, work in a session's log outside its recorded turns (`no-record`), two looks at a folder that can't be compared (`folder-gap`), a log or a folder that couldn't be read for as long as a review may stay open, or a time the task spent in another project (`task-moved`) |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
 | `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task. Not marked for a second change request that was recorded as its leader's to manage when it was given, under a policy that stood right then ([Review rounds](team-review-rounds.md)). Marked as well for a task held there once its leader handed it over or the policy stopped allowing it |
