@@ -273,8 +273,9 @@ export type TeamAction =
   /**
    * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `run`, it also
    * becomes that run's leader: one decision of the engine's, so a run that can't take it leaves everything as it was.
+   * With `vacant`, it is made only while nobody holds the role: otherwise it replaces who does, as the page said.
    */
-  | { to: "designate"; project: string; session: string; role: string; run: string | null }
+  | { to: "designate"; project: string; session: string; role: string; run: string | null; vacant?: true }
   /** A role for one workstream, or a task delegated to its part of the project. Made only where it ends nothing else. */
   | { to: "scope"; request: ScopeRequest }
   /** Previewed in the room, applied only by a second, explicit owner press. */

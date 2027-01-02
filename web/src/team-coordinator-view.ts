@@ -317,17 +317,43 @@ function termsOf(
   return { terms: { objective, scope: draft.scope, powers, minutes: hours * 60, actsMax: acts } };
 }
 
-/** What saving the authority of the coordinator there is sends, or what is missing from it. */
+/**
+ * What a form for an authority is opened over: whose authority it is, and the version it follows. The version alone
+ * doesn't say whose: one coordinator can follow another, neither with an authority, and it stays what it was.
+ */
+export interface AuthorityOver {
+  designation: string | null;
+  version: number;
+}
+
+export const authorityOver = (view: CoordinationView | null | undefined): AuthorityOver => ({
+  designation: view?.coordinator?.designation ?? null,
+  version: view?.version ?? 0,
+});
+
+/** Why a form opened over `opened` can't be saved any more, or null while what it was opened over stands. */
+export function authorityMoved(opened: AuthorityOver, view: CoordinationView): string | null {
+  const now = authorityOver(view);
+  if (now.designation !== opened.designation) return "The coordinator changed since you opened this. Close this window and open it again.";
+  if (now.version !== opened.version) return "The authority changed since you opened this. Close this window and open it again.";
+  return null;
+}
+
+/**
+ * What saving the authority of the coordinator there is sends, or what is missing from it. It names what the form was
+ * opened over and never what the page shows by now, so the engine refuses it where another coordinator came instead.
+ */
 export function authorityWrite(
   draft: AuthorityDraft,
   view: CoordinationView,
   leadRole: string | null,
+  opened: AuthorityOver,
 ): { error: string } | { body: { action: "grant"; project: string; authority: Record<string, unknown> } } {
   if (!view.coordinator?.directs) return { error: "Appoint a coordinator with authority first." };
   const written = termsOf(draft, view.coordinator.session, leadRole, "withdraw the authority instead");
   if ("error" in written) return written;
-  const { designation } = view.coordinator;
-  return { body: { action: "grant", project: view.project, authority: { designation, ...written.terms, expected: view.version } } };
+  const { designation, version } = opened;
+  return { body: { action: "grant", project: view.project, authority: { designation, ...written.terms, expected: version } } };
 }
 
 /** Who the owner appoints, and whether it decides by an authority written with it or only reads and reports. */
@@ -339,7 +365,8 @@ export interface AppointmentDraft {
 
 /**
  * What appointing a coordinator sends, or what is missing from it. With an authority both are one change, which the
- * engine makes whole or not at all. Without one it is a role like any other, which allows nothing by itself.
+ * engine makes whole or not at all. Without one it is a role like any other, which allows nothing by itself. Either is
+ * for a project that nobody coordinates, as the window showed it: whoever was appointed meanwhile is never replaced.
  */
 export function appointmentWrite(
   draft: AppointmentDraft,
@@ -351,7 +378,7 @@ export function appointmentWrite(
   const role = roles.direct;
   if (!role) return { error: "This engine offers no coordinator role here." };
   if (!session) return { error: "Choose the session that coordinates." };
-  if (!draft.decides) return { action: { to: "designate", project, session, role, run: null } };
+  if (!draft.decides) return { action: { to: "designate", project, session, role, run: null, vacant: true } };
   if (!view.canGrant) return { error: "Write what it may decide in the Agent Connector desktop app." };
   const written = termsOf(draft.authority, session, roles.lead, "let it read and report only");
   if ("error" in written) return written;

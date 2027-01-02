@@ -48,7 +48,7 @@ import { type Allowed, hiddenScope, TURN_LIMIT_MAX, type TeamRuns } from "./team
 import { askFirst } from "./transaction.ts";
 import type { AgentCaller, AgentOutcome, WorkClaims } from "./working-claims.ts";
 import { callerOf } from "./working-claims-tools.ts";
-import { ClaimError } from "./working-errors.ts";
+import { ClaimError, onlyVacant } from "./working-errors.ts";
 import { grantedActions, roleTemplate } from "./working-roles.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
 
@@ -447,7 +447,7 @@ export class TeamCoordination {
     const terms = termsOf(project, input);
     if (!roleTemplate(role)?.actions.includes("direct")) throw invalid("Choose the role of a coordinator with authority.");
     await this.deps.claims.designate(terms.project, session, role, undefined, undefined, undefined, ({ designation, replaced }, at) => {
-      if (replaced.length) throw new ClaimError("stale", "This project got a coordinator after you opened this. Nothing changed. Review it again.");
+      onlyVacant(replaced);
       try {
         this.grantWithin(terms, designation, at);
       } catch (error) {

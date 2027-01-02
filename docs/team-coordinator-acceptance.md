@@ -100,7 +100,7 @@ R5-13 has three parts (ADR 0012, "Layout"). All workstreams keeps a project summ
 | Coordinator or leader identity | `CoordinatorWho` in `web/src/TeamCoordinator.tsx`, the leader's section | PR5, CV4, `coordinator` | Held by test and rehearsal |
 | Decisions that need the owner | `CoordinatorRequests`, `escalationSaid` | CV6, TV2, `coordinator` | Held by test and rehearsal |
 | Tasks, progress and remaining turns | `ProjectTurns`, `web/src/TeamTurns.tsx` | PR4, CV7, TV3, `coordinator`, `workstreams` | Held by test and rehearsal |
-| Management controls for what is shown | `web/src/TeamCoordinator.tsx`, `authorityWrite`, `appointmentWrite`, `moveSaid` | CV1, CV2, CV3, CV8, CV10, `coordinator` | Held by test and rehearsal |
+| Management controls for what is shown | `web/src/TeamCoordinator.tsx`, `authorityWrite`, `appointmentWrite`, `moveSaid` | CV1, CV2, CV3, CV8, CV10, CV11, `coordinator` | Held by test and rehearsal |
 | Pause, resume and stop, each with its reach named | `TeamRuns.pause`, `pauseProject`, `pauseAll` | CO14, PR2, TR1, `coordinator`, `workstreams` | Held by test and rehearsal |
 | Expandable history of what was done without asking | `actSaid`, `web/src/TeamAutonomy.tsx` | CV5, AV1, `coordinator` | Held by test and rehearsal |
 
@@ -140,7 +140,7 @@ The page works out the recipient in `web/src/team-address.ts`, and which view an
 | # | Experiment | Evidence | Status |
 |---|---|---|---|
 | 1 | Multiple concurrent workstreams with separate leaders and budgets | CO1, CO16, PL1, TR3, WK12, `workstreams`, `coordinator` | Held by test and rehearsal |
-| 2 | Coordinator appointment, replacement, removal and revocation | CO2, CO8, CO17, CO26, CO27, CO33, CO34, WR1, `coordinator` | Held by test and rehearsal |
+| 2 | Coordinator appointment, replacement, removal and revocation | CO2, CO8, CO17, CO25, CO26, CO27, CO33, CO34, CV11, WR1, `coordinator` | Held by test and rehearsal |
 | 3 | Concurrent resource transfers and insufficient remaining allowance | CO4, CO5, CV7, CV8, `coordinator` | Held by test and rehearsal |
 | 4 | Coordinator conflicts of interest and unauthorized actions | CO2, CO7, CO9, CO10, CO22, CO23, CO24, CO25, TC1 | Held by test |
 | 5 | Multiple similarly named sessions from the same provider | RR7, RC3, AD6, TV1, PR10, `large` | Held by test and rehearsal |
@@ -152,7 +152,7 @@ The page works out the recipient in `web/src/team-address.ts`, and which view an
 | 11 | Large projects with hundreds of sessions and many workstreams | CO16, NV3, PR12, `large` | Held by test and rehearsal |
 | 12 | Regression coverage for existing Team and messaging workflows | RL7, WK1, PL2, PL3, RM3, RM8, TT2, `combined`, `real`, `threads`, `short`, `writing`, `conversation`, `feedback` | Held by test and rehearsal |
 
-- **Experiment 2.** Appointing, appointing again with the role that may direct, withdrawing, removing and a new coordinator that starts with nothing are held (CO2, CO8, CO17). Appointing with an authority makes both or neither, and never replaces who coordinates (CO33, CO34). Revoking a session or its integration ends its designations in general (WR1). Revoking the coordinator's own session, or its whole integration, while an authority stands ends the authority with it: every later act is refused, no turn moves, and restored access gives nothing back until the owner appoints and writes an authority again (CO26).
+- **Experiment 2.** Appointing, appointing again with the role that may direct, withdrawing, removing and a new coordinator that starts with nothing are held (CO2, CO8, CO17). Appointing with an authority makes both or neither (CO33, CO34). Appointing from the Team page, with an authority or without one, never replaces who coordinates by then (CO25). What is written for one coordinator isn't saved for the next (CV11). Revoking a session or its integration ends its designations in general (WR1). Revoking the coordinator's own session, or its whole integration, while an authority stands ends the authority with it: every later act is refused, no turn moves, and restored access gives nothing back until the owner appoints and writes an authority again (CO26).
 - **Experiment 3.** Two requests are decided from one reading, one after the other in one process. The second is refused as stale. Requests that arrive in parallel over HTTP are not played.
 - **Experiment 11.** The engine is exercised with 24 workstreams (CO16). The page is exercised with 40 workstreams and 604 sessions (`large`).
 - **Experiment 12.** The Team and messaging test files from before this change were kept, and the rehearsals from before it follow the new navigation and the held draft. The keys here are examples of each area, not the whole of it.
@@ -214,7 +214,7 @@ Each rehearsal runs the built page in a hidden Electron window on a private engi
 
 | Key | Script | What it checks |
 |---|---|---|
-| `coordinator` | `experiments/team-page/coordinator.cjs` | One run at a time and the switch to independent workstreams. Then three workstreams with their own leaders, runs and limits. No coordinator, appointing one to read and report, in a browser too, and one with its authority in the same window, writing an authority, the coordinator's acts through its tool, Needs you, Activity and a receipt, the owner's move with a stale one refused, a raise, the project's pause, withdrawing and removing, and the held draft |
+| `coordinator` | `experiments/team-page/coordinator.cjs` | One run at a time and the switch to independent workstreams. Then three workstreams with their own leaders, runs and limits. No coordinator, appointing one to read and report, in a browser too, and one with its authority in the same window, writing an authority, the coordinator's acts through its tool, Needs you, Activity and a receipt, the owner's move with a stale one refused, a raise, the project's pause, withdrawing and removing, the held draft, and an authority begun for a coordinator that was replaced |
 | `workstreams` | `experiments/team-page/workstreams.cjs` | Concurrent runs, a handover that holds the draft until the owner confirms the recipient, scoped messages, a pause and a stop of one run, worker consent and the return to one run |
 | `threads` | `experiments/team-page/threads.cjs` | One leader, two workstreams and the project's own conversation: what is typed, sent, queued, refused, answered and read in one is not said of another |
 | `short` | `experiments/team-page/short.cjs` | Short and zoomed windows (200% and 150%, and the app's smallest size): how much of the conversation can be seen with nothing over it |
@@ -325,6 +325,7 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CV8 | `test/team-coordinator-view.test.ts` | "a limit typed over one version of the project's turns is dropped when another run's limit changes, never sent with the newer version" |
 | CV9 | `test/team-coordinator-view.test.ts` | "what a leader asked the coordinator is said by its kind, its workstream and how it stands, whatever its state" |
 | CV10 | `test/team-coordinator-view.test.ts` | "the window that appoints a coordinator sends it with its authority as one change, or without one as a role that allows nothing" |
+| CV11 | `test/team-coordinator-view.test.ts` | "a form for an authority stays the coordinator's it was opened for: for another one it says so, and the engine refuses it" |
 | WK1 | `test/team-wakes.test.ts` | "with no order, three waiting workstreams take the one slot in turn as they always did" |
 | WK2 | `test/team-wakes.test.ts` | "an order decides who goes first in a rotation, and every waiting workstream still gets its slot in each" |
 | WK3 | `test/team-wakes.test.ts` | "an order changed at a rotation's end can give one workstream two slots in a row, and never two in one rotation" |

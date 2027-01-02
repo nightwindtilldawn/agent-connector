@@ -1415,4 +1415,32 @@ test("the owner's routes: only the desktop app writes an authority, a browser re
   assert.deepEqual([late.status, late.body.code, w.coordination.view(w.project).coordinator], [409, "stale", null]);
   const appointed = await send(route, both);
   assert.deepEqual([appointed.status, appointed.body.result.coordinator?.session, appointed.body.result.stands], [200, "beta:spare", true]);
+  // Without an authority it is the role alone, from a browser page too. Its window showed that nobody coordinates: sent
+  // once somebody does, it replaces nobody, and the authority that stands goes on.
+  const roles = "/api/v1/working-state/designations";
+  const reads = { action: "designate", project: w.project, session: "alpha:coord", role: ROLE.directs, vacant: true };
+  const standing = () => {
+    const { coordinator, stands, why, authority: held, version } = w.coordination.view(w.project);
+    return { coordinator, stands, why, held, version, events: w.count("SELECT count(*) AS n FROM work_events WHERE action = 'designate'") };
+  };
+  const stood = standing();
+  for (const as of [browser, undefined]) {
+    const afterwards = await send(roles, reads, as);
+    assert.deepEqual([afterwards.status, standing()], [409, stood], JSON.stringify(afterwards.body));
+    assert.match(afterwards.body.error, /^Another session got this role after you opened this\. Nothing changed\./);
+  }
+  // Giving the role where somebody is known to hold it goes on replacing who does.
+  const { vacant: _vacant, ...replacing } = reads;
+  const replaced = await send(roles, replacing);
+  assert.deepEqual([replaced.status, replaced.body.result.replaced], [200, [stood.coordinator!.designation]], JSON.stringify(replaced.body));
+  assert.deepEqual([w.coordination.view(w.project).coordinator?.session, w.coordination.view(w.project).stands], ["alpha:coord", false]);
+  // Two windows at once, while nobody coordinates: one is appointed, and the other is told. Neither ends the other.
+  w.claims.removeDesignation(replaced.body.result.designation);
+  const now = { ...both, authority: { ...terms, expected: w.coordination.view(w.project).version } };
+  const two = await Promise.all([send(roles, reads, browser), send(route, now)]);
+  assert.deepEqual(two.map((r) => r.status).sort(), [200, 409], JSON.stringify(two.map((r) => r.body)));
+  const won = two[0].status === 200 ? ["alpha:coord", false] : ["beta:spare", true];
+  assert.deepEqual([w.coordination.view(w.project).coordinator?.session, w.coordination.view(w.project).stands], won);
+  w.claims.removeDesignation(w.coordination.view(w.project).coordinator!.designation);
+  assert.equal((await send(roles, reads, browser)).status, 200, "a browser page appoints one that reads while nobody coordinates");
 });

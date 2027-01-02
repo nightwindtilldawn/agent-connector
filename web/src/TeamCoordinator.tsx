@@ -13,6 +13,8 @@ import {
   appointmentWrite,
   authorityAllows,
   authorityDraft,
+  authorityMoved,
+  authorityOver,
   authorityWrite,
   COORDINATION_FORM,
   coordinationStatus,
@@ -556,14 +558,15 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
   const { data, control, outcome } = shared;
   const view = data.coordination;
   const who = view?.coordinator ?? null;
-  // A form opened over one revision is never saved over another: the engine refuses it, and the form says so first.
-  const [opened] = useState(view?.version ?? 0);
+  // A form opened over one coordinator and one revision is never saved for another coordinator, or over another
+  // revision: the engine refuses it, and the form says so first.
+  const [opened] = useState(() => authorityOver(view));
   const [edited, edit] = useState<AuthorityDraft>();
   if (!view || !who) return null;
-  const moved = view.version !== opened;
+  const moved = authorityMoved(opened, view);
   const form = edited ?? authorityDraft(view);
   const change = (part: Partial<AuthorityDraft>) => edit({ ...form, ...part });
-  const write = authorityWrite(form, view, data.roles.lead?.id ?? null);
+  const write = authorityWrite(form, view, data.roles.lead?.id ?? null, opened);
   const status = coordinationStatus(view, clock);
   const state = control(APPOINTMENT);
   const saved = () => {
@@ -585,7 +588,7 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
           <PressButton
             variant="primary"
             busy={state.busy}
-            disabled={state.disabled || moved || !who.directs || "error" in write || !edited}
+            disabled={state.disabled || moved !== null || !who.directs || "error" in write || !edited}
             {...("body" in write ? pressSends(shared, APPOINTMENT, { to: "coordination", change: write.body }, opened, saved) : NOTHING)}
           >
             {view.stands ? "Save authority" : "Write authority"}
@@ -614,7 +617,7 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
           ))}
         </ul>
       )}
-      {moved && <FieldMessage tone="warning">The authority changed since you opened this. Close this window and open it again.</FieldMessage>}
+      {moved && <FieldMessage tone="warning">{moved}</FieldMessage>}
       {!who.directs ? (
         <FieldMessage tone="info">
           This coordinator's role reads and reports only. To let a coordinator decide, remove it and appoint one as{" "}

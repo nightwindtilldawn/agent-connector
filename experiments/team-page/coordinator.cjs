@@ -575,4 +575,25 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   await click(button("Appoint", "dialog[open]"));
   await wait(says("No authority", COORDINATOR), "a coordinator that reads and reports, appointed in a browser");
   same(stood, await runs(streams), "Appointing a coordinator in a browser changed a run");
+
+  // ---- what is written for one coordinator is never saved for the one that came after it ----
+  await room();
+  const WRITTEN = "Written for the coordinator that was.";
+  const WRITES = SENDS.replace('"Appoint"', '"Write authority"');
+  await click(button("Manage authority", COORDINATOR));
+  await wait(field("Objective", "dialog[open]"), "the authority form");
+  await type(field("Objective", "dialog[open]"), WRITTEN, "objective");
+  for (const label of ["Checkout", "Move unused turns between runs"]) await click(tick(label), label);
+  await wait(WRITES, "the authority could be written");
+  await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
+  await ask({ step: "coordinator-replaced-elsewhere" });
+  await wait(says("The coordinator changed since you opened this. Close this window and open it again.", "dialog[open]"), "another coordinator is said to be there");
+  check(!(await run(WRITES)), "An authority written for one coordinator could be saved for the next");
+  check((await run(`${field("Objective", "dialog[open]")}.value`)) === WRITTEN, "What was written is gone without a word");
+  await sheet("authority-moved", field("Objective", "dialog[open]"), false);
+  check(!(await ask({ step: "coordinator-view" })).stands, "An authority stands that nobody wrote");
+  await click(button("Cancel", "dialog[open]"));
+  await click(button("Manage authority", COORDINATOR));
+  await wait(field("Objective", "dialog[open]"), "the form for the coordinator there is");
+  check((await run(`${field("Objective", "dialog[open]")}.value`)) === "", "What was written for the one before is in the form of the next");
 };

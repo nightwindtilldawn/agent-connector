@@ -426,14 +426,18 @@ export const api = {
   previewScope: (request: import("../../src/api-types.ts").ScopeRequest) =>
     post<{ ok: true; result: import("../../src/api-types.ts").ScopeSummary }>("/api/v1/working-state/designations", { action: "scope-preview", request }),
   applyScope: (token: string) => post<{ ok: true }>("/api/v1/working-state/designations", { action: "scope-apply", token }),
-  /** With `run`, the session also becomes that team run's leader: one decision, made whole or not at all. */
-  designate: (project: string, session: string, role: string, run?: string) =>
+  /**
+   * With `run`, the session also becomes that team run's leader: one decision, made whole or not at all. With
+   * `vacant`, nobody is replaced: it is refused where another session holds the role by then.
+   */
+  designate: (project: string, session: string, role: string, run?: string, vacant?: true) =>
     post<{ ok: true; result: { state: string; designation: string; replaced: string[] } }>("/api/v1/working-state/designations", {
       action: "designate",
       project,
       session,
       role,
       run,
+      vacant,
     }),
   /** The sessions the engine places in a project now and would let the owner designate there. */
   /** The sessions the owner could write to from the Team page, each with the stamp a message to it names. */

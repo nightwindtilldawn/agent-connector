@@ -2809,8 +2809,9 @@ export class WorkClaims {
       last?: () => Promise<void>;
     },
     /**
-     * The rest of what the owner decided with it (src/team-coordination.ts, `appoint`), told the new designation and
-     * the ones it ended, inside the same transaction: a throw leaves everything as it was, and nobody is designated.
+     * The rest of what the owner decided with it (src/team-coordination.ts, `appoint`; that it replaces nobody,
+     * `onlyVacant`), told the new designation and the ones it ended, inside the same transaction: a throw leaves
+     * everything as it was, and nobody is designated.
      */
     also?: (made: { designation: string; replaced: readonly string[] }, at: number) => void,
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {

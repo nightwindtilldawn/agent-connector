@@ -418,6 +418,18 @@ const steps = {
     world.changed();
   },
   /**
+   * Another window of the owner's removes the coordinator and appoints one again, before this page is read: it goes
+   * from one to the next with nobody between them, and no authority tells the two apart.
+   */
+  "coordinator-replaced-elsewhere": async () => {
+    const { coordinator, version } = world.coordination.view(world.project);
+    world.claims.removeDesignation(coordinator.designation);
+    await world.claims.designate(world.project, coordinator.session, ROLE.directs);
+    const now = world.coordination.view(world.project);
+    if (now.version !== version || now.coordinator.designation === coordinator.designation) throw Error("It isn't another coordinator at the same version");
+    world.changed();
+  },
+  /**
    * A workstream's leader asks the coordinator through its own tool (`team_run`), in its own words. It answers what
    * the engine answered: the request's id, or the refusal with its code where nobody may be asked.
    */
