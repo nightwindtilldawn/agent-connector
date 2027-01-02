@@ -191,5 +191,38 @@ test("an approval taken back before it is used is a no, with the engine's reason
   await e.until(() => e.looks() > 0);
   e.decide(true);
   await ended;
+  // The engine says that it is over, so there is nothing to warn of.
   assert.deepEqual([e.steps(), e.open().length, e.said.length], [0, 0, 1]);
+});
+
+test("where the answer to the request itself is lost, the owner is told that one may be open, and it isn't asked again", async (t) => {
+  for (const lost of ["after", "half"] as const) {
+    const e = engineFor(t, ({ action, n }) => (action === "request" && n === 1 ? lost : null));
+    await e.start();
+    await assert.rejects(
+      e.ask(),
+      (error: Error) =>
+        error instanceof Refused && /Nothing was begun\. A request may be open all the same/.test(error.message) && /under Operations/.test(error.message),
+    );
+    assert.deepEqual([e.calls, e.steps(), e.open().length], [["request"], 0, 1]);
+    // The engine's own no to the next one is passed on as it is.
+    await assert.rejects(e.ask(planOf(2)), (error: Error) => error instanceof Refused && error.message === "Refused: another request is open.");
+  }
+});
+
+test("a no of the engine that leaves the request open ends the wait, and the owner is told of it", async (t) => {
+  let back = 0;
+  const e = engineFor(
+    t,
+    ({ action, n }) => {
+      if (action === "view" && n === 2) back = 60_000;
+      return null;
+    },
+    () => Date.now() - back,
+  );
+  await e.start();
+  await assert.rejects(e.ask(), (error: Error) => error instanceof Refused && /clock went back/.test(error.message));
+  back = 0;
+  assert.deepEqual([e.calls, e.steps(), e.open().length], [["request", "view", "view", "end"], 0, 1]);
+  assert.match(e.said.at(-1)!, /may still be open.*under Operations/);
 });

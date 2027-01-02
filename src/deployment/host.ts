@@ -116,13 +116,22 @@ export const scopeOf = (plan: Plan) => {
 /** How long one look at the request may take. An engine that is just starting takes a call and answers nothing. */
 const LOOK_MS = 10_000;
 
+/** The engine's own no, with its code (OperationError in src/operations.ts). */
+class EngineRefusal extends Refused {
+  readonly code: string;
+  constructor(message: string, code = "") {
+    super(message);
+    this.code = code;
+  }
+}
+
 /**
  * Asks through the engine, where the owner decides in the desktop app. Null when they decline, or the request runs out.
  * Throws `Refused` where the approval didn't come through: then nothing has begun.
  */
 export async function approveThroughEngine(dataDir: string, plan: Plan, say: (text: string) => void, everyMs = 1000): Promise<Approved | null> {
   const secret = randomBytes(32).toString("hex");
-  /** Throws `Refused` for the engine's own no. Any other error is no answer: it isn't known then what the engine did. */
+  /** Throws `EngineRefusal` for the engine's own no. Any other error is no answer: it isn't known then what the engine did. */
   const call = async (path: string, body: unknown = {}, signal?: AbortSignal) => {
     // Read each time: an app that was started again has another key, and still has the request.
     const engine = readServerFile(dataDir);
@@ -134,10 +143,20 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
       body: JSON.stringify(body),
       signal,
     });
-    const said = (await res.json()) as { id: string; state: string; expiresAt: number; error?: string };
+    const said = (await res.json()) as { id: string; state: string; expiresAt: number; error?: string; code?: string };
     if (res.ok) return said;
     const why = said.error ?? `The engine refused (HTTP ${res.status}).`;
-    throw res.status === 409 ? new Refused(why) : new Error(why);
+    throw res.status === 409 ? new EngineRefusal(why, said.code) : new Error(why);
+  };
+  /** Gives up what is left of the request. Null once it is closed, and otherwise why that isn't known. */
+  const close = async (id: string): Promise<string | null> => {
+    try {
+      await call(`/${id}/end`);
+      return null;
+    } catch (error) {
+      // A refusal closes nothing. Only "request-declined" and its like say that it was closed before.
+      return error instanceof EngineRefusal && error.code.startsWith("request-") ? null : (error as Error).message;
+    }
   };
   /** Once for each time that no answer comes, and not for every look. */
   let silent = false;
@@ -149,7 +168,7 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
       silent = false;
       return state;
     } catch (error) {
-      if (error instanceof Refused || Date.now() >= until) throw error;
+      if (error instanceof EngineRefusal || Date.now() >= until) throw error;
       if (!silent) say(`The app doesn't answer now (${(error as Error).message}). Request ${id} stays open, and this goes on waiting for it.`);
       silent = true;
       return null;
@@ -157,7 +176,14 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
   };
 
   const scope = scopeOf(plan);
-  const { id, expiresAt } = await call("", { operation: OPERATION[plan.kind], scope, secretHash: createHash("sha256").update(secret).digest("hex") });
+  const asking = { operation: OPERATION[plan.kind], scope, secretHash: createHash("sha256").update(secret).digest("hex") };
+  // Asked once only, as the step is. Where the answer is lost nobody knows the request's number, so only the owner can close it.
+  const { id, expiresAt } = await call("", asking).catch((error: Error) => {
+    if (error instanceof EngineRefusal) throw error;
+    throw new Refused(
+      `No answer came from the app (${error.message}). Nothing was begun. A request may be open all the same, and then another one is refused. Decline it under Operations, or let it run out.`,
+    );
+  });
   say(`Request ${id}. Approve it in the Agent Connector app, under Operations.`);
   try {
     for (;;) {
@@ -170,17 +196,16 @@ export async function approveThroughEngine(dataDir: string, plan: Plan, say: (te
     // the answer is lost, it may be spent already, and nothing starts.
     await call(`/${id}/step`, { use: scope.uses[0], step: plan.kind });
   } catch (error) {
-    // Nobody waits for it any more, and left open it would hold up the next one. Where the engine says no, it isn't open.
-    await call(`/${id}/end`).catch((e: Error) => {
-      if (!(e instanceof Refused))
-        say(`Request ${id} may still be open, and then another one is refused. Decline or end it under Operations, or let it run out.`);
-    });
-    throw error instanceof Refused ? error : new Refused(`No answer came from the app to request ${id} (${(error as Error).message}). Nothing was begun.`);
+    // Nobody waits for it any more, and left open it would hold up the next one.
+    const open = await close(id);
+    if (open) say(`Request ${id} may still be open (${open}), and then another one is refused. Decline or end it under Operations, or let it run out.`);
+    throw error instanceof EngineRefusal
+      ? error
+      : new Refused(`No answer came from the app to request ${id} (${(error as Error).message}). Nothing was begun.`);
   }
   // It was for this one time. Left open it would hold up the next request until it runs out.
-  await call(`/${id}/end`).catch((error: Error) =>
-    say(`Request ${id} is used, but it couldn't be closed: ${error.message} Another one may be refused until it runs out or you end it under Operations.`),
-  );
+  const open = await close(id);
+  if (open) say(`Request ${id} is used, but it couldn't be closed: ${open} Another one may be refused until it runs out or you end it under Operations.`);
   return { kind: "approved", request: id, digest: plan.digest, at: Date.now() };
 }
 

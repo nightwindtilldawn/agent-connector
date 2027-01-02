@@ -97,7 +97,7 @@ another, and one with something in its way. So here the owner doesn't rely on wh
 which a restoration doesn't replace. The command ends its request as soon as it has used it, so the next plan can be asked for.
 
 **Waiting survives a lost answer, and a step doesn't.** While the command waits it only reads its request, so where no answer comes it reads again, also from an engine that was started again meanwhile, until the request runs out.
-Recording the step is asked once. Where that answer is lost nothing starts, and the plan may have to be made again. A command that gives up ends its request where it can, and otherwise says that one may still be open.
+The request itself and its step are asked for once each. Where either answer is lost nothing starts, and after a lost step the plan may have to be made again. A command that gives up ends its request where it can. Where the engine didn't confirm that it is closed, the command says that one may still be open.
 
 ## The runner
 
