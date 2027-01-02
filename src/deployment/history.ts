@@ -3,8 +3,9 @@
 // own beside the ledger, because a restoration replaces the ledger. Rows are added, and finished ones never change.
 //
 // Two programs write it: the engine, which records its own runs, and the command that carries a plan out
-// (src/deployment/run.ts), which records each step before and after it. This folder uses nothing but Node, so that the
-// command can run from a copy while the installation's own code is replaced.
+// (src/deployment/run.ts), which records each step before and after it. This folder uses nothing but Node and
+// other files of `src`, and none of the packages, so that the command can run from a copy of `src` while the
+// installation's own code is replaced.
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";

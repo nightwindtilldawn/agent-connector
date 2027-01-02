@@ -905,8 +905,8 @@ for (const mode of ["ask", "allow"] as const)
 /**
  * What the checkpoint would be if the version before the coordinator had made it: nothing in it that that version
  * didn't make. It is read from an empty ledger of that version, so it holds for whatever a later version adds: each
- * table, index and column made since is gone, and the triggers are that version's own again. Every later migration
- * then finds what it found the first time.
+ * view, table, index and column made since is gone, and the triggers are that version's own again. Every later
+ * migration then finds what it found the first time.
  */
 function olden(file: string) {
   type Made = { type: string; name: string; sql: string | null };
@@ -921,6 +921,8 @@ function olden(file: string) {
   db.exec("PRAGMA foreign_keys = OFF");
   const now = made(db);
   for (const o of now) if (o.type === "trigger") db.exec(`DROP TRIGGER "${o.name}"`);
+  // A view goes before the tables it reads.
+  for (const o of now) if (o.type === "view" && !had.has(`view ${o.name}`)) db.exec(`DROP VIEW "${o.name}"`);
   for (const o of now) if (o.type === "index" && !had.has(`index ${o.name}`)) db.exec(`DROP INDEX "${o.name}"`);
   for (const o of [...now].reverse()) if (o.type === "table" && !had.has(`table ${o.name}`)) db.exec(`DROP TABLE "${o.name}"`);
   for (const o of then) {

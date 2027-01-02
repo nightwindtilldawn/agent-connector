@@ -1,6 +1,6 @@
 # Team recovery and background waits
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.**
 
 **A wait on a CI check that ends at the result, and the hold on further offers during a local wait, are in development
 on `claude/team-background-ci` (Decision 6 of [ADR 0011](adr/0011-team-autonomy-decisions.md)). Not merged, not
@@ -97,7 +97,7 @@ What counts, and what doesn't:
   commit neither ends the wait nor holds it up, and isn't counted in what the holder is shown. Development
   coordination's own summary of a commit is every run of the commit, as before: only the wait asks more.
 - **If a run of the commit is on record without the branch it was for, nothing is said of the branch.** That is a run
-  whose service didn't say, a fork's, or one recorded before ledger version 59. It may be this branch's or another's, so
+  whose service didn't say, a fork's, or one recorded before ledger version 60. It may be this branch's or another's, so
   the wait is the time its holder gave.
 - **The owner's own checks never end a wait.** What an integration ran locally is of a commit and of no branch, and it
   isn't what the holder started. It is left out, whether it passed or failed.
@@ -218,13 +218,13 @@ that came while the engine was down is read at its next pass and told once, howe
   end it: the holder reads that itself. A worker that commits again without registering and reporting again is asked at
   the time it gave.
 - Only GitHub Actions names the branch a run was for. Another source of checks that doesn't say leaves every wait at
-  its time. Runs that were on record before ledger version 59 name none either, so a wait on a commit that has one of
+  its time. Runs that were on record before ledger version 60 name none either, so a wait on a commit that has one of
   those is its time.
 - Where another branch at the same commit ran the same check later, development coordination's summary of the commit
   goes by that later run. If this branch's own run failed, development coordination may then tell nobody of it. The
   wait isn't ended early by a failure either way: the holder is asked at its time and sees the failure in `checks`.
-- What the wait is on is two columns that ledger version 58 adds to `team_waits`, and the branch a run was for is one
-  column that version 59 adds to `development_runs`. A ledger restored to an earlier version keeps its waits and its
+- What the wait is on is two columns that ledger version 59 adds to `team_waits`, and the branch a run was for is one
+  column that version 60 adds to `development_runs`. A ledger restored to an earlier version keeps its waits and its
   runs and loses those values: such a wait is the time its holder gave.
 - Whether a check went from running to ended while the wait lasted isn't kept by the monitor, which holds each run's
   latest state. So the rule is the stricter one above, by the service's own end time.

@@ -35,6 +35,13 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
       window.setupChecks.push(r);
       return {value:{ticket:"synthetic",installation:"Private client",...(r.action==="models"?{models:["Muse example"],account:"example"}:{})}};
     }};void 0`);
+    if(process.env.UI_SPENDING){
+      releaseHooks();
+      await require("./spending.cjs")({run,wait,click,shot,sleep,w,key,theme});
+      continue;
+    }
+    const api = process.env.UI_PREVIEW_API === "1";
+    if(api)await run("window.agentConnector.openApiSetup=async id=>{window.lastProvider=id;return true};void 0");
     await click("document.querySelector('[aria-label=Settings]')");
     await click("document.querySelector('#settings-tab-agents')");
     for (const name of ["claude", "codex"]) {
@@ -44,6 +51,25 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     }
     releaseHooks();
     await wait(active + ".querySelector('[aria-labelledby=agent-codex-approvals]')");
+    if(api){
+      for(const [width,height,zoom] of [[1300,900,1],[500,840,1],[680,1000,2]]){
+        w.setSize(width,height);
+        w.webContents.setZoomFactor(zoom);
+        await sleep(250);
+        for(const agent of ["claude","codex"]){
+          await page(agent);
+          const key=button("Key & budget");
+          await wait(key);
+          await run(key+".scrollIntoView({block:'center'});window.lastProvider=null");
+          await sleep(250);
+          await shot([theme,width,zoom,agent].join("-"));
+          await click(key);
+          await wait("window.lastProvider==="+JSON.stringify(agent==="claude"?"claude-agent":"openai-api"));
+        }
+      }
+      await run("document.querySelector('[aria-label=Settings]')?.blur()");
+      continue;
+    }
     await page("muse");
     const fill=async (name,value)=>run(`(() => {
       const el=document.querySelector('input[name="'+${JSON.stringify(name)}+'"]');
@@ -163,7 +189,7 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     const chart=report+".querySelector('[role=slider]')";
     await run(card+".focus();void 0");
     await click(card);
-    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('300')", "Build totals and shared allowance are separate from CLI");
+    await wait(report+".innerText.includes('25% used') && !"+report+".innerText.includes('42% used') && "+report+".innerText.includes('350') && "+report+".innerText.includes('CLI transcript')", "Build totals and shared allowance are separate from CLI");
     await shot(theme + "-build-usage");
     // CLI is now a separate source, exercised independently in usage.cjs.
     await run("window.savedNow=Date.now; Date.now=()=>window.savedNow()+700000; void 0");
@@ -322,14 +348,14 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'", "drawer preserved the draft");
     await page("grok");
     const go = button("Go to session");
-    const showHelper = async () => {
+    const showOfflineSession = async () => {
       await click(active + ".querySelector('.details-open')");
       await wait(active + ".querySelector('.agent-details[open]')");
       await run("for(const d of " + active + ".querySelectorAll('details'))d.open=true; void 0");
       await wait(go);
       await run(go + ".focus();void 0");
     };
-    await showHelper();
+    await showOfflineSession();
     await click(go);
     const dialogButton = (text) => "[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.includes('" + text + "'))";
     await click(dialogButton("Keep editing"));
@@ -339,11 +365,11 @@ module.exports = async ({ run, wait, shot, sleep, w, holdHooks, releaseHooks, fa
     await page("claude");
     await wait(hook + ".getAttribute('aria-checked')!=='" + before + "'");
     await page("grok");
-    await showHelper();
+    await showOfflineSession();
     await click(go);
     await click(dialogButton("Discard changes"));
     await wait("!document.querySelector('.modal.settings')", "Guarded session navigation");
   }
   if (failures.length) throw Error(JSON.stringify(failures));
-  console.log("Passed six integrations, two themes, six sizes, 100–200% zoom, keyboard search and dialogs.");
+  console.log(process.env.UI_PREVIEW_API==="1"?"Passed Claude and OpenAI desktop setup routing, both themes, narrow and 200% zoom.":"Passed six integrations, two themes, six sizes, 100–200% zoom, keyboard search and dialogs.");
 };

@@ -304,6 +304,9 @@ async function main() {
   log("Scoped native click passed.");
   if (before) assert.ok(!activations);
   const drag = async (style) => {
+    // Move focus from the previously clicked session. Its blur must not
+    // cancel this new press on the grip.
+    await run("document.querySelector('.notify-row, .hud-agent')?.focus()");
     const grip = await run(`(() => {
       const r=document.querySelector('[data-strip-grip]').getBoundingClientRect();
       return [Math.floor(r.x+r.width/2),Math.floor(r.y+r.height/2)];
@@ -553,6 +556,15 @@ async function main() {
         scenarios[animation] = await record({ wc, save, flight, name: animation, notify: () => server.message("observed", animation) });
       }
     }
+    scenarios.heldDrag = await require("./held-drag.cjs")({
+      strip, area, settings, run, hit, drags, opened, until, log,
+      setCursor: (point) => { cursor = point; },
+      restore: () => {
+        controller = create();
+        controller.layout(latest);
+      },
+      capture: scale === 1 ? capture : null,
+    });
   }
   assert.deepEqual(server.counts.refused, []);
   assert.equal(server.counts.peakStreams, 1);

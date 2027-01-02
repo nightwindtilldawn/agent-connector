@@ -58,7 +58,7 @@ test("the complete public instructions survive relay initialization for each sco
         assert.equal(names.length, 17 + Number(team) + 2 * Number(org) + Number(workers) + Number(branches));
         const text = tools.instructions(names)!;
         assert.ok(text && text.length <= MAX_INSTRUCTIONS, `${integration.id}: ${text?.length} characters`);
-        for (const name of ["publish_plan", "project_memory_status", "list_tasks", "claim_task", "report_progress", "review_task"])
+        for (const name of ["publish_plan", "project_memory_status", "project_memory_contribute", "list_tasks", "claim_task", "report_progress", "review_task"])
           assert.ok(text.includes(name), name);
         for (const name of ["team_overview", "organize_sessions", "sessionOrganization"]) assert.equal(text.includes(name), org);
         assert.doesNotMatch(text, /development/, "what it says of branches is in list_tasks, where a project coordinates them");

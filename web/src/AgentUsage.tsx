@@ -6,7 +6,8 @@ import type { AgentUsage as Usage, ModelUsage, NativeReleaseView } from "../../s
 import { AGENTS, type QuotaReading } from "./api.ts";
 import { profileFor } from "./agent-profiles.ts";
 import { modelName } from "../../src/grok-model-info.ts";
-import { aggregate, amount, series } from "./agent-usage.ts";
+import { aggregate, amount, cursorCoverage, series } from "./agent-usage.ts";
+import { originLabel } from "../../src/grok-usage.ts";
 import { Button, ChevronRightIcon, Picker, Disclosure, Segmented, CardHelp, Notice, Menu } from "./ui/index.ts";
 
 export const UsageContext = createContext<{
@@ -108,25 +109,51 @@ export function UsageModel({ models, filter, setFilter }: { models: string[] } &
   );
 }
 
+export function CursorSnapshot({ reading, prominent = false }: { reading: NonNullable<Usage["cursorReading"]>; prominent?: boolean }) {
+  const tokens = amount(reading.input + reading.output, true);
+  const when = new Date(reading.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return (
+    <>
+      {prominent && (
+        <div className="manage-stat">
+          {tokens} <small>tokens</small>
+        </div>
+      )}
+      <div>Latest desktop reading{!prominent && " · " + tokens + " tokens"}</div>
+      <CardHelp>
+        {modelName(reading.model)} · {when} · Single reading, excluded from totals.
+      </CardHelp>
+      <Disclosure summary="Token details">
+        <CardHelp>
+          {amount(reading.input, true)} input (including {amount(reading.cacheRead, true)} cache read and {amount(reading.cacheWrite, true)} cache write) ·{" "}
+          {amount(reading.output, true)} output.
+        </CardHelp>
+        <CardHelp>
+          From this device’s Cursor log. The reading has no account, session or request ID. Readings may overlap, so they can’t establish total usage or
+          charges.
+        </CardHelp>
+      </Disclosure>
+    </>
+  );
+}
+
 function useReport(agent: string, filter: string) {
   const context = useContext(UsageContext);
   const { usage, failed, refreshing } = context;
   const rows = usage?.models.filter((r) => r.agent === agent && (!filter || r.model === filter)) ?? [];
   const total = aggregate(rows);
   const charges = context.chargesBySource ? (context.chargesBySource.get(agent) ?? []) : costsFor(usage, agent);
-  const missing = usage ? "Unreported" : failed ? "Unavailable" : "Reading…";
+  const snapshot = agent === "grok-acp" && (!filter || filter === usage?.cursorReading?.model) ? usage?.cursorReading : undefined;
+  const coverage = agent === "grok-acp" ? cursorCoverage(usage?.availability?.[agent], !!snapshot) : null;
+  const missing = usage ? (coverage && !total ? "Unavailable" : "Unreported") : failed ? "Unavailable" : "Reading…";
   const status = failed
     ? usage
       ? "Refresh failed. Showing the previous reading."
       : "Usage unavailable. Refresh to retry."
     : refreshing || !usage
       ? "Reading usage…"
-      : !total
-        ? filter
-          ? "No recorded tokens for this model in this period."
-          : "No recorded tokens in this period."
-        : null;
-  return { ...context, rows, total, missing, status, charges };
+      : (coverage ?? (total || snapshot ? null : filter ? "No recorded tokens for this model in this period." : "No recorded tokens in this period."));
+  return { ...context, rows, total, missing, status, charges, snapshot };
 }
 
 export function UsageCard({
@@ -142,7 +169,7 @@ export function UsageCard({
   trigger?: RefObject<HTMLButtonElement | null>;
   onOpen: () => void;
 }) {
-  const { rows, total, missing, charges, status, usage, failed } = useReport(agent, filter);
+  const { rows, total, missing, charges, status, usage, failed, snapshot } = useReport(agent, filter);
   return (
     <>
       <Button className="agent-usage" data-usage-source={sourceLabel ? agent : undefined} ref={trigger} onClick={onOpen}>
@@ -156,8 +183,8 @@ export function UsageCard({
           <strong>{total?.requests == null ? missing : amount(total.requests)}</strong>
         </span>
         <span>
-          <small>Tokens</small>
-          <strong>{total ? amount(total.tokens) : missing}</strong>
+          <small>{!total && snapshot ? "Latest reading" : "Tokens"}</small>
+          <strong>{total ? amount(total.tokens) : snapshot ? amount(snapshot.input + snapshot.output) + " tokens" : missing}</strong>
         </span>
         <span>
           <small>Extra cost{filter ? " · All models" : ""}</small>
@@ -201,14 +228,14 @@ export function UsageReport(props: ReportProps) {
 }
 
 export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: ReportProps) {
-  const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed } = useReport(agent, filter);
+  const { rows, total, missing, charges, status, usage, edges, days, failed, quotas, quotaFailed, snapshot } = useReport(agent, filter);
   const [metric, pick] = useState<Metric>("tokens");
   const [exact, toggle] = useState(false);
   const [group, setGroup] = useState("model");
   const models = usageModels(usage, agent, filter);
   const profile = profileFor(agent);
   const byType = group === "type";
-  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => row.model))];
+  const groups = byType ? ["Unclassified"] : [...new Set(rows.map((row) => (row.origin ? row.model + "\0" + row.origin : row.model)))];
   return (
     <>
       <AccountSummary
@@ -221,12 +248,12 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
       />
       <div className="usage-content">
         {status && (failed ? <Notice tone="warning">{status}</Notice> : <CardHelp>{status}</CardHelp>)}
-        {agent === "grok-acp" && <CardHelp>Only reported turns from managed Grok Build sessions are counted. Earlier sessions may be missing.</CardHelp>}
         <div className="usage-heading">
           <h4>Token usage</h4>
           {models.length > 0 && <UsageModel models={models} filter={filter} setFilter={setFilter} />}
           <Period />
         </div>
+        {snapshot && <CursorSnapshot reading={snapshot} />}
         {total && (
           <>
             <UsageChart metric={metric} pick={pick} rows={rows} total={total} edges={edges} hourly={days === 1} exact={exact} />
@@ -254,15 +281,18 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
                 <span>Token share</span>
               </div>
               {groups.map((id) => {
-                const counts = byType ? total : aggregate(rows.filter((r) => r.model === id))!;
+                const [model, origin] = byType ? [id, undefined] : id.split("\0");
+                const counts = byType ? total : aggregate(rows.filter((r) => r.model === model && (r.origin ?? "") === (origin ?? "")))!;
                 const share = total.tokens ? (100 * counts.tokens) / total.tokens : null;
-                const source = !byType && profile.source?.(id);
+                const source = !byType && profile.source?.(model);
+                const recorded = originLabel(origin);
                 return (
                   <div className="usage-row" key={id}>
                     <div>
-                      <strong>{byType ? id : label(id, models)}</strong>
+                      <strong>{byType ? id : label(model, models)}</strong>
                       <small>
                         {source && source + " · "}
+                        {recorded && recorded + " · "}
                         {counts.requests === null ? "Requests unavailable" : amount(counts.requests, exact) + " requests"}
                       </small>
                     </div>
@@ -294,6 +324,11 @@ export function SourceReport({ agent, filter, setFilter, weeklyAllowance }: Repo
           </>
         )}
         <Disclosure summary="How usage is counted">
+          {agent === "grok-acp" && (
+            <CardHelp>
+              Cursor combines measured sessions, managed turns and earlier Grok CLI Build transcripts. Sessions without measurements are excluded.
+            </CardHelp>
+          )}
           <CardHelp>
             Recorded input includes cache reads and writes. Output includes reasoning. Token share divides each row’s input plus output by all tokens in the
             selected period and model.

@@ -4,7 +4,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { grokNativePrincipal } from "./agents/grok-quota.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
-import { GROK_BUILD } from "./grok-managed.ts";
+import { GROK_BUILD } from "./grok-build.ts";
 import { clientModel, reviewMaxAge } from "./grok-native-policy.ts";
 import { privateEnvironment } from "./grok-native-process.ts";
 import type { NativePolicy } from "./native-policy.ts";

@@ -338,7 +338,7 @@ app
     }
     // Forty workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
     if (process.env.TEAM_PREVIEW_ROOM === "large") {
-      await require("./large.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, type, button, labelled, says, composer, sleep, THEMES });
+      await require("./large.cjs")({ ask, open, room, run, wait, check, shot, size, zoom, fits, click, tap, type, button, labelled, says, composer, sleep, THEMES });
       return done();
     }
     // A run's turns, background tasks and long messages in the conversation (conversation.cjs).

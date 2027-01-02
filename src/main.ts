@@ -6,9 +6,10 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
+import { cursorTokenRing } from "./agents/grok-token-ring.ts";
 import { composeEngine, watchTurns } from "./compose.ts";
 import { needsBillingUpgrade, tidyLedger } from "./db.ts";
-import { grokLaunchExecutable } from "./grok-managed.ts";
+import { grokLaunchExecutable } from "./grok-build.ts";
 import { grokLaunchers } from "./grok-profiles.ts";
 import { drainEngineTasks, guardEngineStartup, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
@@ -24,6 +25,7 @@ import { AntigravityChannel } from "./antigravity-channel.ts";
 import { desktopOnboarding, additionalReleases } from "./desktop-onboarding.ts";
 import { antigravityReleases } from "./antigravity-cli.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
+import { importNativeBuildUsage, type NativeReadings, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
@@ -147,7 +149,6 @@ quotas.on("reading", (reading: QuotaReading) => {
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
-// Environment-driven discovery below can only open the isolated launcher.
 const grokProfiles =
   process.platform === "win32"
     ? await grokLaunchers(
@@ -155,7 +156,7 @@ const grokProfiles =
         registry,
       )
     : undefined;
-const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local] : [];
+const launchers = grokProfiles ? [grokProfiles.local] : [];
 const agyReleases = grokProfiles
   ? antigravityReleases({ access, db, registry, integrations, requests, dataDir: config.dataDir, changed: () => engine.emit("change") }, registry)
   : undefined;
@@ -164,7 +165,10 @@ const guided = agyReleases
   : undefined;
 const nativeReleases = grokProfiles && guided ? [grokProfiles.releases, ...Object.values(guided)] : [];
 const closeSetup = guided && process.send ? desktopOnboarding(db, config.dataDir, guided, () => engine.emit("change")) : undefined;
+let cursorStatus: NativeBuildAvailability = "absent";
 const server = startServer({
+  nativeUsage: () => cursorStatus,
+  cursorReading: cursorTokenRing(config.grokHome),
   ...parts,
   launchers,
   nativeReleases,
@@ -203,11 +207,8 @@ installEngineShutdown(server, () =>
 );
 finishStartup();
 if (process.platform === "win32") stopDiagnostics = watchClients(db, clientAdapters);
-// No environment-driven launch before the app shutdown handlers own cleanup.
-const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-// A saved desktop startup decision takes precedence over the offline helper. Never start hosted
-// sessions from a standalone CLI engine or replay old turns, roles or claims.
-const grokList = grokProfiles?.releases.view();
+// Only owner-approved Team startup runs on desktop readiness. A discovered executable or
+// a legacy workspace setting never authorizes opening a session.
 const startupLists = process.send ? nativeReleases.filter((list) => list.view().startup?.enabled) : [];
 if (startupLists.length) {
   process.once("message", (message) => {
@@ -220,9 +221,6 @@ if (startupLists.length) {
       }
     }
   });
-}
-if (grokProfiles && !(process.send && grokList?.startup?.enabled) && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
-  void grokProfiles.isolated.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
 const relay = superviseRelay(config.dataDir, config.relayPort);
@@ -319,6 +317,16 @@ function begin() {
   };
   readAntigravity();
   setInterval(readAntigravity, 10_000).unref();
+  // Host-native Grok Build usage is a whole usage.json document, or a daemon updates.jsonl when that file is absent.
+  const nativeBuildRead: NativeReadings = new Map();
+  const readNativeBuild = () => {
+    const { written, availability } = importNativeBuildUsage(db, nativeBuildRead);
+    const changed = cursorStatus !== availability;
+    cursorStatus = availability;
+    if (written || changed) engine.emit("change");
+  };
+  readNativeBuild();
+  setInterval(readNativeBuild, 10_000).unref();
   setInterval(() => {
     if (engine.discover()) engine.poll();
   }, config.discoverMs);

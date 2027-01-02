@@ -77,7 +77,7 @@ export function teamWaitsSchema(db: Db) {
 }
 
 /**
- * Version 58: the branch and the commit a wait on a CI check is on (`followed`). A wait says that once, when it begins,
+ * Version 59: the branch and the commit a wait on a CI check is on (`followed`). A wait says that once, when it begins,
  * like everything else it says. One that says nothing of it, as every wait from before this version, is the time its
  * holder gave.
  */
@@ -148,7 +148,7 @@ export function beginWait(
   endWait(db, wait.claim, "replaced", at);
   const until = at + wait.minutes * 60_000;
   const on = wait.kind === "ci" ? (wait.on ?? null) : null;
-  // A wait that follows nothing is written as it always was: a ledger from before version 58 has no place for more.
+  // A wait that follows nothing is written as it always was: a ledger from before version 59 has no place for more.
   const { lastInsertRowid } = on
     ? db
         .prepare("INSERT INTO team_waits(claim, task, kind, note, began, until, branch, head) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")

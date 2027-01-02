@@ -235,10 +235,12 @@ export function reports(stats: Pick<Stats, "reported">, agent: string, measure: 
 
 /** A ledger starting later and a count an agent never sends are each
  * different from a real, recorded zero. Use the selected period's end. */
-export function missingMeasure(stats: Stats, shown: string[], measure: Measure, end: number) {
+export function missingMeasure(stats: Stats, shown: string[], measure: Measure, end: number, only: number | null = null) {
   const reporting = shown.filter((a) => reports(stats, a, measure));
   if (!reporting.length) return "Not reported";
   if (!reporting.some((a) => stats.firstAt[a] < end)) return "Not recorded";
+  if (reporting.every((a) => stats.availability?.[a]) && !stats.rows.some((r) => reporting.includes(r.agent) && (only === null || r.b === only)))
+    return "Unavailable";
   return null;
 }
 
@@ -249,8 +251,15 @@ export interface Coverage {
 }
 
 /** What the ledger can say about a period ending at `end`, for these agents. */
-export function coverageOf(end: number, agents: string[], firstAt: Record<string, number>): Coverage {
-  const missing = agents.filter((a) => !(firstAt[a] < end));
+export function coverageOf(
+  end: number,
+  agents: string[],
+  firstAt: Record<string, number>,
+  availability?: Stats["availability"],
+  values?: Record<string, number>,
+): Coverage {
+  // An earlier record can't prove a later empty bucket was measured.
+  const missing = agents.filter((a) => !(firstAt[a] < end) || (availability?.[a] && values?.[a] === undefined));
   return { kind: missing.length === agents.length ? "none" : missing.length ? "partial" : "full", missing };
 }
 

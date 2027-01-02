@@ -23,6 +23,7 @@
 //   POST /api/v1/dev/messages             { to: "<agent>:<session>", text } from the user, for verification
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
+import { checkpointResult } from "../knowledge/contribution-checkpoints.ts";
 import { type AgentTool, type AgentTools, PROJECT_MEMORY_TOOLS } from "./agent-tools.ts";
 import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
@@ -590,7 +591,18 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       // The tool ran to its end and is answered: the session's tools worked. An observation on the grant, nothing more.
       grants.observeWorked(grant, tool.name);
-      json(res, 200, { result });
+      // A fixed reminder, only where the session has both tools in its ordinary catalog.
+      // The separate memory call still has to establish its own identity, placement and rights.
+      const answer = checkpointResult(
+        grant,
+        tool.name,
+        args,
+        result,
+        () =>
+          !!grant.principal.project &&
+          ["project_memory_status", "project_memory_contribute"].every((name) => !!offeredTool(tools, integration, lookup(grant.principal.agent), name)),
+      );
+      json(res, 200, { result: answer });
       return true;
     }
 

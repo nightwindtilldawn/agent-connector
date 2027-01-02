@@ -25,6 +25,27 @@ export type ClaudeTaskView =
       observations: boolean;
     };
 
+/** A bounded desktop-only read. Shared rows deliberately omit owner actions and private history. */
+export type MemoryScope = "records" | "shared" | "observations";
+/** Desktop owner only. Never pass this combined view to a session. */
+export interface ProjectMemoryGraph {
+  scope: "graph";
+  records: KnowledgePage;
+  observations: CandidatePage;
+  shared: { rows: (SessionRecord & { item?: string })[]; next: string | null };
+}
+export interface MemoryQuery {
+  enrollment: string;
+  scope: MemoryScope;
+  before?: string;
+  selected?: string;
+  older?: string;
+}
+export type MemorySnapshot =
+  | { scope: "shared"; rows: SessionRecord[]; next: string | null }
+  | ({ scope: "records"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean; citations: CandidatePage } & KnowledgePage)
+  | ({ scope: "observations"; selected?: string; history: KnowledgePage; hasEarlierShare: boolean } & CandidatePage);
+
 export interface KnowledgePage {
   rows: KnowledgeRevision[];
   next: string | null;
@@ -129,11 +150,26 @@ export interface ModelUsage {
   requests: number | null;
   input: number;
   output: number;
+  /** Original recorder when the display agent differs, or when a host file supplied the turn. */
+  origin?: string;
+}
+
+/** Latest desktop token ring. Input already includes both cache counts. */
+export interface CursorReading {
+  at: number;
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
 }
 
 export interface AgentUsage {
+  cursorReading?: CursorReading;
   models: ModelUsage[];
   charges: { integration: string; source: import("./billing-types.ts").PaidSource; cents: number | null; pending: number }[];
+  /** Missing measurements stay distinct from a recorded zero. */
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 export interface NativeReleaseView {

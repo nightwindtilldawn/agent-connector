@@ -130,6 +130,10 @@ app
       await require("./allowances.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);
     }
+    if (process.env.UI_PREVIEW_CURSOR) {
+      await require("./cursor.cjs")({run,wait,shot,sleep,w,label:LABEL});
+      return app.exit(0);
+    }
     if (process.env.UI_PREVIEW_USAGE) {
       await require("./usage.cjs")({run,wait,shot,sleep,w,label:LABEL});
       return app.exit(0);
@@ -300,6 +304,7 @@ app
             w.webContents.sendInputEvent({type:"keyDown",keyCode:"Space"});
             w.webContents.sendInputEvent({type:"keyUp",keyCode:"Space"});
             await wait(integration+".open", "Integration details by keyboard");
+            if (await run(picker+".innerText.includes('Managed helper')") || !await run("!!"+grokDetails)) failures.push("Expected only Trusted Local in Offline sessions");
             if (await run(grokDetails+"?.open")) failures.push("Offline controls opened automatically");
             if (await run("!!"+grokDetails)) await run(grokDetails+".open=true;void 0");
             const duration = "[...document.querySelectorAll('[data-profile=duration-preview] summary')].find(el => el.textContent.includes('Session duration'))";
@@ -343,10 +348,10 @@ app
                 await wait(auto+".getAttribute('aria-checked')==='false'", "startup target cleared");
               }
               await run(picker+".scrollIntoView({block:'center'});void 0");
-              if (await run(picker+".innerText.includes('Offline helper only')")) {
+              if (await run(picker+".innerText.includes('Trusted Local only')")) {
                 await toggleDetails(false);
                 await run(picker+".scrollIntoView({block:'center'});void 0");
-                await shot(`${LABEL}-${theme}-${size}-grok-helper`);
+                await shot(`${LABEL}-${theme}-${size}-grok-local`);
                 if(!drawer) await toggleDetails(true);
               }
               const select = picker+".querySelector('[name=grok-mode]')";
@@ -570,7 +575,7 @@ app
     }
 
     if (process.env.UI_PREVIEW_CHECKS) {
-      // A running synthetic helper owns its workspace. Start refresh checks with an editable folder.
+      // A running synthetic Trusted Local session owns its workspace. Start refresh checks with an editable folder.
       process.send?.("edit-workspace");
       // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
       // tooltip, turning while it reads, and no other refresh button on the page.

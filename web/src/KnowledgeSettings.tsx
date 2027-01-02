@@ -1,19 +1,23 @@
-import { useEffect, useState, type Ref } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import type { LeaveGuard } from "./Settings.tsx";
 import { Confirm } from "./settingsParts.tsx";
 import { RefreshButton, Button, Notice, SettingsGroup } from "./ui/index.ts";
 import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
+import { TaskLeaveGuard } from "./KnowledgeLeave.tsx";
 import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
 import { AgentObservations } from "./AgentObservations.tsx";
 import { SessionMemory } from "./SessionMemory.tsx";
+import { MemoryEntry } from "./MemoryViewer.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
 export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; guard: Ref<LeaveGuard> }) {
   // The editor stays mounted but hidden during a read outage. Its confirmation must stay visible.
   const [dialogHost, setDialogHost] = useState<HTMLDivElement | null>(null);
+  // Only the dirty bit crosses editors. The prompt and one-task permissions stay local.
+  const taskDraft = useRef(false);
   const [view, setView] = useState<EnrollmentView | null>(null);
   const [root, setRoot] = useState("");
   const [busy, setBusy] = useState(false);
@@ -88,6 +92,9 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
                   </span>
                 </div>
               </div>
+              {view.active.available && !loadError && (
+                <MemoryEntry key={"viewer-" + view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />
+              )}
               {!view.active.available && (
                 <Notice tone="warning">The original project is unavailable. Withdraw the enrollment to choose a project again.</Notice>
               )}
@@ -108,10 +115,12 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
                   available={view.active.available}
                 />
               )}
+              {!view.active.available && <TaskLeaveGuard guard={guard} taskDraft={taskDraft} dialogHost={dialogHost} />}
               {view.active.available && (
                 <OwnerRecords
                   dialogHost={dialogHost}
                   guard={guard}
+                  taskDraft={taskDraft}
                   changes={changes}
                   key={view.active.id}
                   enrollment={view.active.id}
@@ -160,6 +169,7 @@ export function KnowledgeSettings({ changes, guard }: { changes: EventTarget; gu
           {view && (
             <ClaudeTaskSettings
               key={view.active?.id ?? "no-project"}
+              draft={taskDraft}
               changes={changes}
               enrollment={view.active?.available ? view.active.id : null}
               setIntake={setIntake}

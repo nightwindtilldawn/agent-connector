@@ -1,6 +1,6 @@
 // Rows and marks for a list of things to pick from or look at: a row that selects, an agent's mark on a tile with
 // its presence, and progress as a bar or a ring.
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { AgentLogo } from "../AgentLogo.tsx";
 import type { DotTone, Tone } from "./status.tsx";
 
@@ -12,6 +12,8 @@ const cls = (...names: Array<string | false | undefined>) => names.filter(Boolea
  * part of the button, so it can hold a control of its own.
  */
 export function ListRow({
+  ref,
+  level,
   mark,
   label,
   help,
@@ -20,6 +22,10 @@ export function ListRow({
   onSelect,
   title,
 }: {
+  /** The primary selection button, for restoring keyboard focus. */
+  ref?: Ref<HTMLButtonElement>;
+  /** Optional hierarchy in a navigation list. The default stays a compact, flat row. */
+  level?: "section" | "group" | "item";
   mark?: ReactNode;
   label: ReactNode;
   help?: ReactNode;
@@ -29,8 +35,8 @@ export function ListRow({
   title?: string;
 }) {
   return (
-    <div className={cls("ui-list-row", selected && "ui-list-row--selected")}>
-      <button type="button" className="ui-list-row-main" aria-pressed={selected} title={title} onClick={onSelect}>
+    <div className={cls("ui-list-row", level && `ui-list-row--${level}`, selected && "ui-list-row--selected")}>
+      <button ref={ref} type="button" className="ui-list-row-main" aria-pressed={selected} title={title} onClick={onSelect}>
         {mark && <span className="ui-list-row-mark">{mark}</span>}
         <span className="ui-list-row-text">
           <span className="ui-list-row-label">{label}</span>

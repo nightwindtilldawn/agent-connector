@@ -559,6 +559,22 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-list-row-help { font-size: var(--font-size-sm); color: var(--color-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-list-row-end { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); padding-right: var(--space-1-5); font-size: var(--font-size-sm); color: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
 
+/* Navigation hierarchy. Keep the same mark slot for a group and its items, even for a single status dot. */
+:is(.ui-list-row--section, .ui-list-row--group) .ui-list-row-label { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+:is(.ui-list-row--section, .ui-list-row--group) .ui-list-row-label > :first-child {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere;
+}
+.ui-list-row--group:not(:hover, .ui-list-row--selected) { background: var(--color-bg-inset); }
+:is(.ui-list-row--group, .ui-list-row--item) .ui-list-row-main { gap: var(--gap-inline); padding-inline: var(--space-1-5); }
+:is(.ui-list-row--group, .ui-list-row--item) .ui-list-row-mark { width: var(--control-height-sm); }
+.ui-list-row--item .ui-list-row-mark .ui-dot { width: 9px; height: 9px; }
+.ui-list-row--item.ui-list-row--selected { box-shadow: inset 3px 0 var(--color-accent-fill); }
+.ui-list-row--item.ui-list-row--selected .ui-list-row-label { color: var(--color-accent-fg); }
+@media (pointer: coarse) {
+  :is(.ui-list-row--section, .ui-list-row--group, .ui-list-row--item) :is(.ui-list-row-main, .ui-icon-button) { min-height: 44px; }
+  :is(.ui-list-row--section, .ui-list-row--group, .ui-list-row--item) .ui-icon-button { min-width: 44px; }
+}
+
 .ui-avatar {
   position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px;
   border-radius: var(--radius-xl); background: var(--color-bg-inset); border: var(--border-width) solid var(--color-border-subtle);

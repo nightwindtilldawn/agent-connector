@@ -3,6 +3,7 @@
 // main chooses a display or reads the cursor, in device-independent pixels.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { dragEdge, grabPoint, snapDistance } from "./notification-drag.mjs";
 
 export function notificationOptions() {
   return {
@@ -32,7 +33,6 @@ const corners = new Set(["top-right", "top-left", "bottom-right", "bottom-left"]
 const displayId = (id) => typeof id === "string" && /^-?\d{1,20}$/.test(id);
 const clamp = (n, min, max) => Math.min(max, Math.max(min, Math.round(n)));
 const margin = 12;
-const threshold = 24;
 
 function readLayout(v) {
   if (![v?.width, v?.height, v?.count, v?.working ?? 0, v?.finished ?? 0].every(Number.isFinite)) return null;
@@ -49,6 +49,8 @@ function readLayout(v) {
   return {
     style: v.style === "hud" ? "hud" : "traditional",
     surfaces,
+    vertical: v.style === "hud" && v.vertical === true,
+    renderedEdge: sides.has(v.renderedEdge) ? v.renderedEdge : undefined,
     width: clamp(v.width, 24, 1440),
     height: clamp(v.height, 0, 4096),
     enabled: v.enabled !== false,
@@ -97,7 +99,7 @@ function limit(n, extent, size) {
 
 function edge(n, extent, size, snap) {
   const available = extent - size;
-  if (snap && available >= 2 * margin && Math.min(n, available - n) <= threshold) return n <= available / 2 ? margin : available - margin;
+  if (snap && available >= 2 * margin && Math.min(n, available - n) <= snapDistance) return n <= available / 2 ? margin : available - margin;
   return limit(n, extent, size);
 }
 
@@ -127,11 +129,15 @@ export function notificationWindow({ strip, screen, workbench, file }) {
   let saved = loadPositions(file);
   let layout = null;
   let dragging = null;
+  let landing = null;
   let previousRoom = null;
   let lastDisplay = null;
   let opacity = null;
   let topmost = null;
   let shape = [];
+  // Fractional DPI can round the native rectangle outwards by a DIP on
+  // readback. Reuse the requested DIPs so releasing cannot move the bar.
+  let placed = null;
 
   function save() {
     try {
@@ -152,13 +158,24 @@ export function notificationWindow({ strip, screen, workbench, file }) {
   function room(force = true) {
     const display = displayFor();
     const custom = saved[layout?.style];
-    const side = custom?.display === String(display.id) ? custom.side : layout?.position.split("-")[0];
+    // A default corner places the original list without forcing it into a row.
+    const side = dragging?.moved
+      ? dragging.side
+      : custom?.display === String(display.id)
+        ? custom.side
+        : layout?.style === "hud"
+          ? layout.position.split("-")[0]
+          : undefined;
     const zoom = strip.webContents.getZoomFactor();
     // Snap orientation and available space are separate. An explicitly vertical
     // bar in the top-right corner still opens its detail to the left.
     const p = custom?.display === String(display.id) ? custom : null;
-    const anchor =
-      layout?.style === "hud" ? { corner: p?.corner ?? layout.position, inset: Math.max(0, Math.floor(((p?.x ?? margin) - margin) / zoom)) } : undefined;
+    const point = dragging?.moved && layout?.surfaces ? dragging.point : null;
+    const a = display.workArea;
+    const corner = point
+      ? (point.y < a.y + a.height / 2 ? "top-" : "bottom-") + (point.x < a.x + a.width / 2 ? "left" : "right")
+      : (p?.corner ?? layout?.position);
+    const anchor = layout?.style === "hud" ? { corner, inset: point ? 0 : Math.max(0, Math.floor(((p?.x ?? margin) - margin) / zoom)) } : undefined;
     const result = { ...roomFor(display, zoom), side, anchor };
     if (
       force ||
@@ -175,7 +192,7 @@ export function notificationWindow({ strip, screen, workbench, file }) {
   }
 
   function barBounds() {
-    const b = strip.getBounds(),
+    const b = placed ?? strip.getBounds(),
       bar = shape[0];
     return bar ? { x: b.x + bar.x, y: b.y + bar.y, width: bar.width, height: bar.height } : b;
   }
@@ -187,15 +204,29 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     const width = Math.min(a.width, Math.ceil(Math.min(layout.width, available.width) * zoom));
     const height = Math.min(a.height, Math.ceil(Math.min(layout.height, available.height) * zoom));
     const next = regions(layout.surfaces, zoom, width, height);
-    const now = strip.getBounds();
+    const now = placed ?? strip.getBounds();
     const custom = saved[layout.style];
     const p = custom?.display === String(display.id) ? custom : { corner: layout.position, x: margin, y: margin };
     const bar = next[0] ?? { width, height, x: 0, y: 0 };
     let x = (p.corner.endsWith("right") ? a.width - bar.width - p.x : p.x) - bar.x;
     let y = (p.corner.startsWith("bottom") ? a.height - bar.height - p.y : p.y) - bar.y;
-    if (dragging) {
-      x = edge(dragging.x - a.x, a.width, width, layout.snap);
-      y = edge(dragging.y - a.y, a.height, height, layout.snap);
+    if (dragging?.moved) {
+      const { point, snap, grab } = dragging;
+      const offset = grab(bar, layout.vertical);
+      x = edge(point.x - a.x - offset.x, a.width, bar.width, layout.snap);
+      y = edge(point.y - a.y - offset.y, a.height, bar.height, layout.snap);
+      // Stay under the pointer even at a corner. Outside the work area
+      // (for example, over the taskbar), keep the normal dock margin.
+      if (snap === "left") x = margin;
+      if (snap === "right") x = a.width - margin - bar.width;
+      if (snap === "top") y = margin;
+      if (snap === "bottom") y = a.height - margin - bar.height;
+      const px = point.x - a.x;
+      const py = point.y - a.y;
+      if (px >= 0 && px < a.width) x = clamp(x, px - bar.width + 1, px);
+      if (py >= 0 && py < a.height) y = clamp(y, py - bar.height + 1, py);
+      x -= bar.x;
+      y -= bar.y;
     } else if (hold && lastDisplay === display.id && strip.isVisible()) {
       // Growing a card above or to the left must not displace the bar.
       x = now.x - a.x + (shape[0]?.x ?? 0) - (next[0]?.x ?? 0);
@@ -208,6 +239,7 @@ export function notificationWindow({ strip, screen, workbench, file }) {
       strip.setShape(next); // [] restores the normal rectangular window.
       shape = next;
     }
+    placed = { x, y, width, height };
     lastDisplay = display.id;
   }
 
@@ -218,7 +250,7 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     const shown = layout.showWhen === "pinned" || (layout.active && (layout.showWhen === "always" || !front));
     const available = room(false);
     if (!layout.enabled || !shown || !layout.height) {
-      dragging = null;
+      dragging = landing = null;
       if (strip.isVisible()) strip.hide();
       return;
     }
@@ -234,13 +266,20 @@ export function notificationWindow({ strip, screen, workbench, file }) {
     if (!strip.isVisible()) strip.showInactive();
   }
 
+  function finish(drag) {
+    const p = anchor(drag.display, barBounds());
+    saved[layout.style] = { ...p, side: drag.side };
+    save();
+  }
+
   return {
     room,
     update: () => update(),
     displaysChanged() {
-      dragging = null;
+      dragging = landing = null;
       // A DPI change can leave both the display id and the DIP rectangles
       // unchanged. Reinstall the physical input region at the new scale.
+      placed = null;
       lastDisplay = null;
       update(false);
     },
@@ -256,13 +295,24 @@ export function notificationWindow({ strip, screen, workbench, file }) {
         if (hadCustom) save();
       }
       const switched = next.style !== layout?.style;
-      if (changed || switched) dragging = null;
+      // On a style change the first paint can still have the other style's
+      // dimensions. Apply the saved anchor again as the correct layout arrives.
+      const reflow = next.renderedEdge !== layout?.renderedEdge || next.vertical !== layout?.vertical;
+      if (changed || switched || next.snap !== layout?.snap) dragging = landing = null;
       layout = next;
-      update(!changed && !switched && next.stable);
+      // A fast release can beat the resized renderer's response. Re-anchor
+      // once with the measured bar before accepting ordinary layout updates.
+      if (landing && next.renderedEdge === landing.side) {
+        dragging = landing;
+        landing = null;
+        update(false);
+        if (dragging) finish(dragging);
+        dragging = null;
+      } else update(!changed && !switched && !reflow && next.stable);
     },
     dock(side) {
       if (!layout || !sides.has(side) || strip.isDestroyed() || !strip.isVisible()) return;
-      dragging = null;
+      dragging = landing = null;
       const p = anchor(displayFor(), barBounds());
       const [vertical, horizontal] = p.corner.split("-");
       if (side === "left" || side === "right") {
@@ -280,25 +330,42 @@ export function notificationWindow({ strip, screen, workbench, file }) {
       if (!layout || strip.isDestroyed() || !strip.isVisible()) return;
       if (phase === "start") {
         const p = screen.getCursorScreenPoint();
-        const { x, y, width, height } = strip.getBounds();
-        if (p.x < x || p.x >= x + width || p.y < y || p.y >= y + height) return;
-        dragging = { display: displayFor(), x, y, dx: p.x - x, dy: p.y - y, moved: false };
+        const bar = barBounds();
+        if (p.x < bar.x || p.x >= bar.x + bar.width || p.y < bar.y || p.y >= bar.y + bar.height) return;
+        landing = null;
+        const display = displayFor();
+        const custom = saved[layout.style];
+        dragging = {
+          display,
+          point: p,
+          grab: grabPoint(bar, p, layout.vertical),
+          moved: false,
+          side: custom?.display === String(display.id) ? custom.side : undefined,
+        };
       } else if (dragging && phase === "move") {
-        const p = screen.getCursorScreenPoint();
-        dragging.x = p.x - dragging.dx;
-        dragging.y = p.y - dragging.dy;
-        dragging.display = screen.getDisplayNearestPoint(p);
-        dragging.moved = true;
-        update();
-      } else if (dragging && phase === "end") {
-        if (dragging.moved) {
-          const p = anchor(dragging.display, barBounds());
-          const [vertical, horizontal] = p.corner.split("-");
-          const side = layout.snap && Math.min(p.x, p.y) <= threshold ? (p.x < p.y ? horizontal : vertical) : undefined;
-          saved[layout.style] = { ...p, side };
-          save();
+        const point = screen.getCursorScreenPoint();
+        const display = screen.getDisplayNearestPoint(point);
+        const a = display.workArea;
+        const snap = layout.snap ? dragEdge(a, point, dragging.display.id === display.id ? dragging.snap : undefined) : undefined;
+        // A bar that already lies along an edge can snap by its outer
+        // boundary too. Never rotate from a resized surface's bounds.
+        if (snap) dragging.side = snap;
+        else if (layout.snap && layout.style === "hud" && !layout.vertical && dragging.side !== "left" && dragging.side !== "right") {
+          const bar = barBounds();
+          const top = point.y - a.y - dragging.grab(bar, false).y;
+          if (top <= snapDistance) dragging.side = "top";
+          else if (a.height - top - bar.height <= snapDistance) dragging.side = "bottom";
         }
+        Object.assign(dragging, { point, display, snap, moved: true });
+        update();
+      } else if (dragging && (phase === "end" || phase === "cancel")) {
+        const drag = dragging;
         dragging = null;
+        if (!drag.moved) return;
+        if (phase === "end") {
+          finish(drag);
+          if (layout.renderedEdge !== drag.side) landing = drag;
+        }
         update(false);
       }
     },

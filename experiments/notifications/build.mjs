@@ -18,11 +18,12 @@ main.demo{display:grid;grid-template-columns:minmax(320px,420px) 1fr;height:100d
 aside.demo-settings{background:var(--color-bg-raised);overflow:auto;padding:20px}
 .demo h1,.demo h2{margin:0;font-size:var(--font-size-xl)}
 .demo-stage{display:flex;flex-direction:column;min-width:0;align-items:center;gap:16px;padding:24px;background:radial-gradient(ellipse at bottom,var(--color-bg-canvas),var(--color-bg-selected))}
-#root{max-width:100%;margin:auto;filter:drop-shadow(0 8px 18px rgb(20 30 50 / .16))}
+#play{display:flex;position:relative;width:100%;flex:1 0 auto;min-height:200px}
+#root{position:relative;max-width:100%;margin:auto;filter:drop-shadow(0 8px 18px rgb(20 30 50 / .16))}
 #demo-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
 #status{font-size:13px;color:var(--color-fg-secondary)}
 @media(max-width:800px){main.demo{grid-template-columns:1fr;height:auto}.demo-stage{grid-row:1;min-height:420px;padding:12px}}
 </style>
 <main class="demo"><aside class="demo-settings"><h1>Notifications</h1><div id="choices"></div></aside>
-<section class="demo-stage"><h2>Agent Connector · Sample activity</h2><div id="demo-actions"></div><div id="root"></div><div id="status" role="status">Choose a session to preview its destination.</div></section></main>
+<section class="demo-stage"><h2>Agent Connector · Sample activity</h2><div id="demo-actions"></div><div id="play"><div id="root"></div></div><div id="status" role="status">Choose a session to preview its destination.</div></section></main>
 <script>${script.replaceAll(/<\/script/gi,"<\\/script")}</script></html>`);

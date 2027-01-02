@@ -14,6 +14,11 @@ export function budgetForPrompt({ rule, charged, acceptOvershoot }: PromptBudget
   const { mode, sources, monthlyCents, taskCents, stopPercent } = rule;
   if (mode !== "monitored" || !Array.isArray(sources) || sources.length !== 1 || sources[0] !== "api" || acceptOvershoot !== true)
     throw Error("Only Monitored Budget with API billing and risk acceptance can fund this route.");
+  return previewLimits({ monthlyCents, taskCents, stopPercent }, charged);
+}
+
+// Pure arithmetic for the private setup screen. This never authorizes a prompt.
+export function previewLimits({ monthlyCents, taskCents, stopPercent }: Pick<Rule, "monthlyCents" | "taskCents" | "stopPercent">, charged: number) {
   if (
     !amount(monthlyCents) ||
     !amount(taskCents) ||
@@ -44,6 +49,7 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
     pending = 0;
   let stopped = "",
     unreliable = false;
+  let atLimit = false;
   let at = now();
   // A poll can observe time advancing without new usage. Never let the next
   // dispatch go back behind that poll, or use it to refresh an old report.
@@ -95,7 +101,10 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
     entry.usage = usage;
     at = latest;
     if (cents > entry.ceiling) pause("Reported usage exceeded the request allowance.");
-    else if (estimate >= stopAt) stop("The stop threshold was reached.");
+    else if (estimate >= stopAt && !stopped) {
+      atLimit = true;
+      stop("The stop threshold was reached.");
+    }
     return "counted";
   }
 
@@ -147,10 +156,11 @@ export function promptGateway(id: string, budget: PromptBudget, current: () => b
   };
   return {
     forward,
+    unconfirmed: pause,
     current: check,
     meter,
     stop,
-    snapshot: () => ({ id, reserved, stopAt, estimate, at, held, pending, requests: attempts.size, stopped, unreliable }),
+    snapshot: () => ({ id, reserved, stopAt, estimate, at, held, pending, requests: attempts.size, stopped, unreliable, atLimit }),
   };
 }
 

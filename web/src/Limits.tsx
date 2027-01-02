@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { dashboardReadings, limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow, type Session } from "./api.ts";
+import { useCurrentQuotas } from "./currentQuotas.ts";
 import { formatMoney, shownBalances } from "./money.ts";
 import { percentText, remainingOf } from "./ring.ts";
 import { Disclosure, RefreshButton, Notice, ProgressBar, Spinner } from "./ui/index.ts";
@@ -14,7 +15,7 @@ const readLimits = (signal: AbortSignal, refresh: boolean) => (refresh ? api.ref
  * last snapshot in the dated panel, but no out-of-date percentages in the bar. */
 export function usePlanLimits(changes: EventTarget, sessions: Session[]) {
   const { value, updatedAt, failure, loading, activity, request } = useUsage(changes, readLimits);
-  const quotas = value ?? [];
+  const quotas = useCurrentQuotas(value, !!failure) ?? [];
   const { main, other } = dashboardReadings(quotas, sessions);
   const cause = failure?.cause;
   const reason =

@@ -4,7 +4,7 @@ import { object } from "../acp-pipe.ts";
 import type { Db } from "../db.ts";
 import { logOnce, recovered } from "../log-once.ts";
 
-function counts(u: Record<string, unknown>) {
+export function usageCounts(u: Record<string, unknown>) {
   const {
     inputTokens: input,
     outputTokens: output,
@@ -33,7 +33,7 @@ function counts(u: Record<string, unknown>) {
 export function buildUsage(raw: unknown, selected: string) {
   const u = object(raw);
   if (!u) return;
-  const totals = counts(u);
+  const totals = usageCounts(u);
   if (!totals?.total) return;
   const models = object(u.modelUsage);
   const entries = Object.entries(models ?? {});
@@ -44,7 +44,7 @@ export function buildUsage(raw: unknown, selected: string) {
   if (!entries.length || entries.length > 64) return unknown;
   const rows = [];
   for (const [model, raw] of entries) {
-    const row = counts(object(raw) ?? {});
+    const row = usageCounts(object(raw) ?? {});
     if (!row || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(model)) return unknown;
     rows.push({ model, ...row });
   }
