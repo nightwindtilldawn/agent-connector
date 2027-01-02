@@ -9,7 +9,7 @@ import { mock } from "node:test";
 import type { Agent, Sink, TurnMark } from "../src/agents/types.ts";
 import { type PlanTask, PLAN_SCHEMA, type TEAM_DEFAULTS, type WakeReason } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
-import { composeEngine, watchTurns } from "../src/compose.ts";
+import { composeEngine, type ComposeOptions, watchTurns } from "../src/compose.ts";
 import { openDb } from "../src/db.ts";
 import { type CallContext, Integrations, type WorkbenchReplies } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
@@ -43,8 +43,8 @@ export interface EngineOptions {
   freeMemoryMb?: () => number;
   /** Default: much. Never the computer's own, which a test must not depend on. */
   freeDiskMb?: () => number | undefined;
-  /** When an agent's account may be used again. Default: nobody knows. */
-  usageResets?: (agent: string) => number | null;
+  /** The usage windows of an agent's account. Default: nobody knows. */
+  usage?: ComposeOptions["usage"];
   /** The one workstream the leader leads the run for, by its name. Default: the whole project. */
   scope?: string;
   /** The tools of another agent's client, which has one session in the project (PEER). */
@@ -138,7 +138,7 @@ export async function engine(opts: EngineOptions = {}) {
       agents: [agent],
       freeMemoryMb: opts.freeMemoryMb ?? (() => 100_000),
       freeDiskMb: opts.freeDiskMb ?? (() => 100_000),
-      ...(opts.usageResets && { usageResets: opts.usageResets }),
+      ...(opts.usage && { usage: opts.usage }),
       ...(opts.limits && { teamLimits: opts.limits }),
       integrations: (db) => {
         const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, [agent]) });

@@ -34,8 +34,25 @@ export interface ProviderStop {
   wait: number;
 }
 
+/** One usage window of an agent's account, as its provider last said (src/quotas.ts). */
+export interface UsageWindow {
+  label: string;
+  usedPercent: number;
+  /** Null where it isn't known. */
+  resetAt: number | null;
+}
+
 /** When the agent's account may be used again, as its provider says, or null: nothing is used up, or it isn't known. */
 export type UsageResets = (agent: string) => number | null;
+
+/**
+ * That time from an account's windows. With more than one used up, the first: which of them stopped a session isn't
+ * known, and asking early costs one turn, not a night.
+ */
+export function usedUpUntil(windows: readonly UsageWindow[], now: number): number | null {
+  const resets = windows.flatMap((w) => (w.usedPercent >= 100 && w.resetAt !== null && w.resetAt > now ? [w.resetAt] : []));
+  return resets.length ? Math.min(...resets) : null;
+}
 
 const whyOf = (ended: string): ProviderStop["why"] | null => (ended === "usage-limit" ? "usage-limit" : ended === "error" ? "provider-error" : null);
 const agentOf = (session: string) => session.slice(0, session.indexOf(":"));

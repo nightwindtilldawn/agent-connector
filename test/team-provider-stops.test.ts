@@ -215,7 +215,7 @@ test("a restart changes nothing of when a stopped session is asked again", () =>
   }));
 
 test("a known reset is waited for, and a limit that outlasts every try is listed as any other stall", () =>
-  within({ usageResets: () => resetAt }, async (s) => {
+  within({ usage: () => [{ label: "5h", usedPercent: 100, resetAt }] }, async (s) => {
     const { run } = await begun(s);
     s.endings.set(WORKER, "usage-limit");
     resetAt = Date.now() + 3 * 60 * MINUTE;

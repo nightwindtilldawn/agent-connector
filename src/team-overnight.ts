@@ -27,6 +27,7 @@ import {
 } from "./api-types.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { Presence, TeamAutonomy } from "./team-autonomy.ts";
+import type { ProviderStop, UsageWindow } from "./team-provider-stops.ts";
 import { heldWords, ownerReasons, ownerWaitWords, policyWords, waitsForOwner, whereWords } from "./team-report.ts";
 import type { Hold } from "./team-review-rounds.ts";
 import type { Wait } from "./team-waits.ts";
@@ -69,6 +70,12 @@ export interface OvernightDeps {
   coordination?: (project: string) => CoordinationView | null;
   /** What the run's leader asked the coordinator (TeamAttention.of). */
   asking?: (run: string) => { requests?: Array<{ kind: string; state: string }> };
+  /** Whether the owner lets agents be sent messages at all: a wake-up is one. Absent: it isn't asked. */
+  messaging?: () => boolean;
+  /** What a session's provider stopped it at last, in a row, or null (TeamWakes.providerStop). */
+  stop?: (session: string) => ProviderStop | null;
+  /** The usage windows an agent's account has, as its provider last said. None: nothing is known of it, which is no line. */
+  usage?: (agent: string) => readonly UsageWindow[];
   clock: () => number;
 }
 
@@ -113,7 +120,10 @@ const WAKE_CAN: Partial<Record<NonNullable<TeamWake["hold"]>, string>> = {
   "not-ready": "Connect the session's client to Agent Connector.",
   billing: "Look at Usage & Billing for its provider.",
   "low-memory": "Free memory on this computer.",
+  "low-disk": "Free space on this computer's drives.",
 };
+/** From what share of a usage window on the check says so: the rest may not last the night. */
+const USAGE_NEAR = 80;
 /** "a", "a and b", "a, b and c". */
 const listed = (words: readonly string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
 
@@ -164,6 +174,8 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   // ---- the run ----
   if (deps.pausedAll())
     line("run", "now", "everything-paused", "You paused everything agents start: nothing is sent in any run.", "It goes on when you resume everything.");
+  if (deps.messaging && !deps.messaging())
+    line("run", "now", "messaging-off", "Messages between agents are off: no session of the run can be woken.", "Turn agent messaging on in Settings.");
   if (run.state === "paused") line("run", "now", "run-paused", heldWords(where, "paused", turns).says, heldWords(where, "paused", turns).can);
   if (deps.planWaits(run.id)) line("run", "now", "plan-waits", "A plan of the run waits for your approval.", "Approve it, change it or decline it.");
   if (!open.length) line("run", "holds", "nothing-open", "No task of the run is open.", "");
@@ -671,6 +683,47 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
         more,
       );
   }
+  // ---- what their providers let them use: a limit stops a session, not the run, and passes by itself ----
+  const kept = policy && !policy.replaceStopped;
+  const replace = "Allow replacing a session that has stopped in the policy, with sessions of another provider listed.";
+  const stopped = new Set<string>();
+  if (kept && open.length)
+    line(
+      "tasks",
+      "if",
+      "stopped-kept",
+      "If a worker or the leader reaches a usage limit, or leaves the same work twice, its work waits for it: the policy replaces only a session that is gone.",
+      replace,
+    );
+  for (const session of everyone) {
+    const stop = deps.stop?.(session);
+    if (!stop) continue;
+    stopped.add(agentOf(session));
+    const why = stop.why === "usage-limit" ? "a usage limit" : "an error of its provider";
+    line(
+      "sessions",
+      "if",
+      "session-stopped",
+      `This session's last turn ended at ${why}${stop.turns > 1 ? `, as ${stop.turns} in a row did` : ""}. It is asked again by itself, at ${iso(stop.last + stop.wait)} at the earliest.${kept ? " Until then its work waits: the policy replaces only a session that is gone." : ""}`,
+      kept ? replace : "",
+      { session },
+    );
+  }
+  for (const agent of new Set(everyone.map(agentOf))) {
+    // A window whose reset isn't known, or has passed, was read some time ago: nothing is said of now on it.
+    const near = (deps.usage?.(agent) ?? []).filter((w) => w.usedPercent >= USAGE_NEAR && w.resetAt !== null && w.resetAt > now);
+    // What stopped its session is said already, with when it is asked again.
+    if (!near.length || stopped.has(agent)) continue;
+    const words = near.map((w) => `${Math.floor(w.usedPercent)}% of its ${w.label} limit, which resets at ${iso(w.resetAt!)}`);
+    line(
+      "sessions",
+      "if",
+      "usage-near",
+      `The account of ${agent} has used ${listed(words)}. A session that reaches a limit is asked again once it may go on${kept ? ", and its work waits until then" : ""}.`,
+      kept ? replace : "",
+    );
+  }
+
   const prompting = reader.prompting?.();
   for (const session of everyone)
     if (prompting?.has(session))

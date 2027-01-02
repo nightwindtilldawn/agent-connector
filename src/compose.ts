@@ -42,6 +42,7 @@ import { teamRunTool } from "./team-autonomy-tools.ts";
 import { TeamHandoffs, type TeamHandoffsDeps } from "./team-handoffs.ts";
 import { openArbitration, ReviewRounds, standingHold } from "./team-review-rounds.ts";
 import { leadersPart, type OvernightFor, teamOvernight } from "./team-overnight.ts";
+import { usedUpUntil, type UsageWindow } from "./team-provider-stops.ts";
 import { workerDelegations } from "./team-workers.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
@@ -89,8 +90,8 @@ export interface ComposeOptions {
   freeMemoryMb?: () => number;
   /** The least that is free on the drives of these folders now, in megabytes: under the limit, a team wake-up waits. Default: the operating system's own reading. */
   freeDiskMb?: (folders: readonly string[]) => number | undefined;
-  /** When an agent's account may be used again, where its provider says so (src/team-provider-stops.ts). A hint for when to ask, never an allowance. */
-  usageResets?: (agent: string) => number | null;
+  /** The usage windows of an agent's account, as its provider last said (src/team-provider-stops.ts). A hint for when to ask, never an allowance. */
+  usage?: (agent: string) => readonly UsageWindow[];
   /** The owner's limits for team wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
   teamLimits?: TeamLimits;
   /** Where development coordination reads checks from, and how it runs the owner's. Default: GitHub Actions, and a shell. */
@@ -116,7 +117,7 @@ export function composeEngine({
   reads,
   freeMemoryMb,
   freeDiskMb = freeDisk,
-  usageResets,
+  usage,
   teamLimits,
   development: outside,
   qualified,
@@ -295,7 +296,7 @@ export function composeEngine({
     freeMemoryMb,
     // What a turn writes to: the ledger, the temporary folder and its project.
     freeDiskMb: (project) => freeDiskMb([dataDir, tmpdir(), ...(project ? [project] : [])]),
-    resets: usageResets,
+    ...(usage && { resets: (agent) => usedUpUntil(usage(agent), Date.now()) }),
     ...(teamLimits && { limits: () => teamLimits }),
     onChange: () => engine.emit("change"),
   });
@@ -699,6 +700,9 @@ export function composeEngine({
         readiness: (sessions) => readinessOf(readinessDeps, sessions),
         coordination: (project) => teamCoordination.view(project),
         asking: (id) => teamAttention.of(id),
+        messaging: () => policy.get().enabled,
+        stop: (session) => teamWakes.providerStop(session),
+        usage,
         clock: () => Date.now(),
       },
       run,

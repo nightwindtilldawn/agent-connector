@@ -15,6 +15,7 @@ import type {
   TeamWake,
 } from "../src/api-types.ts";
 import type { Unattended } from "../src/team-autonomy.ts";
+import type { ProviderStop, UsageWindow } from "../src/team-provider-stops.ts";
 import type { WorkerDelegation } from "../src/team-workers.ts";
 import { leadersPart, type OvernightDeps, type OvernightFor, overnightText, teamOvernight } from "../src/team-overnight.ts";
 
@@ -91,6 +92,10 @@ interface World {
   equipped: { state: "met" | "missing" | "unknown"; says: string } | Error | null;
   coordination: CoordinationView | null;
   asking: Array<{ kind: string; state: string }>;
+  messaging: boolean;
+  /** What stopped a session's last turns, and what is known of an agent's account. */
+  stops: Record<string, ProviderStop>;
+  usage: Record<string, UsageWindow[]>;
 }
 const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   run: "r",
@@ -150,6 +155,9 @@ const world = (): World => ({
   equipped: { state: "met", says: "" },
   coordination: null,
   asking: [],
+  messaging: true,
+  stops: {},
+  usage: {},
 });
 const depsOf = (w: World): OvernightDeps => ({
   run: (id) => (id === w.run.id ? w.run : null),
@@ -184,6 +192,9 @@ const depsOf = (w: World): OvernightDeps => ({
   },
   coordination: () => w.coordination,
   asking: () => ({ requests: w.asking }),
+  messaging: () => w.messaging,
+  stop: (session) => w.stops[session] ?? null,
+  usage: (agent) => w.usage[agent] ?? [],
   clock: () => NOW,
 });
 async function read(change: (w: World) => void = () => {}, reader: OvernightFor = {}): Promise<OvernightReadiness> {
@@ -585,6 +596,61 @@ test("Unattended check: a wake-up that was taken, or one that is settled or dism
   // A leader's own wake-up that may not have arrived, with work open, stops the run as well, and its leader isn't told of it: only the owner can dismiss it.
   const leads = await read((w) => void (w.wakes = [wake({ recipient: LEAD, state: "uncertain", sentAt: NOW, causes: [{ ...cause, task: null }] })]));
   assert.deepEqual([lineOf(leads, "wake-uncertain")?.when, JSON.stringify(leadersPart(leads)).includes("wake-")], ["now", false]);
+});
+
+test("Unattended check: a usage limit that stopped a session, or is near, is said with when it passes and with what the policy makes of it", async () => {
+  const MINUTE = 60_000;
+  const stop = (why: ProviderStop["why"], turns: number): ProviderStop => ({
+    why,
+    turn: 9,
+    turns,
+    since: NOW - 30 * MINUTE,
+    last: NOW - 5 * MINUTE,
+    wait: 20 * MINUTE,
+  });
+  // The run goes on all the same: what is stopped is asked again by itself.
+  const replaced = await read((w) => void (w.stops = { [WORK]: stop("usage-limit", 3) }));
+  const line = lineOf(replaced, "session-stopped")!;
+  assert.deepEqual([replaced.goesOn, line.when, line.session, line.can], ["yes", "if", WORK, ""]);
+  assert.match(line.says, /ended at a usage limit, as 3 in a row did\. It is asked again by itself, at 20\d\d-\S+Z at the earliest\.$/);
+  const kept = await read((w) => {
+    w.view.policy = policy({ replaceStopped: false });
+    w.stops = { [LEAD]: stop("provider-error", 1) };
+  });
+  assert.match(
+    lineOf(kept, "session-stopped")!.says,
+    /ended at an error of its provider\. .*Until then its work waits: the policy replaces only a session that is gone\.$/,
+  );
+  assert.match(lineOf(kept, "session-stopped")!.can, /replacing a session that has stopped/);
+  assert.equal(lineOf(kept, "stopped-kept")?.when, "if");
+  assert.equal(lineOf(replaced, "stopped-kept"), undefined);
+
+  // One that is near: the agent's account, once, however many of its sessions take part. Not one that has reset since
+  // it was read, or whose reset nobody knows.
+  const agent = WORK.slice(0, WORK.indexOf(":"));
+  const windows = [
+    { label: "5h", usedPercent: 84.6, resetAt: NOW + HOUR },
+    { label: "Week", usedPercent: 97, resetAt: NOW - 1 },
+    { label: "Month", usedPercent: 97, resetAt: null },
+    { label: "Opus", usedPercent: 79, resetAt: NOW + HOUR },
+  ];
+  const near = await read((w) => void (w.usage = { [agent]: windows }));
+  assert.equal(near.lines.filter((l) => l.id === "usage-near").length, 1);
+  assert.match(lineOf(near, "usage-near")!.says, /has used 84% of its 5h limit, which resets at 20\d\d-\S+Z\. A session that reaches a limit/);
+  assert.doesNotMatch(lineOf(near, "usage-near")!.says, /Week|Month|Opus/);
+  // Where it stopped a session already, that is what is said.
+  const both = await read((w) => {
+    w.usage = { [agent]: windows };
+    w.stops = { [WORK]: stop("usage-limit", 1) };
+  });
+  assert.deepEqual([!!lineOf(both, "session-stopped"), lineOf(both, "usage-near")], [true, undefined]);
+});
+
+test("Unattended check: with messages between agents off nothing can be woken, and a wake-up that waits for disk space is said as one", async () => {
+  const off = await read((w) => void (w.messaging = false));
+  assert.deepEqual([off.goesOn, off.first?.id, lineOf(off, "messaging-off")?.when], ["no", "messaging-off", "now"]);
+  const full = await read((w) => void (w.wakes = [wake({ hold: "low-disk" })]));
+  assert.deepEqual([full.goesOn, lineOf(full, "wake-low-disk")?.says], ["no", "A wake-up for this session waits: little disk space is free."]);
 });
 
 test("Unattended check: of a gone worker's tasks, the one it holds under a claim that is kept stops now, and one it only is named for can be given to another", async () => {
