@@ -135,6 +135,11 @@ was before.
 
 #### A holder that says in words that it waits
 
+A session keeps the description of a tool as it was when the session began. One that is older than its project's Team
+never reads there that it can report `waitingOn`. So the answer to a report that names no wait says how, as
+`ifYouWait`, until the holder has reported one on that claim. Seen with real sessions: a worker started a run of 20
+minutes, said so in a note, was asked again every minute, and its task was listed as stalled.
+
 Some agents don't report `waitingOn`. They write in a note that they wait for the checks, and end the turn. Such a
 session was asked again every minute, until its task was listed as stalled, and then nobody told it of the result. Two
 things prevent that, for the one branch the holder registered for the task, while a check of its commit still runs:

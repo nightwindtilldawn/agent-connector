@@ -89,6 +89,8 @@ import { type ReviewHistory, reviewHistory, rulingOn, type VerdictRuling } from 
 import {
   beginWait,
   CHECKS_RUNNING,
+  hasWaited,
+  IF_YOU_WAIT,
   type ChecksSeen,
   type ChecksSource,
   type ChecksUnknown,
@@ -2382,7 +2384,8 @@ export class WorkClaims {
       if (!wait) endWait(this.db, claim.id, "reported", at);
       if (wait) this.team.waitsInBackground(task.id, at);
       // A holder that says in words that it waits isn't taken by them. Where its branch's checks run, it is told how to.
-      const source = !wait && !proposalId && progress !== "blocked" && this.team.named(task.id) !== null ? this.deps.teamWork?.checks?.() : undefined;
+      const goesOn = !wait && !proposalId && progress !== "blocked" && this.team.named(task.id) !== null;
+      const source = goesOn ? this.deps.teamWork?.checks?.() : undefined;
       const running = source ? stillRunning(source, { session: claim.session, project: claim.project, task: task.id }) : null;
       return {
         ok: true,
@@ -2391,6 +2394,7 @@ export class WorkClaims {
         lapsesAt: iso(renewedAt + limits.lapseAfterMs),
         ...(wait && { waitingUntil: iso(wait.until), ...(wait.on && { follows: { branch: wait.on.branch, commit: wait.on.head } }) }),
         ...(running && { checksRunning: { branch: running.branch, commit: running.head, running: running.running, says: CHECKS_RUNNING } }),
+        ...(goesOn && !running && !hasWaited(this.db, claim.id) && { ifYouWait: IF_YOU_WAIT }),
         ...(proposalId && {
           proposal: proposalId,
           awaiting: !this.team.byRule(task.id)

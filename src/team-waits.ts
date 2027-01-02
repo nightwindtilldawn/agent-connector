@@ -296,6 +296,16 @@ export function stillRunning(source: ChecksSource, claim: { session: string; pro
   return found?.read && !found.unattributed && found.checks && found.checks.pending > 0 ? { ...on!, running: found.checks.pending } : null;
 }
 
+/** Whether a claim's holder ever reported a wait on it, or had one noted for it. */
+export const hasWaited = (db: Db, claim: string) => db.prepare("SELECT 1 FROM team_waits WHERE claim = ? LIMIT 1").get(claim) !== undefined;
+
+/**
+ * What a holder is told with a report that names no wait, until it has reported one on that claim. A session keeps the
+ * description of a tool as it was when the session began, so one that is older than its project's Team never reads there
+ * that it can wait. It then says so in a note, is asked again a minute later, and its task is listed as stalled.
+ */
+export const IF_YOU_WAIT =
+  'If you started something that finishes by itself (tests, a build, a long run) and have nothing else to do for this task until then, call report_progress again with waitingOn {"kind": "tests", "minutes": 20, "note": "what is running"} and end your turn. kind is tests, build, ci or other, and minutes is about how long it still takes. You are woken when that time has come. A note alone is no wait: you are asked again soon.';
 /** What a holder is told with a report that names no wait while its branch's checks still run. */
 export const CHECKS_RUNNING =
   'Checks of your branch still run at this commit. If the task leaves you nothing else to do until they end, call report_progress with waitingOn {"kind": "ci", "minutes": 30} and end your turn: you are woken when they end. There is no need to look at them meanwhile.';
