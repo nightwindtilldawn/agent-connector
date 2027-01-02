@@ -41,7 +41,9 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `coordinatorWakes` | For a workstream's run: the most times it pays a turn to wake the project's coordinator ([Waking the coordinator](#waking-the-coordinator)) | 0 (off), or up to 20 |
 | `adoption` | The leader may bring a task that is already under way into the run, as it is, one at a time. A disputed task stays where it is and waits for the owner ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)) | Off unless set |
 
-Every field is off when it is left out. A policy with only `minutes` allows nothing.
+Every field is off when it is left out. A policy with only `minutes` allows no act. It changes one thing about who is
+asked: while any policy stands, tasks that wait for each other are the leader's to sort out before they are the
+owner's ([A blocked worker](team.md#a-blocked-worker)).
 
 One more term is built and **not available**: `reassignments`, which would let the run's leader hand a task to
 another session while its worker is there. No engine that Agent Connector starts accepts it: a policy that says it is

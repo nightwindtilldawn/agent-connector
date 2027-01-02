@@ -10,6 +10,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, type TaskStatus, type TeamFinding, type TeamTaskView } from "../src/api-types.ts";
+import { NOTES_AT_CAP } from "../src/working-claims.ts";
 import { api } from "../web/src/api.ts";
 import { notApplied } from "../web/src/confirmation.ts";
 import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
@@ -2912,8 +2913,12 @@ test("a session that holds a task and can't hand in its work is the owner's to s
   try {
     const { limits } = s.world.claims.settings(s.world.project);
     const claim = await s.accept("auth", "reset");
-    s.world.claims.setSettings(s.world.project, { limits: { ...limits, notesPerClaim: 1 } });
+    s.world.claims.setSettings(s.world.project, { limits: { ...limits, notesPerClaim: 1, writesPerMinute: 100 } });
     await s.world.call("auth", "report_progress", { claim, note: "Begun." });
+    // Its notes are used up, and its completion is still taken: nobody is asked for anything until that is used up as well.
+    assert.deepEqual([s.label(await s.page(), "reset"), s.needsOf(await s.page(), "reset")], ["May be working", []]);
+    for (let i = 0; i < NOTES_AT_CAP.standing + NOTES_AT_CAP.proposals; i++) await s.propose("auth", "reset", claim);
+    await s.review("reset", "changes-requested");
     const data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Can't hand in its work", ["stopped"]]);
     const says = (last: string) => stoppedAs(told(s, data, "reset", listed("worker-cannot-report", last)), s.task(data, "reset"))!;
@@ -3013,6 +3018,7 @@ test("everything the engine lists a task for has the page's own words, and a con
       ...reasons,
       "session-unread",
       "folder-unread",
+      "turn-quiet",
       "waits-in-circle",
       "dependency-cancelled",
       "offer-declined",

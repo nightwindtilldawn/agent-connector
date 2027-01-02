@@ -1672,6 +1672,21 @@ export const TEAM_DEFAULTS = {
    * are counted in, so a session that ended its turn because it had used them up isn't refused again.
    */
   askAgainMs: 60_000,
+  /**
+   * A session is asked for the same item this many times in a row while its turns bring nothing but reports. Then the
+   * item is listed as stalled, as if it had done nothing. Whatever a turn has to show begins the count again: a file it
+   * changed, a criterion newly reported met, a wait, a proposal, a verdict, a claim or a plan. So it bounds only turns
+   * that say they go on and leave nothing: five of them are a sixth of a run's default turns, and more than an honest
+   * turn of reading needs before it writes something down. Nothing is taken from the session: it keeps its claim, its
+   * leader is told and may write to it, and the next thing it has to show has it asked on.
+   */
+  reportsOnly: 5,
+  /**
+   * A turn whose session has shown no sign of work for this long may be stuck: what waits for it is listed, and nothing
+   * else is done. Twice what a session whose client says nothing is given, and longer than the builds and test runs a
+   * turn commonly sits through without a line in its log. One that takes longer is what a background wait is for.
+   */
+  quietTurnMs: 60 * 60_000,
 } as const;
 
 export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;
@@ -1981,7 +1996,8 @@ export interface TeamTaskView {
    * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
    * and can't propose its completion (`worker-cannot-report`, with why in `last`), it was offered to its session, which
    * can't accept it now (`worker-cannot-claim`, with why in `last`), its worker is blocked and nobody else
-   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
+   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), the
+   * session it waits for has been in one turn for long without a sign of work (`turn-quiet`, with what that session was asked for in `last`), it
    * depends on a task whose worker waits for it (`waits-in-circle`), it depends on a task that was cancelled, in the run
    * or outside it, so nobody will ever do that (`dependency-cancelled`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
@@ -2121,10 +2137,16 @@ export interface LeaderItem {
    * `review` of a proposal, the `blocker` its holder reported, or the `task` itself, which nobody goes on with.
    */
   item: "offer" | "work" | "changes" | "review" | "blocker" | "task";
-  /** `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed). */
+  /**
+   * `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed).
+   * `waits-in-circle`: a blocker of tasks that wait for each other, while the owner's policy stands for the run.
+   * `turn-quiet`: that session's turn has shown no sign of work for an hour or more. It may still be working.
+   */
   reason: string;
   /** Whose it is to do. Left out for a task, and for the holder where the caller could also review the task. */
   session?: string;
+  /** With `waits-in-circle`: the ids of the tasks that wait for each other, this one among them. Each task that is blocked in it has the same item. */
+  circle?: string[];
   since: string;
   /**
    * What the leader may do, which the engine would let it do now: send that session a message, offer the task to one, or

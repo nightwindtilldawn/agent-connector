@@ -6,6 +6,7 @@
 import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { TEAM_DEFAULTS } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { PROVIDER_TRIES, providerStop, usageSpent } from "../src/team-provider-stops.ts";
 import { engine, type EngineOptions, LEAD, OTHER, PEER, REVIEWER, REVIEWER2, type Setup, task, type Turn, WORKER, WORKER2 } from "./team-engine.ts";
@@ -391,3 +392,25 @@ test("a wake-up waits while little disk space is free, says so, and goes once th
     assert.equal(s.workingState.task(ids.one!)!.status, "done");
   });
 });
+
+test("turns its provider stopped are none of the times a session only reported", () =>
+  within({}, async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    await s.quiet();
+    let claim = "";
+    await s.turn(WORKER, async () => void (claim = await s.accept(ids.one!)));
+    const reports: Turn = async (session) => {
+      await s.read(session);
+      await s.call(WORKER, "report_progress", { claim, progress: "in_progress", note: "Still looking into it." });
+    };
+    s.endings.set(WORKER, "error");
+    for (let i = 0; i < TEAM_DEFAULTS.reportsOnly; i++) assert.notEqual(await nextTurn(s, WORKER), null);
+    s.endings.delete(WORKER);
+    const listed = () => s.workClaims.runTasks(run)[0]!.listed?.reason ?? null;
+    for (let i = 0; i < TEAM_DEFAULTS.reportsOnly; i++) {
+      assert.equal(listed(), null, `after ${i} reports`);
+      assert.notEqual(await nextTurn(s, WORKER, reports), null, `report ${i + 1}`);
+    }
+    await s.timers();
+    assert.equal(listed(), "stalled");
+  }));

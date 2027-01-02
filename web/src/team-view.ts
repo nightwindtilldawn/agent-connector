@@ -640,6 +640,10 @@ const LISTED: Record<string, { label: string; says: string }> = {
     label: "Its folder can't be looked at",
     says: "For some time no look at its session's folders could be made, so the task isn't offered to it: what changed there before would be taken for its work. It is offered by itself once the folder can be read. You can also name another session.",
   },
+  "turn-quiet": {
+    label: "Its turn may be stuck",
+    says: "The session it waits for has been in one turn for an hour or more without a sign of work. It may still be working, so nothing was ended and nobody was named in its place. Look in its conversation: it may be waiting there for an answer or a permission.",
+  },
   "waits-in-circle": {
     label: "Tasks wait for each other",
     says: "It comes after a task whose worker waits for this one, so neither can go on. Answer that worker in its conversation, or open this task in Plan and change what it comes after.",
@@ -1038,6 +1042,8 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
     return { label: "Can't hand in its work", says: cannotReport(sessionName(data, task.holder), listed.last), settles: ["end-claim"], talk: null };
   if (listed.reason === "worker-cannot-claim")
     return { label: "Can't be taken", says: cannotClaim(sessionName(data, workOf(data, task)?.offer?.to ?? task.agent), listed.last), settles: [], talk: null };
+  if (listed.reason === "turn-quiet")
+    return { ...listedAs(listed.reason), settles: [], talk: STALLED[listed.last ?? ""]?.reviews ? task.reviewer : (task.holder ?? task.agent) };
   const block = listed.reason === "folder-unread" ? workOf(data, task)?.folder : null;
   if (block) {
     const { label, found, recovery } = folderBlockAs(block);

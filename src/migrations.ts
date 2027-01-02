@@ -8,10 +8,12 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAdoptionSchema, teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
+import { teamCirclesSchema } from "./team-circles-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
 import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
 import { teamProviderStopsSchema } from "./team-provider-stops-schema.ts";
+import { teamQuietTurnsSchema } from "./team-quiet-turns-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
@@ -3577,6 +3579,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description:
       "Team: a wake-up that waits because its session's provider stopped it or the disk is nearly full, and a policy that may replace such a session",
     up: (db) => teamProviderStopsSchema(db, redefine),
+  },
+  {
+    version: 65,
+    description: "Team: tasks that wait for each other and are their run's leader's to break first, and turns that may be stuck",
+    makes: ["team_circles", "team_quiet_turns"],
+    up(db) {
+      teamCirclesSchema(db);
+      teamQuietTurnsSchema(db);
+    },
   },
 ];
 
