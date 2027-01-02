@@ -309,13 +309,16 @@ test("the run's own reads that a button waits for end as a failure, so the butto
     [`${STATE}/report`, () => api.teamReport("p", 12), 30_000],
   ] as const) {
     answers.set(path, "hangs");
-    const waits = (read as () => Promise<unknown>)().then(
-      () => "answered",
-      (e: Error) => e.message,
+    // Looked at, not awaited: a read nothing ends would hang this test, which fails nothing.
+    let ended = "still waits";
+    void (read as () => Promise<unknown>)().then(
+      () => (ended = "answered"),
+      (e: Error) => (ended = e.message),
     );
     await settled();
     t.mock.timers.tick(patience);
-    assert.equal(await waits, NO_ANSWER, path);
+    await settled();
+    assert.equal(ended, NO_ANSWER, path);
   }
 });
 
