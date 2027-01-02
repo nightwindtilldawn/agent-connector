@@ -1155,13 +1155,14 @@ export class TeamAutonomy {
     const gone = waits(shown, wakes) ? await this.goneFor(run.id, `worker\n${shown.task}`, named) : null;
     // Or it is there and has stopped, and the owner has that replaced too: since its provider stopped it, or since the
     // task was listed for what it left. One whose claim on this task was ended for that has had its grace time.
+    const ended = this.endedFor(run.id, shown, named);
     const since = (t: TeamTaskView, w: TeamWake[]) => {
-      const left = t.listed && workerStopped(t.listed) ? (this.endedFor(run.id, t, named) ? 0 : t.listed.at) : null;
+      const left = t.listed && workerStopped(t.listed) ? (ended ? 0 : t.listed.at) : null;
       return this.stoppedSince(run.id, policy, w, named, left, t.task, ASKED_OF_WORKER);
     };
     const stopped = gone === null ? since(shown, wakes) : null;
     const lasted = gone ?? (stopped === null ? null : this.clock() - stopped);
-    if (lasted === null || lasted < policy.graceMs) return false;
+    if (lasted === null || (lasted < policy.graceMs && !(gone !== null && ended))) return false;
     // In the owner's order. One the owner's own path refuses, as a session that works in another run is, leaves the next its turn.
     for (const to of await this.workerPool(run, policy, shown, named)) {
       if ((await this.deps.presence(to)) !== "here") continue;

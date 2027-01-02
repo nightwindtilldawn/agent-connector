@@ -40,7 +40,7 @@ It is offered only while some project coordinates. `list_tasks` says in that pro
 
 | Action | For |
 |---|---|
-| `status` | Your branches, what they meet, their checks, the order to integrate in, and your news |
+| `status` | Your branches, what they meet, their checks (how many passed, and which failed), the order to integrate in, and your news. While you review a task, also its branch and that one's checks (`reviewing: true`), and nothing else of it |
 | `register` | "I work on this branch", with the branches it depends on and the task it is for. For a branch another session registered only where you hold its task now, and name it |
 | `complete` / `reopen` | The branch is finished at exactly this commit, or it isn't any more |
 | `release` | You no longer work on it |

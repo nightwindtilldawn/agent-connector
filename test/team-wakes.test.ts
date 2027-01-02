@@ -185,6 +185,7 @@ function setup(
     /** Alpha's provider bills its own queue, which the owner accepted: nothing is proved before a delivery. */
     alphaManaged?: boolean;
     readiness?: TeamWakesDeps["readiness"];
+    unseen?: TeamWakesDeps["unseen"];
     /** The owner's settings. */
     limits?: TeamWakesDeps["limits"];
   } = {},
@@ -265,6 +266,7 @@ function setup(
     freeDiskMb: () => readings.freeDiskMb,
     ...(opts.readiness && { readiness: opts.readiness }),
     ...(opts.limits && { limits: opts.limits }),
+    ...(opts.unseen && { unseen: opts.unseen }),
     clock,
     onChange: () => changes++,
   });
@@ -2059,6 +2061,36 @@ test("a wake-up waits for the look at its recipient's folder, then the last look
       for (let i = 0; i < 3; i++) await s.tick();
       assert.equal(s.alpha.dispatched.length, each.messages, name);
     }
+});
+
+test("a wake-up whose look at the folder took too long isn't handed over, costs no turn, and is tried again until one was made", async () => {
+  for (const route of ["a proved delivery", "a delivery its provider bills"] as const) {
+    let slow = 2;
+    let fresh = false;
+    const s = setup({
+      ...(route === "a proved delivery" ? { alphaProof: async () => ({ source: "subscription", paidFallback: false }) as const } : { alphaManaged: true }),
+      unseen: () => fresh && !(fresh = false),
+    });
+    s.alpha.state.looks = false;
+    await s.started();
+    s.integrations.beforeHandoff = async () => void (fresh = slow-- > 0);
+    const states = () => s.wakes.list().reverse();
+    const turns = () =>
+      s.db
+        .prepare("SELECT state FROM team_turns ORDER BY reserved_at")
+        .all()
+        .map((r) => r.state);
+    await s.tick();
+    assert.deepEqual([states().map((w) => w.state), s.alpha.dispatched.length, turns()], [["refused", "waiting"], 0, ["returned"]], route);
+    const { reason } = s.db.prepare("SELECT reason FROM agent_messages").get() as { reason: string };
+    assert.match(reason, /couldn't be looked at in time.*It is tried again/);
+    s.time.now += REFUSED_RETRY_MS;
+    await s.tick();
+    assert.equal(s.alpha.dispatched.length, 0, route);
+    s.time.now += REFUSED_RETRY_MS * 2;
+    await s.tick();
+    assert.deepEqual([states().at(-1)!.state, s.alpha.dispatched.length, turns().at(-1)], ["sent", 1, "used"], route);
+  }
 });
 
 /** Where a wake-up waits between the reservation of its turn and the handoff: the billing proof, the look at the folder on a route its provider bills, the client's own start-up. */

@@ -86,7 +86,7 @@ end, and only with the session this policy makes the leader
 | Act | Who | When | Through |
 | --- | --- | --- | --- |
 | `end-claim` | The engine, only with `endGoneClaims` | The session that holds the task is gone for the grace period and the task's own work waits for it | `WorkClaims.revokeClaim` |
-| `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
+| `replace-worker` | The engine | The named worker is gone for the grace period, or is gone and the engine ended its claim on this task for that. It holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
 | `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, or was gone | `TeamRuns.setReviewer` |
 | `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader. With `replaceStopped`, also one that has stopped. For a workstream's run, only with `workstreamHandoff` | `WorkClaims.designate`, or `WorkClaims.succeed` for a workstream's run |
@@ -146,6 +146,9 @@ The grace period is of the absence itself. It starts at the first pass that find
 while every pass since finds it gone. How long a task waited before that doesn't count. One pass that sees the
 session, or can't tell, starts the count again: only time the session was seen to be gone through is counted. The
 count is kept in memory, so a restart starts it again too: a restart can delay a replacement and never hasten one.
+
+A worker whose claim the engine ended has been gone for that time already. Its task is given to another one at the next
+pass, and not after a second grace period.
 
 The engine asks several things before it acts, and they take time. So the session to be replaced and the one to
 take its place are both asked about once more after everything else, the session to be replaced last of all, right

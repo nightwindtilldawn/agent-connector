@@ -63,10 +63,26 @@ const integration = (i: IntegrationView, whole = false) => ({
 export function developmentTool(development: Development, refused: (call: Pick<ToolCall, "principal">, why: string) => void): AgentTool {
   const { branches, integrations, notices } = development;
 
-  /** What concerns the caller: its own branches with what they meet and are combined in, and for a session that leads, all of what it leads. */
+  /**
+   * What concerns the caller: its own branches with what they meet and are combined in, and for a session that leads, all
+   * of what it leads. One that has a review open reads the branch of that task and its checks too, and no more of it.
+   */
   const status = (project: string, session: string) => {
     const view = development.view(project);
     const concerns = branches.concerns(project, session);
+    const reviews = branches.reviews(project, session);
+    const reads = (refs: readonly string[]) => concerns(refs) || reviews(refs);
+    // How many of its checks passed, and which failed. One that failed only because another did isn't among the failures.
+    const checks = ({ ci }: BranchView) =>
+      ci && {
+        checks: {
+          commit: ci.commit,
+          passed: ci.passed,
+          running: ci.pending,
+          failed: development.ci.failedNames(project, ci.commit).slice(0, 30),
+          excused: ci.excused,
+        },
+      };
     const named = new Map(view.branches.map((b) => [b.id, b]));
     const refsOf = (...ids: Array<string | null>) => ids.flatMap((id) => (id === null ? [] : (named.get(id)?.ref ?? [])));
     const worker = (id: string | null) => (id === null ? null : (named.get(id)?.passedTo ?? named.get(id)?.session ?? null));
@@ -80,7 +96,7 @@ export function developmentTool(development: Development, refused: (call: Pick<T
       lookedAt: view.lookedAt,
       trouble: view.trouble,
       leads: branches.leads(project, session),
-      branches: view.branches.filter((b) => concerns([b.ref])).map(short),
+      branches: view.branches.filter((b) => reads([b.ref])).map((b) => ({ ...short(b), ...checks(b), ...(!concerns([b.ref]) && { reviewing: true }) })),
       ...(toTakeOver.length && { toTakeOver, takeOver: TAKE_OVER }),
       meets: view.overlaps.filter(meets).map((o) => ({
         kind: o.kind,
@@ -90,9 +106,9 @@ export function developmentTool(development: Development, refused: (call: Pick<T
         order: { first: o.first === null ? (view.target?.ref ?? null) : (named.get(o.first)?.ref ?? null), why: o.why },
       })),
       failures: view.failures
-        .filter((f) => concerns(refsOf(f.branch)) && f.state !== "superseded")
+        .filter((f) => reads(refsOf(f.branch)) && f.state !== "superseded")
         .map((f) => ({ ...f, branch: named.get(f.branch)?.ref ?? null })),
-      silentChecks: view.silent.filter((s) => concerns([s.ref])).map(({ ref, branch: _, ...s }) => ({ branch: ref, ...s })),
+      silentChecks: view.silent.filter((s) => reads([s.ref])).map(({ ref, branch: _, ...s }) => ({ branch: ref, ...s })),
       integrations: view.integrations
         .filter((i) => concerns(i.inputs.map((x) => x.ref)))
         .slice(0, 3)
@@ -144,7 +160,7 @@ export function developmentTool(development: Development, refused: (call: Pick<T
   return {
     name: "development",
     description:
-      "Coordinates branches in this project: which ones get in each other's way by Git's own merge, how CI went, and whether finished branches work together. status: what concerns your branches, and what is new since you last looked. register: says a branch is yours, with the task you hold, its pull request and the branches it builds on. Where you hold the task of a branch another session registered, naming that task takes the branch over. complete: reports it finished at one exact commit; a later commit opens it again. reopen, release: take that back. integrate: merges the finished branches in a separate checkout and runs the owner's checks on the result; with branches naming only your own, checks that one. result: one integration in full. resolve: proposes a commit that has two conflicting branches in it, for the owner to approve. Nothing here changes your checkout, pushes, or merges into the main branch.",
+      "Coordinates branches in this project: which ones get in each other's way by Git's own merge, how CI went, and whether finished branches work together. status: what concerns your branches, and what is new since you last looked; while you review a task, its branch and the checks of it too. register: says a branch is yours, with the task you hold, its pull request and the branches it builds on. Where you hold the task of a branch another session registered, naming that task takes the branch over. complete: reports it finished at one exact commit; a later commit opens it again. reopen, release: take that back. integrate: merges the finished branches in a separate checkout and runs the owner's checks on the result; with branches naming only your own, checks that one. result: one integration in full. resolve: proposes a commit that has two conflicting branches in it, for the owner to approve. Nothing here changes your checkout, pushes, or merges into the main branch.",
     inputSchema: {
       type: "object",
       properties: {

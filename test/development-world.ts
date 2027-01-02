@@ -10,7 +10,7 @@ import { Development } from "../src/development/development.ts";
 import type { DevelopmentSettings } from "../src/development/types.ts";
 import type { EngineSender } from "../src/messaging/messenger.ts";
 import type { AgentCaller } from "../src/working-claims.ts";
-import { ending, type Files, leads, lines, Repo } from "./development-repo.ts";
+import { ending, type Files, leads, lines, Repo, reviewing } from "./development-repo.ts";
 import { freshLedger } from "./ledger.ts";
 import { tempDir } from "./temp-dir.ts";
 
@@ -108,6 +108,15 @@ export function development(t: { after(fn: () => void): void }, { files, setting
           `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
            VALUES (?, ?, ?, ?, ?, '{}', 'corroborated', 'owner-approved', 'active', 'in_progress', ?, ?)`,
         ).run(`claim-${randomUUID()}`, task, repo.path, key, key.split(":")[0]!, now, now);
+    },
+    /** The session has a review of the task open, or with false none any more. */
+    reviews: (task: string, key: string, open = true) => {
+      db.prepare("UPDATE work_reviews SET state = 'ended', reason = 'released', ended_at = ? WHERE task = ? AND session = ? AND state = 'active'").run(
+        now,
+        task,
+        key,
+      );
+      if (open) reviewing(db, repo.path, key, task, now);
     },
     /** A session that worked in a folder just now. */
     session: (key: string, cwd: string, parent: string | null = null) =>

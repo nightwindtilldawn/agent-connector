@@ -203,6 +203,8 @@ export interface TeamWakesDeps {
   freeMemoryMb?: () => number;
   /** The least that is free on a drive a turn needs, in this project where one is named, in megabytes (src/team-runs.ts). Without it nothing waits for that. */
   freeDiskMb?: (project: string | null) => number | undefined;
+  /** Whether the look at the session's folder before this delivery took too long, and it is better tried again (TeamBaselines.unseen). Asked last of all. */
+  unseen?: (session: string) => boolean;
   /** When an agent's account may be used again, where its provider says so. Only a hint for when to ask (src/team-provider-stops.ts). */
   resets?: UsageResets;
   /**
@@ -348,6 +350,7 @@ export const STOPPED: Record<WakeHold, string> = {
   "folder-busy": "another session began its turn in the same folder",
 };
 const stopped = (why: string) => `The team wake-up wasn't handed over: ${why}. It is tried again.`;
+const UNSEEN = stopped("its folder couldn't be looked at in time, and what the session changes there couldn't be told for certain");
 const CHANGED = stopped("a part of what it was for no longer stands, or can't be done at this moment");
 const WITHDRAWN = "The team wake-up was withdrawn before it was handed over: what it was for no longer stands.";
 const isReason = (v: unknown): v is WakeReason => (WAKE_REASONS as readonly unknown[]).includes(v);
@@ -1822,7 +1825,7 @@ export class TeamWakes {
           lastLook: ({ folderNow }) => {
             // The message hasn't left yet, whatever the session read so far: only a read from here on answers it.
             flight.read = null;
-            const stop = this.look(id, recipient, runId, client, folderNow);
+            const stop = this.look(id, recipient, runId, client, folderNow) ?? (this.deps.unseen?.(recipient) ? UNSEEN : undefined);
             // It leaves now: a turn that began, or was recorded, while this waited isn't the one it starts.
             if (stop === undefined)
               this.db

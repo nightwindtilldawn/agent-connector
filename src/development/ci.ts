@@ -708,6 +708,11 @@ export class CiMonitor {
     return this.summed(project, commit, this.latest(project, commit));
   }
 
+  /** The names of a commit's failed checks. One that only failed because another did has no failure of its own to correct (`follows`), and is among them. */
+  failedNames(project: string, commit: string): string[] {
+    return [...this.latest(project, commit).values()].filter((r) => r.state === "failed").map((r) => r.name);
+  }
+
   /** What these runs of a commit say together. */
   private summed(project: string, commit: string, latest: ReadonlyMap<string, RunRow>): CiSummary | null {
     const runs = [...latest.values()];

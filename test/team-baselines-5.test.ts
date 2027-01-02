@@ -702,6 +702,35 @@ test("a look that failed is no look: the offer waits for one that is made, and w
   }
 });
 
+// Seen in a run of real sessions while the computer was busy: five looks took longer than 5 seconds within half a
+// minute. Each wake-up went all the same, its turn was measured late, and its task waited for the owner.
+test("the engine's own wake-up is held back while the look before it takes too long, three times in a row at the most", async (t) => {
+  const project = folder(t, "ac-team-slow-");
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  db.prepare("INSERT INTO sessions (key, agent, session_id, cwd, updated_at) VALUES (?, 'test', 'worker', ?, 1)").run(WORKER, project);
+  let slow = true;
+  const looks = new TeamBaselines(db, {
+    snapshots: { snapshot: async () => (slow && (await wait(60)), "tree"), keep: () => {}, settled: async () => {} } as never,
+    placeNow: (at) => ({ project: "project", folder: at, root: at, repository: null }),
+    teamOn: () => true,
+    waitMs: 20,
+  });
+  const sends = async () => {
+    assert.equal(looks.unseen(WORKER), false, "nothing is known before a look");
+    await looks.beforeHandoff(WORKER);
+    return [looks.unseen(WORKER), looks.unseen(WORKER)];
+  };
+  const held = [true, false];
+  const goes = [false, false];
+  assert.deepEqual([await sends(), await sends(), await sends(), await sends(), await sends()], [held, held, held, goes, held]);
+  slow = false;
+  await wait(200);
+  assert.deepEqual(await sends(), goes);
+  slow = true;
+  assert.deepEqual([await sends(), await sends(), await sends(), await sends()], [held, held, held, goes], "a look that was in time begins it anew");
+});
+
 test("a message waits for the look only so long, and one finished later never passes for a look from before the turn", async (t) => {
   const project = folder(t, "ac-team-slow-");
   let finish!: () => void;

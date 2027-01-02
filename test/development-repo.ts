@@ -124,14 +124,44 @@ export class Repo {
 export const lines = (changed: Record<number, string> = {}, count = 20) =>
   Array.from({ length: count }, (_, i) => `${changed[i + 1] ?? `line ${i + 1}`}\n`).join("");
 
+/** Lets agents take work in a project, as the owner's Settings would. */
+const agentsOn = (db: Db, project: string) =>
+  void db
+    .prepare(
+      `INSERT OR IGNORE INTO work_project_settings (project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
+       VALUES (?, 'ask', 'owner', 'owner', 'session', 'corroborated', 'ask', '{}', 1)`,
+    )
+    .run(project);
+
+/** Designates a session to review in a project, and gives it a review of the task, as its holder has just proposed it. */
+export function reviewing(db: Db, project: string, session: string, task: string, now: number) {
+  const [integration, designation] = [session.split(":")[0]!, `reviews-${session}`];
+  agentsOn(db, project);
+  db.prepare("INSERT OR IGNORE INTO work_roles (id, schema, label, actions, exclusive) VALUES ('reviews', 'role/1', 'reviews', '[\"review\"]', 0)").run();
+  db.prepare(
+    `INSERT OR IGNORE INTO work_designations (id, project, session, integration, role, label, schema, actions, exclusive, state, created_at, scope, scope_identity)
+     VALUES (?, ?, ?, ?, 'reviews', 'reviews', 'role/1', '["review"]', 0, 'live', 1, '', NULL)`,
+  ).run(designation, project, session, integration);
+  const body = JSON.stringify({ id: task, title: task, project, status: "open" });
+  db.prepare("INSERT OR IGNORE INTO work_tasks (id, schema, body, revision, created_at, updated_at) VALUES (?, 'task/2', ?, 1, 1, 1)").run(task, body);
+  const { id: claim } = db.prepare("SELECT id FROM work_claims WHERE task = ? AND state = 'active'").get(task) as { id: string };
+  db.prepare("INSERT OR IGNORE INTO work_proposals (id, claim, task, revision, evidence, state, at) VALUES (?, ?, ?, 1, '[]', 'pending', ?)").run(
+    `proposal-${claim}`,
+    claim,
+    task,
+    now,
+  );
+  db.prepare(
+    `INSERT INTO work_reviews (id, proposal, claim, task, project, revision, session, integration, principal, designation, state, taken_at, lapses_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?, '{}', ?, 'active', ?, ?)`,
+  ).run(`review-${task}-${session}-${now}`, `proposal-${claim}`, claim, task, project, session, integration, designation, now, now + 3_600_000);
+}
+
 /** Designates a session to lead in a project, or only a workstream of it, as the owner's page would. */
 export function leads(db: Db, project: string, session: string, workstream: string | null = null) {
   if (!db.prepare("SELECT 1 FROM work_roles WHERE id = 'leads'").get())
     db.prepare("INSERT INTO work_roles (id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '[\"offer\"]', 0)").run();
-  db.prepare(
-    `INSERT OR IGNORE INTO work_project_settings (project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
-     VALUES (?, 'ask', 'owner', 'owner', 'session', 'corroborated', 'ask', '{}', 1)`,
-  ).run(project);
+  agentsOn(db, project);
   if (workstream)
     db.prepare("INSERT INTO workstreams (id, project, name, position, state, revision, created_at, updated_at) VALUES (?, ?, ?, 0, 'active', 1, 1, 1)").run(
       workstream,

@@ -39,6 +39,42 @@ async function world(t: TestContext, settings: Partial<DevelopmentSettings> = {}
   return { ...w, github, at, push, pass, told, failure, head: () => w.repo.head("feature"), main: () => w.repo.head("main") };
 }
 
+// Seen in a run of real sessions: the builder proposed the state of the hosted checks, and its reviewer could give no
+// verdict, since the tool showed it no branch and no check at all. And nobody could name the second of two failed ones.
+test("while a session reviews a task it reads that task's branch and its checks by name, and nothing else of it", async (t) => {
+  const w = await world(t);
+  w.holds("task-1", WORKER);
+  await w.branches.register(w.caller(WORKER), { branch: "feature", task: "task-1" });
+  w.repo.branch("elsewhere", { "one.txt": "another\n" });
+  await w.branches.register(w.caller("claude:other"), { branch: "elsewhere" });
+  w.github.run(w.main(), [passes()]);
+  w.github.run(w.head(), [passes("lint"), fails("tests", "adds two numbers")]);
+  await w.pass();
+  const tool = developmentTool(w.development, () => {});
+  const REVIEWER = "codex:reviewer";
+  const status = async (who = REVIEWER) => {
+    const { principal, integration } = w.caller(who);
+    return (await tool.run({ principal, integration, idempotencyKey: "r", args: { action: "status" } } as never)) as any;
+  };
+  assert.deepEqual((await status()).branches, [], "nothing of it before it reviews the task");
+  w.reviews("task-1", REVIEWER);
+  const seen = await status();
+  const checks = { commit: w.head(), passed: 1, running: 0, failed: ["CI / tests"], excused: 0 };
+  assert.deepEqual(
+    seen.branches.map((b: any) => [b.branch, b.task, b.reviewing, b.ci, b.checks]),
+    [["feature", "task-1", true, "failed", checks]],
+  );
+  assert.deepEqual([seen.failures.map((f: any) => [f.branch, f.check]), seen.meets, seen.news, seen.leads], [[["feature", "CI / tests"]], [], [], false]);
+  const own = (await status(WORKER)).branches[0];
+  assert.deepEqual([own.reviewing, own.checks], [undefined, checks]);
+  // It decides nothing about it: the branch is as little its own as before, and nobody is told of it in its place.
+  const { principal, integration } = w.caller(REVIEWER);
+  const complete = { action: "complete", branch: "feature", commit: w.head() };
+  assert.equal(((await tool.run({ principal, integration, idempotencyKey: "c", args: complete } as never)) as any).ok, false);
+  w.reviews("task-1", REVIEWER, false);
+  assert.deepEqual([(await status()).branches, (await status()).failures], [[], []], "nor once its review is over");
+});
+
 test("a regression is told to its worker once, with what failed, and is verified by a run of the next commit", async (t) => {
   const w = await world(t);
   w.leads(LEAD);

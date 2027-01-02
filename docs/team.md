@@ -1156,7 +1156,7 @@ What becomes known only after the rule completed the task is a late change. For 
 Either note makes the task `unassessed`.
 
 **From before the turn began.** The engine notices a turn up to two seconds after it starts, and a turn's own measurement begins there. So in a project with Team on, `src/team-baselines.ts` looks at folders itself:
-- right before anything is handed over to a session there, whoever sent it. This is one place, in the billing guard, after every other wait and before the last look for a pause. A message waits up to 5 seconds, then goes without it;
+- right before anything is handed over to a session there, whoever sent it. This is one place, in the billing guard, after every other wait and before the last look for a pause. A message waits up to 5 seconds, then goes without it. The engine's own wake-up doesn't: it is held back at the last look, costs no turn and is tried again a minute later, then two and four minutes later. Only after three such tries in a row does it go without (`TeamBaselines.unseen`), so a busy computer leaves no task to the owner, and a folder that always takes long stops nobody;
 - when a turn is noticed, and when it ends.
 
 Each time it looks at every folder the session was seen in since it was offered a task it still has, not only the one the turn runs in. If one of them can't be looked at when a turn starts or ends, the turn is `not-measured`: what was put back since would never be known. What is found in another checkout than the turn's own is stored with the task, not with the turn.

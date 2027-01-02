@@ -245,12 +245,16 @@ test("Team autonomy: where the owner allowed it, the claim of a worker that is g
     assert.deepEqual(verdicts(h), VERDICTS);
     const view = await h.owner.autonomy(run.id);
     assert.deepEqual(kinds(view.acts), ["end-claim:a", "replace-worker:a", "replace-worker:b", "replace-worker:c"]);
+    // It had its grace time before its claim was ended, and isn't waited for once more. Seen in a run of real sessions:
+    // meanwhile the leader asked the coordinator for another worker, and the coordinator the owner.
+    const [ended, given] = view.acts.map((a) => a.at);
+    assert.ok(given! - ended! < 2 * 60_000, `${(given! - ended!) / 1000} seconds later`);
     // The history of the claim names the engine and why. The owner ended nothing.
-    const ended = h.parts.db
+    const revoked = h.parts.db
       .prepare("SELECT json_extract(actor, '$.component') AS by, outcome, reason FROM work_events WHERE action = 'claim-end' AND outcome = 'revoked'")
       .all()
       .map((r) => ({ ...r }));
-    assert.deepEqual(ended, [{ by: "team-autonomy", outcome: "revoked", reason: "worker-gone" }]);
+    assert.deepEqual(revoked, [{ by: "team-autonomy", outcome: "revoked", reason: "worker-gone" }]);
     assert.equal(h.owner.runActions.filter((a) => a !== "start-run" && a !== "approve-plan").length, 0);
   }));
 

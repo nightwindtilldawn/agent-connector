@@ -687,6 +687,13 @@ export class Branches {
     const rows = this.rows(project).filter((r) => (passed(r) ?? r.session) === session || its.some((role) => role.reaches(r.task)));
     return (refs) => rows.some((r) => refs.includes(r.ref));
   }
+  /** Of the names of branches, whether one is of a task whose review this session has open now. It reads that branch and its checks, and decides nothing about it. */
+  reviews(project: string, session: string): (refs: readonly string[]) => boolean {
+    const its = this.db.prepare("SELECT DISTINCT task FROM work_reviews WHERE session = ? AND project = ? AND state = 'active'").all(session, project);
+    const tasks = new Set(its.map((r) => String(r.task)));
+    const rows = tasks.size ? this.rows(project).filter((r) => r.task !== null && tasks.has(r.task)) : [];
+    return (refs) => rows.some((r) => refs.includes(r.ref));
+  }
   /** Whether a session leads each of these tasks. With none named: the whole project. A branch without a task is the project's. */
   leads(project: string, session: string, tasks: ReadonlyArray<string | null> = []): boolean {
     const its = this.roles(project).filter((r) => r.session === session);

@@ -277,13 +277,8 @@ test("a worker that reports before its provider stops it isn't asked more often 
       assert.ok((await nextTurn(s, WORKER, says))! <= 61, `try ${i + 1}`);
       if (i < PROVIDER_TRIES - 1) assert.equal(s.workClaims.runTasks(run)[0]!.listed, null, `after try ${i + 1}`);
     }
-    await s.timers();
-    console.log(
-      JSON.stringify(s.workClaims.runTasks(run)[0]),
-      JSON.stringify(s.db.prepare("SELECT id, started_at, ended_at, ended, closed_by FROM turn_records WHERE session = ?").all(WORKER)),
-      JSON.stringify(providerStop(s.db, WORKER, Date.now())),
-      JSON.stringify(s.waiting),
-    );
+    // What the report set off and the end of the turn share one pass, which can come a moment later.
+    await passes(s, 2);
     assert.equal(s.workClaims.runTasks(run)[0]!.listed?.reason, "stalled");
     assert.equal(await nextTurn(s, WORKER, s.read, 300), null);
   }));
