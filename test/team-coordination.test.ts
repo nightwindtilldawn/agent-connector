@@ -1098,17 +1098,30 @@ test("a later plan that names who approved one for the workstream is known to co
   const first = w.waiting(a.run.id);
   assert.equal((await w.act("approve-plan", { plan: first.id, seen: { plan: first.revision } })).ok, true);
   w.runs.stop(a.run.id);
+  // Another session is the coordinator now. The one before it is an ordinary session again, but not for this workstream.
+  await w.appoint("beta:spare");
+  w.grant([a.scope], { plans: { claimsWithoutAsking: true } });
   const run = w.begin(a.scope, 5);
-  await w.propose("alpha:l1", run, a.scope, [planTask("again", { agent: "alpha:coord" })]);
+  for (const named of ["agent", "reviewer"] as const) {
+    await w.propose("alpha:l1", run, a.scope, [planTask("again", { [named]: "alpha:coord" })]);
+    const plan = w.waiting(run.id);
+    const card = await w.plans.card(plan.id);
+    assert.deepEqual([card!.approvable, card!.conflicts.map((c) => [c.code, c.key])], [false, [["apart", "again"]]], named);
+    assert.throws(
+      () => w.plans.approve(plan.id, plan.revision),
+      (error: Error) => error instanceof ClaimError && error.code === "plan-conflict",
+    );
+    // The next coordinator is told that something stands in the way, and not who or what.
+    const [read] = (await w.reading("beta:spare")).plans as Array<Record<string, any>>;
+    assert.deepEqual([read.plan, read.mayDecide, "tasks" in read], [plan.id, false, false], named);
+    assert.doesNotMatch(JSON.stringify(read), /alpha:coord/);
+    assert.equal(refusedAs(await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } }, "beta:spare")), "plan-conflict");
+    assert.equal(w.plans.plan(plan.id)!.state, "proposed");
+  }
+  // A plan that names somebody else is its to approve.
+  await w.propose("alpha:l1", run, a.scope, [planTask("again")]);
   const plan = w.waiting(run.id);
-  const card = await w.plans.card(plan.id);
-  assert.deepEqual([card!.approvable, card!.conflicts.map((c) => [c.code, c.key])], [false, [["apart", "again"]]]);
-  assert.equal(w.plans.approvable(plan.id), false);
-  assert.throws(
-    () => w.plans.approve(plan.id, plan.revision),
-    (error: Error) => error instanceof ClaimError && error.code === "plan-conflict",
-  );
-  assert.equal(w.plans.plan(plan.id)!.state, "proposed");
+  assert.equal((await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } }, "beta:spare")).ok, true);
 });
 
 test("who has or had a role for a workstream can't approve its plan, also before any run of it was led", async () => {

@@ -25,6 +25,7 @@ import { conversationView, listSessions, presence, summary } from "./queries.ts"
 import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
+import { cursorAvailability, nativeBuildAvailability, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -41,6 +42,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
+import { cursorQuota } from "./grok-usage.ts";
 import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
@@ -51,6 +53,8 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import { SessionRecords } from "./knowledge/session-records.ts";
+import { memorySnapshot, projectMemoryGraph } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
@@ -173,6 +177,10 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
+  /** Standalone desktop with no installed integrations. Grants no API permissions. */
+  isolatedDesktop?: boolean;
+  /** Available only on a disposable, in-memory qualification host. */
+  claudeQualification?: import("./api-routes/workbench.ts").QualificationHost;
   boundServer?: ReturnType<typeof createServer>;
   /** The normal engine owns app disconnect and signals together so it can join native work. */
   externalShutdown?: boolean;
@@ -195,6 +203,8 @@ export interface ServerOptions {
   integrations: Integrations;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
+  nativeUsage?: () => NativeBuildAvailability;
+  cursorReading?: () => import("./api-types.ts").CursorReading | undefined;
   /** The Provider Capability Registry, for its read-only Settings page. */
   registry?: Registry;
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
@@ -253,7 +263,11 @@ function onExit(goodbye: () => void) {
 }
 
 export function startServer({
+  isolatedDesktop,
+  claudeQualification,
   boundServer,
+  nativeUsage = nativeBuildAvailability,
+  cursorReading,
   externalShutdown = false,
   claudeReadPilot,
   sessionMemory,
@@ -314,6 +328,7 @@ export function startServer({
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const sharedRecords = sessionMemory ? new SessionRecords(db, knowledge) : undefined;
   // An approval of a deployment is for a plan the engine finds on record itself.
   const operations = new Operations(db, Date.now, deployments?.vouch);
   // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
@@ -378,6 +393,14 @@ export function startServer({
   const releaseOf = (launcher: SessionLauncher) => nativeReleases.find((r) => r.active() === launcher);
   const notify = () => {
     for (const res of streams) res.write(`event: change\ndata: ${Date.now()}\n\n`);
+  };
+  // Only the desktop viewer needs to invalidate pending projections. Keep
+  // generic traffic on the existing channel without exposing memory activity
+  // to paired browsers or introducing another event stream.
+  const desktopStreams = new WeakSet<ServerResponse>();
+  const memoryChanged = () => {
+    for (const res of streams) if (desktopStreams.has(res)) res.write("event: memory\ndata: changed\n\n");
+    notify();
   };
   engine.on("change", notify);
   requests.on("change", notify);
@@ -446,6 +469,21 @@ export function startServer({
       notify();
     }
   }, 2000).unref();
+
+  // Project only the desktop's validated reading. Keep the catalog and account identity
+  // private, and leave the quota service's billing, registry and history inputs untouched.
+  function displayQuotas(desktop: boolean) {
+    const list = quotas?.list() ?? [];
+    if (!desktop) return list;
+    try {
+      const catalog = nativeReleases.find((r) => r.legacy);
+      const reading = catalog && grokBuildAllowance(catalog.view());
+      if (reading) return [...list, cursorQuota(reading)];
+    } catch {
+      // A broken optional catalog must not hide other providers' limits.
+    }
+    return list;
+  }
 
   const server = boundServer ?? createServer();
   server.on("request", async (req, res) => {
@@ -523,6 +561,17 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          if (path === "/api/v1/workbench/claude-agent") {
+            if (!desktopOwner || !claudeQualification || db.location() !== null)
+              return method === "GET" ? json(res, 200, { available: false }) : json(res, 403, { error: "Offline desktop preview required." });
+            try {
+              if (method === "POST") claudeQualification.change(await readBody(req));
+              else if (method !== "GET") return json(res, 405, { error: "Unsupported method." });
+              return json(res, 200, claudeQualification.view());
+            } catch {
+              return json(res, 409, { error: "This action is unavailable. Refresh the Claude Agent session." });
+            }
+          }
           if (workers && method === "POST" && path === "/api/v1/workbench/team-workers") {
             if (!desktopOwner) return json(res, 403, { error: "Manage worker delegations in the Agent Connector desktop app." });
             const input = ownerCommand(await readBody(req));
@@ -701,14 +750,14 @@ export function startServer({
                   res.once("close", onClose);
                   try {
                     if (res.destroyed) return;
-                    const answer = await claudeReadPilot.run(body, disconnected.signal, notify);
+                    const answer = await claudeReadPilot.run(body, disconnected.signal, memoryChanged);
                     return json(res, 200, answer);
                   } finally {
                     res.off("close", onClose);
                   }
                 }
                 claudeReadPilot.change(body);
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
               return json(res, 405, { error: "Unsupported method." });
@@ -722,8 +771,20 @@ export function startServer({
             try {
               const body = await readBody(req);
               const view = sessionMemory.owner(body);
-              if (body.action !== "list" && body.action !== "inspect") notify();
+              if (body.action !== "list" && body.action !== "inspect") memoryChanged();
               return json(res, 200, view);
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          if (path === "/api/v1/knowledge/viewer") {
+            if (!desktopOwner) return json(res, 403, { error: "Open the memory viewer in the desktop app." });
+            if (method !== "GET") return json(res, 405, { error: "Read only." });
+            try {
+              if (url.searchParams.get("scope") === "graph")
+                return json(res, 200, projectMemoryGraph(url.searchParams.get("enrollment") ?? "", curation, sharedRecords));
+              return json(res, 200, memorySnapshot(url.searchParams, curation, sharedRecords));
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
               throw error;
@@ -736,7 +797,7 @@ export function startServer({
               try {
                 const result = knowledge.change(body);
                 claudeReadPilot?.refreshScope();
-                notify();
+                memoryChanged();
                 return json(res, 200, result);
               } catch (error) {
                 if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
@@ -759,7 +820,7 @@ export function startServer({
               if (method === "POST") {
                 const { sharedSourceChanged } = curation.change(await readBody(req));
                 if (sharedSourceChanged) claudeReadPilot?.close();
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
             } catch (error) {
@@ -775,7 +836,7 @@ export function startServer({
                 const body = await readBody(req);
                 if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported observation action." });
                 curation.dismissCandidate(body);
-                notify();
+                memoryChanged();
                 return json(res, 200, { ok: true });
               }
             } catch (error) {
@@ -1311,11 +1372,22 @@ export function startServer({
             return json(res, 404, { error: "Waiting for native setup." });
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
-        if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
+        if (path === "/api/summary") {
+          const today = summary(db, Number(url.searchParams.get("since") ?? startOfToday()));
+          const availability = cursorAvailability(nativeUsage());
+          if (availability) today.availability = availability;
+          return json(res, 200, today);
+        }
         if (path === "/api/stats") {
           const edges = parseEdges(url.searchParams.get("edges"));
-          if (edges && url.searchParams.get("view") === "agents") return json(res, 200, agentUsage(db, edges, desktopOwner));
-          return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
+          if (!edges) return json(res, 400, { error: "edges: 2 to 400 increasing times" });
+          const agents = url.searchParams.get("view") === "agents";
+          const report = agents ? agentUsage(db, edges, desktopOwner) : stats(db, edges);
+          const reading = desktopOwner && agents && cursorReading?.();
+          if (reading && reading.at >= edges[0] && reading.at < edges[edges.length - 1]) Object.assign(report, { cursorReading: reading });
+          const availability = cursorAvailability(nativeUsage());
+          if (availability) report.availability = availability;
+          return json(res, 200, report);
         }
         if (path === "/api/requests")
           return json(
@@ -1324,7 +1396,7 @@ export function startServer({
             requests.cards().filter((card) => desktopOwner || !desktopSession(card.agent)),
           );
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
-        if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        if (path === "/api/quotas") return json(res, 200, displayQuotas(desktopOwner));
         // Read-only: what the registry holds about each signed-in account. It changes nothing and reaches no service.
         if (path === "/api/registry") {
           return registry
@@ -1340,6 +1412,8 @@ export function startServer({
         // The plugins' states, for Settings: read when asked (Claude Code's
         // takes a second or two, without holding the engine up).
         if (path === "/api/integrations") {
+          if (claudeQualification || isolatedDesktop)
+            return json(res, 200, { claudePlugin: { installed: null, install: "" }, deepseekPlugin: { state: "no-harness", file: "", install: "" } });
           const project = resolve(import.meta.dirname, "..");
           const npm = (script: string) => `npm --prefix "${project}" run ${script}`;
           return json(res, 200, {
@@ -1384,6 +1458,7 @@ export function startServer({
         if (path === "/api/stream") {
           res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
           res.write("retry: 2000\n\n");
+          if (desktopOwner) desktopStreams.add(res);
           streams.add(res);
           req.on("close", () => streams.delete(res));
           return;
@@ -1584,7 +1659,7 @@ export function startServer({
           const error = quotas.balances.setToolbarCurrency(agent, account, currency);
           if (error) return json(res, 400, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/balances/stop-counting" && quotas) {
           const { key } = await readBody(req);
@@ -1592,7 +1667,7 @@ export function startServer({
           const error = quotas.balances.stopCounting(key);
           if (error) return json(res, 409, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/balances/reference" && quotas) {
           const { key } = await readBody(req);
@@ -1600,11 +1675,11 @@ export function startServer({
           const error = quotas.balances.resetReference(key);
           if (error) return json(res, 404, { error });
           quotas.changed();
-          return json(res, 200, quotas.list());
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         if (path === "/api/quotas/refresh") {
           await quotas?.refresh(true);
-          return json(res, 200, quotas?.list() ?? []);
+          return json(res, 200, displayQuotas(desktopOwner));
         }
         const hookSwitch = /^\/api\/hooks\/(claude|codex)$/.exec(path);
         if (hookSwitch) {

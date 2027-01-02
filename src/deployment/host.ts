@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { alive, readServerFile, runningEngine } from "../../app/engine.mjs";
-import type { Host } from "./carry.ts";
+import { type Host, Refused } from "./carry.ts";
 import { held } from "./gate.ts";
 import type { Authorization, Plan } from "./history.ts";
 import type { PlanBody } from "./plan.ts";
@@ -13,9 +13,12 @@ import type { PlanBody } from "./plan.ts";
 const STOP_MS = 30_000;
 /** start.cmd builds the page first. */
 const START_MS = 180_000;
-/** What a session's own program has in its surroundings. The application gets none of it. */
+/**
+ * What a session's own program has in its surroundings. The application gets none of it. With
+ * NoDefaultCurrentDirectoryInExePath, which Claude Code sets, cmd finds no program in the folder it runs in.
+ */
 const SESSION =
-  /^(CLAUDE|CLAUDECODE|AI_AGENT|GIT_|WT_|NO_COLOR|FORCE_COLOR|MSYS|MINGW|npm_|NODE_OPTIONS|ELECTRON_|ANTHROPIC_|OPENAI_|CODEX_|SHLVL$|TERM|OLDPWD$|PWD$)/i;
+  /^(CLAUDE|CLAUDECODE|AI_AGENT|GIT_|WT_|NO_COLOR|FORCE_COLOR|MSYS|MINGW|npm_|NODE_OPTIONS|ELECTRON_|ANTHROPIC_|OPENAI_|CODEX_|SHLVL$|TERM|OLDPWD$|PWD$|NoDefaultCurrentDirectoryInExePath$)/i;
 export const clean = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION.test(k)));
 
 interface Process {
@@ -90,7 +93,7 @@ export class LocalHost implements Host {
   async start(how: PlanBody["start"]): Promise<void> {
     const [command, args] =
       how === "app"
-        ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", "start.cmd"]]
+        ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/c", ".\\start.cmd"]]
         : [process.execPath, [join(this.folder, "src", "main.ts")]];
     const child = spawn(command, args, { cwd: this.folder, env: clean(), detached: true, stdio: "ignore", windowsHide: true });
     let ended: number | null | undefined;
@@ -110,36 +113,99 @@ export const scopeOf = (plan: Plan) => {
   return { uses: [`${plan.kind}.${plan.id}`], binds: { revision: to.commit, tree: to.tree, plan: plan.digest } };
 };
 
-/** Asks through the engine, where the owner decides in the desktop app. Null when they decline, or the request runs out. */
+/** How long one look at the request may take. An engine that is just starting takes a call and answers nothing. */
+const LOOK_MS = 10_000;
+
+/** The engine's own no, with its code (OperationError in src/operations.ts). */
+class EngineRefusal extends Refused {
+  readonly code: string;
+  constructor(message: string, code = "") {
+    super(message);
+    this.code = code;
+  }
+}
+
+/**
+ * Asks through the engine, where the owner decides in the desktop app. Null when they decline, or the request runs out.
+ * Throws `Refused` where the approval didn't come through: then nothing has begun.
+ */
 export async function approveThroughEngine(dataDir: string, plan: Plan, say: (text: string) => void, everyMs = 1000): Promise<Approved | null> {
-  const engine = readServerFile(dataDir);
-  if (!engine?.hookKey) throw new Error("The engine can't be asked.");
   const secret = randomBytes(32).toString("hex");
-  const call = async (path: string, body: unknown = {}) => {
+  /** Throws `EngineRefusal` for the engine's own no. Any other error is no answer: it isn't known then what the engine did. */
+  const call = async (path: string, body: unknown = {}, signal?: AbortSignal) => {
+    // Read each time: an app that was started again has another key, and still has the request.
+    const engine = readServerFile(dataDir);
+    if (!engine?.hookKey) throw new Error("The engine can't be asked.");
     const res = await fetch(`http://127.0.0.1:${engine.port}/api/v1/operations/requests${path}`, {
       method: "POST",
-      headers: { "x-hook-key": engine.hookKey!, "x-operation-secret": secret, "content-type": "application/json" },
+      // A connection for each call: one that is kept may be closed by the engine in the moment it is used again.
+      headers: { "x-hook-key": engine.hookKey, "x-operation-secret": secret, "content-type": "application/json", connection: "close" },
       body: JSON.stringify(body),
+      signal,
     });
-    const said = (await res.json().catch(() => ({}))) as { id: string; state: string; error?: string };
-    if (!res.ok) throw new Error(said.error ?? `The engine refused (HTTP ${res.status}).`);
-    return said;
+    const said = (await res.json()) as { id: string; state: string; expiresAt: number; error?: string; code?: string };
+    if (res.ok) return said;
+    const why = said.error ?? `The engine refused (HTTP ${res.status}).`;
+    throw res.status === 409 ? new EngineRefusal(why, said.code) : new Error(why);
   };
+  /** Gives up what is left of the request. Null once it is closed, and otherwise why that isn't known. */
+  const close = async (id: string): Promise<string | null> => {
+    try {
+      await call(`/${id}/end`);
+      return null;
+    } catch (error) {
+      // A refusal closes nothing. Only "request-declined" and its like say that it was closed before.
+      return error instanceof EngineRefusal && error.code.startsWith("request-") ? null : (error as Error).message;
+    }
+  };
+  /** Once for each time that no answer comes, and not for every look. */
+  let silent = false;
+  /** The request as it is now, or null where no answer came. A look changes nothing, so it can be made again until the request has run out. */
+  const look = async (id: string, until: number) => {
+    try {
+      const { state } = await call(`/${id}/view`, {}, AbortSignal.timeout(LOOK_MS));
+      if (silent) say("The app answers again.");
+      silent = false;
+      return state;
+    } catch (error) {
+      if (error instanceof EngineRefusal || Date.now() >= until) throw error;
+      if (!silent) say(`The app doesn't answer now (${(error as Error).message}). Request ${id} stays open, and this goes on waiting for it.`);
+      silent = true;
+      return null;
+    }
+  };
+
   const scope = scopeOf(plan);
-  const { id } = await call("", { operation: OPERATION[plan.kind], scope, secretHash: createHash("sha256").update(secret).digest("hex") });
+  const asking = { operation: OPERATION[plan.kind], scope, secretHash: createHash("sha256").update(secret).digest("hex") };
+  // Asked once only, as the step is. Where the answer is lost nobody knows the request's number, so only the owner can close it.
+  const { id, expiresAt } = await call("", asking).catch((error: Error) => {
+    if (error instanceof EngineRefusal) throw error;
+    throw new Refused(
+      `No answer came from the app (${error.message}). Nothing was begun. A request may be open all the same, and then another one is refused. Decline it under Operations, or let it run out.`,
+    );
+  });
   say(`Request ${id}. Approve it in the Agent Connector app, under Operations.`);
-  for (;;) {
-    const { state } = await call(`/${id}/view`);
-    if (state === "approved") break;
-    if (state !== "pending") return null;
-    await wait(everyMs);
+  try {
+    for (;;) {
+      const state = await look(id, expiresAt);
+      if (state === "approved") break;
+      if (state !== null && state !== "pending") return null;
+      await wait(everyMs);
+    }
+    // Recorded before anything happens: the approval is spent, also if this ends in the next moment. Asked once only: where
+    // the answer is lost, it may be spent already, and nothing starts.
+    await call(`/${id}/step`, { use: scope.uses[0], step: plan.kind });
+  } catch (error) {
+    // Nobody waits for it any more, and left open it would hold up the next one.
+    const open = await close(id);
+    if (open) say(`Request ${id} may still be open (${open}), and then another one is refused. Decline or end it under Operations, or let it run out.`);
+    throw error instanceof EngineRefusal
+      ? error
+      : new Refused(`No answer came from the app to request ${id} (${(error as Error).message}). Nothing was begun.`);
   }
-  // Recorded before anything happens: the approval is spent, also if this ends in the next moment.
-  await call(`/${id}/step`, { use: scope.uses[0], step: plan.kind });
   // It was for this one time. Left open it would hold up the next request until it runs out.
-  await call(`/${id}/end`).catch((error: Error) =>
-    say(`Request ${id} is used, but it couldn't be closed: ${error.message} Another one may be refused until it runs out or you end it under Operations.`),
-  );
+  const open = await close(id);
+  if (open) say(`Request ${id} is used, but it couldn't be closed: ${open} Another one may be refused until it runs out or you end it under Operations.`);
   return { kind: "approved", request: id, digest: plan.digest, at: Date.now() };
 }
 

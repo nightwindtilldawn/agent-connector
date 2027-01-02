@@ -66,7 +66,7 @@ export interface LimitItem {
 }
 
 /** The order plan limits take, in the strip and in the top bar's rings; an agent not listed goes after, by name. */
-const ORDER = ["claude", "codex", "grok-acp", "grok", "grok-bot", "deepseek", "antigravity"];
+const ORDER = ["claude", "codex", "grok-acp", "grok-build", "grok", "grok-bot", "deepseek", "antigravity"];
 const rank = (agent: string) => (ORDER.includes(agent) ? ORDER.indexOf(agent) : ORDER.length);
 export const byAgentOrder = (a: { agent: string }, b: { agent: string }) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent);
 
@@ -80,15 +80,15 @@ export function dashboardReadings(quotas: QuotaReading[], sessions: Pick<Session
     const inactive = importedGrok(q.agent) && !open.has(q.agent) && !q.balances?.length && !q.pools?.length;
     (inactive ? other : main).push(q);
   }
-  // An entry point to the managed report, never an estimate from a different
-  // account. Only explicitly opening that report reads the reviewed allowance.
+  // Keep a route to the report even without a validated shared allowance.
+  // A Bot or CLI reading alone cannot establish the Cursor account.
   if ((other.length || sessions.some((s) => s.agent === "grok-acp")) && !main.some((q) => q.agent === "grok-acp")) {
     main.push({
       agent: "grok-acp",
       windows: [],
       observedAt: null,
       source: "",
-      notice: "Open Cursor usage to check the shared weekly allowance.",
+      notice: "Shared weekly allowance unavailable. Open Cursor usage for details.",
     });
   }
   return { main, other };

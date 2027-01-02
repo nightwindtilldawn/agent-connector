@@ -1,11 +1,10 @@
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
-import type { NativeReleaseView } from "../../src/api-types.ts";
 import { AGENTS, api, defaultAgents } from "./api.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { Period, SourceReport, UsageCard, UsageContext } from "./AgentUsage.tsx";
 import { LimitsPanel, type usePlanLimits } from "./Limits.tsx";
-import { aggregate, usageEdges } from "./agent-usage.ts";
-import { usageSources, integrationForSource, isBuildRelease } from "./usage-sources.ts";
+import { aggregate, cursorCoverage, usageEdges } from "./agent-usage.ts";
+import { usageSources, integrationForSource } from "./usage-sources.ts";
 import { describeRule, dollars } from "./billing-draft.ts";
 import { useUsage } from "./usageRead.ts";
 import { costText } from "./UsageAccount.tsx";
@@ -13,6 +12,7 @@ import { SettingsLinks, Jump } from "./SettingsLinks.tsx";
 import { UsageChart, type Metric } from "./UsageChart.tsx";
 import { Button, RefreshButton, CardHelp, Notice, Segmented, Spinner } from "./ui/index.ts";
 import "./usage-workspace.css";
+import { ApiOverview } from "./ApiSpending.tsx";
 
 export type Limits = ReturnType<typeof usePlanLimits>;
 type Props = {
@@ -20,7 +20,7 @@ type Props = {
   limits: Limits;
   source?: string;
   open: (id?: string) => void;
-  view: (typeof views)[number][0];
+  view: (typeof views)[number][0] | "api";
   select: (value: (typeof views)[number][0]) => void;
   onBilling: () => void;
 };
@@ -76,35 +76,14 @@ function Budgets({ changes }: { changes: EventTarget }) {
   );
 }
 
-// Only an explicit visit to Build reads the desktop's existing, installation-
-// specific cache. Never use the Bot's own remaining percentage as Build's.
-async function buildReading(signal: AbortSignal) {
-  const result = await api.launchers(signal);
-  const releases = result.releaseLists ?? (result.releases ? [result.releases] : []);
-  return releases.find(isBuildRelease)?.weeklyAllowance ?? null;
-}
-function Detail({ source, refresh }: { source: string; refresh: number }) {
+function Detail({ source }: { source: string }) {
   const [filter, setFilter] = useState("");
-  const [allowance, setAllowance] = useState<{ value?: NativeReleaseView["weeklyAllowance"]; failure?: boolean; stamp: number }>();
-  const read = source === "grok-acp";
-  useEffect(() => {
-    if (!read) return;
-    const c = new AbortController();
-    buildReading(c.signal).then(
-      (value) => {
-        if (!c.signal.aborted) setAllowance({ value: value ?? undefined, stamp: refresh });
-      },
-      () => {
-        if (!c.signal.aborted) setAllowance({ failure: true, stamp: refresh });
-      },
-    );
-    return () => c.abort();
-  }, [read, refresh]);
+  const { quotas, quotaFailed } = useContext(UsageContext);
   return (
     <>
-      {read && allowance?.stamp !== refresh && <Spinner label="Reading shared allowance…" />}
-      {read && allowance?.failure && <Notice tone="warning">Shared allowance unavailable.</Notice>}
-      <SourceReport agent={source} weeklyAllowance={allowance?.stamp === refresh ? allowance.value : undefined} filter={filter} setFilter={setFilter} />
+      {source === "grok-acp" && quotaFailed && <Notice tone="warning">Shared allowance unavailable.</Notice>}
+      {source === "grok-acp" && !quotas && !quotaFailed && <Spinner label="Reading shared allowance…" />}
+      <SourceReport agent={source} filter={filter} setFilter={setFilter} />
     </>
   );
 }
@@ -135,8 +114,8 @@ function Activity({
   const { value: current, updatedAt, request, loading, failure } = useUsage(changes, read);
   const usage = current?.usage;
   const total = usage && aggregate(usage.models);
+  const coverage = cursorCoverage(usage?.availability?.["grok-acp"], !!usage?.cursorReading);
   const [metric, pick] = useState<Metric>("tokens");
-  const [refresh, tick] = useState(0);
   return (
     <UsageContext.Provider
       value={{
@@ -170,12 +149,11 @@ function Activity({
           onClick={() => {
             request?.();
             limits.reread();
-            tick((v) => v + 1);
           }}
         />
       </div>
       {source ? (
-        <Detail key={source} source={source} refresh={refresh} />
+        <Detail key={source} source={source} />
       ) : (
         <>
           {failure && <Notice tone="warning">Usage read failed.{current && updatedAt && " Last read " + new Date(updatedAt).toLocaleString()}</Notice>}
@@ -193,7 +171,8 @@ function Activity({
                 )}
               </div>
               <CardHelp>
-                {!total && "No token activity recorded in this period. "}Only reported activity is included. Other costs may appear on your bill.
+                {coverage ?? (total ? "Only reported activity is included." : "No token activity recorded in this period.")} Other costs may appear on your
+                bill.
               </CardHelp>
             </>
           )}
@@ -245,9 +224,11 @@ export function UsageWorkspace({ changes, limits, onBilling, view, select, sourc
   return (
     <div className="usage-workspace" ref={page}>
       <div className="usage-shell">
-        {!source && <Segmented peers label="Usage view" value={view} options={views} onChange={select} />}
+        {!source && view !== "api" && <Segmented peers label="Usage view" value={view} options={views} onChange={select} />}
         <div className="usage-page agent-report">
-          {view === "budget" ? (
+          {view === "api" ? (
+            <ApiOverview />
+          ) : view === "budget" ? (
             <Budgets changes={changes} />
           ) : view === "allowance" ? (
             <LimitsPanel {...limits} refresh={false} onRead={limits.reread} />

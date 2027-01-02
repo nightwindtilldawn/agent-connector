@@ -1,6 +1,6 @@
 # Reviewer continuity
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.**
 
 A task in a team run is often reviewed more than once: it is sent back, corrected and reviewed again, sometimes by
 another reviewer or after another worker took it over. Each of those sessions used to start from nothing. Now each

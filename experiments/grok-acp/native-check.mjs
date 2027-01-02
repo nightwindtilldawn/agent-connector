@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { GROK_BUILD } from "../../src/grok-managed.ts";
+import { GROK_BUILD } from "../../src/grok-build.ts";
 import { prepareGrokJob, removeGrokProfile, spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 import { checkLifecycle, checkPersistence } from "../provider-qualification/acp-lifecycle.ts";

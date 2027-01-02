@@ -8,7 +8,9 @@ import { rm } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as wait } from "node:timers/promises";
 import type { Checkpoint, Version } from "./history.ts";
+import { passes } from "./place.ts";
 
 export const LEDGER = "ledger.db";
 /** What an earlier version has no place for, beside the ledger (src/deployment/kept.ts). */
@@ -19,7 +21,9 @@ export const isKey = (name: string) => ["agent-key", "workbench-key", "browser-s
 export const isSetting = (name: string) => (/\.json$/.test(name) && name !== "server.json") || isKey(name);
 /** Folders kept with them: the clients' helpers, and the app's own window settings without its caches. */
 const FOLDERS = ["antigravity-channel", "claude-channel", "deepseek-channel", "deepseek-plugin", "app"];
-const CACHE = /Cache$|^lockfile$|^Singleton|^Crashpad$|^(Local|Session) Storage$.*LOCK$/i;
+const CACHE = /Cache$|^lockfile$|^Singleton|^Crashpad$/i;
+/** The app's own lock files, by their path. They are empty, locked until its last process has ended, and made again by it. */
+const LOCKS = /^app\/(?:.+\/)?LOCK$/;
 /** What it doesn't hold, on purpose, and why. The preview says so. */
 export const LEFT_OUT: Readonly<Record<string, string>> = {
   snapshots: "What turns changed. It stays in place, and an earlier ledger only refers to what is there already.",
@@ -54,6 +58,8 @@ export async function shaOf(file: string): Promise<string> {
 
 /** How long a ledger that another program has locked is waited for. It has it for a moment as it opens or closes it. */
 export const LEDGER_MS = 5_000;
+/** The same for a file that changes, or that another program has open: the app's last processes end a moment after it. */
+const FILE_MS = 5_000;
 /** Opens a ledger to read it, also one that is in use. */
 export const reading = (file: string) => new DatabaseSync(file, { readOnly: true, timeout: LEDGER_MS });
 
@@ -116,7 +122,10 @@ export function kept(dataDir: string): string[] {
     }
   };
   for (const f of FOLDERS) if (existsSync(join(dataDir, f))) walk(join(dataDir, f));
-  return out.map((f) => f.replaceAll("\\", "/")).sort();
+  return out
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => !LOCKS.test(f))
+    .sort();
 }
 
 /** Room for what a run writes: a checkpoint and the ledger that is prepared, and as much again to spare. Null when there is enough, else what is missing. */
@@ -150,7 +159,8 @@ export async function takeCheckpoint(from: {
   for (const path of kept(dataDir)) {
     const [source, to] = [join(dataDir, path), join(folder, "files", path)];
     mkdirSync(dirname(to), { recursive: true });
-    for (let tries = 0; ; tries++) {
+    for (const end = Date.now() + FILE_MS; ; await wait(100)) {
+      let wrong = `${path} keeps changing while it is copied.`;
       try {
         const before = await shaOf(source);
         copyFileSync(source, to);
@@ -160,9 +170,10 @@ export async function takeCheckpoint(from: {
         }
       } catch (error) {
         if (!existsSync(source)) break; // gone since it was listed
-        if (tries >= 4) throw error;
+        wrong = `${path} can't be copied. (${(error as Error).message})`;
+        if (!passes(error)) throw new Error(wrong);
       }
-      if (tries >= 4) throw new Error(`${path} keeps changing while it is copied.`);
+      if (Date.now() > end) throw new Error(wrong);
     }
   }
   const at = from.now ?? Date.now();

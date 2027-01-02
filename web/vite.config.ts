@@ -12,8 +12,14 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL("../dist/web", import.meta.url)),
     emptyOutDir: true,
-    // Two pages: the workbench, and the app's screen-edge strip.
-    rollupOptions: { input: { main: fileURLToPath(new URL("index.html", import.meta.url)), strip: fileURLToPath(new URL("strip.html", import.meta.url)) } },
+    // The API setup page needs its own isolated desktop preload.
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("index.html", import.meta.url)),
+        strip: fileURLToPath(new URL("strip.html", import.meta.url)),
+        setup: fileURLToPath(new URL("api-setup.html", import.meta.url)),
+      },
+    },
   },
   // `npm run dev:web` serves the page with hot reload at http://127.0.0.1:5173; the API comes from `npm run engine`.
   // Sign this page in with `npm run open -- --dev` (docs/stage-7-design.md §7.11). The proxy presents the engine's

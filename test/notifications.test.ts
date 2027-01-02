@@ -12,6 +12,10 @@ import {
 } from "../web/src/notification-model.ts";
 import { quietAt, changeStripPrefs, STRIP_DEFAULTS, readStripPrefs } from "../web/src/stripPrefs.ts";
 import { labels } from "../web/src/message-labels.ts";
+import { cursorQuota } from "../src/grok-usage.ts";
+import { currentQuotas } from "../web/src/currentQuotas.ts";
+import { dashboardReadings } from "../web/src/activity.ts";
+import { ringOf, ringPercent } from "../web/src/ring.ts";
 import { sample } from "../experiments/notification-native/fixture.mjs";
 
 test("both styles and the shortcut share one ordered, deduplicated model", () => {
@@ -29,6 +33,33 @@ test("both styles and the shortcut share one ordered, deduplicated model", () =>
   }
   assert.deepEqual(slots(["c", "b"], ["a", "b"]), ["a", "b", "c"]);
   assert.deepEqual(slots(["c", "b"], null), ["c", "b"]);
+});
+
+test("Cursor shows the verified weekly window on both docks and toolbar until expiry, never a CLI or Bot percentage", () => {
+  for (const usedPercent of [0, 17.5, 100]) {
+    const reading = cursorQuota({ observedAt: 100, validUntil: 150, resetAt: 200, usedPercent });
+    const bot = { agent: "grok-bot", windows: [{ ...reading.windows[0], usedPercent: 42 }], observedAt: 90, source: "other" };
+    const input = [bot, { ...bot, agent: "grok" }, reading];
+    for (const [now, failed, expected] of [
+      [99, false, "—"],
+      [100, false, ringPercent(ringOf(reading))],
+      [149, true, "—"],
+      [150, false, "—"],
+    ] as const) {
+      const quotas = currentQuotas(input, failed, now);
+      const { main, other } = dashboardReadings(quotas, []);
+      assert.equal(other.length, 2);
+      assert.equal(main.length, 1);
+      assert.equal(main[0].agent, "grok-acp");
+      assert.equal(ringPercent(ringOf(main[0])), expected);
+      for (const style of ["hud", "traditional"] as const) {
+        const { readings } = notifications({ quotas, sessions: [], requests: [] }, {}, { ...STRIP_DEFAULTS, style });
+        assert.equal(readings.length, 1);
+        assert.equal(ringPercent(readings[0].state!), expected);
+        assert.equal(readings[0].q.windows[0]?.resetAt, now === 100 ? 200 : undefined);
+      }
+    }
+  }
 });
 
 test("stream evidence is bounded, scoped to sessions and never promotes handoff or pickup to delivery", () => {

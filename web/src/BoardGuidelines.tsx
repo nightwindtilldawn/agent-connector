@@ -12,7 +12,7 @@ import { ChevronRightIcon } from "./ui/index.ts";
 // newer than the engine it talks to.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { GUIDELINES_MAX_CHARS, type GuidelinesProjectSummary, type GuidelinesView } from "../../src/api-types.ts";
-import { api, timeAgo } from "./api.ts";
+import { api, ApiWriteError, timeAgo } from "./api.ts";
 import {
   type EditorEvent,
   GuidelinesDrafts,
@@ -80,6 +80,7 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
     api.guidelines(project, controller.signal).then(
       (result) => {
         if (controller.signal.aborted) return;
+        guidelineDrafts.step(project, { type: "read" }, result.current);
         setView(result);
         setLoadFailed(false);
       },
@@ -88,7 +89,7 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
       },
     );
     return () => controller.abort();
-  }, [open, project, listed, retries]);
+  }, [open, project, listed, retries, state.unconfirmed]);
 
   const current = view?.current ?? null;
   const editor = guidelinesEditor(current, state);
@@ -104,7 +105,8 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
       setView((v) => v && { ...v, current: result, versions: [saved, ...v.versions.filter((x) => x.version !== saved.version)] });
       step({ type: "saved", version: result.version });
     } catch (cause) {
-      step({ type: "refused", message: cause instanceof Error ? cause.message : "" });
+      if (cause instanceof ApiWriteError && cause.status < 500) step({ type: "refused", message: cause.message });
+      else step({ type: "unconfirmed" });
       // If it was refused because another version was saved, reading again shows that, and offers the latest.
       setRetries((n) => n + 1);
     }
@@ -178,6 +180,11 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
             <p className="board-notice" role="status">
               These guidelines were saved again since you started editing, so this text can’t be saved over them. Copy what you want to keep, then load the
               latest.
+            </p>
+          )}
+          {state.unconfirmed && (
+            <p className="board-notice" role="status">
+              Save unconfirmed. Check the current version before trying again.
             </p>
           )}
           {state.refused !== null && (

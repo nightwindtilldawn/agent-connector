@@ -2376,6 +2376,29 @@ test("a refused save leaves the owner's text as it was; a stale one stays unsave
   assert.equal(guidelinesEditor(latest, drafting("Mine", 3)).stale, true);
 });
 
+test("a lost save reply is reconciled only by a readable, matching successor, without losing later edits", () => {
+  const drafts = new GuidelinesDrafts();
+  const base = saved(3, "Original");
+  drafts.step("p", { type: "typed", text: "Revised" }, base);
+  drafts.step("p", { type: "save" }, base);
+  drafts.step("p", { type: "unconfirmed" }, base);
+  const pending = drafts.get("p");
+  assert.ok(pending.unconfirmed);
+  assert.equal(pending.refused, null);
+  const next = saved(4, "Revised");
+  for (const other of [null, base, saved(4, "Other"), saved(5, "Revised"), { ...next, unreadable: true as const }]) {
+    drafts.step("p", { type: "read" }, other);
+    assert.equal(drafts.get("p"), pending);
+  }
+  const edited = editorStep(pending, { type: "typed", text: "New edit" }, base);
+  assert.equal(editorStep(edited, { type: "read" }, next), edited);
+  const refused = editorStep({ ...pending, unconfirmed: false, saving: pending.draft }, { type: "refused", message: "Conflict" }, base);
+  assert.equal(editorStep(refused, { type: "read" }, next), refused);
+  drafts.step("p", { type: "read" }, next);
+  assert.deepEqual(drafts.get("p"), EDITOR_IDLE);
+  assert.deepEqual(drafts.held(), ["p"]);
+});
+
 test("the board shows an editor for each of its projects and for each project that has guidelines", () => {
   const summary = (project: string): GuidelinesProjectSummary => ({ project, version: 1, createdAt: 1, length: 3, firstServedAt: null, lastServedAt: null });
   assert.deepEqual(guidelineProjects([], []), []);

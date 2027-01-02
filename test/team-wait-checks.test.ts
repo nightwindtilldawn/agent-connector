@@ -156,6 +156,88 @@ test("an earlier attempt's result doesn't end a wait, and the attempt that ends 
   assert.deepEqual([w.seen(wait)?.state, w.due(wait)], ["passed", "result"]);
 });
 
+test("two runs of one check for the branch's commit are two things: the one that passed doesn't end the wait while the other goes", async (t) => {
+  const w = await world(t);
+  const first = w.runs("feature", [{ name: "tests" }]);
+  const wait = w.waits(60);
+  await w.pass();
+  const second = w.runs("feature", [{ name: "tests" }]);
+  await w.pass();
+  w.ends(second, [passes()]);
+  await w.pass();
+  assert.deepEqual([w.seen(wait), w.due(wait), w.unknown(wait)], [null, null, "running"], "the first run still goes");
+  // Development coordination goes by each check's latest run, as it always did.
+  assert.deepEqual([w.ci.summary(w.project, w.head())?.state, w.ci.summary(w.project, w.head())?.pending], ["passed", 0]);
+  w.ends(first, [passes()]);
+  await w.pass();
+  const seen = w.seen(wait)!;
+  assert.deepEqual([seen.state, seen.passed, seen.failed, w.due(wait)], ["passed", 2, 0, "result"], "both have ended, and each is counted");
+});
+
+test("of two runs of one check at once, the one that fails is shown though the one begun after it passed, and the wait is its time", async (t) => {
+  const w = await world(t);
+  const first = w.runs("feature", [{ name: "tests" }]);
+  const wait = w.waits(60);
+  await w.pass();
+  const second = w.runs("feature", [{ name: "tests" }]);
+  await w.pass();
+  w.ends(second, [passes()]);
+  await w.pass();
+  w.ends(first, [fails("tests", "adds two numbers")]);
+  await w.pass();
+  const seen = w.seen(wait)!;
+  assert.deepEqual([seen.state, seen.passed, seen.failed, seen.excused], ["failed", 1, 1, 0]);
+  assert.equal(w.due(wait), null, "it isn't told as a pass");
+  w.later(60 * MINUTE);
+  assert.equal(w.due(wait), "time");
+});
+
+test("a run's earlier attempt is superseded by its later one, and by no other run", async (t) => {
+  const w = await world(t);
+  w.runs("main", [passes()]);
+  const first = w.runs("feature", [{ name: "tests" }]);
+  const second = w.runs("feature", [{ name: "tests" }]);
+  const wait = w.waits(60);
+  await w.pass();
+  w.ends(first, [fails("tests", "adds two numbers")]);
+  await w.pass();
+  w.github.again(first, [{ name: "tests" }]);
+  w.ends(second, [passes()]);
+  await w.pass();
+  assert.deepEqual([w.seen(wait), w.unknown(wait)], [null, "running"], "the first run goes again");
+  w.later(10 * MINUTE);
+  w.ends(first, [passes()]);
+  await w.pass();
+  const seen = w.seen(wait)!;
+  assert.deepEqual(
+    [seen.state, seen.passed, seen.failed, w.due(wait)],
+    ["passed", 2, 0, "result"],
+    "the attempt that failed isn't counted beside the one after it",
+  );
+});
+
+test("a run that failed before another run of the same check passed is shown as failed and excused, and holds the wait up no longer", async (t) => {
+  const w = await world(t);
+  w.runs("main", [passes()]);
+  const first = w.runs("feature", [{ name: "tests" }]);
+  const wait = w.waits(60);
+  await w.pass();
+  w.ends(first, [fails("tests", "adds two numbers")]);
+  await w.pass();
+  assert.deepEqual([w.seen(wait)?.state, w.due(wait)], ["failed", null]);
+  const second = w.runs("feature", [{ name: "tests" }]);
+  await w.pass();
+  assert.equal(w.unknown(wait), "running");
+  w.ends(second, [passes()]);
+  await w.pass();
+  const seen = w.seen(wait)!;
+  assert.deepEqual(
+    [seen.passed, seen.failed, seen.excused, w.due(wait)],
+    [1, 1, 1, "result"],
+    "development coordination excused the failure by the later pass",
+  );
+});
+
 test("a wait is on the commit its branch was at when it began: once the branch moves it is told nothing, until its holder waits again", async (t) => {
   const w = await world(t);
   const first = w.runs("feature", [{ name: "tests" }]);

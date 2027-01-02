@@ -660,10 +660,28 @@ for (const agent of ["muse", "antigravity"] as const)
       signal = controller.signal;
     const onboarding = acpOnboarding(agent, { executable: f.installation, sha256: f.input.build, fileVersion: null }, f.workspace);
     if (agent === "muse") {
+      // The setup adapter builds a clean environment, so only this fixture can opt
+      // into a hidden interactive console. Never show a sign-in window during tests.
+      const environment = museClient.environment;
+      const previous = process.env.AC_TEST_LOGIN_CONSOLE;
+      try {
+        process.env.AC_TEST_LOGIN_CONSOLE = "hidden";
+        assert.equal(environment(f.home, f.workspace).AC_TEST_LOGIN_CONSOLE, undefined, "real sign-in ignores inherited test flags");
+      } finally {
+        if (previous === undefined) delete process.env.AC_TEST_LOGIN_CONSOLE;
+        else process.env.AC_TEST_LOGIN_CONSOLE = previous;
+      }
+      t.mock.method(museClient, "environment", (home: string, scratch: string) => ({
+        ...environment(home, scratch),
+        AC_TEST_LOGIN_CONSOLE: "hidden",
+      }));
       writeFileSync(join(f.home, "cancel-login"), "");
       await assert.rejects(onboarding.login(signal));
+      assert.equal(readFileSync(join(f.home, "hidden-login"), "utf8"), "cancel");
       rmSync(join(f.home, "cancel-login"));
       await onboarding.login(signal);
+      assert.equal(readFileSync(join(f.home, "hidden-login"), "utf8"), "cancelsuccess");
+      rmSync(join(f.home, "hidden-login"));
       assert.equal(onboarding.account, undefined);
     }
     const list = e.releases;

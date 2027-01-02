@@ -21,6 +21,7 @@ import { codexIsArchived, codexIsReviewer } from "./agents/codex.ts";
 import { statOrNull } from "./files.ts";
 import { antigravitySessions } from "./agents/antigravity.ts";
 import type { Reported, SessionLabel, Stats, StatsRow, StatsSession } from "./stats-types.ts";
+import { displayUsageAgent } from "./grok-usage.ts";
 
 /** Periods at most: 90 days, or a day of hours, with room to spare. */
 export const MAX_EDGES = 400;
@@ -125,7 +126,17 @@ export function stats(db: Db, edges: number[]): Stats {
     const id = `${b}\u0000${e.session}\u0000${e.model}`;
     let row = sums.get(id);
     if (!row) {
-      row = { b, session: e.session, agent: e.agent, model: e.model, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+      row = {
+        b,
+        session: e.session,
+        agent: displayUsageAgent(String(e.agent), String(e.model)),
+        model: e.model,
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      };
       sums.set(id, row);
     }
     row.input += Number(e.input);
@@ -164,12 +175,18 @@ export function stats(db: Db, edges: number[]): Stats {
   const firstAt: Record<string, number> = {};
   const reported: Record<string, Reported> = {};
   const perAgent = db.prepare(
-    `SELECT agent, MIN(at) AS first, MAX(reasoning > 0) AS reasoning, MAX(cache_read > 0) AS cacheRead, MAX(cache_write > 0) AS cacheWrite
-     FROM events GROUP BY agent`,
+    `SELECT agent, model, MIN(at) AS first, MAX(reasoning > 0) AS reasoning, MAX(cache_read > 0) AS cacheRead, MAX(cache_write > 0) AS cacheWrite
+     FROM events GROUP BY agent, model`,
   );
   for (const r of perAgent.all() as any[]) {
-    firstAt[r.agent] = Number(r.first);
-    reported[r.agent] = { reasoning: Boolean(r.reasoning), cacheRead: Boolean(r.cacheRead), cacheWrite: Boolean(r.cacheWrite) };
+    const agent = displayUsageAgent(String(r.agent), String(r.model));
+    firstAt[agent] = Math.min(firstAt[agent] ?? Number.POSITIVE_INFINITY, Number(r.first));
+    const prev = reported[agent];
+    reported[agent] = {
+      reasoning: Boolean(prev?.reasoning || r.reasoning),
+      cacheRead: Boolean(prev?.cacheRead || r.cacheRead),
+      cacheWrite: Boolean(prev?.cacheWrite || r.cacheWrite),
+    };
   }
   return { edges, rows, sessions, firstAt, reported };
 }

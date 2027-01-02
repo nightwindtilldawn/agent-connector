@@ -19,7 +19,7 @@ const billing = new Billing(db);
 const integrations = new Integrations({ billing });
 const base = realpathSync(tmpdir());
 const workspace = mkdtempSync(join(base, "ac-label-"));
-const { isolated, local: launch } = await grokLaunchers({
+const { local: launch } = await grokLaunchers({
   dataDir: workspace,
   db,
   integrations,
@@ -48,7 +48,6 @@ try {
   await assert.rejects(launch.open(workspace, first), /Review/);
   const key = await launch.open(workspace, revision());
   assert.equal(await launch.open(workspace, revision()), key);
-  await assert.rejects(isolated.open(workspace), /other execution profile/);
   const agent = integrations.get("grok-acp");
   const row = () => agent.workbench.list(1)[0];
   const id = row().sessionId;
@@ -81,7 +80,6 @@ try {
   assert.deepEqual(readdirSync(workspace), []);
 } finally {
   await launch.shutdown();
-  await isolated.shutdown();
   db.close();
   assert.ok(realpathSync(workspace) === workspace && dirname(workspace) === base);
   rmSync(workspace, { recursive: true, force: true });

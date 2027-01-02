@@ -1,5 +1,10 @@
 # Managed Grok Build qualification
 
+> Historical qualification record. The desktop no longer registers the AppContainer connection check.
+> Only the explicit experiment and synthetic tests use the container fixture. The application still
+> uses Windows isolation for client checks. See the [current setup](../../README.md#your-own-grok-build-sessions).
+
+
 The [Trusted Local offline rehearsal](offline-product.md) runs separately from the managed AppContainer launcher described below. Its synthetic responder, installation consent and desktop-only controls grant no hosted or peer access.
 
 See the [20 December execution profile assessment](execution-profiles.md) for the separate native, API-funded and isolated candidates, offline checks and remaining owner decisions.

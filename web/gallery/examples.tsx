@@ -58,16 +58,17 @@ function Inspector() {
         <UI.NavRow label="Working directory" summary={index ? "mobile / client" : "platform / client"} onOpen={() => setAction("directory")} />
       </div>
       <div className="example-group">
-        <h3>Sessions</h3>
+        <UI.ListRow level="section" label={<span>Session review</span>} mark="#" onSelect={() => setIndex(0)} />
+        <UI.ListRow level="group" label={<span>Codex</span>} mark={<UI.Avatar agent="codex" size="sm" />} end="2" onSelect={() => setIndex(0)} />
         {["platform", "mobile"].map((parent, i) => (
           <UI.ListRow
             key={parent}
+            level="item"
             label={<span>client</span>}
             help={parent + " · " + (i ? "Reviewer · Waiting" : "Lead · Ready")}
             selected={i === index}
             onSelect={() => setIndex(i)}
-            mark={<UI.Avatar agent={i ? "claude" : "codex"} size="sm" />}
-            end={<UI.StatusDot tone={i ? "warning" : "success"} />}
+            mark={<UI.StatusDot tone={i ? "warning" : "success"} />}
           />
         ))}
       </div>

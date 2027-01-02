@@ -22,8 +22,25 @@
 .notify-head:not(.notify-alone):has(strong){border-bottom:var(--border-width) solid var(--color-border-subtle)}
 .notification-panel .notify-grip,.notification-panel .notify-icon{width:var(--control-height-sm);padding:0;color:var(--color-fg-secondary)}
 .notification-panel .notify-grip{cursor:grab;touch-action:none}
+.notification-panel:not(.notify-hud),.hud-bar {cursor:grab;touch-action:none}
+.notification-panel[data-dragging],.notification-panel[data-dragging] * {cursor:grabbing}
 .notification-panel .notify-grip:active{cursor:grabbing}
 .notify-badge{background:var(--color-bg-selected);color:var(--color-accent-fg);border-radius:var(--radius-sm);padding:var(--space-0-5) var(--space-1-5);font-weight:var(--font-weight-medium)}
+.notification-panel .notify-line:has(.notify-icon) {border-radius:var(--radius-md)}
+.notification-panel .notify-line:has(.notify-icon):is(:hover,:focus-within) {background:var(--color-bg-hover)}
+.notification-panel .notify-line:has(.notify-icon) .notify-row:hover:not(:active) {background:transparent}
+.notification-panel .notify-line .notify-icon:is(:hover,:focus-visible) {
+  background:var(--color-bg-selected);
+  color:var(--color-accent-fg);
+  box-shadow:inset 0 0 0 var(--border-width) currentColor;
+}
+.notify-window {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--space-2)}
+.notify-window strong{color:var(--color-fg-primary)}
+.notify-reset{grid-column:1/-1}
+@media(forced-colors:active) {
+  .notify-line:has(.notify-icon):is(:hover,:focus-within) {outline:var(--border-width) solid CanvasText;outline-offset:var(--focus-ring-inset)}
+  .notify-line .notify-icon:hover {outline:var(--focus-ring-width) solid Highlight;outline-offset:var(--focus-ring-inset)}
+}
 .notify-rows,.notify-expand {flex:1;min-width:0}
 .notify-line {position:relative;margin-inline:var(--space-1);min-width:0}
 .notify-line+.notify-line::before{content:"";position:absolute;inset:0 var(--space-2) auto;block-size:var(--border-width);background:var(--color-border-subtle);pointer-events:none}

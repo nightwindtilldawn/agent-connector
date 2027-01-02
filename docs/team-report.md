@@ -1,6 +1,6 @@
 # The consolidated Team report
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** The Team page shows its text
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.** The Team page shows its text
 ("Read the report", in a run's "Without asking" section).
 
 One answer for the owner in the morning: what a project's runs did over the last hours, across its workstreams, with

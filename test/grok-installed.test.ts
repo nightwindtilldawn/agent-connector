@@ -10,7 +10,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { discoverInstalledGrok, installedAccount, plainGrokProfile } from "../src/grok-installed.ts";
-import { GROK_BUILD } from "../src/grok-managed.ts";
+import { GROK_BUILD } from "../src/grok-build.ts";
 import { installedDestination, operations, releaseProfile, releaseSchema, trialConfig } from "../src/grok-native-policy.ts";
 import { privateEnvironment, processPipes } from "../src/grok-native-process.ts";
 import { grokPipeSession } from "../src/grok-native-session.ts";
@@ -63,12 +63,10 @@ test("no environment or legacy launcher selection enables installed discovery, b
     if (previous === undefined) delete process.env.AGENT_CONNECTOR_GROK_SUPERVISED;
     else process.env.AGENT_CONNECTOR_GROK_SUPERVISED = previous;
   });
-  const { isolated, local, releases } = await grokLaunchers(
-    { ...options, requests: new Requests(), dataDir: process.cwd(), executable: import.meta.filename },
-    registry,
-  );
+  const launchers = await grokLaunchers({ ...options, requests: new Requests(), dataDir: process.cwd(), executable: import.meta.filename }, registry);
+  assert.deepEqual(Object.keys(launchers).sort(), ["local", "releases"]);
+  const { local, releases } = launchers;
   assert.equal(releases.active(), undefined);
-  assert.equal(isolated.info.id, "grok-acp");
   assert.equal(local.info.id, "grok-local");
   assert.equal(integrations.get("grok-acp"), undefined);
   const fail = (): never => assert.fail("disabled adapter was reached");

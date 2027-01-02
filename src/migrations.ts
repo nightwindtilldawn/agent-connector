@@ -3459,8 +3459,51 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     },
   },
   {
-    // The next number on this branch. The Team autonomy branches that are merged into it take the numbers after it.
     version: 54,
+    makes: ["billing_gateway_prompts", "billing_gateway_usage", "billing_gateway_statements"],
+    description: "Separate gateway estimates from task charges and cumulative provider statements",
+    up(db) {
+      db.exec(`
+        CREATE TABLE billing_gateway_prompts (
+          task TEXT PRIMARY KEY REFERENCES billing_tasks(id),
+          scope TEXT NOT NULL,
+          tariff TEXT NOT NULL,
+          completed INTEGER,
+          micros INTEGER CHECK(micros>=0),
+          disputed INTEGER NOT NULL DEFAULT 0 CHECK(disputed IN (0,1)),
+          CHECK((completed IS NULL)=(micros IS NULL))
+        ) STRICT;
+        CREATE INDEX billing_gateway_scope ON billing_gateway_prompts(scope,completed);
+        CREATE TABLE billing_gateway_usage (
+          task TEXT NOT NULL REFERENCES billing_gateway_prompts(task),
+          attempt TEXT NOT NULL,
+          input INTEGER NOT NULL CHECK(input>=0),
+          output INTEGER NOT NULL CHECK(output>=0),
+          micros INTEGER NOT NULL CHECK(micros>=0),
+          PRIMARY KEY(task,attempt),
+          FOREIGN KEY(task,attempt) REFERENCES billing_request_holds(task,attempt)
+        ) STRICT;
+        CREATE TABLE billing_gateway_statements (
+          provider TEXT NOT NULL, scope TEXT NOT NULL, month TEXT NOT NULL,
+          through INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0), reported INTEGER NOT NULL CHECK(reported>=0),
+          estimated_micros INTEGER NOT NULL CHECK(estimated_micros>=0),
+          confirmed INTEGER NOT NULL CHECK(confirmed>=0),
+          tolerance INTEGER NOT NULL CHECK(tolerance>=0),
+          difference INTEGER NOT NULL,
+          paused INTEGER NOT NULL CHECK(paused IN (0,1)),
+          PRIMARY KEY(provider,scope,month,through,revision)
+        ) STRICT;
+        CREATE VIEW billing_current_statements AS
+          SELECT s.* FROM billing_gateway_statements s WHERE (through,revision)=(
+            SELECT through,revision FROM billing_gateway_statements
+            WHERE provider=s.provider AND scope=s.scope AND month=s.month
+            ORDER BY through DESC,revision DESC LIMIT 1);
+      `);
+    },
+  },
+  {
+    // The next number on this branch. The Team autonomy branches that are merged into it take the numbers after it.
+    version: 55,
     description: "Team: what a workstream's leader asks the project's coordinator, and its answer",
     makes: ["team_coordination_requests"],
     up(db) {
@@ -3469,12 +3512,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   },
   {
     // It makes no table: a column and a trigger on Team's worker tables.
-    version: 55,
+    version: 56,
     description: "Team: what a worker grant's choices are compared with after a restart, and no creation on a choice that ran another model",
     up: teamWorkerRecoverySchema,
   },
   {
-    version: 56,
+    version: 57,
     description: "Team: review rounds a run's leader manages, the hold after rounds without measurable progress, and what an independent arbiter ruled",
     makes: ["team_review_rounds", "team_review_holds", "team_arbitrations"],
     up(db) {
@@ -3484,14 +3527,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     // It makes no table: two columns of a run's policy, and the trigger that holds a revision fixed with every column
     // added since.
-    version: 57,
+    version: 58,
     description:
       "Team: whether a run whose leader is gone may pass to a session that knows its work, beside the sessions the owner listed, and the owner's word that a workstream's run may be handed on at all",
     up: teamSuccessionSchema,
   },
   {
     // It makes no table: two columns of a wait, and the trigger that holds them fixed.
-    version: 58,
+    version: 59,
     description: "Team: the registered branch and the exact commit a holder's wait on a CI check is on",
     up(db) {
       teamWaitChecksSchema(db);
@@ -3499,14 +3542,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   },
   {
     // It makes no table: one column of a check's run. A run recorded before it says nothing of a branch, and ends no wait.
-    version: 59,
+    version: 60,
     description: "Development coordination: the branch a check's run was for, by its service's own word",
     up: developmentRunBranchSchema,
   },
   {
     // The number is this branch's until it lands. It makes no table: a column of a run's policy, four reasons a
     // wake-up can have, three columns of a delivery's binding, and the debit's rule and the draining view with them.
-    version: 60,
+    version: 61,
     description: "Team: a run may pay for waking the project's coordinator, and what such a wake-up is for and bound to",
     up: (db) => teamCoordinatorWakesSchema(db, redefine),
   },

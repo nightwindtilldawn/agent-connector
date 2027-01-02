@@ -7,7 +7,8 @@ import type { AgentTool } from "./messaging/agent-tools.ts";
 import { attentionCommand, type TeamAttention } from "./team-attention.ts";
 import { leaderCommand, type TeamAutonomy } from "./team-autonomy.ts";
 import { COORDINATION_LIMITS } from "./team-coordination.ts";
-import { ROUNDS_ACTIONS, ROUNDS_LIMITS, type ReviewRounds, roundsCommand } from "./team-review-rounds.ts";
+import { ROUNDS_LIMITS, type ReviewRounds } from "./team-review-rounds.ts";
+import { ROUNDS_ACTIONS, roundsCommand } from "./team-review-rounds-command.ts";
 import { callerOf } from "./working-claims-tools.ts";
 
 export const TEAM_RUN_TOOL = "team_run";

@@ -30,6 +30,7 @@ export interface Summary {
   total: TokenTotals;
   byAgent: Array<{ agent: string } & TokenTotals>;
   byModel: Array<{ agent: string; model: string } & TokenTotals>;
+  availability?: Record<string, "unavailable" | "partial">;
 }
 
 /** One file a measured turn changed (workspace snapshots before and after it). */
@@ -82,6 +83,8 @@ export interface QuotaWindow {
 }
 
 export interface QuotaReading {
+  /** A display-only reading can expire before its plan resets. */
+  validUntil?: number;
   agent: string;
   account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];
@@ -485,6 +488,11 @@ export const api = {
       text,
       expectedVersion,
     }),
+  memoryViewer: (query: import("../../src/api-types.ts").MemoryQuery, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").MemorySnapshot>("/api/v1/knowledge/viewer?" + new URLSearchParams({ ...query }), signal),
+  projectMemoryGraph: (enrollment: string, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").ProjectMemoryGraph>("/api/v1/knowledge/viewer?" + new URLSearchParams({ enrollment, scope: "graph" }), signal),
+  desktopSession: (signal: AbortSignal) => get<{ via: string }>("/api/v1/workbench/session", signal),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
@@ -623,7 +631,7 @@ export const api = {
 };
 
 /** Calls `onChange` whenever the engine says something changed. */
-export function subscribe(onChange: () => void, onDomain?: (data: string) => void, onDisconnect?: () => void): () => void {
+export function subscribe(onChange: () => void, onDomain?: (data: string) => void, onDisconnect?: () => void, onMemory?: () => void): () => void {
   // An event stream can't send headers: the bind value goes in its address (to this engine only).
   const source = new EventSource(`/api/stream?bind=${bindValue()}`);
   // EventSource cannot expose the HTTP status. Recheck the credential when the stream closes,
@@ -633,6 +641,7 @@ export function subscribe(onChange: () => void, onDomain?: (data: string) => voi
     void signedIn().catch(() => {});
   });
   if (onDomain) source.addEventListener("domain", (event) => onDomain(event.data));
+  if (onMemory) source.addEventListener("memory", onMemory);
   source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();
@@ -676,7 +685,14 @@ export const AGENTS: Record<string, AgentInfo> = {
     short: "Cursor",
     color: "#9ca3af",
     tokens: "optional",
-    statsNote: "Only reported turns in managed sessions are counted. Earlier sessions may be missing.",
+    statsNote: "Earlier Grok CLI Build transcripts count toward Cursor. Current sessions contribute only when token counts are available.",
+  },
+  "grok-build": {
+    name: "Grok Build",
+    short: "Grok Build",
+    color: "#9ca3af",
+    tokens: "optional",
+    statsNote: "For sessions opened in Grok Build, available token counts appear under Cursor.",
   },
   "muse-acp": { name: "Muse Code", short: "Muse", color: "#9d87f8", tokens: false },
   "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
@@ -685,7 +701,7 @@ export const AGENTS: Record<string, AgentInfo> = {
 
 // Keep imported sources addressable by their original keys, without reserving
 // permanent slots for them on the dashboard.
-export const importedGrok = (id: string) => id === "grok" || id === "grok-bot";
+export const importedGrok = (id: string) => id === "grok" || id === "grok-bot" || id === "grok-build";
 export const defaultAgents = Object.keys(AGENTS).filter((id) => !importedGrok(id));
 
 export function sessionReportsTokens(s: Session) {

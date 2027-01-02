@@ -25,7 +25,7 @@ import { ensureAgentKey } from "../../src/messaging/agent-key.ts";
 import { AgentTools, whoamiTool } from "../../src/messaging/agent-tools.ts";
 import { listSessionsTool, sendMessageTool, getRepliesTool } from "../../src/messaging/messaging-tools.ts";
 import { publishPlanTool } from "../../src/plan-reports.ts";
-import { startManagedGrok } from "../../src/grok-managed.ts";
+import { startManagedGrok } from "./container-fixture.ts";
 import { GrokRecovery, sameGrokConversation } from "../../src/grok-recovery.ts";
 import { isDeepStrictEqual } from "node:util";
 import { WorkClaims } from "../../src/working-claims.ts";
@@ -34,7 +34,7 @@ import { workingStateTools } from "../../src/working-claims-tools.ts";
 import { Contact } from "../../src/messaging/contact.ts";
 import { localHost } from "./local-host.mjs";
 import { SessionLauncher } from "../../src/session-launcher.ts";
-import { GROK_LAUNCH } from "../../src/grok-managed.ts";
+import { GROK_LAUNCH } from "./container-fixture.ts";
 import { Requests } from "../../src/requests.ts";
 
 const [, , mode, executable] = process.argv;

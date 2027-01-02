@@ -77,7 +77,7 @@ export function teamWaitsSchema(db: Db) {
 }
 
 /**
- * Version 58: the branch and the commit a wait on a CI check is on (`followed`). A wait says that once, when it begins,
+ * Version 59: the branch and the commit a wait on a CI check is on (`followed`). A wait says that once, when it begins,
  * like everything else it says. One that says nothing of it, as every wait from before this version, is the time its
  * holder gave.
  */
@@ -148,7 +148,7 @@ export function beginWait(
   endWait(db, wait.claim, "replaced", at);
   const until = at + wait.minutes * 60_000;
   const on = wait.kind === "ci" ? (wait.on ?? null) : null;
-  // A wait that follows nothing is written as it always was: a ledger from before version 58 has no place for more.
+  // A wait that follows nothing is written as it always was: a ledger from before version 59 has no place for more.
   const { lastInsertRowid } = on
     ? db
         .prepare("INSERT INTO team_waits(claim, task, kind, note, began, until, branch, head) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -281,8 +281,9 @@ export function followed(source: ChecksSource, claim: { session: string; project
  * - The branch is still the one branch the claim's session has registered for the task, and still at that commit. One
  *   that moved has other checks: its holder says so with a new wait.
  * - A service's checks are read in the project now, and every run of the commit on record says which branch it was for.
- * - Runs **for that branch** are on record, and none of them runs. What was run for another branch at the same commit
- *   is another branch's, and neither ends this wait nor holds it up. The owner's own checks name no branch and are left out.
+ * - Runs **for that branch** are on record, and none of them runs, also where two are of the same check. What was run
+ *   for another branch at the same commit is another branch's, and neither ends this wait nor holds it up. The owner's
+ *   own checks name no branch and are left out.
  * - The result is new to the wait: the last check ended after the wait began, by its service's own word, and was found
  *   so after it began. When a result was looked at says nothing of when it happened: one from before the wait, or an
  *   earlier attempt's, isn't what the wait is on, however late it is first read.
