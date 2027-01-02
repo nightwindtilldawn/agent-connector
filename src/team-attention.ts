@@ -51,6 +51,11 @@ export interface AttentionDeps {
   claims: Pick<WorkClaims, "checkDesignation">;
   /** Told inside the write that recorded a request, so that the coordinator hears of it. */
   asked?: (request: CoordinationRequestRow, coordinator: string) => void;
+  /**
+   * Whether the coordinator is woken for what this run asks, how many wake-ups the run has left to pay for, and why
+   * not where it isn't (src/team-coordinator-wakes.ts). Without it nobody is woken, and the leader is told nothing of it.
+   */
+  willWake?: (run: string, at: number) => { wakes: boolean; left: number; why?: string };
   clock?: () => number;
   onChange?: () => void;
 }
@@ -123,8 +128,10 @@ export class TeamAttention {
       | { project: string; leader_scope: string }
       | undefined;
     const rows = coordinationRequestsAt(this.db, at, "q.run = ? ORDER BY q.state = 'open' DESC, coalesce(q.settled_at, q.created_at) DESC LIMIT 8", run);
+    const canAsk = !!r?.leader_scope && !!this.deps.coordination.attending(r.project, r.leader_scope, at);
     return {
-      canAsk: !!r?.leader_scope && !!this.deps.coordination.attending(r.project, r.leader_scope, at),
+      canAsk,
+      ...(canAsk && this.deps.willWake && { wakesCoordinator: this.deps.willWake(run, at) }),
       requests: rows.map((q) => ({
         asked: q.id,
         kind: q.kind,
@@ -209,7 +216,7 @@ export class TeamAttention {
       .run(row.id, row.project, row.run, row.workstream, row.revision, row.request, row.request_hash, row.session, row.designation, row.kind, row.words, at);
     this.audit.record(caller.principal, "team-coordination-ask", row.id, row.kind, null, at);
     this.deps.asked?.(row, coordinator.session);
-    return { ok: true, asked: row.id, state: "open", note: ASKED };
+    return { ok: true, asked: row.id, state: "open", ...(this.deps.willWake && { wakesCoordinator: this.deps.willWake(run.id, at) }), note: ASKED };
   }
 
   private withdraw(caller: AgentCaller, command: Extract<AttentionCommand, { action: "withdraw-request" }>): AgentOutcome {

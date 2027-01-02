@@ -281,7 +281,7 @@ export function teamCoordinationSchema(db: Db) {
 }
 
 /** An authority that stands at a time, has the power to be asked, and covers a workstream at its revision. */
-const ATTENDS = (p: string, at: string, workstream: string) => `
+export const ATTENDS = (p: string, at: string, workstream: string) => `
   ${STANDS(p, at)}
   AND json_type(${p}.powers, '$.attention') IS NOT NULL
   AND (EXISTS (SELECT 1 FROM json_each(${p}.scope) s WHERE json_extract(s.value, '$.workstream') = ${workstream})

@@ -69,6 +69,8 @@ export interface DeliveryIntent extends Pick<DeliveryRequest, "from" | "to"> {
   replyTo?: string | null;
   resendOf?: string;
   noticeKey?: string;
+  /** With a notice: the time it is decided at, as its sender gave it. */
+  now?: number;
 }
 
 export interface Limiter {

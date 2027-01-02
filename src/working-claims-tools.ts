@@ -302,6 +302,8 @@ export function workingStateTools(
   /** The same for the coordinator's report: a session whose client isn't offered it is told of no coordinating role. */
   readsReport?: (integration: string) => boolean,
   development?: Pick<Development, "asks">,
+  /** What waits for this caller between a run and the project's coordinator (src/team-coordinator-wakes.ts), or null. */
+  coordination?: (caller: AgentCaller, project: string, leads: { id: string; designation: string } | null) => object | null,
 ): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
@@ -341,6 +343,7 @@ export function workingStateTools(
             })
           : [];
         const branches = view.project ? development?.asks(callerOf(call)) : null;
+        const decisions = view.project ? coordination?.(callerOf(call), view.project, view.run ?? null) : null;
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -374,6 +377,8 @@ export function workingStateTools(
           ...(organization && { organization }),
           // Where the project coordinates its branches: how to take part, and whether something waits to be read.
           ...(branches && { development: branches }),
+          // For the project's coordinator and a run's leader, and only while a decision or an answer waits for it.
+          ...(decisions && { coordination: decisions }),
         };
       },
     },

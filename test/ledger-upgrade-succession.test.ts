@@ -61,8 +61,8 @@ test("a policy written before the upgrade allows the listed sessions alone, as i
       .prepare("SELECT * FROM team_autonomy ORDER BY revision")
       .all()
       .map((r) => ({ ...r })),
-    had.map((r) => ({ ...r, succession: "listed", scoped_handoff: null })),
-    "every policy is what it was: it passes a run to nobody the owner didn't list, and says nothing of handing a workstream's run on",
+    had.map((r) => ({ ...r, succession: "listed", scoped_handoff: null, coordinator_wakes: 0 })),
+    "every policy is what it was: it passes a run to nobody the owner didn't list, says nothing of handing a workstream's run on, and wakes no coordinator",
   );
 
   // What a revision says is fixed, the new term included: it is withdrawn once, and nothing else of it changes.
@@ -71,6 +71,7 @@ test("a policy written before the upgrade allows the listed sessions alone, as i
     () =>
       db.prepare(`UPDATE team_autonomy SET ${set} WHERE run = 'run-going' AND revision = ?`).run(revision);
   assert.throws(change("succession = 'familiar'"), /only withdrawn/);
+  assert.throws(change("coordinator_wakes = 5"), /only withdrawn/);
   // That a workstream's run may be handed on is nothing an earlier policy can be made to say afterwards.
   assert.throws(change(`scoped_handoff = '{"role":"r","actions":[],"endOpen":true}'`), /only withdrawn/);
   assert.throws(change(`scoped_handoff = '{"role":"r","actions":[],"endOpen":true}'`, 1), /only withdrawn/);

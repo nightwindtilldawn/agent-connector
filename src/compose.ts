@@ -23,7 +23,7 @@ import { BindLimiter, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { PolicyStore } from "./messaging/policy.ts";
-import type { AgentSessionPrincipal } from "./messaging/principal.ts";
+import { type AgentSessionPrincipal, sessionKey } from "./messaging/principal.ts";
 import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
@@ -40,6 +40,7 @@ import { teamRunTool } from "./team-autonomy-tools.ts";
 import { ReviewRounds } from "./team-review-rounds.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
+import { CoordinatorWakes } from "./team-coordinator-wakes.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
@@ -48,7 +49,7 @@ import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
 import { type ReportFor, teamReport } from "./team-report.ts";
-import { TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
+import { type SessionKeys, TEAM_REPORT_TOOL, teamReportTool } from "./team-coordinator.ts";
 import { Organizer } from "./organize.ts";
 import { organizeTools } from "./organize-tools.ts";
 import { WorkClaims } from "./working-claims.ts";
@@ -124,6 +125,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     settle: () => workClaims.settleNow(),
     acted: () => workClaims.runActed(),
     approved: (task) => workClaims.taskApproved(task),
+    counted: (run) => coordinatorWakes.raise(run),
+    turnsLeft: (project, except) => coordinatorWakes.raiseProject(project, undefined, except),
     // A leader whose client isn't given propose_plan could never plan: it isn't given a run that needs one.
     offered: (agent, tool) => offered(agent, tool),
     agents: () => [...new Set([...agents, ...integrations.all()].map((a) => a.id))],
@@ -238,6 +241,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     delegate: (task, scope, folder, at, component) => workClaims.delegateWithin(task, scope, folder, at, component),
     decided: (decision) => workClaims.planDecided(decision),
     shown: (shown) => workClaims.workstreamShown(shown),
+    proposed: (run, at) => coordinatorWakes.raise(run, at),
     organized: (workstream) => organizer.wordsOf(workstream),
     onChange: () => engine.emit("change"),
   });
@@ -263,15 +267,28 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     ...(teamLimits && { limits: () => teamLimits }),
     onChange: () => engine.emit("change"),
   });
+  // Waking the project's coordinator, on the turns of a run whose owner said so (docs/team-autonomy.md). Off for every
+  // run until then. The coordination service is made further down and only asked when something happens.
+  const coordinatorWakes = new CoordinatorWakes(db, {
+    coordination: {
+      askable: (project, workstream, at) => teamCoordination.askable(project, workstream, at),
+      decidesPlan: (run, plan, at) => teamCoordination.decidesPlan(run, plan, at),
+      couldFund: (run, at) => teamCoordination.couldFund(run, at),
+    },
+    wakes: teamWakes,
+  });
   // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a
   // list_tasks answer showed it.
   const [stands, shows] = [
-    teamStands(
-      db,
-      (run, task) => workClaims.owes(run, task),
-      (run, task) => workClaims.leaderBlind(run, task),
-    ),
-    teamShows(db),
+    {
+      ...teamStands(
+        db,
+        (run, task) => workClaims.owes(run, task),
+        (run, task) => workClaims.leaderBlind(run, task),
+      ),
+      ...coordinatorWakes.stands,
+    },
+    { ...teamShows(db), ...coordinatorWakes.shows },
   ];
   for (const reason of WAKE_REASONS) {
     teamWakes.stands.register(reason, stands[reason]);
@@ -368,6 +385,12 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     (agent) => !!offered(agent, TEAM_SKILLS_TOOL),
     (agent) => !!offered(agent, TEAM_REPORT_TOOL),
     { asks: (caller) => development.asks(caller) },
+    // What a session decides as coordinator only where it holds that role for the project now, by the tool's own check.
+    (caller, project, leads) =>
+      coordinatorWakes.waits(project, sessionKey(caller.principal), {
+        coordinates: workClaims.directs(caller)?.project === project,
+        leads: leads && { id: leads.id, leader: leads.designation },
+      }),
   ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
@@ -472,6 +495,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     },
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
     reviews: (agent) => !!offered(agent, "review_task"),
+    wrote: (run, at) => coordinatorWakes.raise(run, at),
     onChange: () => engine.emit("change"),
   });
   // What a workstream's leader asks the project's coordinator (src/team-attention.ts). The coordination service is
@@ -480,12 +504,16 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     coordination: { attending: (project, workstream, at) => teamCoordination.attending(project, workstream, at) },
     runs: teamRuns,
     claims: workClaims,
+    asked: (request) => coordinatorWakes.raise(request.run, request.created_at),
+    willWake: (run, at) => coordinatorWakes.willWake(run, at),
     onChange: () => engine.emit("change"),
   });
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
   const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
-  tools.register(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }));
+  tools.register(
+    teamWakes.watching(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }), (out) => coordinatorWakes.readByLeader(out)),
+  );
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
   const development = new Development(db, {
@@ -518,6 +546,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     identity: (project) => nativeRoot(projects, project),
     placement: (session) => workstreams.placementMark(session),
   });
+  // For taking a session's key out of a goal, a title or a plan a coordinator is shown: every agent's, as the ledger
+  // knows its sessions. An agent that was registered once and isn't now still has its records, so the ledger's own
+  // names count too.
+  const sessionKeys: SessionKeys = {
+    agents: () => [...new Set([...[...agents, ...integrations.all()].map((a) => a.id), ...agentsLeftBehind(db, () => false)])],
+    known: sessionInLedger(db),
+  };
   // The project coordinator's authority (docs/adr/0012-project-coordinator-and-team-conversation.md): what the owner
   // allowed one designated session to decide across a project's workstreams. With no authority written it reads and
   // does nothing, and its tool is in no list until an owner designates a coordinator that may direct.
@@ -529,9 +564,18 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workstreams,
     identity: (project) => nativeRoot(projects, project),
     leadership: (target, session) => teamLeadership.eligibility(target, session),
+    granted: (project, at) => coordinatorWakes.raiseProject(project, at),
+    answered: (request) => coordinatorWakes.answered(request, request.settled_at ?? undefined),
+    wakeups: (project, at) => coordinatorWakes.report(project, at),
+    sessions: sessionKeys,
     onChange: () => engine.emit("change"),
   });
-  tools.register(teamCoordinateTool(teamCoordination));
+  const coordinateTool = teamCoordinateTool(teamCoordination, (caller) => {
+    const who = workClaims.directs(caller);
+    const coordination = who && coordinatorWakes.waits(who.project, who.session, { coordinates: true, leads: null });
+    return coordination ? { project: who.project, coordination } : null;
+  });
+  tools.register(teamWakes.watching(coordinateTool, (out) => coordinatorWakes.readByCoordinator(out)));
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -650,12 +694,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       coordinates: (caller) => workClaims.coordinates(caller),
       // An agent's read: no run of a workstream the owner hides from agents.
       report: (project, hours) => report(project, hours, { agents: true }),
-      // For taking a session's key out of a goal or a title: every agent's, as the ledger knows its sessions. An
-      // agent that was registered once and isn't now still has its records, so the ledger's own names count too.
-      sessions: {
-        agents: () => [...new Set([...[...agents, ...integrations.all()].map((a) => a.id), ...agentsLeftBehind(db, () => false)])],
-        known: sessionInLedger(db),
-      },
+      sessions: sessionKeys,
     }),
   );
   return {
@@ -675,6 +714,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamLeadership,
     teamRecipients,
     teamCoordination,
+    coordinatorWakes,
     turnLogs,
     snapshots,
     teamBaselines,

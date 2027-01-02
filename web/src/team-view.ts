@@ -1312,6 +1312,10 @@ const WAKE_REASON: Record<WakeReason, string> = {
   "task-done": "about a finished task",
   "plan-decided": "about your decision on the plan",
   "work-open": "about unfinished work",
+  "coordination-asked": "about what a leader asks the coordinator",
+  "coordination-plan": "about a plan the coordinator may approve",
+  "coordination-turns": "about a run that is nearly out of turns",
+  "coordination-answered": "about the coordinator's answer",
 };
 const wakeReason = (reason: string): string => (WAKE_REASON as Record<string, string>)[reason] ?? "about something this page has no words for";
 
@@ -1347,7 +1351,12 @@ const LOAD_TOOLS = "Start that session again in its agent, so that its client lo
 /** Why a wake-up waits for the owner to do something about its session, with what else would let the run go on. */
 export function heldFor(data: TeamPageData, w: TeamWake): { title: string; badge: string; says: string } {
   const who = sessionName(data, w.recipient);
-  const other = w.recipient === data.leader?.session ? "choose another leader" : "name another session in its task";
+  const other =
+    w.recipient === data.coordination?.coordinator?.session
+      ? "appoint another coordinator"
+      : w.recipient === data.leader?.session
+        ? "choose another leader"
+        : "name another session in its task";
   const waits = `A wake-up ${wakeFor(w)} waits for it.`;
   if (w.hold === "not-permitted")
     return {

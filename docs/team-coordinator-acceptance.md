@@ -13,7 +13,7 @@ Every act is one call of `team_coordinate`, decided in `TeamCoordination.coordin
 | Creating workstreams | `src/team-coordination.ts` (`create-workstream`), `Workstreams.ownerWithin` | CO7, CO12, CO19 | Held by test |
 | Assigning and replacing workstream leaders | `src/team-coordination.ts` (`name-leader`, `start-run`), `WorkClaims.previewScope` | CO9, CO18, CO21 | Held by test |
 | Prioritizing work across workstreams | `src/team-coordination.ts` (`set-order`), `src/team-wakes.ts` (`team_priorities`) | CO13, WK1 to WK9, `coordinator` | Held by test and rehearsal |
-| Approving eligible workstream plans | `src/team-coordination.ts` (`approve-plan`), `TeamPlans.approve` | CO10, CO23, CO24 | Held by test |
+| Approving eligible workstream plans | `src/team-coordination.ts` (`approve-plan`), `TeamPlans.approve` | CO10, CO23, CO24, CO30, CO31, CO32 | Held by test |
 | Managing cross-workstream dependencies | `src/team-coordination.ts` (`dependency`), `WorkingState.updateWithin` | CO11, CO20 | Held by test |
 | Redistributing unused turn allowances | `src/team-coordination.ts` (`move-turns`), `TeamRuns.moveTurns` | CO4, CO16, CV7, `coordinator` | Held by test and rehearsal |
 | Identifying and coordinating resolution of conflicts | `src/team-report.ts`, `forCoordinator` in `src/team-coordinator.ts` | RP3, RP4 | Partly |
@@ -48,6 +48,20 @@ Conflicts: the report names a task that waits on another run's task, a session w
 ## Decision 10: one Team conversation
 
 The drawing of the coordinator's overview, of Activity and of the receipt is held by the `coordinator` rehearsal. The tests hold their rules (`web/src/team-coordinator-view.ts`, `web/src/team-receipt.ts`).
+
+### Waking the coordinator
+
+The owner's terms of 1 January 2027 ([ADR 0012](adr/0012-project-coordinator-and-team-conversation.md), "Waking the coordinator"). What decides is `src/team-coordinator-wakes.ts`; what delivers is `src/team-wakes.ts`.
+
+| Requirement | Implemented in | Evidence | Status |
+|---|---|---|---|
+| Off by default and set per run | `coordinatorWakes` in `src/team-autonomy.ts` | CW1, CW21, CW23, `autonomy` | Held by test and rehearsal |
+| The requesting run's turns pay, within its limit, billing and access | `attendingWake`, `team_delivery_debit` (`src/team-coordinator-wakes-schema.ts`), `TeamRuns.admit` | CW2, CW7, CW9, CW11, CW12, CW13, CW15, CW20 | Held by test |
+| Event-driven, with no model polled | `CoordinatorWakes.raise`, called in the writes themselves | CW2, CW3, CW4, CW17, CW27 | Held by test |
+| One wake-up for a decision, and one for several | `TeamWakes.arise`, the grouping time | CW2, CW7, CW16 | Held by test |
+| Only an actionable decision wakes it | the three reasons and their `stands`; what it decides can be read (`TeamCoordination.tasksOf`) | CW3, CW4, CW17, CW20, CW26, CW28, CW29, CW30, CW32, CO28, CO29, CO30, CO31 | Held by test |
+| A coordinator at work is told in the turn it has | `TeamWakes.watching`, `CoordinatorWakes.waits` | CW5, CW6 | Held by test |
+| Frequency and tokens are reported, and what isn't known is said to be | `CoordinatorWakes.report` | CW18, CW24, CW25, CW31, `coordinator` | Held by test and rehearsal. Compared once with Claude Code's own numbers, below |
 
 ### Left: navigation
 
@@ -180,14 +194,16 @@ Limits the design states:
 
 Not in this change ([ADR 0012](adr/0012-project-coordinator-and-team-conversation.md#not-in-this-change)):
 
-- Waking the coordinator by itself. It reads and acts when it has a turn.
+- Waking the coordinator by itself. That came later, off by default: "Waking the coordinator" above.
 - A leader writing to the coordinator.
 - Arbitration, review rounds and proactive reassignment.
+
+**Tried with real agents, once.** On 1 January 2027 three Claude Code sessions (2.1.358, Sonnet, on a subscription) worked as two leaders and a coordinator, on a private engine with a made-up project, at `5462845d`. With the setting off, a leader's request started no turn of the coordinator. With it on, the request went out 61 seconds later, on the asking run's turn, and the answer woke that leader. A plan and a run short of turns then went in one wake-up: the coordinator read the plan, approved it and moved four turns. Asked while it was at work, it answered in that turn with no second prompt. Two wake-ups of the coordinator and two of leaders came to 20,524 input, 360,749 cached input and 5,260 output tokens. For the coordinator's two, those were exactly the client's own numbers. Two earlier runs the same day found what CW25, CO28 and CO29 hold now. This is one scenario with one client. It shows that the path works, not how often or how well in real work. No Codex, Grok or other session was woken as a coordinator. What changed after that revision (CW27 to CW32, CO30 to CO32) is held by test alone.
 
 What needs live qualification with real agents:
 
 - Sending from the Team page to a real session, with the engine's check at the real client's last reversible step.
-- A real coordinator session acting through `team_coordinate` under an authority the owner wrote.
+- A coordinator of another client than Claude Code, and one in an owner's own work.
 - Delivery status and the receipt from a real client: queued, delivered, refused and not known.
 
 ## Evidence cited
@@ -260,6 +276,43 @@ In a room that is short and narrow, the smallest window at 150 and 200%, the pro
 | CA11 | `test/team-attention.test.ts` | "a request whose authority's time has passed is lapsed for everybody from then, also before the engine's pass records it" |
 | CA12 | `test/coordinator-rollback.test.ts` | "what leaders asked the coordinator stays on record after a restoration and waits for nobody, also what a run started since asked" |
 | CO27 | `test/team-coordination.test.ts` | "an ended coordinator's role is kept with the authority that names it: housekeeping and the board go on past retention, and a role no authority names is removed as before" |
+| CW1 | `test/team-coordinator-wakes.test.ts` | "nothing wakes the coordinator until the owner says so for a run, whatever waits for it" |
+| CW2 | `test/team-coordinator-wakes.test.ts` | "a leader's request wakes the coordinator once, on a turn of the run that asked, and the answer wakes that leader" |
+| CW3 | `test/team-coordinator-wakes.test.ts` | "a plan an agent proposed wakes the coordinator only where its authority lets it approve that plan" |
+| CW4 | `test/team-coordinator-wakes.test.ts` | "a run with its last two turns wakes the coordinator only while another run has turns to give" |
+| CW5 | `test/team-coordinator-wakes.test.ts` | "a coordinator at work isn't sent a second prompt: its next answer names what came, and nobody pays for that" |
+| CW6 | `test/team-coordinator-wakes.test.ts` | "what it never read in its turn is sent after it, and list_tasks tells it as well" |
+| CW7 | `test/team-coordinator-wakes.test.ts` | "each run pays for its own: one that can't holds up nobody, and one read settles what waits in every run" |
+| CW8 | `test/team-coordinator-wakes.test.ts` | "with no session left in any run, what was asked still goes as a coordinator's wake-up, on the run that asked" |
+| CW9 | `test/team-coordinator-wakes.test.ts` | "the owner's number is the most a run pays for, and raising it lets what waited go" |
+| CW10 | `test/team-coordinator-wakes.test.ts` | "a stop that passes lets the wake-up go afterwards, and one that doesn't drops what it was for" |
+| CW11 | `test/team-coordinator-wakes.test.ts` | "the provider's billing setting decides for the coordinator as for anybody: until the owner allows it nothing leaves or is charged" |
+| CW12 | `test/team-coordinator-wakes.test.ts` | "a coordinator whose access the owner takes away is told nothing, and no run pays" |
+| CW13 | `test/team-coordinator-wakes.test.ts` | "storage refuses to charge a run for waking somebody who isn't its coordinator, or past what its owner allowed" |
+| CW14 | `test/team-coordinator-wakes.test.ts` | "an ordinary message to the coordinator is charged to no run, and nobody in a run reaches it unasked" |
+| CW15 | `test/team-coordinator-wakes.test.ts` | "one that definitely didn't arrive gives its turn and its place back, and one nobody can tell of keeps both" |
+| CW16 | `test/team-coordinator-wakes.test.ts` | "a restart between the event and the send loses nothing and sends nothing twice" |
+| CW17 | `test/team-coordinator-wakes.test.ts` | "progress, notes and finished tasks never wake the coordinator" |
+| CW18 | `test/team-coordinator-wakes.test.ts` | "the owner's view counts wake-ups and their tokens, and says what it couldn't measure" |
+| CW19 | `test/team-coordinator-wakes.test.ts` | "the coordinator's wake-up is a fixed text with its own id, and names the one tool it decides with" |
+| CW20 | `test/team-coordinator-wakes.test.ts` | "between the decision and the handoff …: nothing is handed over, and the turn is given back (eleven tests, one for each thing taken away)" |
+| CW21 | `test/ledger-upgrade-coordinator-wakes.test.ts` | "what a ledger held of wake-ups, deliveries and policies is there after the upgrade, with every rule it had" |
+| CW22 | `test/ledger-upgrade-coordinator-wakes.test.ts` | "after the upgrade a cause is still one, the new reasons are taken and no others, and a binding says all of it or nothing" |
+| CW23 | `test/team-autonomy-view.test.ts` | "waking the coordinator is off until the owner ticks it, for a workstream's run alone, within the engine's own limits" |
+| CW24 | `test/team-coordinator-view.test.ts` | "what waking the coordinator came to is said with what couldn't be measured, never as nothing" |
+| CW25 | `test/team-coordinator-wakes.test.ts` | "a turn whose log never says it ended is measured as soon as its client is seen idle" |
+| CW26 | `test/team-coordinator-wakes.test.ts` | "a plan in a workstream the owner hid wakes nobody until it can be read" |
+| CW27 | `test/team-coordinator-wakes.test.ts` | "a run that is short, with nobody to help it, is told of in the write in which …" (three tests: a limit is raised, a turn is given back, a run begins) and "a run the owner leaves its last two turns is told of while another has some" |
+| CW28 | `test/team-coordinator-wakes.test.ts` | "what the coordinator's own move leaves a run with is no reason to wake it" |
+| CW29 | `test/team-coordinator-wakes.test.ts` | "a run at the most turns a run may have doesn't pay for a decision that could give it none" |
+| CW30 | `test/team-coordinator-wakes.test.ts` | "… isn't settled by … naming it: it is told when it can be decided" (ten tests: a plan of a hidden workstream, a plan of a paused run, a plan that names a session at work in another run, turns only a paused run could give, a request while everything is paused, each with both tools) |
+| CW31 | `test/team-coordinator-wakes.test.ts` | "two turns in a row, neither with an end in the log, are measured apart" |
+| CW32 | `test/team-coordinator-wakes.test.ts` | "a plan … can't be approved as it is written, so no turn is paid for it" (two tests: its worker leads another run, its worker would review its own task) |
+| CO28 | `test/team-coordination.test.ts` | "a plan it may decide is shown with its tasks, and with no session one of them names" |
+| CO29 | `test/team-coordination.test.ts` | "a reading stays short whatever the plans hold: one that doesn't fit is read by its id, whole" |
+| CO30 | `test/team-coordination.test.ts` | "no plan is shown under an authority that doesn't stand, whenever it was proposed" |
+| CO31 | `test/team-coordination.test.ts` | "a plan the owner rewrote is the owner's to decide: the coordinator neither reads nor approves it" |
+| CO32 | `test/team-coordination.test.ts` | "a later plan that names who approved one for the workstream is known to conflict, by the owner's card and by the next coordinator" |
 | CV1 | `test/team-coordinator-view.test.ts` | "the form's limits and powers are the engine's" |
 | CV2 | `test/team-coordinator-view.test.ts` | "what the form sends is what the engine takes, and the view it answers reads back as the form" |
 | CV3 | `test/team-coordinator-view.test.ts` | "a form that can't be saved says what is missing, and sends nothing" |

@@ -270,6 +270,26 @@ function Panel({ run, sessions, nameOf, disabled, onChange }: Props) {
                     onChange={(e) => change({ rounds: e.target.value })}
                   />
                 )}
+                {/* A project without workstreams has no coordinator: nothing is offered there. */}
+                {scoped && (
+                  <Checkbox
+                    label="Wake the project's coordinator for this run"
+                    help="Off, what needs the coordinator waits until it works next. On, it is woken only for a decision that is its to make: a leader's request, a plan it may approve, or this run being nearly out of turns. Each wake-up uses one of this run's turns."
+                    checked={form.wakeCoordinator}
+                    onChange={(e) => change({ wakeCoordinator: e.target.checked })}
+                  />
+                )}
+                {scoped && form.wakeCoordinator && (
+                  <NumberField
+                    label="Wake it, at most"
+                    help="Decisions that come close together go in one wake-up. One that never arrived isn't counted."
+                    unit="times"
+                    min={AUTONOMY_FORM.wakes.min}
+                    max={AUTONOMY_FORM.wakes.max}
+                    value={form.wakes}
+                    onChange={(e) => change({ wakes: e.target.value })}
+                  />
+                )}
                 <NumberField
                   label="A session counts as gone after"
                   help="How long a worker, a reviewer or the leader must be gone before another is named in its place."

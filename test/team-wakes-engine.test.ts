@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WAKE_REASONS, type WakeReason } from "../src/api-types.ts";
+import { WAKE_REASONS, WORK_WAKE_REASONS, type WorkWakeReason } from "../src/api-types.ts";
 import { LEADER_REASONS, wakeText } from "../src/team-wakes.ts";
 import type { TurnEvidence } from "../src/turn-records.ts";
 import { teamShows } from "../src/team-work.ts";
@@ -36,7 +36,8 @@ const proposed = async (s: Setup) => {
   return { ...c, proposal: await s.complete(c.one, c.claim) };
 };
 
-const SCENARIOS: Record<WakeReason, Scenario> = {
+// Those between a run and the project's coordinator are in test/team-coordinator-wakes.test.ts.
+const SCENARIOS: Record<WorkWakeReason, Scenario> = {
   "plan-requested": {
     what: "a run starts",
     to: LEAD,
@@ -147,7 +148,7 @@ const SCENARIOS: Record<WakeReason, Scenario> = {
   },
 };
 
-for (const reason of WAKE_REASONS) {
+for (const reason of WORK_WAKE_REASONS) {
   const { what, to, before, happens, undone } = SCENARIOS[reason];
   const recipient = LEADER_REASONS.includes(reason) ? null : to;
   /** The wake-ups that went to the recipient for this reason since `from`. */
