@@ -1,16 +1,20 @@
 // A project's coordinator in the Team page's overview (docs/adr/0012-project-coordinator-and-team-conversation.md):
 // who it is, the authority the owner wrote for it, what it asks the owner, the project's turns, and what it did. The
-// engine checks every act itself. This shows what the engine answered and sends the owner's own changes: writing an
-// authority (the desktop app's alone, as the engine says), withdrawing it, removing the coordinator, deciding what it
-// asks, moving turns between runs and pausing the project's runs. Nothing here acts for the coordinator.
+// engine checks every act itself. This shows what the engine answered and sends the owner's own changes: appointing a
+// coordinator, writing an authority with it or later (the desktop app's alone, as the engine says), withdrawing it,
+// removing the coordinator, deciding what it asks, moving turns between runs and pausing the project's runs. Nothing
+// here acts for the coordinator.
 import { type RefObject, useRef, useState } from "react";
 import type { CoordinationPower } from "../../src/api-types.ts";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import {
   type AuthorityDraft,
   actSaid,
+  appointmentWrite,
   authorityAllows,
   authorityDraft,
+  authorityMoved,
+  authorityOver,
   authorityWrite,
   COORDINATION_FORM,
   coordinationStatus,
@@ -27,6 +31,7 @@ import {
 import { clock, sessionName, sessionOf, streamName } from "./team-view.ts";
 import { MOVED } from "./team-pick.ts";
 import { confirmSends, PressButton, pressSends, Said, type Shared, usePick } from "./TeamParts.tsx";
+import { ExecutionSwitch } from "./TeamStreams.tsx";
 import {
   Actions,
   Badge,
@@ -41,6 +46,7 @@ import {
   Identity,
   NumberField,
   ProgressBar,
+  RadioChoices,
   Select,
   TextArea,
 } from "./ui/index.ts";
@@ -124,13 +130,59 @@ export function CoordinatorRequests(shared: Shared) {
   );
 }
 
+/** Said where the engine didn't answer who coordinates: never that nobody does. */
+const UNREAD = "Agent Connector couldn't read who coordinates this project.";
+
+/**
+ * The coordinator's place outside the overview of all workstreams, where nobody is appointed. In a workstream it says
+ * who coordinates and leads to where that is decided. In a project that runs one run at a time there is nothing to
+ * coordinate yet: it says what a coordinator is for, with the switch that comes first.
+ */
+export function CoordinatorNote({ seeAll, ...shared }: Shared & { seeAll: () => void }) {
+  const { data } = shared;
+  if (!data.execution) return null;
+  const who = data.coordination?.coordinator;
+  return (
+    <section aria-label="Project coordinator">
+      <h2>Coordinator</h2>
+      {data.execution.mode === "workstreams" ? (
+        <>
+          <p className="team-meta">
+            {!data.coordination
+              ? UNREAD
+              : who
+                ? `${sessionName(data, who.session)} coordinates this project's workstreams.`
+                : "Nobody coordinates this project's workstreams."}
+          </p>
+          <Actions>
+            <PressButton size="sm" subject="all" onPress={seeAll}>
+              See all workstreams
+            </PressButton>
+          </Actions>
+        </>
+      ) : (
+        <>
+          <p className="team-meta">A coordinator works across workstreams that run at the same time. This project has one run at a time.</p>
+          <ExecutionSwitch {...shared} />
+        </>
+      )}
+    </section>
+  );
+}
+
 /** Who coordinates the project and how its authority stands, first in the overview of all workstreams. */
 export function CoordinatorWho({ openSession, ...shared }: Shared & { openSession?: (session: string) => void }) {
   const { data, outcome } = shared;
   const view = data.coordination ?? null;
   const [sheet, setSheet] = useState<"authority" | "appoint" | null>(null);
   const manage = useRef<HTMLButtonElement>(null);
-  if (!view) return null;
+  if (!view)
+    return (
+      <section aria-label="Project coordinator">
+        <h2>Coordinator</h2>
+        <p className="team-meta">{UNREAD}</p>
+      </section>
+    );
   const who = view.coordinator;
   const session = who ? sessionOf(data, who.session) : undefined;
   const status = coordinationStatus(view, clock);
@@ -313,18 +365,117 @@ const APPOINTMENT = "appointment";
 /** A primary button whose form can't be sent yet: it is disabled, and a press on it sends nothing. */
 const NOTHING = { subject: "nothing", onPress: () => {} };
 
+/** What no authority changes, said wherever one is written. */
+const ONLY_YOU =
+  "Only you raise a turn limit, change the goal or allow spending. A coordinator that approves a workstream's plan can't lead, work, review or arbitrate in that workstream.";
+
+/** What an authority says, as the owner writes it: the same fields for the coordinator there is, and for one being appointed. */
+function AuthorityFields({
+  data,
+  form,
+  change,
+  coordinator,
+}: {
+  data: TeamPageData;
+  form: AuthorityDraft;
+  change: (part: Partial<AuthorityDraft>) => void;
+  /** Who would decide by it: never offered as a leader it may name. */
+  coordinator: string;
+}) {
+  const tick = <K extends "scope" | "powers" | "leaders">(list: K, value: AuthorityDraft[K][number], on: boolean) =>
+    change({ [list]: on ? [...form[list], value] : (form[list] as string[]).filter((v) => v !== value) } as Partial<AuthorityDraft>);
+  const streams = data.workstreams.filter((w) => !w.archived);
+  const nameable = (data.candidates ?? data.sessions.map((s) => s.session)).filter((s) => s !== coordinator);
+  const listed = [...nameable, ...form.leaders.filter((s) => !nameable.includes(s))];
+  return (
+    <>
+      <TextArea
+        label="Objective"
+        help="What the coordinator works toward. It is shown to the coordinator as your words."
+        rows={3}
+        maxLength={COORDINATION_FORM.objective}
+        value={form.objective}
+        onChange={(e) => change({ objective: e.target.value })}
+      />
+      <fieldset className="ui-fieldset ui-stack">
+        <legend className="ui-legend">Workstreams it covers</legend>
+        {streams.length === 0 && <CardHelp>No workstream yet. One the coordinator creates is covered.</CardHelp>}
+        {streams.map((w) => (
+          <Checkbox key={w.id} label={w.name} checked={form.scope.includes(w.id)} onChange={(e) => tick("scope", w.id, e.target.checked)} />
+        ))}
+      </fieldset>
+      <fieldset className="ui-fieldset ui-stack">
+        <legend className="ui-legend">It may</legend>
+        {POWERS.map((p) => (
+          <Checkbox
+            key={p.id}
+            label={p.label}
+            help={p.help}
+            checked={form.powers.includes(p.id)}
+            onChange={(e) => tick("powers", p.id as CoordinationPower, e.target.checked)}
+          />
+        ))}
+      </fieldset>
+      {form.powers.includes("leaders") && (
+        <fieldset className="ui-fieldset ui-stack">
+          <legend className="ui-legend">Sessions it may name as leaders</legend>
+          {listed.map((s) => (
+            <Checkbox key={s} label={sessionName(data, s)} checked={form.leaders.includes(s)} onChange={(e) => tick("leaders", s, e.target.checked)} />
+          ))}
+          <Checkbox
+            label="A replacement may end the open offers and reviews of the leader it replaces"
+            help="Off, a leader with open offers or undecided reviews is replaced only by you."
+            checked={form.endOpen}
+            onChange={(e) => change({ endOpen: e.target.checked })}
+          />
+        </fieldset>
+      )}
+      <div className="team-coordinator-pair">
+        <NumberField
+          label="For"
+          unit="hours"
+          min={COORDINATION_FORM.hours.min}
+          max={COORDINATION_FORM.hours.max}
+          value={form.hours}
+          onChange={(e) => change({ hours: e.target.value })}
+        />
+        <NumberField
+          label="Acts, at most"
+          unit="acts"
+          min={COORDINATION_FORM.acts.min}
+          max={COORDINATION_FORM.acts.max}
+          value={form.acts}
+          onChange={(e) => change({ acts: e.target.value })}
+        />
+      </div>
+    </>
+  );
+}
+
 function AppointDialog({ close, opener, ...shared }: Sheet) {
   const { data, control, outcome } = shared;
-  const role = data.roles.direct ?? null;
+  const view = data.coordination;
+  const roles = { direct: data.roles.direct?.id ?? null, lead: data.roles.lead?.id ?? null };
   // Whoever leads a workstream or the project can't coordinate too: the engine refuses it, so it isn't offered.
   const leading = new Set([...(data.execution?.targets ?? []).flatMap((t) => t.session ?? []), ...data.leaders.map((l) => l.session)]);
   const offered = (data.candidates ?? []).filter((s) => !leading.has(s));
+  // As for an authority: a form opened over one version is never sent over another.
+  const [opened] = useState(view?.version ?? 0);
   const [chosen, choose] = useState("");
+  const [deciding, decide] = useState<boolean>();
+  const [edited, edit] = useState<AuthorityDraft>();
+  if (!view) return null;
   const session = offered.includes(chosen) ? chosen : "";
+  const moved = view.version !== opened;
+  const decides = view.canGrant === true && (deciding ?? true);
+  const form = edited ?? authorityDraft(null);
+  const change = (part: Partial<AuthorityDraft>) => edit({ ...form, ...part });
+  const write = appointmentWrite({ session, decides, authority: form }, view, roles);
   const state = control(APPOINTMENT);
   return (
     <Dialog
       open
+      wide
       title="Appoint a coordinator"
       onClose={close}
       returnFocus={opener}
@@ -336,34 +487,68 @@ function AppointDialog({ close, opener, ...shared }: Sheet) {
           <PressButton
             variant="primary"
             busy={state.busy}
-            disabled={state.disabled || !session || !role}
-            {...(session && role
-              ? pressSends(shared, APPOINTMENT, { to: "designate", project: data.project, session, role: role.id, run: null }, undefined, close)
-              : NOTHING)}
+            disabled={state.disabled || moved || "error" in write}
+            {...("action" in write ? pressSends(shared, APPOINTMENT, write.action, opened, close) : NOTHING)}
           >
             Appoint
           </PressButton>
         </>
       }
     >
-      <p>
-        A coordinator works across this project's workstreams. Appointing one changes no run, leader or turn limit, and allows nothing by itself: what it may
-        decide is the authority you write next.
-      </p>
-      {!role ? (
+      <p>A coordinator works across this project's workstreams. Appointing one changes no run, leader or turn limit.</p>
+      {!roles.direct ? (
         <FieldMessage tone="warning">This engine offers no coordinator role here.</FieldMessage>
       ) : offered.length === 0 ? (
         <FieldMessage tone="info">No session in this project is free to coordinate. A session that leads can't coordinate too.</FieldMessage>
       ) : (
-        <Select label="Session" value={session} onChange={(e) => choose(e.target.value)}>
-          <option value="">Choose a session</option>
-          {offered.map((s) => (
-            <option key={s} value={s}>
-              {sessionName(data, s)}
-            </option>
-          ))}
-        </Select>
+        <>
+          <Select
+            label="Session"
+            value={session}
+            onChange={(e) => {
+              const next = e.target.value;
+              choose(next);
+              // Who coordinates can't be among the leaders it may name.
+              if (form.leaders.includes(next)) change({ leaders: form.leaders.filter((s) => s !== next) });
+            }}
+          >
+            <option value="">Choose a session</option>
+            {offered.map((s) => (
+              <option key={s} value={s}>
+                {sessionName(data, s)}
+              </option>
+            ))}
+          </Select>
+          <fieldset className="ui-fieldset ui-stack">
+            <legend className="ui-legend">What it may decide</legend>
+            <RadioChoices
+              stacked
+              label="What it may decide"
+              value={decides ? "decides" : "reads"}
+              onChoose={(v) => decide(v === "decides")}
+              options={[
+                {
+                  value: "decides",
+                  label: "What you allow below",
+                  description: "You write its authority: its objective, its workstreams and each thing it may do.",
+                  disabled: !view.canGrant,
+                },
+                { value: "reads", label: "Nothing: it reads and reports", description: "You can write an authority for it later." },
+              ]}
+            />
+            {!view.canGrant && (
+              <FieldMessage tone="info">
+                An authority is written in the Agent Connector desktop app. Here you can appoint a coordinator that reads and reports.
+              </FieldMessage>
+            )}
+          </fieldset>
+          {decides && <AuthorityFields data={data} form={form} change={change} coordinator={session} />}
+          {/* Said once anything was chosen: an empty form has nothing wrong in it yet. */}
+          {"error" in write && (edited || session) && <FieldMessage tone={edited ? "warning" : "info"}>{write.error}</FieldMessage>}
+          {decides && <CardHelp>{ONLY_YOU} You can withdraw the authority at any time.</CardHelp>}
+        </>
       )}
+      {moved && <FieldMessage tone="warning">The coordinator changed since you opened this. Close this window and open it again.</FieldMessage>}
       {outcome(APPOINTMENT)}
     </Dialog>
   );
@@ -373,20 +558,16 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
   const { data, control, outcome } = shared;
   const view = data.coordination;
   const who = view?.coordinator ?? null;
-  // A form opened over one revision is never saved over another: the engine refuses it, and the form says so first.
-  const [opened] = useState(view?.version ?? 0);
+  // A form opened over one coordinator and one revision is never saved for another coordinator, or over another
+  // revision: the engine refuses it, and the form says so first.
+  const [opened] = useState(() => authorityOver(view));
   const [edited, edit] = useState<AuthorityDraft>();
   if (!view || !who) return null;
-  const moved = view.version !== opened;
+  const moved = authorityMoved(opened, view);
   const form = edited ?? authorityDraft(view);
   const change = (part: Partial<AuthorityDraft>) => edit({ ...form, ...part });
-  const tick = <K extends "scope" | "powers" | "leaders">(list: K, value: AuthorityDraft[K][number], on: boolean) =>
-    change({ [list]: on ? [...form[list], value] : (form[list] as string[]).filter((v) => v !== value) } as Partial<AuthorityDraft>);
-  const write = authorityWrite(form, view, data.roles.lead?.id ?? null);
+  const write = authorityWrite(form, view, data.roles.lead?.id ?? null, opened);
   const status = coordinationStatus(view, clock);
-  const streams = data.workstreams.filter((w) => !w.archived);
-  const nameable = (data.candidates ?? data.sessions.map((s) => s.session)).filter((s) => s !== who.session);
-  const listed = [...nameable, ...form.leaders.filter((s) => !nameable.includes(s))];
   const state = control(APPOINTMENT);
   const saved = () => {
     edit(undefined);
@@ -407,7 +588,7 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
           <PressButton
             variant="primary"
             busy={state.busy}
-            disabled={state.disabled || moved || !who.directs || "error" in write || !edited}
+            disabled={state.disabled || moved !== null || !who.directs || "error" in write || !edited}
             {...("body" in write ? pressSends(shared, APPOINTMENT, { to: "coordination", change: write.body }, opened, saved) : NOTHING)}
           >
             {view.stands ? "Save authority" : "Write authority"}
@@ -436,7 +617,7 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
           ))}
         </ul>
       )}
-      {moved && <FieldMessage tone="warning">The authority changed since you opened this. Close this window and open it again.</FieldMessage>}
+      {moved && <FieldMessage tone="warning">{moved}</FieldMessage>}
       {!who.directs ? (
         <FieldMessage tone="info">
           This coordinator's role reads and reports only. To let a coordinator decide, remove it and appoint one as{" "}
@@ -444,72 +625,11 @@ function AuthorityDialog({ close, opener, ...shared }: Sheet) {
         </FieldMessage>
       ) : (
         <Disclosure summary={view.stands ? "Change what it may decide" : "Write an authority"} open={!view.stands || undefined}>
-          <TextArea
-            label="Objective"
-            help="What the coordinator works toward. It is shown to the coordinator as your words."
-            rows={3}
-            maxLength={COORDINATION_FORM.objective}
-            value={form.objective}
-            onChange={(e) => change({ objective: e.target.value })}
-          />
-          <fieldset className="ui-fieldset ui-stack">
-            <legend className="ui-legend">Workstreams it covers</legend>
-            {streams.length === 0 && <CardHelp>No workstream yet. One the coordinator creates is covered.</CardHelp>}
-            {streams.map((w) => (
-              <Checkbox key={w.id} label={w.name} checked={form.scope.includes(w.id)} onChange={(e) => tick("scope", w.id, e.target.checked)} />
-            ))}
-          </fieldset>
-          <fieldset className="ui-fieldset ui-stack">
-            <legend className="ui-legend">It may</legend>
-            {POWERS.map((p) => (
-              <Checkbox
-                key={p.id}
-                label={p.label}
-                help={p.help}
-                checked={form.powers.includes(p.id)}
-                onChange={(e) => tick("powers", p.id as CoordinationPower, e.target.checked)}
-              />
-            ))}
-          </fieldset>
-          {form.powers.includes("leaders") && (
-            <fieldset className="ui-fieldset ui-stack">
-              <legend className="ui-legend">Sessions it may name as leaders</legend>
-              {listed.map((s) => (
-                <Checkbox key={s} label={sessionName(data, s)} checked={form.leaders.includes(s)} onChange={(e) => tick("leaders", s, e.target.checked)} />
-              ))}
-              <Checkbox
-                label="A replacement may end the open offers and reviews of the leader it replaces"
-                help="Off, a leader with open offers or undecided reviews is replaced only by you."
-                checked={form.endOpen}
-                onChange={(e) => change({ endOpen: e.target.checked })}
-              />
-            </fieldset>
-          )}
-          <div className="team-coordinator-pair">
-            <NumberField
-              label="For"
-              unit="hours"
-              min={COORDINATION_FORM.hours.min}
-              max={COORDINATION_FORM.hours.max}
-              value={form.hours}
-              onChange={(e) => change({ hours: e.target.value })}
-            />
-            <NumberField
-              label="Acts, at most"
-              unit="acts"
-              min={COORDINATION_FORM.acts.min}
-              max={COORDINATION_FORM.acts.max}
-              value={form.acts}
-              onChange={(e) => change({ acts: e.target.value })}
-            />
-          </div>
+          <AuthorityFields data={data} form={form} change={change} coordinator={who.session} />
           {"error" in write && edited && <FieldMessage tone="warning">{write.error}</FieldMessage>}
         </Disclosure>
       )}
-      <CardHelp>
-        Only you raise a turn limit, change the goal or allow spending. A coordinator that approves a workstream's plan can't lead, work, review or arbitrate in
-        that workstream. Writing an authority is done in the Agent Connector desktop app.
-      </CardHelp>
+      <CardHelp>{ONLY_YOU} Writing an authority is done in the Agent Connector desktop app.</CardHelp>
       {outcome(APPOINTMENT)}
       <Actions>
         {view.authority && view.authority.withdrawnAt === null && view.why !== "designation-ended" && (

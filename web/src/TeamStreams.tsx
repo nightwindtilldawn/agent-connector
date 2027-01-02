@@ -322,7 +322,8 @@ function PastPlans({ run, data }: { run: string; data: TeamPageData }) {
   );
 }
 
-export function ExecutionSetting(shared: Shared) {
+/** Whether the project's workstreams run independently, as the one control that changes it. It is shown in one place at a time. */
+export function ExecutionSwitch(shared: Shared) {
   const { data, control, outcome } = shared;
   const policy = data.execution;
   if (!policy) return null;
@@ -333,26 +334,36 @@ export function ExecutionSetting(shared: Shared) {
     change: { action: "execution", project: data.project, revision: policy.revision, mode: independent ? "single" : "workstreams" },
   };
   return (
-    <section className="team-run ui-stack" aria-label="Project execution">
-      <h3>Project execution</h3>
-      <p className="team-meta">
-        {independent ? "Independent workstreams" : "One run at a time"}
-        {active && " · End open runs before switching."}
-      </p>
-      {!active && (
-        <Confirm
-          size="sm"
-          label={independent ? "Return to one run" : "Enable independent workstreams"}
-          question={
-            independent
-              ? "Return this project to a single shared room? Workstream roles and past runs are kept."
-              : "Enable concurrent runs for this project? Each workstream needs its own leader and separate participants. The project leader stays in place."
-          }
-          disabled={control("execution").disabled}
-          {...confirmSends(shared, "execution", change)}
-        />
+    <>
+      {active ? (
+        <p className="team-meta">End open runs before switching.</p>
+      ) : (
+        <Actions>
+          <Confirm
+            size="sm"
+            label={independent ? "Return to one run" : "Enable independent workstreams"}
+            question={
+              independent
+                ? "Return this project to a single shared room? Workstream roles and past runs are kept."
+                : "Enable concurrent runs for this project? Each workstream needs its own leader and separate participants. The project leader stays in place."
+            }
+            disabled={control("execution").disabled}
+            {...confirmSends(shared, "execution", change)}
+          />
+        </Actions>
       )}
       {outcome("execution")}
+    </>
+  );
+}
+
+/** Last in the overview of all workstreams: how the project goes back to one run. */
+export function ExecutionSetting(shared: Shared) {
+  return (
+    <section className="team-run ui-stack" aria-label="Project execution">
+      <h3>Project execution</h3>
+      <p className="team-meta">Independent workstreams</p>
+      <ExecutionSwitch {...shared} />
     </section>
   );
 }

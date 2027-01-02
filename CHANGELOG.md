@@ -171,6 +171,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Cursor (Grok Build) reports token amounts again.** Historical `grok-*-build` CLI transcripts stay stored as Grok CLI events and appear on the Cursor usage report with that original source. That restoration is separate from live tracking: current host-native sessions count only from a readable `usage.json` or, when that file is absent, a daemon `updates.jsonl` the CLI reader never discovers. Encrypted session stores are not opened. Statistics and Usage both mark missing current measurements as unavailable rather than zero, even when historical totals are present. One bad turn no longer drops the rest of a usage file, and a later unreadable rewrite keeps the last known good rows. Inactive CLI and Bot accounts stay separate. Managed ACP recording is unchanged and still writes each prompt once.
 - Returning to a stopped conversation keeps the instruction to resume in the agent. A new run clears it.
 - Operations shows the pending decision and prevents repeat clicks, including after reopening the panel.
+- Team: appointing a coordinator from a window that was open when another one was appointed no longer replaces that one and ends its authority. It is refused, and nothing changes.
+- Team: an authority begun for one coordinator can't be saved for the one that took its place meanwhile. The window says that the coordinator changed and keeps what was written.
 - Development keeps unfinished branch and check edits across tabs and reopening. Overview keeps an unfinished workstream name. Refreshing an unchanged Team policy keeps the edited duration.
 - Returning to a conversation shows the latest reply status, including a late refusal. Switching conversations never resends the reply.
 - Knowledge asks before discarding an unsaved excerpt or correction reason when navigating away or switching records.
@@ -1105,6 +1107,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Diagnostics.** Each integration is one row with its state, and opens in place to its facts and checks. Installation identities and the offline check history are rows of the same kind.
 
+- **Team: a coordinator is appointed together with what it may decide.** One window asks for the session, its objective, its workstreams, each thing it may do, for how many hours and how many acts. Nothing is ticked at first. Both are saved as one decision: if either is refused, nobody is appointed. A coordinator that only reads and reports can still be appointed, also in a browser, where an authority can't be written.
+- Team: the overview always has a Coordinator section. In a project that runs one run at a time it says why nobody can coordinate yet and has **Enable independent workstreams**, which was at the bottom of the panel. In a workstream it names who coordinates.
 - **A Settings review of Antigravity or Muse lasts just under 30 days instead of seven,** like one made with the command-line setup tools. A current review keeps its end date. A changed client, account, folder or setting still ends any review at once.
 - Team: while a session waits on tests, a build or something else in its own folder, the engine offers it no further task of the plan until that wait is due.
 - Team autonomy: a listed standby is passed over when it misses a requirement of leading or when its client hasn't reported the current tool list, and the policy view says so (in development, off without a policy).

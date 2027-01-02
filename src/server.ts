@@ -22,7 +22,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, presence, summary } from "./queries.ts";
-import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
+import { type CoordinationView, DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
 import { cursorAvailability, nativeBuildAvailability, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
@@ -42,8 +42,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
-import { cursorQuota } from "./grok-usage.ts";
-import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
+import { desktopGrokQuotas, grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import type { PolicyStore } from "./messaging/policy.ts";
@@ -61,6 +60,7 @@ import type { TeamPlans } from "./team-plans.ts";
 import { agentsLeftBehind, leadingRefusal, sessionInLedger, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
+import { onlyVacant } from "./working-errors.ts";
 import type { DeploymentsPage } from "./deployment/page.ts";
 import { developmentApi } from "./development/api.ts";
 import type { Development } from "./development/development.ts";
@@ -419,7 +419,7 @@ export function startServer({
       const dir = grokBotDir();
       for (const name of readdirSync(dir).sort()) {
         const st = statSync(join(dir, name));
-        sig += `${name}:${st.size}:${st.mtimeMs};`;
+        sig += `${name}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs};`;
       }
     } catch {} // no Grok Bot here, or a file being rewritten
     for (const file of [antigravityDb(), antigravityDb() + "-wal"]) {
@@ -481,14 +481,13 @@ export function startServer({
   function displayQuotas(desktop: boolean) {
     const list = quotas?.list() ?? [];
     if (!desktop) return list;
+    let view: import("./api-types.ts").NativeReleaseView | undefined;
     try {
-      const catalog = nativeReleases.find((r) => r.legacy);
-      const reading = catalog && grokBuildAllowance(catalog.view());
-      if (reading) return [...list, cursorQuota(reading)];
+      view = nativeReleases.find((r) => r.legacy)?.view();
     } catch {
       // A broken optional catalog must not hide other providers' limits.
     }
-    return list;
+    return desktopGrokQuotas(list, view);
   }
 
   const server = boundServer ?? createServer();
@@ -904,9 +903,18 @@ export function startServer({
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
                 if (body?.action === "scope-preview") result = workClaims.previewScope(body.request as import("./api-types.ts").ScopeRequest);
                 else if (body?.action === "scope-apply") result = await workClaims.applyScope(body.token);
-                // With a run, the session also becomes that run's leader, or nothing changes.
+                // With a run, the session also becomes that run's leader, or nothing changes. With `vacant`, nobody is
+                // replaced: the page showed the role as nobody's, and one who got it meanwhile keeps it.
                 else if (body?.action === "designate" && !("scope" in body))
-                  result = await workClaims.designate(body.project, body.session, body.role, undefined, "run" in body ? { id: body.run } : undefined);
+                  result = await workClaims.designate(
+                    body.project,
+                    body.session,
+                    body.role,
+                    undefined,
+                    "run" in body ? { id: body.run } : undefined,
+                    undefined,
+                    body.vacant ? ({ replaced }) => onlyVacant(replaced) : undefined,
+                  );
                 else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
                 else return json(res, 400, { error: "Unsupported designation action." });
               } else if (path.endsWith("/offers")) {
@@ -1144,15 +1152,17 @@ export function startServer({
           if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "GET") {
             const project = url.searchParams.get("project");
             if (!project) return json(res, 400, { error: "Name a project." });
-            return json(res, 200, teamCoordination.view(project));
+            return json(res, 200, { ...teamCoordination.view(project), canGrant: desktopOwner } satisfies CoordinationView);
           }
           if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "POST") {
             try {
               const body = await readBody(req);
-              if (body?.action === "grant" && !desktopOwner)
+              if ((body?.action === "grant" || body?.action === "appoint") && !desktopOwner)
                 return json(res, 403, { error: "Set what a coordinator may decide in the Agent Connector desktop app." });
               let result: unknown;
               if (body?.action === "grant") result = teamCoordination.grant(body.project, body.authority);
+              // The coordinator and its authority as one decision: both are made, or neither.
+              else if (body?.action === "appoint") result = await teamCoordination.appoint(body.project, body.session, body.role, body.authority);
               else if (body?.action === "withdraw") result = teamCoordination.withdraw(body.project, body.expected);
               else if (body?.action === "decide") result = teamCoordination.decide(body.project, body);
               else return json(res, 400, { error: "Unsupported coordination action." });

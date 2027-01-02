@@ -1,7 +1,7 @@
 // The project coordinator in the Team room (docs/adr/0012-project-coordinator-and-team-conversation.md).
 // Run with capture.mjs --only room --room coordinator. Every request goes to the private, synthetic engine: three
-// workstreams with their own leaders, runs and turn limits, and one free session the owner appoints. The owner's part
-// is pressed in the page, the authority included: this window is the desktop app's, as the engine sees it. The
+// workstreams with their own leaders, runs and turn limits, and one free session the owner appoints, once to read and
+// report and once with its authority in the same window. The owner's part is pressed in the page, the authority included: this window is the desktop app's, as the engine sees it. The
 // coordinator's part is played through its own tool, and so is each leader's that asks the coordinator (`team_run`).
 // With `pictures` (capture.mjs --pictures) it takes its pictures of any build of the page, an earlier one too, and
 // checks nothing that an earlier build doesn't have: the walk ends before a leader asks.
@@ -93,6 +93,28 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   const same = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} became ${JSON.stringify(b)}`);
 
   await open({ web: "this", replies: true });
+
+  // ---- one run at a time: the page says where a coordinator would be, and has the switch that comes first ----
+  await ask({ step: "coordinator-one-run" });
+  const ENABLE = "Enable independent workstreams";
+  for (const theme of THEMES) {
+    await room("", theme);
+    await wait(button(ENABLE, SIDE), "the switch to independent workstreams");
+    await picture("one-run", theme, pictures ? `${button(ENABLE, SIDE)}?.closest("section")` : `document.querySelector(${JSON.stringify(COORDINATOR)})`);
+  }
+  await room();
+  if (!pictures) {
+    await wait(says("This project has one run at a time.", COORDINATOR), "why nobody can coordinate yet");
+    check(await run(`[...document.querySelectorAll(".team button")].filter((b) => b.textContent.trim() === ${JSON.stringify(ENABLE)}).length === 1`), "The switch is in the page more than once");
+    check(!(await run(`Boolean(${button("Appoint coordinator")})`)), "A coordinator could be appointed where there is nothing to coordinate");
+    await click(button(ENABLE, COORDINATOR));
+    await wait(says("Each workstream needs its own leader", `${COORDINATOR} .ui-confirm`), "what switching needs");
+    check((await ask({ step: "coordinator-mode" })) === "single", "The project was switched before the owner confirmed it");
+    await click(button(ENABLE, `${COORDINATOR} .ui-confirm`));
+    await wait(button("Appoint coordinator", COORDINATOR), "a coordinator can be appointed right where the switch was");
+    check((await ask({ step: "coordinator-mode" })) === "workstreams", "The confirmed switch wasn't made");
+  }
+
   const streams = await ask({ step: "coordinator-begin" });
   await room();
   await click(row("All workstreams"));
@@ -112,13 +134,42 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   await room();
   await wait(says("Workstreams run independently.", COORDINATOR), "the overview after a reload");
 
-  // ---- appointing one changes no run, leader or limit, and allows nothing ----
+  // ---- in one workstream: who coordinates is said, and decided in the view of all of them ----
+  if (!pictures) {
+    await click(row("Checkout"));
+    await wait(says("Nobody coordinates this project's workstreams.", COORDINATOR), "the coordinator's place in a workstream");
+    await picture("in-workstream", "light", `document.querySelector(${JSON.stringify(COORDINATOR)})`);
+    await click(button("See all workstreams", COORDINATOR));
+    await wait(says("All Workstreams", ".team-main h1"), "all workstreams, from a workstream");
+  }
+
+  // ---- appointing one changes no run, leader or limit, and allows nothing the owner didn't tick ----
+  const tick = (label) => `[...document.querySelectorAll("dialog[open] label")].find((el)=>el.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("input")`;
+  const ticked = () => run(`[...document.querySelectorAll("dialog[open] input[type=checkbox]")].filter((el) => el.checked).length`);
+  /** Whether the window can be sent: its button is there, and isn't off. */
+  const SENDS = `(() => { const b = [...document.querySelectorAll("dialog[open] button")].find((x) => x.textContent.trim() === "Appoint"); return Boolean(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true"; })()`;
+  const READS = tick("Nothing: it reads and reports");
+  const DECIDES = tick("What you allow below");
   await click(button("Appoint coordinator", COORDINATOR));
-  await wait(says("allows nothing by itself", "dialog[open]"), "what appointing does and doesn't do");
+  await wait(says("changes no run, leader or turn limit", "dialog[open]"), "what appointing does and doesn't do");
+  if (!pictures) {
+    check((await run(`${DECIDES}?.checked && !${READS}?.checked`)) === true, "The window doesn't begin with what the owner allows");
+    check((await ticked()) === 0, "Something is ticked before the owner ticked it");
+    check(!(await run(SENDS)), "A coordinator could be appointed before anything was chosen");
+  }
+  await sheet("appoint", field("Session", "dialog[open]"));
   const offered = await run(`[...${field("Session", "dialog[open]")}.options].map((o)=>o.textContent)`);
   check(offered.some((o) => o.includes(FREE)) && !offered.some((o) => ["Auth", "Mobile", "Lead the login work"].some((leads) => o.includes(leads))), `A session that leads was offered as coordinator: ${offered.join(" | ")}`);
   await type(field("Session", "dialog[open]"), await run(`[...${field("Session", "dialog[open]")}.options].find((o)=>o.textContent.includes(${JSON.stringify(FREE)})).value`), "the free session");
-  await shot("coordinator-appoint-light-1440x900");
+  if (!pictures) {
+    // Chosen, and nothing allowed yet: the window says what is missing, and can't be sent.
+    await wait(says("Write the objective the coordinator works toward.", "dialog[open]"), "what is missing");
+    check(!(await run(SENDS)), "A coordinator could be appointed with an authority that says nothing");
+    await click(READS, "Nothing: it reads and reports");
+    await wait(`!${tick("Move unused turns between runs")}`, "nothing to fill in for a coordinator that only reads");
+    check(await run(SENDS), "A coordinator that only reads and reports couldn't be appointed");
+    await sheet("appoint-reads", READS, false);
+  }
   await click(button("Appoint", "dialog[open]"));
   await wait(says(FREE, COORDINATOR), "the appointed coordinator");
   await wait(says("No authority", COORDINATOR), "a coordinator with no authority yet");
@@ -130,7 +181,6 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
   await click(button("Manage authority", COORDINATOR));
   await wait(says("Write an authority", "dialog[open]"), "the authority form");
   await type(field("Objective", "dialog[open]"), "Keep the three workstreams moving toward Friday's release.", "objective");
-  const tick = (label) => `[...document.querySelectorAll("dialog[open] label")].find((el)=>el.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("input")`;
   for (const label of ["Checkout", "Mobile app", "Help pages", "Move unused turns between runs", "Set which workstream goes first"]) await click(tick(label));
   check(await run(says("The project's total never grows. Only you raise a limit.", "dialog[open]")), "The form doesn't say that turns only move");
   // Being asked by leaders is a power like the others: offered, off until the owner ticks it, and said with what it doesn't do.
@@ -463,4 +513,87 @@ module.exports = async ({ ask, open, room, run, wait, check, shot, size, zoom, a
     await wait(says("Workstreams run independently.", COORDINATOR), "no coordinator after a reload");
     await picture("removed", theme);
   }
+
+  // ---- one window: who coordinates and what it may decide, chosen together and made together ----
+  await room();
+  await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
+  const last = await ask({ step: "coordinator-view" });
+  const choose = async () => type(field("Session", "dialog[open]"), await run(`[...${field("Session", "dialog[open]")}.options].find((o)=>o.textContent.includes(${JSON.stringify(FREE)})).value`), "the free session");
+  await click(button("Appoint coordinator", COORDINATOR));
+  await wait(DECIDES, "the window that appoints a coordinator");
+  check((await ticked()) === 0, "The authority of the coordinator before is ticked for the next one");
+  check((await run(`${field("Objective", "dialog[open]")}.value`)) === "", "The objective of the coordinator before is written for the next one");
+  // Who was ticked as a leader it may name, and is then chosen to coordinate, can't be both.
+  await click(tick("Name and replace workstream leaders"), "Name and replace workstream leaders");
+  // A session's box is called by its agent and its name.
+  const leader = `[...document.querySelectorAll("dialog[open] label")].find((el)=>el.textContent.includes(${JSON.stringify(FREE)}))?.querySelector("input[type=checkbox]")`;
+  await wait(leader, "the sessions it may name");
+  await click(leader, FREE);
+  await choose();
+  await wait(`!${leader}`, "who coordinates isn't offered as a leader it may name");
+  await click(tick("Name and replace workstream leaders"), "Name and replace workstream leaders");
+  await type(field("Objective", "dialog[open]"), "Keep the three workstreams moving toward Friday's release.", "objective");
+  for (const label of ["Checkout", "Help pages", "Move unused turns between runs"]) await click(tick(label), label);
+  await wait(SENDS, "the window can be sent");
+  await sheet("appoint-filled", field("Objective", "dialog[open]"));
+  await sheet("appoint-may", tick("Move unused turns between runs"), false);
+  // One press, one request: both are in it.
+  await run(`(() => { const real = window.fetch; window.posts = []; window.fetch = (input, init = {}) => { if ((init.method ?? "GET") === "POST" && /working-state/.test(String(input))) window.posts.push(JSON.parse(init.body).action); return real(input, init); }; })()`);
+  await click(button("Appoint", "dialog[open]"));
+  await wait(`!document.querySelector("dialog[open]")`, "the coordinator is appointed and the dialog closes");
+  same(await run("window.posts"), ["appoint"], "The requests that appointed a coordinator with its authority");
+  await wait(says(FREE, COORDINATOR), "the coordinator appointed with its authority");
+  await wait(says("0 of 40 acts used", COORDINATOR), "its authority stands at once");
+  const both = await ask({ step: "coordinator-view" });
+  check(both.stands && both.authority.designation === both.coordinator.designation, "The authority isn't of the coordinator appointed with it");
+  same(Object.keys(both.authority.powers), ["turns"], "The powers the owner ticked");
+  same(both.authority.scope.map((s) => s.workstream), [streams[0], streams[2]], "The workstreams the owner ticked");
+  check(both.authority.revision === last.authority.revision + 1, "The new authority isn't the next one");
+  same(stood, await runs(streams), "Appointing a coordinator with an authority changed a run");
+  for (const theme of THEMES) {
+    await room("", theme);
+    await wait(says("0 of 40 acts used", COORDINATOR), "the coordinator after a reload");
+    await picture("appointed", theme);
+  }
+
+  // ---- in a browser: an authority is the desktop app's to write, and a coordinator that reads can be appointed ----
+  await room();
+  await click(button("Manage authority", COORDINATOR));
+  await click(button("Remove coordinator…", "dialog[open]"));
+  await click(button("Remove", "dialog[open] .ui-confirm"));
+  await wait(button("Appoint coordinator", COORDINATOR), "no coordinator again");
+  // This window is the desktop app's. What the engine tells a browser page is put in its place, in what it reads.
+  await run(`(() => { const real = window.fetch; window.fetch = async (input, init = {}) => { const r = await real(input, init); if ((init.method ?? "GET") !== "GET" || !String(input).includes("/working-state/coordination?")) return r; return new Response(JSON.stringify({ ...(await r.json()), canGrant: false }), { status: r.status, headers: r.headers }); }; window.told = false; const seen = window.fetch; window.fetch = async (input, init) => { const r = await seen(input, init); if (String(input).includes("/working-state/coordination?")) window.told = true; return r; }; })()`);
+  await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
+  await wait("window.told", "what a browser page is told");
+  await click(button("Appoint coordinator", COORDINATOR));
+  await wait(says("An authority is written in the Agent Connector desktop app.", "dialog[open]"), "where an authority is written");
+  check((await run(`${DECIDES}.disabled && ${READS}.checked`)) === true, "A browser page offers to write an authority");
+  check(!(await run(`Boolean(${tick("Move unused turns between runs")})`)), "A browser page shows an authority it can't write");
+  await choose();
+  await sheet("appoint-browser", DECIDES, false);
+  await click(button("Appoint", "dialog[open]"));
+  await wait(says("No authority", COORDINATOR), "a coordinator that reads and reports, appointed in a browser");
+  same(stood, await runs(streams), "Appointing a coordinator in a browser changed a run");
+
+  // ---- what is written for one coordinator is never saved for the one that came after it ----
+  await room();
+  const WRITTEN = "Written for the coordinator that was.";
+  const WRITES = SENDS.replace('"Appoint"', '"Write authority"');
+  await click(button("Manage authority", COORDINATOR));
+  await wait(field("Objective", "dialog[open]"), "the authority form");
+  await type(field("Objective", "dialog[open]"), WRITTEN, "objective");
+  for (const label of ["Checkout", "Move unused turns between runs"]) await click(tick(label), label);
+  await wait(WRITES, "the authority could be written");
+  await ask({ step: "sessions-heard", of: ["lead", "auth", "mobile", "docs"] });
+  await ask({ step: "coordinator-replaced-elsewhere" });
+  await wait(says("The coordinator changed since you opened this. Close this window and open it again.", "dialog[open]"), "another coordinator is said to be there");
+  check(!(await run(WRITES)), "An authority written for one coordinator could be saved for the next");
+  check((await run(`${field("Objective", "dialog[open]")}.value`)) === WRITTEN, "What was written is gone without a word");
+  await sheet("authority-moved", field("Objective", "dialog[open]"), false);
+  check(!(await ask({ step: "coordinator-view" })).stands, "An authority stands that nobody wrote");
+  await click(button("Cancel", "dialog[open]"));
+  await click(button("Manage authority", COORDINATOR));
+  await wait(field("Objective", "dialog[open]"), "the form for the coordinator there is");
+  check((await run(`${field("Objective", "dialog[open]")}.value`)) === "", "What was written for the one before is in the form of the next");
 };

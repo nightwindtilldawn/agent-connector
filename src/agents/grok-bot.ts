@@ -15,6 +15,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { NativeReleaseView, SessionView, TokenTotals } from "../api-types.ts";
+import { cursorCacheLifetime, cursorQuota } from "../grok-usage.ts";
 import { logOnce } from "../log-once.ts";
 import { clampPercent, type QuotaReader, type QuotaReading } from "../quotas.ts";
 import type { ConversationItem } from "./types.ts";
@@ -197,8 +198,14 @@ const weeklyCache = (dir: string, account: string) => cacheValue(dir, keyOf(acco
 /** Included models share a weekly pool on unified plans. Never infer that
  * from a CLI login, a plan label, a legacy monthly pool or a team seat. */
 export function grokBuildAllowance(view: NativeReleaseView, dir = grokBotDir()): NativeReleaseView["weeklyAllowance"] {
+  const account = grokBotAccount(dir);
+  if (!account) return;
+  const reading = sharedAllowance(view, account, () => weeklyCache(dir, account), Date.now());
+  return grokBotAccount(dir) === account ? reading : undefined;
+}
+
+function sharedAllowance(view: NativeReleaseView, signedIn: string, load: () => ReturnType<typeof weeklyCache>, now: number) {
   if (view.error) return;
-  const now = Date.now();
   const choices = view.selected === null ? view.choices : view.choices.filter((c) => c.id === view.selected);
   const account = choices[0]?.account;
   if (
@@ -206,10 +213,10 @@ export function grokBuildAllowance(view: NativeReleaseView, dir = grokBotDir()):
     !/^[a-zA-Z0-9_-]+\|[a-zA-Z0-9_-]+$/.test(account) ||
     choices.some((c) => c.account !== account || c.tenant !== "personal") ||
     !choices.some((c) => c.mode && c.qualified && c.expires > now) ||
-    grokBotAccount(dir) !== account
+    signedIn !== account
   )
     return;
-  const v = weeklyCache(dir, account);
+  const v = load();
   const u = v?.reading?.usage;
   if (
     v?.kind !== "present" ||
@@ -242,7 +249,7 @@ export function grokBuildAllowance(view: NativeReleaseView, dir = grokBotDir()):
   // reviewed setup still match. Never keep a second cache across sign-outs.
   const historyUntil = Math.max(...choices.filter((c) => c.mode && c.qualified && Number.isSafeInteger(c.expires)).map((c) => c.expires));
   const validUntil = Math.min(v.expiresAtMs, resetAt, observedAt + 86_400_000, historyUntil);
-  if (historyUntil > now && grokBotAccount(dir) === account) return { observedAt, validUntil, historyUntil, resetAt, usedPercent };
+  if (historyUntil > now) return { observedAt, validUntil, historyUntil, resetAt, usedPercent };
 }
 
 /** Grok Bot's personal weekly quota, as the app last read it. */
@@ -253,51 +260,90 @@ export const grokBotQuota = (dir?: string): QuotaReader => ({
     const d = dir ?? grokBotDir();
     const account = grokBotAccount(d);
     if (!account) return null; // not installed or signed out: show nothing
-    const base = { agent: "grok-bot", source: "Grok Bot's cache" } as const;
-    const v = weeklyCache(d, account);
-    if (!v) return { ...base, windows: [], observedAt: null, error: "Grok Bot hasn't cached its quota yet; open Grok Bot to refresh it." };
-    if (v.kind !== "present" || v.selectedTeamId != null)
-      return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
-    const now = Date.now();
-    const observed = v.reading?.readAtMs;
-    const fresh = typeof observed === "number" && observed <= now && now - observed < 86_400_000 && typeof v.expiresAtMs === "number" && v.expiresAtMs > now;
-    const u = v.reading?.usage ?? {};
-    const trial = u.isSandTrial === true;
-    if (typeof u.isSandTrial !== "boolean" || u.isTeamSeat === true || (u.hasNonZeroIncludedLimit !== true && !trial)) {
-      return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
-    }
-    const used = typeof u.percentUsed === "number" && Number.isFinite(u.percentUsed) ? clampPercent(u.percentUsed) : 0;
-    const reset = typeof u.nextResetMs === "number" ? u.nextResetMs : null;
-    const windows = [
-      {
-        id: "weekly",
-        name: trial ? "Trial usage" : "Weekly usage",
-        short: trial ? "Trial" : "Week",
-        usedPercent: used,
-        resetAt: reset,
-        windowSeconds: trial ? null : 7 * 86400,
-      },
-    ];
-    const cap = u.onDemand?.limitCents;
-    const extra = u.onDemand?.usedCents;
-    if (typeof cap === "number" && cap > 0 && typeof extra === "number") {
-      windows.push({
-        id: "extra",
-        name: `Extra usage · $${(extra / 100).toFixed(2)} of $${(cap / 100).toFixed(2)}`,
-        short: "Extra",
-        usedPercent: clampPercent((extra / cap) * 100),
-        resetAt: reset,
-        windowSeconds: null,
-      });
-    }
-    const plan = [u.unifiedPlanName, u.grokPlanLabel].find((p) => typeof p === "string" && p && p !== "No plan");
-    if (grokBotAccount(d) !== account) throw new Error("Grok Bot's account changed while reading its cache.");
-    return {
-      ...base,
-      account: { plan },
-      windows,
-      observedAt: typeof observed === "number" ? observed : null,
-      error: fresh ? undefined : "Grok Bot's cached quota is more than a day old; open Grok Bot to refresh it.",
-    };
+    const reading = botReading(weeklyCache(d, account), Date.now());
+    return grokBotAccount(d) === account ? reading : null;
   },
 });
+
+function botReading(v: ReturnType<typeof weeklyCache>, now: number): QuotaReading {
+  const base = { agent: "grok-bot", source: "Grok Bot's cache" } as const;
+  if (!v) return { ...base, windows: [], observedAt: null, error: "Grok Bot hasn't cached its quota yet; open Grok Bot to refresh it." };
+  if (v.kind !== "present" || v.selectedTeamId != null)
+    return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
+  const observed = v.reading?.readAtMs;
+  const u = v.reading?.usage ?? {};
+  const trial = u.isSandTrial === true;
+  if (typeof u.isSandTrial !== "boolean" || u.isTeamSeat === true || u.readForTeamId != null || (u.hasNonZeroIncludedLimit !== true && !trial)) {
+    return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
+  }
+  const used = u.percentUsed;
+  if (!Number.isFinite(used) || used < 0 || used > 100 || !Number.isSafeInteger(observed) || observed <= 0 || observed > now) {
+    return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no reliable usage reading." };
+  }
+  const fresh = now - observed < 86_400_000 && Number.isSafeInteger(v.expiresAtMs) && v.expiresAtMs > now;
+  const reset = Number.isSafeInteger(u.nextResetMs) ? u.nextResetMs : null;
+  const windows = [
+    {
+      id: "weekly",
+      name: trial ? "Trial usage" : "Weekly usage",
+      short: trial ? "Trial" : "Week",
+      usedPercent: used,
+      resetAt: reset,
+      windowSeconds: trial ? null : 7 * 86400,
+    },
+  ];
+  const cap = u.onDemand?.limitCents;
+  const extra = u.onDemand?.usedCents;
+  if (typeof cap === "number" && cap > 0 && typeof extra === "number") {
+    windows.push({
+      id: "extra",
+      name: `Extra usage · $${(extra / 100).toFixed(2)} of $${(cap / 100).toFixed(2)}`,
+      short: "Extra",
+      usedPercent: clampPercent((extra / cap) * 100),
+      resetAt: reset,
+      windowSeconds: null,
+    });
+  }
+  const plan = [u.unifiedPlanName, u.grokPlanLabel].find((p) => typeof p === "string" && p && p !== "No plan");
+  return {
+    ...base,
+    account: { plan },
+    windows,
+    observedAt: observed,
+    error: fresh ? undefined : "Grok Bot's cached quota is more than a day old; open Grok Bot to refresh it.",
+  };
+}
+
+// The scheduled Bot reader can be a minute behind a file-change notification.
+// Project both desktop rows from one snapshot, without refreshing the CLI,
+// persisting a second observation or deriving Cursor access from the Bot row.
+type DisplayQuota = QuotaReading & { freshUntil?: number; lastUsedPercent?: number; staleNotice?: string };
+export function desktopGrokQuotas(list: QuotaReading[], view?: NativeReleaseView, dir = grokBotDir()): DisplayQuota[] {
+  const showBot = list.some((q) => q.agent === "grok-bot");
+  if (!view && !showBot) return list;
+  const others: DisplayQuota[] = list.filter((q) => q.agent !== "grok-bot");
+  const account = grokBotAccount(dir);
+  if (!account) return others;
+  const v = showBot ? weeklyCache(dir, account) : undefined;
+  const now = Date.now();
+  const shared = view && sharedAllowance(view, account, () => (showBot ? v : weeklyCache(dir, account)), now);
+  const bot = showBot && botReading(v, now);
+  if (grokBotAccount(dir) !== account) return others;
+  if (bot) {
+    const weekly = bot.windows[0];
+    if (weekly && bot.observedAt != null) {
+      // Legacy caches without an expiry provide historical evidence only.
+      const expiry = Number.isSafeInteger(v.expiresAtMs) ? v.expiresAtMs : bot.observedAt;
+      const freshUntil = Math.min(expiry, weekly.resetAt ?? Infinity, bot.observedAt + cursorCacheLifetime);
+      const staleNotice = "Open Grok Bot to update its local reading.";
+      others.push({
+        ...bot,
+        freshUntil,
+        staleNotice,
+        ...(freshUntil <= now && { error: undefined, notice: staleNotice, windows: [], lastUsedPercent: weekly.usedPercent }),
+      });
+    } else others.push(bot);
+  }
+  if (shared) others.push(cursorQuota(shared, now));
+  return others;
+}
