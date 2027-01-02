@@ -3017,6 +3017,7 @@ test("everything the engine lists a task for has the page's own words, and a con
       ...reasons,
       "session-unread",
       "folder-unread",
+      "turn-quiet",
       "waits-in-circle",
       "dependency-cancelled",
       "offer-declined",

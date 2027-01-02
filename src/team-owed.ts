@@ -17,6 +17,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
+import { followQuietTurns } from "./team-quiet-turns.ts";
 import { noteResults } from "./team-waits.ts";
 import { type LedgerPlace, openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
@@ -107,8 +108,9 @@ export class TeamOwed {
       const lasting = new Set(owed.map((o) => of(o)?.seq));
       for (const s of stalls) if (!lasting.has(s.seq)) this.over(s, at);
       for (const o of owed) this.raise(run, o, of(o), at);
+      const quiet = followQuietTurns(this.host, run.id, owed, this.held, at);
       // Whoever leads the run by now, and whatever kept it from the leader when it was listed.
-      for (const s of openStalls(this.host.db, { run: run.id })) this.tell(run, s, at);
+      for (const s of [...openStalls(this.host.db, { run: run.id }), ...quiet]) this.tell(run, s, at);
     }
   }
 
@@ -331,7 +333,7 @@ export class TeamOwed {
     this.host.touched();
   }
 
-  /** The leader is told of a stall once, whoever leads the run by then, unless it is the one that stalled. What it was told of before is no news. */
+  /** The leader is told of a stall, or of a turn that may be stuck, once, whoever leads the run by then, unless it is its own. What it was told of before is no news. */
   private tell(run: Led, s: Pick<Stall, "session" | "held" | "task">, at: number) {
     if (s.held !== null && run.leader !== s.session)
       this.host.causes?.arise({ reason: "task-stalled", subject: `held:${Number(s.held)}`, task: s.task }, null, run.id, { now: at });

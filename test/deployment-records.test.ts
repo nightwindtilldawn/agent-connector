@@ -46,7 +46,7 @@ const PLACED: Record<Rule | "as now, and no more than then", string> = {
     knowledge_session_records knowledge_session_scopes team_autonomy_standbys team_blockers team_blockers_facts
     team_blockers_written team_blockers_written_as team_circles team_delivery_bindings team_delivery_resolutions team_folder_looks
     team_hold_folders team_hold_gaps team_hold_marks team_offer_attempts team_pause team_plan_asks team_plan_texts team_plans
-    team_prompt_handoffs team_review_levels team_run_tasks team_sightings team_stalls team_task_strays team_task_work
+    team_prompt_handoffs team_quiet_turns team_review_levels team_run_tasks team_sightings team_stalls team_task_strays team_task_work
     team_turn_checks team_turns team_unbound_places team_wake_attempts team_wake_causes team_wake_clock team_wakes
     work_claim_notes work_claim_requests work_claims
     work_designations work_guidelines work_offers work_proposals work_reviews work_roles work_tasks`,

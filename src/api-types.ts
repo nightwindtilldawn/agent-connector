@@ -1679,6 +1679,12 @@ export const TEAM_DEFAULTS = {
    * leader is told and may write to it, and the next thing it has to show has it asked on.
    */
   reportsOnly: 5,
+  /**
+   * A turn whose session has shown no sign of work for this long may be stuck: what waits for it is listed, and nothing
+   * else is done. Twice what a session whose client says nothing is given, and longer than the builds and test runs a
+   * turn commonly sits through without a line in its log. One that takes longer is what a background wait is for.
+   */
+  quietTurnMs: 60 * 60_000,
 } as const;
 
 export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;
@@ -1982,7 +1988,8 @@ export interface TeamTaskView {
    * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
    * and can't propose its completion (`worker-cannot-report`, with why in `last`), it was offered to its session, which
    * can't accept it now (`worker-cannot-claim`, with why in `last`), its worker is blocked and nobody else
-   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
+   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), the
+   * session it waits for has been in one turn for long without a sign of work (`turn-quiet`, with what that session was asked for in `last`), it
    * depends on a task whose worker waits for it (`waits-in-circle`), it depends on a task that was cancelled, in the run
    * or outside it, so nobody will ever do that (`dependency-cancelled`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
@@ -2125,6 +2132,7 @@ export interface LeaderItem {
   /**
    * `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed).
    * `waits-in-circle`: a blocker of tasks that wait for each other, while the owner's policy stands for the run.
+   * `turn-quiet`: that session's turn has shown no sign of work for an hour or more. It may still be working.
    */
   reason: string;
   /** Whose it is to do. Left out for a task, and for the holder where the caller could also review the task. */

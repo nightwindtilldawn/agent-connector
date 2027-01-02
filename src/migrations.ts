@@ -12,6 +12,7 @@ import { teamCirclesSchema } from "./team-circles-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
 import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
+import { teamQuietTurnsSchema } from "./team-quiet-turns-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
@@ -3575,9 +3576,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     // The number is this branch's until it lands.
     version: 64,
-    description: "Team: tasks that wait for each other and are their run's leader's to break first",
-    makes: ["team_circles"],
-    up: teamCirclesSchema,
+    description: "Team: tasks that wait for each other and are their run's leader's to break first, and turns that may be stuck",
+    makes: ["team_circles", "team_quiet_turns"],
+    up(db) {
+      teamCirclesSchema(db);
+      teamQuietTurnsSchema(db);
+    },
   },
 ];
 

@@ -91,6 +91,7 @@ test("under the owner's policy the leader is told of a circle once, in one cause
       async [LEAD](session) {
         const view = await s.read(session);
         views.push(shown(view));
+        assert.equal(/ waits-in-circle: /.test(view.attentionNote ?? ""), views.length === 1, "the note explains it while it stands");
         if (views.length === 1) await s.say(session, WORKER, "Do it without waiting for the other.");
       },
       [WORKER]: does(s, ids.one, claims.one),

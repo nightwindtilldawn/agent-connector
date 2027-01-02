@@ -47,6 +47,7 @@ import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlock
 import { type Circle, circleNamed, circleSubject, followCircle, isCircle, type Leaders, leadersCircle, policyStands, toldByCircle } from "./team-circles.ts";
 import { lateWrites } from "./team-handoffs.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
+import { quietTurns } from "./team-quiet-turns.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { REVIEWER_ROUND } from "./team-review-history.ts";
@@ -480,6 +481,10 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
   const standing = stalls.filter((s) => !own.includes(s) && stallStands(owes, s));
   for (const s of standing)
     found.push({ cause: "task-stalled", subject: `held:${Number(s.held)}`, item: items[s.reason], reason: "stalled", session: s.session, at: Number(s.at) });
+  // What waits for a session whose turn may be stuck (src/team-quiet-turns.ts).
+  for (const q of quietTurns(db, t.task, owes(t.run, t.task)))
+    if (q.session !== leader?.session)
+      found.push({ cause: "task-stalled", subject: `held:${q.held}`, item: items[q.reason], reason: "turn-quiet", session: q.session, at: q.at });
   // Listed for the owner by the engine's record of the task, the last time it was. One that nobody was on isn't any
   // more once somebody offered it to a session: it is that session's, or the owner's, to answer.
   const listing = db
@@ -2817,6 +2822,9 @@ export class TeamWork {
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
+        // The session it waits for has been in one turn for long without a sign of work (src/team-quiet-turns.ts).
+        const quiet = quietTurns(this.db, row.task, owed)[0];
+        if (quiet) return { id: `held:${quiet.held}`, reason: "turn-quiet", at: quiet.at, last: quiet.reason };
         if (worker) return now("worker-cannot-report", Number(claim?.acquired_at), worker);
         // Its offer waits for a session that couldn't accept it, so nobody asks it to. One past its time ends by itself.
         if (offer && taker && taker !== "no-offer") return now("worker-cannot-claim", Number(offer.created_at), taker);

@@ -57,6 +57,9 @@ const ATTENTION_IS_ENGINES =
 /** Said after the note above, and only where an item names a circle (src/team-circles.ts): what the leader of any other run reads is as it was. */
 const CIRCLE_IS_YOURS =
   " waits-in-circle: the tasks under circle wait for each other, so none of them goes on by itself. Tell one of their workers which task goes first and what to do without the other. You are told of a circle once: what your answer doesn't settle is the owner's.";
+/** The same where an item is of a turn that may be stuck (src/team-quiet-turns.ts). */
+const QUIET_MAY_WORK =
+  " turn-quiet: that session has been in one turn for an hour or more without a sign of work. It may be stuck, or still working, so nothing was ended and the task is still its own.";
 
 /**
  * What the note above doesn't cover: a proposal's evidence and report, which nobody has confirmed, and a reviewer's
@@ -349,6 +352,7 @@ export function workingStateTools(
           : [];
         const branches = view.project ? development?.asks(callerOf(call)) : null;
         const decisions = view.project ? coordination?.(callerOf(call), view.project, view.run ?? null) : null;
+        const attention = view.tasks.flatMap((t) => t.overseen?.needsAttention ?? []);
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -365,8 +369,11 @@ export function workingStateTools(
           ...(view.run && { run: view.run }),
           // For the session that leads a run, and only when it is shown something: every other caller's answer is as it was.
           ...(view.tasks.some((t) => t.overseen) && { overseeNote: OVERSEEN_IS_DATA }),
-          ...(view.tasks.some((t) => t.overseen?.needsAttention) && {
-            attentionNote: ATTENTION_IS_ENGINES + (view.tasks.some((t) => t.overseen?.needsAttention?.some((x) => x.circle)) ? CIRCLE_IS_YOURS : ""),
+          ...(attention.length && {
+            attentionNote:
+              ATTENTION_IS_ENGINES +
+              (attention.some((x) => x.circle) ? CIRCLE_IS_YOURS : "") +
+              (attention.some((x) => x.reason === "turn-quiet") ? QUIET_MAY_WORK : ""),
           }),
           // For a reviewer and a holder of a plan's task, and only when they are shown each other's words.
           ...(view.reviewed && { reviewNote: REVIEWED_IS_DATA }),
