@@ -179,17 +179,37 @@ export class CoordinatorWakes {
 
   // ---- whether an answer showed it ----
 
-  /** For each reason, whether an answer named it (`Shows`): list_tasks' own words for it (`waits`), or the reading's in those words. */
+  /**
+   * For each reason, whether an answer named it (`Shows`): list_tasks' own words for it (`waits`), or the reading's in
+   * those words. A decision the coordinator couldn't make then wasn't told by that: it is told once it can be made.
+   */
   readonly shows: Record<CoordinationWakeReason, Shows> = {
-    "coordination-asked": (cause, _to, _run, answer) => !!waitsIn(answer)?.requests?.includes(cause.subject),
-    "coordination-plan": (cause, _to, _run, answer) => !!waitsIn(answer)?.plans?.some((p) => cause.subject.startsWith(`${p.plan}:${p.revision}@`)),
-    "coordination-turns": (cause, _to, _run, answer) => !!waitsIn(answer)?.turns?.some((t) => cause.subject.startsWith(`${t.run}:${t.limit}@`)),
+    "coordination-asked": (cause, _to, run, answer) => !!waitsIn(answer)?.requests?.includes(cause.subject) && this.decidable("coordination-asked", run.id),
+    "coordination-plan": (cause, _to, run, answer) =>
+      !!waitsIn(answer)?.plans?.some((p) => cause.subject.startsWith(`${p.plan}:${p.revision}@`)) && this.decidable("coordination-plan", run.id),
+    "coordination-turns": (cause, _to, run, answer) =>
+      !!waitsIn(answer)?.turns?.some((t) => cause.subject.startsWith(`${t.run}:${t.limit}@`)) && this.decidable("coordination-turns", run.id),
     "coordination-answered": (cause, _to, _run, answer) => !!waitsIn(answer)?.answers?.some((a) => a.asked === cause.subject),
   };
 
   /**
+   * Whether the coordinator could make a run's decision at this moment, by the rules its own acts are refused by. Not
+   * while the run is paused or its workstream hidden, for a plan; not while only a paused run has turns to give; and
+   * nothing while everything is paused. Each of these may pass.
+   */
+  private decidable(reason: CoordinationWakeReason, run: string): boolean {
+    const at = this.clock();
+    const r = this.run(run);
+    if (!r || reason === "coordination-answered") return !!r;
+    if (reason === "coordination-asked") return this.deps.coordination.askable(r.project, r.workstream, at)?.now === true;
+    if (reason === "coordination-turns") return r.state === "running" && this.deps.coordination.couldFund(run, at) === "may";
+    const plan = this.waitingPlan(run);
+    return !!plan && this.deps.coordination.decidesPlan(run, plan.proposal, at) === "may";
+  }
+
+  /**
    * What waits for a session in a project and it wasn't told yet, or null for nothing: `coordinates` for what it
-   * decides as the coordinator, `leads` for the run it leads. A session at work reads it in the turn it is in, and no
+   * can decide now as the coordinator, `leads` for the run it leads. A session at work reads it in the turn it is in, and no
    * wake-up goes for it then. Only ids and numbers: the decision itself is read with the tool that decides it.
    */
   waits(project: string, session: string, as: { coordinates: boolean; leads: { id: string; leader: string } | null }): CoordinationWaits | null {
@@ -200,7 +220,11 @@ export class CoordinatorWakes {
             AND ((c.recipient = ?2 AND ?3) OR (c.recipient IS NULL AND c.run = ?4)) ORDER BY c.armed, c.seq`,
       )
       .all(project, session, as.coordinates ? 1 : 0, as.leads?.id ?? null) as unknown as Array<WakeCause & { run: string; reason: CoordinationWakeReason }>;
-    const standing = rows.filter((c) => this.stands[c.reason](c, session, { id: c.run, leader: as.leads?.leader ?? null } as Parameters<Stands>[2]) !== false);
+    const standing = rows.filter(
+      (c) =>
+        this.stands[c.reason](c, session, { id: c.run, leader: as.leads?.leader ?? null } as Parameters<Stands>[2]) !== false &&
+        this.decidable(c.reason, c.run),
+    );
     const of = (reason: CoordinationWakeReason) => standing.filter((c) => c.reason === reason);
     const requests = of("coordination-asked").map((c) => c.subject);
     const plans = of("coordination-plan").flatMap((c) => this.waitingPlan(c.run) ?? []);
@@ -347,22 +371,25 @@ export class CoordinatorWakes {
    * What the turn a wake-up started used, or null where that isn't known. Its turn is the first the session began
    * after the wake-up left, and by the time it was answered or given up on: a later one is somebody else's. Nothing is
    * said while it lasts, nor of a wake-up that may never have arrived. A client whose log has no end for a turn leaves
-   * the record open until the next one, so a turn is over here once its client was seen idle (`idle_at`).
+   * the record open until the next one, so a turn is over here once its client was seen idle (`idle_at`). The moment the
+   * next one begins is the next one's: a turn closed by it ends there by its record.
    */
   private tokensOf(w: { recipient: string; state: WakeState; handed_at: number; settled_at: number | null }): TurnTokens | null {
     if (w.state === "sending" || w.state === "uncertain") return null;
     const turn = this.db
       .prepare(
-        "SELECT started_at, coalesce(ended_at, idle_at) AS over FROM turn_records WHERE session = ? AND late = 0 AND started_at >= ? AND started_at <= ? ORDER BY started_at, id LIMIT 1",
+        `SELECT started_at, coalesce(ended_at, idle_at) AS over,
+            (SELECT min(n.started_at) FROM turn_records n WHERE n.session = t.session AND n.late = 0 AND (n.started_at, n.id) > (t.started_at, t.id)) AS next
+           FROM turn_records t WHERE session = ? AND late = 0 AND started_at >= ? AND started_at <= ? ORDER BY started_at, id LIMIT 1`,
       )
-      .get(w.recipient, w.handed_at, w.settled_at ?? Number.MAX_SAFE_INTEGER) as { started_at: number; over: number | null } | undefined;
+      .get(w.recipient, w.handed_at, w.settled_at ?? Number.MAX_SAFE_INTEGER) as { started_at: number; over: number | null; next: number | null } | undefined;
     if (!turn || turn.over === null) return null;
     const sum = this.db
       .prepare(
         `SELECT count(*) AS n, sum(input + cache_write) AS input, sum(cache_read) AS cached, sum(output) AS output
-           FROM events WHERE session = ? AND at >= ? AND at <= ?`,
+           FROM events WHERE session = ? AND at >= ? AND at <= ? AND at < ?`,
       )
-      .get(w.recipient, turn.started_at, turn.over) as { n: number; input: number; cached: number; output: number };
+      .get(w.recipient, turn.started_at, turn.over, turn.next ?? Number.MAX_SAFE_INTEGER) as { n: number; input: number; cached: number; output: number };
     return Number(sum.n) ? { input: Number(sum.input), cached: Number(sum.cached), output: Number(sum.output) } : null;
   }
 

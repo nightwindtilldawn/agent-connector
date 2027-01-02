@@ -538,15 +538,53 @@ test("a plan it may decide is shown with its tasks, and with no session one of t
   const named = plans.get(b.run.id)!;
   assert.deepEqual([named.mayDecide, "tasks" in named], [false, false]);
   const hidden = plans.get(c.run.id)!;
-  assert.deepEqual([hidden.mayDecide, "tasks" in hidden], [true, false]);
-  assert.match(hidden.unread, /hid that workstream/);
+  assert.deepEqual([hidden.mayDecide, "tasks" in hidden], [false, false]);
+  assert.match(hidden.why, /hid that workstream/);
   assert.equal("tasks" in (await read({ plan: hidden.plan })).get(c.run.id)!, false, "nor by its id");
+  // What it can't read it can't approve.
+  assert.equal(refusedAs(await w.act("approve-plan", { plan: hidden.plan, seen: { plan: hidden.revision } })), "workstream-hidden");
+  assert.equal(w.plans.plan(hidden.plan)!.state, "proposed");
   // Shown again, it can be read.
   w.plans.describeWorkstream(c.scope, { hideFromAgents: false });
   assert.deepEqual(
     (await read()).get(c.run.id)!.tasks.map((t: { key: string }) => t.key),
     ["write"],
   );
+});
+
+test("no plan is shown under an authority that doesn't stand, whenever it was proposed", async () => {
+  const stops: Array<[string, RegExp, (w: ReturnType<typeof world>) => void]> = [
+    ["withdrawn", /withdrew/, (w) => void w.coordination.withdraw(w.project, w.coordination.view(w.project).version)],
+    ["expired", /time has passed/, (w) => void (w.time.now = Number(w.db.prepare("SELECT max(until) AS at FROM team_coordination").get()!.at))],
+    ["everything paused", /paused/, (w) => void w.runs.pauseAll()],
+  ];
+  for (const [what, says, stop] of stops) {
+    const { w, a, b } = await three();
+    assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, [planTask("before")]), { ok: true, state: "received" });
+    stop(w);
+    if (what !== "everything paused") assert.deepEqual(await w.propose("alpha:l2", b.run, b.scope, [planTask("after")]), { ok: true, state: "received" });
+    for (const { id } of w.db.prepare("SELECT id FROM team_plans WHERE state = 'proposed'").all()) {
+      const read = await w.call("alpha:coord", "team_coordinate", { plan: id });
+      assert.equal(read.stands, false, what);
+      for (const plan of read.plans as Array<Record<string, any>>) {
+        assert.deepEqual([plan.mayDecide, "tasks" in plan], [false, false], what);
+        assert.match(plan.why, says);
+      }
+      assert.doesNotMatch(JSON.stringify(read), /Task (before|after)/, what);
+    }
+  }
+});
+
+test("a plan the owner rewrote is the owner's to decide: the coordinator neither reads nor approves it", async () => {
+  const { w, a } = await three();
+  assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, [planTask("parse")]), { ok: true, state: "received" });
+  const waiting = w.waiting(a.run.id);
+  const edited = w.plans.edit(waiting.id, waiting.revision, { ...waiting.proposal, tasks: [planTask("owners")] });
+  const [plan] = (await w.reading()).plans as Array<Record<string, any>>;
+  assert.deepEqual([plan.plan, plan.mayDecide, "tasks" in plan], [edited.id, false, false]);
+  assert.match(plan.why, /owner wrote/);
+  assert.equal(refusedAs(await w.act("approve-plan", { plan: edited.id, seen: { plan: edited.revision } })), "owners-plan");
+  assert.equal(w.plans.approve(edited.id, edited.revision).state, "approved");
 });
 
 test("a reading stays short whatever the plans hold: one that doesn't fit is read by its id, whole", async () => {

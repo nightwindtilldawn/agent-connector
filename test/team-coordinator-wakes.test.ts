@@ -173,6 +173,7 @@ async function ground(t: TestContext, opts: EngineOptions & { turns?: number; gr
   return g;
 }
 const causesOf = (g: Ground, recipient = COORD) => g.s.causes().filter((c) => c.recipient === recipient);
+const told = (g: Ground) => causesOf(g).map((c) => [c.reason, c.state]);
 const COORDINATES: readonly WakeReason[] = COORDINATOR_WAKE_REASONS;
 
 test("nothing wakes the coordinator until the owner says so for a run, whatever waits for it", async (t) => {
@@ -291,6 +292,52 @@ test("a plan an agent proposed wakes the coordinator only where its authority le
   assert.equal(g.left().length, 1);
 });
 
+/** What keeps the coordinator from a decision for a while, and what lets it make it again. */
+const KEPT: Array<[string, WakeReason, (g: Ground) => unknown, (g: Ground) => void, (g: Ground) => void]> = [
+  [
+    "a plan of a workstream the owner hid",
+    "coordination-plan",
+    (g) => g.s.propose(g.a.run, [task("one")]),
+    (g) => void g.s.teamPlans.describeWorkstream(g.a.scope, { hideFromAgents: true }),
+    (g) => void g.s.teamPlans.describeWorkstream(g.a.scope, { hideFromAgents: false }),
+  ],
+  [
+    "a plan of a paused run",
+    "coordination-plan",
+    (g) => g.s.propose(g.a.run, [task("one")]),
+    (g) => void g.s.teamRuns.pause(g.a.run),
+    (g) => void g.s.teamRuns.resume(g.a.run),
+  ],
+  [
+    "turns that only a paused run could give",
+    "coordination-turns",
+    (g) => g.leave(g.a.run, 2),
+    (g) => void g.s.teamRuns.pause(g.b.run),
+    (g) => void g.s.teamRuns.resume(g.b.run),
+  ],
+  ["a request while everything is paused", "coordination-asked", (g) => g.ask("a"), (g) => void g.s.teamRuns.pauseAll(), (g) => void g.s.teamRuns.resumeAll()],
+];
+for (const [what, reason, arises, keeps, frees] of KEPT)
+  for (const tool of ["team_coordinate", "list_tasks"])
+    test(`${what} isn't settled by ${tool} naming it: it is told when it can be decided`, async (t) => {
+      const g = await ground(t);
+      g.allow(g.a.run, 3);
+      await arises(g);
+      keeps(g);
+      await g.s.turn(COORD, async () => {
+        if (tool === "team_coordinate") await g.reading();
+        else assert.equal("coordination" in (await g.s.read(COORD)), false, "nothing it could do now");
+      });
+      assert.deepEqual(told(g), [[reason, "waiting"]]);
+      assert.equal(g.left().length, 0);
+      frees(g);
+      for (let i = 0; i < 2; i++) await g.pass();
+      assert.deepEqual(
+        g.left().map((w) => w.causes.map((c) => c.reason)),
+        [[reason]],
+      );
+    });
+
 test("a plan in a workstream the owner hid wakes nobody until it can be read", async (t) => {
   const g = await ground(t);
   g.allow(g.a.run, 3);
@@ -354,7 +401,6 @@ const reviewed = (g: Ground, run: string) => ({
   limit: g.s.teamRuns.run(run)!.turnLimit,
   revision: g.s.teamRuns.turnsRevision(g.s.project),
 });
-const told = (g: Ground) => causesOf(g).map((c) => [c.reason, c.state]);
 for (const [what, gives] of [
   ["the owner raises the other run's limit", (g) => g.s.teamRuns.setLimit(g.b.run, 20, reviewed(g, g.b.run))],
   [
@@ -844,6 +890,34 @@ test("a turn whose log never says it ended is measured as soon as its client is 
   g.s.leaves(COORD);
   await looks();
   assert.deepEqual([g.report().unmeasured, g.report().recent[0].tokens], [0, { input: 410, cached: 41_000, output: 120 }]);
+});
+
+test("two turns in a row, neither with an end in the log, are measured apart", async (t) => {
+  const g = await ground(t);
+  g.allow(g.a.run, 5);
+  g.s.unended.add(COORD);
+  const usage = usageOf(g);
+  const began = () => Number(g.s.db.prepare("SELECT started_at FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(COORD)!.started_at);
+  for (const [i, input] of [100, 400].entries()) {
+    await g.ask("a", `Question ${i}.`, "decision");
+    await g.pass();
+    assert.equal(g.left().length, i + 1);
+    await g.comes(async () => {
+      // Right at its start: the same moment the turn before it is closed at.
+      usage(`turn${i}`, began(), input, 0, 0, 10);
+      await g.reading();
+    });
+    for (let n = 0; n < 4; n++) {
+      g.s.pass(11_000);
+      await g.s.timers();
+    }
+  }
+  const { tokens, unmeasured, recent } = g.report();
+  assert.deepEqual(
+    recent.map((w) => w.tokens?.input),
+    [400, 100],
+  );
+  assert.deepEqual([tokens, unmeasured], [{ input: 500, cached: 0, output: 20 }, 0]);
 });
 
 test("the coordinator's wake-up is a fixed text with its own id, and names the one tool it decides with", () => {

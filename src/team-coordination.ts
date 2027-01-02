@@ -89,7 +89,8 @@ const ESCALATE = "Nothing changed. Escalate to the owner.";
 /** How much of the waiting plans one reading shows, in characters. A plan may hold 64 KB, and every run may have one. */
 const PLANS_SHOWN = 12_000;
 const PLAN_APART = "Its tasks are too long to show beside everything else. Call team_coordinate with its id as plan, and no act, to read them.";
-const PLAN_HIDDEN = "The owner hid that workstream from agents, so its tasks aren't shown. Leave it to the owner.";
+/** What keeps a plan from the coordinator for now and may pass. Every other refusal of one is for good. */
+const PASSES: readonly string[] = ["run-paused", "workstream-hidden"];
 
 const WHY: Record<CoordinationStop, string> = {
   none: "The owner hasn't written an authority for you in this project. Nothing changed.",
@@ -925,7 +926,8 @@ export class TeamCoordination {
     this.deps.plans.approve(ident(asked.args.plan, "the plan"), whole(asked.seen.plan, "seen.plan"), {
       allowed: s.allowed,
       check: ({ run, proposal, scope }) => {
-        const why = this.planRefusal(s, { project: run.project, state: run.state, scope }, proposal);
+        const author = this.db.prepare("SELECT author FROM team_plans WHERE id = ?").get(asked.args.plan as string)?.author;
+        const why = this.planRefusal(s, { project: run.project, state: run.state, scope }, proposal, author);
         if (why) throw why;
       },
       done: ({ run, plan, workstream, tasks }) => {
@@ -944,8 +946,9 @@ export class TeamCoordination {
   }
 
   /** Why this coordinator may not decide a waiting plan, or null: the same answer for the reading and for the act. */
-  private planRefusal(s: Standing, run: { project: string; state: string; scope: string }, proposal: PlanProposal): ClaimError | null {
+  private planRefusal(s: Standing, run: { project: string; state: string; scope: string }, proposal: PlanProposal, author: unknown): ClaimError | null {
     if (run.project !== s.row.project) return new ClaimError("unknown", "There's no such plan in this project.");
+    if (author === "owner") return new ClaimError("owners-plan", "The owner wrote that revision of the plan, so it is the owner's to decide. Nothing changed.");
     if (!run.scope) return new ClaimError("outside-authority", `That run is led for the whole project: its plan is the owner's to decide. ${ESCALATE}`);
     if (!s.scope.has(run.scope)) return new ClaimError("outside-authority", `That run is outside your authority's scope. ${ESCALATE}`);
     if (run.state !== "running") return new ClaimError("run-paused", "That run is paused. Its plan waits for the owner. Nothing changed.");
@@ -953,6 +956,9 @@ export class TeamCoordination {
       return new ClaimError("apart", "That plan names you to do or to review a task, so it isn't yours to approve. Nothing changed. Escalate to the owner.");
     if (this.tookPart(s.row.project, run.scope, s.who.session))
       return new ClaimError("apart", "You have or had a part in that workstream, so its plan isn't yours to approve. Nothing changed. Escalate to the owner.");
+    // Last, as it may pass: what the coordinator can't be shown it can't decide either.
+    if (hiddenScope(this.db, run.scope) !== null)
+      return new ClaimError("workstream-hidden", "The owner hid that workstream from agents, so its plan is the owner's to decide for now. Nothing changed.");
     return null;
   }
 
@@ -1255,10 +1261,7 @@ export class TeamCoordination {
     return this.deps.sessions ? untold(tasks, proposal, this.deps.sessions) : tasks;
   }
 
-  /**
-   * Whether the coordinator may decide a run's waiting plan, by the rule its own act is refused by. Later: also while
-   * the owner hides the workstream from agents, as the plan can't be read then.
-   */
+  /** Whether the coordinator may decide a run's waiting plan an agent wrote, by the rule its own act is refused by. */
   decidesPlan(run: string, proposal: PlanProposal, at = this.clock()): "may" | "later" | "no" {
     const r = this.db.prepare("SELECT project, state, leader_scope FROM team_runs WHERE id = ?").get(run) as
       | { project: string; state: string; leader_scope: string }
@@ -1267,9 +1270,8 @@ export class TeamCoordination {
     const s = this.attendant(r.project, at);
     if (typeof s === "string") return s;
     if (!s.powers.plans) return "no";
-    const refused = this.planRefusal(s, { project: r.project, state: r.state, scope: r.leader_scope }, proposal);
-    if (!refused) return hiddenScope(this.db, r.leader_scope) === null ? "may" : "later";
-    return refused.code === "run-paused" ? "later" : "no";
+    const refused = this.planRefusal(s, { project: r.project, state: r.state, scope: r.leader_scope }, proposal, "session");
+    return !refused ? "may" : PASSES.includes(refused.code) ? "later" : "no";
   }
 
   /**
@@ -1349,18 +1351,30 @@ export class TeamCoordination {
     const plans = (
       this.db
         .prepare(
-          `SELECT p.id, p.revision, p.proposal, r.id AS run, r.project, r.state, r.leader_scope FROM team_plans p JOIN team_runs r ON r.id = p.run
+          `SELECT p.id, p.revision, p.proposal, p.author, r.id AS run, r.project, r.state, r.leader_scope FROM team_plans p JOIN team_runs r ON r.id = p.run
             WHERE r.project = ? AND r.state <> 'ended' AND p.state = 'proposed' ORDER BY p.proposed_at`,
         )
-        .all(mine.project) as Array<{ id: string; revision: number; proposal: string; run: string; project: string; state: string; leader_scope: string }>
+        .all(mine.project) as Array<{
+        id: string;
+        revision: number;
+        proposal: string;
+        author: string;
+        run: string;
+        project: string;
+        state: string;
+        leader_scope: string;
+      }>
     ).map((p) => {
       const proposal = JSON.parse(p.proposal) as PlanProposal;
-      const refused = !s.powers.plans
-        ? new ClaimError("outside-authority", "Your authority doesn't grant plans.")
-        : this.planRefusal(s, { project: p.project, state: p.state, scope: p.leader_scope }, proposal);
-      // What it may decide it can read, and only that.
+      // Nothing may be decided under an authority that doesn't stand at this moment, whatever it says.
+      const refused =
+        why !== null
+          ? new ClaimError("no-authority", WHY[why])
+          : !s.powers.plans
+            ? new ClaimError("outside-authority", "Your authority doesn't grant plans.")
+            : this.planRefusal(s, { project: p.project, state: p.state, scope: p.leader_scope }, proposal, p.author);
+      // What it may decide now it can read, and only that.
       const shown = () => {
-        if (hiddenScope(this.db, p.leader_scope) !== null) return { unread: PLAN_HIDDEN };
         const tasks = this.tasksOf(proposal);
         if (p.id === wanted) return { tasks };
         const size = JSON.stringify(tasks).length;
