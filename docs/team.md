@@ -386,7 +386,7 @@ Each item says whether that call would be refused now, and why (`stop`). The ans
 
 | `stop.how` | For example | What follows |
 |---|---|---|
-| `no` | No role to review, access revoked, no room left for a note on the claim (`note-cap`), an agent that isn't given the tool | The session isn't asked. A task that is stuck by it is listed for the owner |
+| `no` | No role to review, access revoked, no room left on the claim even for a completion proposal (`note-cap`), an agent that isn't given the tool | The session isn't asked. A task that is stuck by it is listed for the owner |
 | `later` | No room for another claim, or the session's writes for the minute are used up | The cause waits and is tried again |
 | `unknown` | The project's folder can't be read, or how two sessions are related can't be told | The same, and the owner is shown the task |
 
@@ -915,7 +915,7 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 | `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one, or is no longer at work in a turn with no recorded end), `circular` (the task it waits for waits for it) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
 | `waits-in-circle` | It isn't blocked itself, and depends on a task whose worker waits for it. A message to that worker settles it, or taking the dependency away (`edit-task`) |
 | `dependency-cancelled` | It depends on a task that was cancelled, in the run or outside it, so nobody will ever do that. Taking the dependency away (`edit-task`) and approving the task settles it, or reopening the cancelled one |
-| `worker-cannot-report` | Its session holds it and can't propose its completion, which `report_progress` would refuse. `listed.last` says why: `note-cap` (the claim has every note it may) or `no-tool`. Ending the claim settles it |
+| `worker-cannot-report` | Its session holds it and can't propose its completion, which `report_progress` would refuse. `listed.last` says why: `note-cap` or `no-tool`. Ending the claim settles it. A claim that has every note it may (`notesPerClaim`, 50) still takes 5 more reports of how it stands (a completion proposal, a blocker, the return from one, the end of a background wait) and after them 5 more of a completion proposal alone, so `note-cap` means those are used up as well |
 | `worker-cannot-claim` | It is offered to its session, which `claim_task` would refuse, so nobody asks it. `listed.last` says why, such as `no-tool`. The offer stands: the task leaves the list once the session can take it. Naming another session settles it as well (`name-worker`) |
 | `advisory-review` | Its reviewer's verdict doesn't count for the run's rule: it is below the project's review trust, or it was when it was given (`team_review_levels` keeps the level that stood then, written with the verdict). Not said of a verdict from before another reviewer was named |
 | `no-reviewer` | Its proposal waits for a review, and it names no reviewer, so nobody is asked |

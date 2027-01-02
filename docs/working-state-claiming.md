@@ -175,7 +175,7 @@ These are defaults, set per project, and can be changed without a change of desi
 | A pending request expires after | 24 hours |
 | A claim lapses after this long without a progress note | 24 hours |
 | Progress note length | 1,000 characters |
-| Notes per claim | 50 |
+| Notes per claim | 50, and after them 5 reports of how the claim stands (a completion proposal, a blocker, the return from one, the end of a background wait) and 5 more of a completion proposal alone |
 | Evidence links per proposal | 1 to 20, as increment 1's schema allows |
 | Agent write attempts per session per minute | 10 |
 

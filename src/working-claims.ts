@@ -181,6 +181,16 @@ const LIMIT_BOUNDS: Record<keyof ClaimLimits, [number, number]> = {
   workstreamsPerDay: [0, 500],
 };
 
+/**
+ * What a claim still takes once it has every note it may (`notesPerClaim`), or finished work could never be handed in:
+ * a report that says how the claim now stands. That is a completion proposal, a blocker and the return from one, and the
+ * end of a background wait. `standing`: how many more reports it takes of any of these, enough for two blockers, the
+ * return from each and the end of a wait. `proposals`: how many it takes after those, for a completion proposal alone,
+ * so blockers can't use up the room for the work itself: a first proposal and four corrections, which is more than the
+ * two sent back in a row that make a task the owner's.
+ */
+export const NOTES_AT_CAP = Object.freeze({ standing: 5, proposals: 5 });
+
 /** How long refusals with no task, and policy decisions no retained event links to, are kept. */
 export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const RATE_WINDOW_MS = 60_000;
@@ -2057,7 +2067,7 @@ export class WorkClaims {
     const proposing = () => {
       const held = this.holding(caller, project, claimed().id);
       this.requireCoverage(held.task.id);
-      this.noteRoom(held.claim, held.settings.limits);
+      this.noteRoom(held.claim, held.settings.limits, "proposal");
     };
     const calls: Record<Asked["reason"], { tool: string; check: () => unknown }> = {
       "plan-requested": {
@@ -2296,7 +2306,10 @@ export class WorkClaims {
           "stale-revision",
           `The task changed since you read it: it's at revision ${task.revision}. Read it again before proposing completion.`,
         );
-      this.noteRoom(claim, limits);
+      // Whether the report changes how the claim stands, which it may say a few times more than it may write notes.
+      const [blocks, returns] = [progress === "blocked", progress === "in_progress" && claim.progress === "blocked"];
+      const ends = waiting === null && openWait(this.db, claim.id) !== null;
+      this.noteRoom(claim, limits, proposal !== null ? "proposal" : blocks || returns || ends ? "standing" : "note");
       // The proposal names the task's revision by now, so its report is checked against this revision's criteria.
       const progressOf = reported === null ? null : checkedReport(() => progressReport(reported, task));
       const completionOf =
@@ -4705,8 +4718,16 @@ export class WorkClaims {
     if (held >= limits.claimsPerSession) throw new ClaimError("session-cap", `This session already holds ${held} claims, the most it may.`);
   }
 
-  private noteRoom(claim: ClaimRow, limits: ClaimLimits) {
-    if (claim.notes >= limits.notesPerClaim) throw new ClaimError("note-cap", `This claim already has ${claim.notes} notes, the most it may.`);
+  /** Room for one more report on a claim. Past the project's limit only for what NOTES_AT_CAP names. */
+  private noteRoom(claim: ClaimRow, limits: ClaimLimits, says: "note" | "standing" | "proposal") {
+    const standing = limits.notesPerClaim + NOTES_AT_CAP.standing;
+    const most = { note: limits.notesPerClaim, standing, proposal: standing + NOTES_AT_CAP.proposals };
+    if (claim.notes < most[says]) return;
+    const left =
+      claim.notes >= most.proposal
+        ? ""
+        : ` It still takes your completion proposal${claim.notes < standing ? ", a blocker, your return from one, and what a wait you reported came to" : ""}.`;
+    throw new ClaimError("note-cap", `This claim already has ${claim.notes} notes, the most it may.${left}`);
   }
 
   private requestRoom(session: string, limits: ClaimLimits) {
