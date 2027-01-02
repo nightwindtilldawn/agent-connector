@@ -298,6 +298,7 @@ export class Notices {
         const result = await send(
           {
             key: `development:${id}:${before.message ?? "first"}`,
+            project,
             to: { agent: session.slice(0, at), sessionId: session.slice(at + 1) },
             text: NOTICE_TEXT.replace("{id}", id),
             before: () => against("waiting", folder()) ?? null,

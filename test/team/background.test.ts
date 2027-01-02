@@ -10,13 +10,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { Runner } from "../../src/development/command.ts";
+import { captureDelivery } from "../../src/team-delivery.ts";
 import { RESULT_NOTED } from "../../src/team-waits.ts";
 import type { AgentTask, OwnWait } from "../../src/working-claims.ts";
 import { FakeGithub, fails, type Job, passes } from "../development-github.ts";
 import type { Script, TurnContext } from "./agents.ts";
 import { SECOND, wakes } from "./checks.ts";
 import { type Harness, rehearse } from "./harness.ts";
-import { worker } from "./scripts.ts";
+import { leader, worker } from "./scripts.ts";
+import { chainIn, twoStreams } from "./streams.ts";
 import { finish, goalToPlan, openTeamSessions, problems, setUpTeam, shown, sideBySide, TEAM_LEADER, type Team, type TeamOptions } from "./team.ts";
 
 const MINUTE = 60_000;
@@ -368,6 +370,96 @@ test("Team background: a failed check adds no Team wake-up to development coordi
     const end = await finish(h, team.project);
     assert.deepEqual([end.run?.state, end.run?.reason, end.tasks.map((t) => t.status)], ["ended", "completed", ["done", "done", "done"]]);
     assert.equal(completions(h, "a"), 1);
+  }));
+
+// Seen with real sessions on 2 January 2027: in a project with independent workstreams the run refused every message of
+// development coordination to its own worker, as of no assignment. The two failed checks were on record, and told nobody.
+test("Team background: in a project with independent workstreams a failed check wakes the run's own worker, and that run pays for the turn", () =>
+  rehearsed(async (h, github) => {
+    const repo = repository(h);
+    const { owner } = h;
+    const project = h.parts.projects.contactPlacement(h.project)!.project!.id;
+    const s = await twoStreams(h, project);
+    owner.phase = "setup";
+    const settings = { github: true, mode: "coordinate", wake: true };
+    await owner.act("development", "POST", "/api/v1/development/settings", { project, revision: 0, settings });
+    owner.phase = "run";
+    github.run(repo.head("main"), [passes()], "main");
+    h.agents.script(s.leadA, leader({ plan: () => chainIn(s.search, ["a"], s.workA, s.seesA) }));
+    h.agents.script(s.leadB, leader({ plan: () => chainIn(s.billing, ["x"], s.workB, s.seesB) }));
+    const folder = repo.branch(BRANCH);
+    let run: ReturnType<FakeGithub["run"]> | undefined;
+    const heard: string[] = [];
+    h.agents.script(s.workA, async (turn) => {
+      const { news } = (await turn.call("development", { action: "status" })).result as { news: Array<{ kind: string }> };
+      heard.push(...news.map((n) => n.kind));
+      const { tasks } = (await turn.call("list_tasks")).result as { tasks: AgentTask[] };
+      for (const t of tasks) {
+        if (!t.offer || run) continue;
+        const { claim } = (await turn.call("claim_task", { task: t.id, offer: t.offer.id })).result;
+        run = github.run(repo.commit("src/a.txt", "1\n", folder), [{ name: "tests" }], BRANCH);
+        await turn.call("development", { action: "register", branch: BRANCH, task: t.id });
+        await turn.call("report_progress", {
+          claim,
+          progress: "in_progress",
+          note: "The checks run.",
+          waitingOn: { kind: "ci", minutes: 180, note: "My commit's." },
+        });
+      }
+    });
+    // Billing's worker takes its task and is at work on it.
+    h.agents.script(s.workB, async (turn) => void (await turn.call("list_tasks")));
+    const [runA, runB] = [await s.start(s.search, "Make search find a.", 30), await s.start(s.billing, "Bill for x.", 30)];
+    await h.settle();
+    for (const { id } of [runA, runB]) await owner.approvePlan((await owner.plans(id)).card!.plan);
+    await h.settle({ idleAdvances: 0 });
+    assert.ok(run, "the worker took its task and waits for its checks");
+    const used = async () => (await s.runs()).map((r) => [r.id === runA.id ? "search" : "billing", r.turnsUsed]).sort();
+    const pass = async () => {
+      h.advance(61_000);
+      await h.parts.development.pass();
+      await h.agents.run({ turns: 5 });
+    };
+    await pass();
+    const [turns, before] = [turnsOf(h, s.workA), new Map((await used()) as Array<[string, number]>)];
+    assert.deepEqual(heard, []);
+
+    github.now(run!, [fails("tests", "adds two numbers")]);
+    await pass();
+    await pass();
+    assert.deepEqual([heard, turnsOf(h, s.workA)], [["ci-failed"], turns + 1], "told once, in a turn of its own");
+    const after = new Map((await used()) as Array<[string, number]>);
+    assert.deepEqual([after.get("search")! - before.get("search")!, after.get("billing")! - before.get("billing")!], [1, 0]);
+
+    // Only news of the run's own project is one of its turns. Anything else, or what names no project, is refused as before.
+    const to = { agent: s.workA.split(":")[0]!, sessionId: s.workA.slice(s.workA.indexOf(":") + 1) };
+    const bound = (noticeProject?: string) => {
+      const place = { where: () => ({ projects: [project], project, folder: h.project, claimedBy: () => false, apart: () => false }) };
+      h.parts.db.exec("BEGIN");
+      try {
+        const from = { kind: "system", component: "development" } as const;
+        return (
+          captureDelivery(h.parts.db, { from, to, noticeKey: "development:dn-x:first", ...(noticeProject && { noticeProject }) })("m-x", place)?.ok ?? "bound"
+        );
+      } finally {
+        h.parts.db.exec("ROLLBACK");
+      }
+    };
+    assert.deepEqual([bound(project), bound("another project"), bound()], ["bound", false, false]);
+
+    // One that the run can't pay for is not sent, and is there to be read.
+    h.parts.db.prepare("UPDATE team_runs SET turn_limit = turns_used WHERE id = ?").run(runA.id);
+    run = github.run(repo.commit("src/a.txt", "2\n", folder), [fails("tests", "adds two numbers")], BRANCH);
+    await pass();
+    await pass();
+    assert.equal(turnsOf(h, s.workA), turns + 1);
+    assert.deepEqual(
+      h.parts.db
+        .prepare("SELECT state FROM development_notices WHERE session = ? ORDER BY at")
+        .all(s.workA)
+        .map((r) => r.state),
+      ["seen", "waiting"],
+    );
   }));
 
 /** A session that, whenever it is woken, reads what is new to it of its branches: each news once, by kind and class. */

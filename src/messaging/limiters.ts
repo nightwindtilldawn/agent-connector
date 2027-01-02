@@ -69,6 +69,8 @@ export interface DeliveryIntent extends Pick<DeliveryRequest, "from" | "to"> {
   replyTo?: string | null;
   resendOf?: string;
   noticeKey?: string;
+  /** With a notice that is news of a project and of no run: that project. */
+  noticeProject?: string;
   /** With a notice: the time it is decided at, as its sender gave it. */
   now?: number;
 }

@@ -115,6 +115,8 @@ export interface EngineNotice {
   /** The module's own key for this notice: the same key never makes a second message. */
   key: string;
   to: Endpoint;
+  /** The project it is news of, where no run sends it: whoever takes part in a run there is told of it at that run's cost. */
+  project?: string;
   /** Fixed text of the module's own. Never an agent's words. */
   text: string;
   /**
@@ -888,7 +890,7 @@ export class Messenger extends EventEmitter {
     if (known) return journaled(known);
     if (!isEndpoint(notice.to)) return { heldBack: "recipient-visible", reason: "The recipient isn't named as an agent and a session id." };
     const to = { agent: notice.to.agent, sessionId: notice.to.sessionId };
-    const capture = this.capture({ from, to, noticeKey: notice.key, now });
+    const capture = this.capture({ from, to, noticeKey: notice.key, ...(notice.project && { noticeProject: notice.project }), now });
     const recipient = await this.eligibility(to);
     if (recipient && isUnavailable(recipient)) return { heldBack: "unavailable", reason: recipient.reason };
     const policy = this.currentPolicy();

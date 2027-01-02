@@ -105,6 +105,10 @@ function matches(b: Binding, old: Binding | undefined, reply = false): boolean {
         b.sender_epoch === old.sender_epoch;
 }
 
+/** Whether this run is under way in this project. */
+const runs = (db: Db, run: string, project: string | undefined) =>
+  project !== undefined && !!db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND project = ? AND state <> 'ended'").get(run, project);
+
 /** Capture before the first await, then validate and bind in the transaction that holds or accepts the message. */
 export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string, place: RecipientPlace) => LimitRefusal | null {
   if (intent.from.kind === "user") return () => null;
@@ -141,7 +145,9 @@ export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string, pl
           ? ((scoped ? attendingWake(db, intent.noticeKey, b.recipient, at) : null) ?? arbitratingWake(db, intent.noticeKey, b.recipient, at))
           : null;
       if (attends) Object.assign(b, attends);
-      else if ((b.run || scoped) && wake?.run !== b.run) return changed();
+      // News of a project, such as a failed check of a branch, names no run. It is for whoever works there, so the run of
+      // its recipient pays for the turn, as a project's single run does, and only a run of that very project.
+      else if ((b.run || scoped) && wake?.run !== b.run && !(b.run && !wake && runs(db, b.run, intent.noticeProject))) return changed();
     }
     if (!initial(b)) {
       // Only a coordinator's or an arbiter's wake-up names what it attends. Every other binding is written as it always was.
