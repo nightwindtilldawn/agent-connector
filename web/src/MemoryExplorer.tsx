@@ -502,7 +502,7 @@ export default function MemoryExplorer({ changes, enrollment, root, close }: { c
         <InfoHelp label="About the memory viewer">
           This desktop view refreshes automatically. Press Ctrl+K to search.{" "}
           {universal
-            ? "Only you can see this combined graph. Topics come from category headings or recurring words. Larger dots have more links. Solid lines show citations and versions. Dashed lines suggest connections from shared sources or words. A reported correction refers to an exact revision and digest. No link verifies a claim."
+            ? "Only you can see this combined graph. Scroll over a point to zoom. Drag the background or use Shift with arrow keys to pan. Fit graph shows all filtered records. Topics come from category headings or recurring words. Larger dots have more links. Solid lines show citations and versions. Dashed lines suggest connections from shared sources or words. A reported correction refers to an exact revision and digest. No link verifies a claim."
             : scopeHelp[scope]}
         </InfoHelp>
         <IconButton label="Close memory viewer" icon={<CloseIcon />} onClick={close} />

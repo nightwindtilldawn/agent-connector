@@ -77,12 +77,104 @@ app.whenReady().then(async () => {
         await shot("topics");
         await wait("document.querySelectorAll('.mx-sky line[data-tone=correction]').length===1");
         await wait("document.querySelectorAll('.mx-sky line[data-tone=suggested]').length>0");
-        await wait("document.querySelector('.mx-network [aria-label=\"Zoom out\"]').disabled");
+        await wait("document.querySelector('.mx-tools [aria-label=\"Reset graph zoom\"]').innerText==='100%'");
         const collisions = await run(`(() => {
           const boxes = [...document.querySelectorAll('.mx-star button,.mx-caption,.mx-topic strong')].map(el=>({...el.getBoundingClientRect().toJSON(),tag:el.tagName}));
           return boxes.flatMap((b,i)=>boxes.slice(i+1).filter(c=>Math.min(b.right,c.right)-Math.max(b.left,c.left)>1 && Math.min(b.bottom,c.bottom)-Math.max(b.top,c.top)>1).map(c=>[b,c])).slice(0,2);
         })()`);
         if(collisions.length) throw Error("Overlapping graph controls or captions: "+JSON.stringify(collisions));
+        const box = () => run(`(() => {
+          const sky = document.querySelector('.mx-sky').getBoundingClientRect();
+          const port = document.querySelector('.mx-universe').getBoundingClientRect();
+          return {x:sky.x-port.x,y:sky.y-port.y,w:sky.width,h:sky.height,pw:port.width,ph:port.height,
+            selected:document.querySelector('.mx-star [aria-pressed=true]').dataset.node};
+        })()`);
+        const before = await box();
+        if (size === "wide") {
+          const p = await run(`(() => {
+            const b=document.querySelector('.mx-universe').getBoundingClientRect();
+            for(let y=Math.floor(b.y+70);y<b.bottom-80;y+=12)for(let x=Math.floor(b.x+120);x<b.right-80;x+=12){
+              const el=document.elementFromPoint(x,y);
+              if(el?.classList.contains('mx-sky'))return {x,y,dx:x-b.x,dy:y-b.y};
+            }
+          })()`);
+          if(!p) throw Error("No drag surface");
+          const {x,y}=p;
+          web.sendInputEvent({type:'mouseMove',x,y});
+          web.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,x,y});
+          web.sendInputEvent({type:'mouseMove',modifiers:['leftButtonDown'],x:x+41,y:y+29});
+          web.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:x+41,y:y+29});
+          await sleep(180);
+          const moved=await box();
+          if(Math.abs(moved.x-before.x-41)>1||Math.abs(moved.y-before.y-29)>1||moved.selected!==before.selected)throw Error("Pan at 100% failed "+JSON.stringify({before,moved}));
+          const wheel=async deltaY=>{
+            web.sendInputEvent({type:"mouseMove",x,y});
+            web.sendInputEvent({type:"mouseWheel",x,y,deltaX:0,deltaY,canScroll:true});
+            await sleep(350);
+            const b=await box();
+            const drift=Math.hypot(p.dx-(b.x+(p.dx-moved.x)*b.w/moved.w),p.dy-(b.y+(p.dy-moved.y)*b.h/moved.h));
+            console.log("Cursor drift (CSS px)",drift);
+            if(drift>1||b.selected!==before.selected)throw Error("Lost wheel anchor or selection");
+            return b;
+          };
+          if((await wheel(120)).w<=moved.w)throw Error("Wheel did not zoom in");
+          await shot("anchored");
+          if(Math.abs((await wheel(-120)).w-moved.w)>1)throw Error("Wheel did not reverse");
+          await run(`(() => {
+            const el=document.querySelector(".mx-universe");
+            const send=extra=>el.dispatchEvent(new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY:-3,deltaMode:1,...extra}));
+            if(!send({ctrlKey:true})||!send({shiftKey:true})||send({}))throw Error("Wheel scope");
+          })()`);
+          await sleep(260);
+          if((await box()).w<=moved.w)throw Error("Line wheel did not zoom in");
+          // One event per frame. Restarting the animation clock on every
+          // event can leave the view frozen until the stream finishes.
+          const stream=await run(`(async()=>{
+            const port=document.querySelector(".mx-universe"),sky=port.firstElementChild;
+            const widths=[];
+            for(let i=0;i<12;i++){
+              await new Promise(requestAnimationFrame);
+              widths.push(sky.getBoundingClientRect().width);
+              port.dispatchEvent(new WheelEvent("wheel",{cancelable:true,deltaY:-12,clientX:${x},clientY:${y}}));
+            }
+            return widths;
+          })()`);
+          if(stream[10]<=stream[0]+5)throw Error("Sustained wheel stalled "+stream.join(","));
+          await sleep(350);
+        }
+        if(size!=="wide") await run("document.querySelector('.mx-tools').scrollIntoView({block:'end'})");
+        await action("Fit graph");
+        await sleep(180);
+        const fitted=await box();
+        if(fitted.selected!==before.selected || fitted.x < -1 || fitted.y < -1 || Math.abs(2*fitted.x+fitted.w-fitted.pw)>1 || Math.abs(2*fitted.y+fitted.h-fitted.ph)>1)throw Error("Fit "+JSON.stringify(fitted));
+        await wait("document.querySelector('.mx-network [aria-label=\"Zoom out\"]').disabled");
+        if(size==="compact"||size==="zoom") await wait(`(() => {
+          const b=document.querySelector('.mx-sky').getBoundingClientRect();
+          return b.top>=document.querySelector('.mx-toolbar').getBoundingClientRect().bottom-1 && b.bottom<=innerHeight+1;
+        })()`);
+        await shot("fit");
+        if(fitted.w<before.w-1){
+          if(size==="narrow"){
+            const aim = await run(`(() => {
+              const b=document.querySelector('.mx-overview').getBoundingClientRect();
+              const x=Math.round(b.x+b.width*.34),y=Math.round(b.y+b.height*.65);
+              return {x,y,dx:x-b.x,dy:y-b.y};
+            })()`);
+            const {x,y}=aim;
+            web.sendInputEvent({type:"mouseMove",x,y});
+            web.sendInputEvent({type:"mouseDown",x,y,button:"left",clickCount:1});
+            web.sendInputEvent({type:"mouseUp",x,y,button:"left",clickCount:1});
+            await wait("!document.querySelector('.mx-sky').inert");
+            const detail=await box();
+            if(Math.hypot(aim.dx-detail.x-(aim.dx-fitted.x)*detail.w/fitted.w,aim.dy-detail.y-(aim.dy-fitted.y)*detail.h/fitted.h)>1)throw Error("Overview click lost its anchor");
+            await action("Fit graph");
+          }
+          await click("document.querySelector('.mx-overview')");
+          await wait("!document.querySelector('.mx-sky').inert");
+          await wait("document.activeElement?.dataset.node");
+          const entered=await box();
+          if(Math.abs(entered.w-before.w)>1)throw Error("Overview did not return to interactive scale");
+        }
         const choose = value => run(`(()=>{const s=document.querySelector('.mx-network select');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
         await choose("Team");
         await wait("document.querySelectorAll('.mx-star button').length<40 && document.querySelectorAll('.mx-star button').length>10");
@@ -103,6 +195,13 @@ app.whenReady().then(async () => {
           await wait("document.querySelector('.mx-inspect').innerText.includes('Reported correction from')");
           const selected=".mx-star button[aria-pressed=true]";
           const pos=()=>run(`(()=>{const b=document.querySelector('${selected}').getBoundingClientRect();return {x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2)}})()`);
+          const unpanned=await pos();
+          web.sendInputEvent({type:"keyDown",keyCode:"Right",modifiers:["shift"]});
+          web.sendInputEvent({type:"keyUp",keyCode:"Right",modifiers:["shift"]});
+          await sleep(150);
+          if(Math.abs(unpanned.x-(await pos()).x-60)>1)throw Error("Keyboard pan failed");
+          await action("Fit graph");
+          await sleep(150);
           const p=await pos();
           web.sendInputEvent({type:'mouseMove',...p});
           web.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});
@@ -110,6 +209,9 @@ app.whenReady().then(async () => {
           web.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:p.x+45,y:p.y-40});
           await sleep(220);
           if((await pos()).x-p.x<40)throw Error("Node did not move");
+          await action("Fit graph");
+          await sleep(120);
+          if((await pos()).x-p.x<40)throw Error("Fit discarded a manual node position");
           await action("100%");
           await sleep(150);
           if(Math.abs((await pos()).x-p.x)>1)throw Error("Reset did not restore node");
