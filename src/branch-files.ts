@@ -8,6 +8,8 @@
 // two looks at a folder it says at which commit each branch was left, and that commit says whether the file was still
 // there. What was committed on a branch before it was left is told too: the folder doesn't show it any more. So is a file
 // that came in between two looks, with a branch or a merge, and was taken out again before the second: neither look had it.
+// And so is one that was changed by a commit on the branch that stays checked out, where the folder held the very same
+// before, from the branch it was on: both looks have it, and the branch has something it didn't have.
 import { execFile, type ExecFileException } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
@@ -34,12 +36,14 @@ export interface LeftBehind {
   /** Of the files that are gone, those that went with a branch which still has them. */
   went: ReadonlySet<string>;
   /**
-   * What was committed on a branch before it was left, and differs from what the folder held at the first look. And each
-   * file that neither look can have shown: gone by a commit made here, or from the folder alone, though the branch had it.
+   * What was committed on a branch before it was left, and differs from what the folder held at the first look. What
+   * commits made here changed on the branch that is still checked out, where the folder doesn't show it. And each file
+   * that neither look can have shown: gone by a commit made here, or from the folder alone, though the branch had it.
    */
   committed: readonly Changed[];
 }
 const NOTHING: LeftBehind = { went: new Set(), committed: [] };
+type Held = (paths: readonly string[]) => Promise<ReadonlyMap<string, readonly string[]>>;
 
 interface Move {
   from: string;
@@ -201,23 +205,70 @@ async function changedBy(folder: string, made: readonly Made[], ms: number): Pro
   return of;
 }
 
+/** What differs between two commits in the folder. */
+async function changedIn(folder: string, from: string, to: string, ms: number): Promise<Changed[]> {
+  const parts = (await ask(folder, ["diff-tree", "-r", "-M", "-z", "--no-ext-diff", "--relative", "--name-status", from, to], ms)).split("\0");
+  const its: Changed[] = [];
+  for (let i = 0; i + 1 < parts.length; ) {
+    const letter = parts[i++][0];
+    if (letter === "R" || letter === "C") its.push({ status: "R", old: parts[i++], path: parts[i++] });
+    else its.push({ status: letter === "A" || letter === "D" ? letter : "M", path: parts[i++] });
+  }
+  return its;
+}
+
+/**
+ * What commits made here changed on the branch that is still checked out, as it stands there now: `renamed` are the
+ * paths that renamed files had before. What only came in, with a merge or a reset, others had committed. A commit that
+ * was only put on another base changed nothing where the branch had the same before. And what the folder held at the
+ * first look, in no commit yet, was only committed since.
+ */
+async function changedHere(
+  folder: string,
+  stays: readonly Stay[],
+  by: ReadonlyMap<string, readonly Changed[]>,
+  held: Held,
+  ms: number,
+): Promise<{ files: Changed[]; renamed: ReadonlySet<string> }> {
+  const here = stays.at(-1)!;
+  // For each path the branch's commit before each replay of a commit that changed it, or nothing for a new commit.
+  const touched = new Map<string, Array<string | undefined>>();
+  for (const made of here.made)
+    for (const f of by.get(made.commit) ?? [])
+      for (const path of f.old ? [f.path, f.old] : [f.path]) touched.set(path, [...(touched.get(path) ?? []), made.was]);
+  if (!touched.size || here.start === here.end) return { files: [], renamed: new Set() };
+  const net = (await changedIn(folder, here.start, here.end, ms)).filter((f) => f.status !== "D" && [f.path, f.old].some((p) => p && touched.has(p)));
+  // A name that can't be asked about is told, and so is every one past the most.
+  const names = net
+    .map((f) => f.path)
+    .filter((path) => !/[\r\n]/.test(path))
+    .slice(0, ASKED_MOST);
+  const first = stays[0].start;
+  const [had, at] = [await held(names), await filesAt(folder, [first, here.end, ...here.made.flatMap((m) => m.was ?? [])], names, ms)];
+  const files = net.filter(({ path }) => {
+    const now = at(here.end, path);
+    if (now === null) return true;
+    if (touched.get(path)?.every((was) => was && at(was, path) === now)) return false;
+    return !(had.get(path)?.includes(now) && at(first, path) !== now);
+  });
+  return { files, renamed: new Set(net.flatMap((f) => f.old ?? [])) };
+}
+
 /**
  * The files that commits made here took out of a branch, and those missing from the folder alone while its branch has
  * them. Two looks don't show one that came in between them, with a branch or a merge, nor one that the folder still
- * has. `told`: those that are known to be gone already.
+ * has. `told`: those that are known to be gone already. `renamed`: the paths that renamed files had before, in each stay
+ * and between the looks (null).
  */
 async function goneUnseen(
   folder: string,
   stays: readonly Stay[],
+  by: ReadonlyMap<string, readonly Changed[]>,
   told: ReadonlySet<string>,
-  held: (paths: readonly string[]) => Promise<ReadonlyMap<string, readonly string[]>>,
+  renamed: ReadonlyMap<Stay | null, ReadonlySet<string>>,
+  held: Held,
   ms: number,
 ): Promise<string[]> {
-  const by = await changedBy(
-    folder,
-    stays.flatMap((s) => s.made),
-    ms,
-  );
   const last = stays.at(-1)!;
   const missing = await ask(folder, ["diff-index", "-z", "--no-ext-diff", "--relative", "--name-only", "--diff-filter=D", last.end], ms);
   const found: Array<{ path: string; stay?: Stay; was?: string }> = missing.split("\0").flatMap((path) => (path ? [{ path }] : []));
@@ -226,8 +277,12 @@ async function goneUnseen(
     const own = new Set<string>();
     for (const made of stay.made)
       for (const f of by.get(made.commit) ?? []) {
-        if (f.status === "A" || (f.status === "R" && own.delete(f.old!))) own.add(f.path);
-        if (f.status === "D" && !own.delete(f.path)) found.push({ path: f.path, stay, was: made.was });
+        const gone = f.status === "D" ? f.path : f.status === "R" ? f.old! : null;
+        const mine = gone !== null && own.delete(gone);
+        if (f.status === "A" || (f.status === "R" && mine)) own.add(f.path);
+        // A file that has another name now is told under that one, if at all. It wasn't deleted.
+        const named = f.status === "R" && [null, stay].some((of) => renamed.get(of)?.has(f.old!));
+        if (gone !== null && !mine && !named) found.push({ path: gone, stay, was: made.was });
       }
   }
   const asked = found.filter((f) => !told.has(f.path));
@@ -245,7 +300,8 @@ async function goneUnseen(
 
 /**
  * What the branches show that a checkout left between two looks at its folder (`headMark`, taken after each).
- * `held`: the ids git would give what the folder held at the first look at each of these paths.
+ * `changed`: what differs between the two looks. `held`: the ids git would give what the folder held at the first look
+ * at each of these paths.
  *
  * A file that is gone went with its branch only where all of this holds:
  * - The commit at which the branch of the first look was left has it. So nobody had taken it out of that branch.
@@ -258,8 +314,8 @@ async function goneUnseen(
 export async function leftBehind(
   folder: string,
   marks: { from: string | null; to: string | null },
-  gone: readonly string[],
-  held: (paths: readonly string[]) => Promise<ReadonlyMap<string, readonly string[]>>,
+  changed: readonly Changed[],
+  held: Held,
   ms = 10_000,
 ): Promise<LeftBehind> {
   const { from, to } = marks;
@@ -269,16 +325,12 @@ export async function leftBehind(
   const [first] = all;
 
   const committed: Changed[] = [];
+  const before = (files: readonly Changed[]) => new Set(files.flatMap((f) => f.old ?? []));
+  const renamed = new Map<Stay | null, ReadonlySet<string>>([[null, before(changed)]]);
   for (const stay of stays) {
     if (stay.start === stay.end) continue;
-    const args = ["diff-tree", "-r", "-M", "-z", "--no-ext-diff", "--relative", "--name-status", stay.start, stay.end];
-    const parts = (await ask(folder, args, ms)).split("\0");
-    const its: Changed[] = [];
-    for (let i = 0; i + 1 < parts.length; ) {
-      const letter = parts[i++][0];
-      if (letter === "R" || letter === "C") its.push({ status: "R", old: parts[i++], path: parts[i++] });
-      else its.push({ status: letter === "A" || letter === "D" ? letter : "M", path: parts[i++] });
-    }
+    const its = await changedIn(folder, stay.start, stay.end, ms);
+    renamed.set(stay, before(its));
     if (stay !== first) {
       committed.push(...its);
       continue;
@@ -298,9 +350,19 @@ export async function leftBehind(
     committed.push(...its.filter((f) => !same.has(f)));
   }
 
+  const by = await changedBy(
+    folder,
+    all.flatMap((s) => s.made),
+    ms,
+  );
+  const here = await changedHere(folder, all, by, held, ms);
+  const shown = new Set(changed.flatMap((f) => [f.path, f.old ?? []].flat()));
+  committed.push(...here.files.filter((f) => !shown.has(f.path) || (f.old && !shown.has(f.old))));
+  renamed.set(last, here.renamed);
   const told = new Set(committed.flatMap((f) => (f.status === "D" ? [f.path] : [])));
-  for (const path of await goneUnseen(folder, all, told, held, ms)) committed.push({ status: "D", path });
+  for (const path of await goneUnseen(folder, all, by, told, renamed, held, ms)) committed.push({ status: "D", path });
 
+  const gone = changed.flatMap((f) => (f.status === "D" ? [f.path] : []));
   const asked = gone.length > ASKED_MOST ? [] : gone.filter((path) => !/[\r\n]/.test(path));
   const went = new Set<string>();
   if (stays.length && asked.length && (await ask(folder, ["for-each-ref", "--count=1", "--contains", first.end, "refs/heads", "refs/remotes"], ms)).trim()) {

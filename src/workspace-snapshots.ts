@@ -13,7 +13,7 @@
 // whole workspaces that are a drive, a home folder or one of its top folders,
 // or too large (over MAX_FILES).
 import { execFile } from "node:child_process";
-import { contentId, type LeftBehind, leftBehind } from "./branch-files.ts";
+import { type Changed, contentId, type LeftBehind, leftBehind } from "./branch-files.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -561,11 +561,11 @@ export class WorkspaceSnapshots {
 
   /**
    * Of the files that are gone from a workspace since a snapshot, those that went with a branch it left and weren't
-   * deleted, and what was committed there before (src/branch-files.ts). `marks`: where its HEAD stood right after that
-   * snapshot, and after the later one.
+   * deleted, and what was committed meanwhile that the folder doesn't show (src/branch-files.ts). `marks`: where its
+   * HEAD stood right after that snapshot, and after the later one. `changed`: what differs between the two.
    */
-  leftBehind(cwd: string, tree: string, marks: { from: string | null; to: string | null }, gone: readonly string[]): Promise<LeftBehind> {
-    return leftBehind(cwd, marks, gone, (paths) => this.heldIds(cwd, tree, paths));
+  leftBehind(cwd: string, tree: string, marks: { from: string | null; to: string | null }, changed: readonly Changed[]): Promise<LeftBehind> {
+    return leftBehind(cwd, marks, changed, (paths) => this.heldIds(cwd, tree, paths));
   }
 
   /** For each of these files a snapshot holds, the ids git would give it: as it is there, and with the line endings a repository may keep. */

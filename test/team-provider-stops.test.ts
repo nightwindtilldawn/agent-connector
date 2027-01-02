@@ -244,7 +244,9 @@ let resetAt: number | null = null;
 // for the worker, and the end of that wait bought one try more, without end.
 test("a worker stopped as often as it is asked again is listed also while its branch's checks still run", () =>
   within({}, async (s) => {
-    const { run } = await begun(s);
+    const { run, ids } = await begun(s);
+    // It holds the task, so that it is asked for its work, which may wait for checks.
+    await nextTurn(s, WORKER, async (session) => void (await s.accept(ids.one!, session)));
     let asked = 0;
     // A check of its branch runs all the while, as development coordination would say it (host.waitsOnChecks).
     const host = (s.workClaims as unknown as { teamHost: { waitsOnChecks: () => boolean } }).teamHost;
@@ -258,7 +260,31 @@ test("a worker stopped as often as it is asked again is listed also while its br
       if (i < PROVIDER_TRIES - 1) assert.equal(s.workClaims.runTasks(run)[0]!.listed, null, `after try ${i + 1}`);
     }
     await s.timers();
-    assert.deepEqual([asked, s.workClaims.runTasks(run)[0]!.listed?.reason], [0, "stalled"]);
+    const { listed } = s.workClaims.runTasks(run)[0]!;
+    assert.deepEqual([asked, listed?.reason, listed?.last], [0, "stalled", "work-open"]);
+    assert.equal(await nextTurn(s, WORKER, s.read, 300), null);
+  }));
+
+// Found by the third review: a word on its progress in the last of those turns bought one try more, and each time again.
+test("a worker that reports before its provider stops it isn't asked more often for that", () =>
+  within({}, async (s) => {
+    const { run, ids } = await begun(s);
+    let claim = "";
+    await nextTurn(s, WORKER, async (session) => void (claim = await s.accept(ids.one!, session)));
+    for (let i = 0; i < PROVIDER_TRIES; i++) {
+      s.endings.set(WORKER, i % 3 ? "usage-limit" : "error");
+      const says = async (session: string) => void (await s.call(session, "report_progress", { claim, note: `Step ${i + 1}.` }));
+      assert.ok((await nextTurn(s, WORKER, says))! <= 61, `try ${i + 1}`);
+      if (i < PROVIDER_TRIES - 1) assert.equal(s.workClaims.runTasks(run)[0]!.listed, null, `after try ${i + 1}`);
+    }
+    await s.timers();
+    console.log(
+      JSON.stringify(s.workClaims.runTasks(run)[0]),
+      JSON.stringify(s.db.prepare("SELECT id, started_at, ended_at, ended, closed_by FROM turn_records WHERE session = ?").all(WORKER)),
+      JSON.stringify(providerStop(s.db, WORKER, Date.now())),
+      JSON.stringify(s.waiting),
+    );
+    assert.equal(s.workClaims.runTasks(run)[0]!.listed?.reason, "stalled");
     assert.equal(await nextTurn(s, WORKER, s.read, 300), null);
   }));
 

@@ -2657,7 +2657,10 @@ export class TeamWork {
           place: string | null;
         }
       | undefined;
-    const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean }> | null>(row?.files ?? null, null);
+    const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean; before?: boolean }> | null>(
+      row?.files ?? null,
+      null,
+    );
     const beside = parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(row?.beside ?? null, null);
     const files = new Map<string, { path: string; status: string; concern?: string; around?: true }>();
     const add = ({ path, status, concern }: TeamFinding["files"][number], its: boolean) => {
@@ -2670,7 +2673,8 @@ export class TeamWork {
     for (const f of own ?? []) {
       if (f.branch) continue;
       const file = changedFile(f, row?.place ?? "");
-      add(file, (shared || f.attributed !== false) && (!others?.may(file.path) || (shared ? f.attributed === true : others.named(f))));
+      // One that stood so when the turn before was measured isn't known to be this one's.
+      add(file, !f.before && (shared || f.attributed !== false) && (!others?.may(file.path) || (shared ? f.attributed === true : others.named(f))));
     }
     const whole = own !== null && beside !== null && (row?.status === "complete" || shared);
     if (own === null && !files.size) return { files: null };

@@ -543,9 +543,9 @@ test("a task the plan leaves to the owner is still its worker's to do and its re
         [["review-ready"], ["review-ready"]],
       ],
     );
-    // The turn that was cut off held the task, so what it changed can't be known in full either.
+    // The turn that was cut off held the task too. It is compared over the restart, so only the plan keeps it for the owner.
     const [view] = s.workClaims.runTasks(run);
-    assert.deepEqual([view!.needsOwner, view!.reviews.at(-1)?.verdict, view!.listed], [["plan", "unassessed"], "approved", null]);
+    assert.deepEqual([view!.needsOwner, view!.reviews.at(-1)?.verdict, view!.listed], [["plan"], "approved", null]);
     assert.deepEqual([s.teamRuns.run(run)!.state, s.causes("task-stalled")], ["running", []]);
     assert.deepEqual(await s.play(allOf(roles)), [], "nobody owes it anything: it waits for the owner");
     await s.confirm(view!.proposal!.id);

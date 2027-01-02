@@ -4,6 +4,7 @@
 // Team had looked at the folder right before the message, and the turn is measured from there.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { TOGETHER_NOTE } from "../src/turn-changes.ts";
 import { folder, found, LEAD, setup, wait, WORKER } from "./team-baselines-setup.ts";
 
 const measured = (s: Awaited<ReturnType<typeof setup>>) =>
@@ -55,6 +56,76 @@ test("what the owner decides is still found in that time: a sensitive file, and 
       [["sensitive-change", "files"]],
       what,
     );
+    await s.stop();
+  }
+});
+
+// Seen in the second long exercise: a leader's message had waited for the end of its builder's turn. The answer to it
+// was over two seconds later, before the folder had been read at its start, and the last look was from minutes before.
+test("a turn that began right at the end of its session's last one and was over at once is measured together with it", async (t) => {
+  for (const [second, held, files] of [
+    [null, "done", []],
+    ["src/quick.js", "done", ["src/quick.js"]],
+    ["src/billing.ts", "open", ["src/billing.ts"]],
+  ] as const) {
+    const s = await setup(folder(t, "ac-right-after-"));
+    const claim = await s.claim();
+    await s.baseline();
+    // No look from right before the second turn: the one before its session's first is older than that.
+    s.turns.turnChanges.earlier = () => undefined;
+    s.log(WORKER, "start");
+    await s.poll();
+    await s.settled();
+    await wait(2);
+    s.write("src/work.js", "one\n");
+    s.log(WORKER, undefined, { used: true });
+    await wait(2);
+    s.log(WORKER, "end");
+    await wait(2);
+    s.log(WORKER, "start");
+    if (second) s.write(second, "two\n");
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    await s.settled();
+    const turns = s.parts.db
+      .prepare(
+        "SELECT t.changes, c.status, c.note, c.files FROM turn_records t LEFT JOIN turn_changes c ON c.id = t.changes_id WHERE t.session = ? ORDER BY t.id",
+      )
+      .all(WORKER)
+      .map((r) => [r.changes, r.status, r.note, (JSON.parse(String(r.files)) as Array<{ path: string; before?: true }>).map((f) => f.path).sort()]);
+    const all = ["src/work.js", ...files].sort();
+    assert.deepEqual(turns, [
+      ["recorded", "complete", null, all],
+      ["recorded", "complete", TOGETHER_NOTE, all],
+    ]);
+    assert.equal(await s.finish(claim), held, JSON.stringify(s.view().found));
+    await s.stop();
+  }
+});
+
+test("a turn right after another that somebody worked beside, or that wasn't measured in full, isn't measured with it", async (t) => {
+  for (const how of ["beside", "late"] as const) {
+    const s = await setup(folder(t, "ac-right-after-not-"));
+    await s.claim();
+    await s.baseline();
+    s.turns.turnChanges.earlier = () => undefined;
+    s.log(WORKER, "start");
+    if (how !== "late") await s.poll();
+    await s.settled();
+    await wait(2);
+    if (how === "beside") s.log(LEAD, undefined, { used: true });
+    s.write("src/work.js", "one\n");
+    await wait(2);
+    s.log(WORKER, "end");
+    await wait(2);
+    s.log(WORKER, "start");
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    await s.settled();
+    const { changes } = s.parts.db.prepare("SELECT changes FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(WORKER) as { changes: string };
+    assert.equal(changes, "none", how);
     await s.stop();
   }
 });

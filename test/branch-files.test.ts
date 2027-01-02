@@ -35,8 +35,9 @@ function world(t: TestContext) {
   const after = async (then: () => void) => {
     const [before, from] = [await shots.snapshot(project), headMark(project)];
     then();
-    const gone = (await shots.changed(project, before, await shots.snapshot(project))).filter((f) => f.status === "D").map((f) => f.path);
-    const left = await shots.leftBehind(project, before, { from, to: headMark(project) }, gone);
+    const changed = await shots.changed(project, before, await shots.snapshot(project));
+    const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
+    const left = await shots.leftBehind(project, before, { from, to: headMark(project) }, changed);
     return { gone, went: [...left.went].sort(), committed: left.committed.map((f) => `${f.status} ${f.old ? `${f.old} > ` : ""}${f.path}`) };
   };
   return { project, write, on, commit, after };
@@ -218,6 +219,84 @@ test("a file that came in between two looks and was deleted there is told, on th
   assert.deepEqual(taken.committed, ["D e/file.js"]);
 });
 
+// Found by the third independent review of 2 January 2027: both looks held the same file, and the branch that stays
+// checked out had it otherwise until a commit made here. Only its deletions were looked for.
+test("what a commit made here changes on the branch that stays checked out is told where the folder doesn't show it", async (t) => {
+  const w = world(t);
+  const text = (n: number) => `${"a line that stays as it is\n".repeat(5)}price ${n}\n`;
+  w.write("pay.js", text(1));
+  w.commit("pay");
+  for (const name of ["a", "b", "c", "d", "e"]) w.on("branch", name);
+  w.write("pay.js", text(2));
+  w.write("new.js", "only on main until now\n".repeat(3));
+  w.commit("main goes on");
+  const on = (branch: string, then: () => void) => {
+    w.on("switch", "-qf", "main");
+    return w.after(() => {
+      w.on("switch", "-q", branch);
+      then();
+    });
+  };
+  const told = (committed: string[]) => ({ gone: [], went: [], committed });
+  const same = await on("a", () => {
+    w.write("pay.js", text(2));
+    w.write("new.js", "only on main until now\n".repeat(3));
+    w.commit("the same as on main");
+  });
+  assert.deepEqual(same, told(["A new.js", "M pay.js"]));
+  // The branch says it also where the folder alone was put back, with no other branch in between.
+  const back = await w.after(() => {
+    w.write("pay.js", text(3));
+    w.commit("three");
+    w.write("pay.js", text(2));
+  });
+  assert.deepEqual(back, told(["M pay.js"]));
+  // Others had committed it: it only comes in.
+  assert.deepEqual(await on("b", () => w.on("merge", "-q", "--no-edit", "main")), told([]), "moved on to main");
+  const merged = await on("c", () => {
+    w.write("own.js", "its own\n");
+    w.commit("own");
+    w.on("merge", "-q", "--no-edit", "main");
+  });
+  assert.deepEqual(merged, told([]), "main merged in");
+  // The branch had it before, and its commit is only put on another base. The folder shows it: main hasn't it.
+  assert.deepEqual(await on("c", () => w.on("rebase", "-q", "main")), told([]));
+  assert.deepEqual(await w.after(() => w.on("commit", "-q", "--allow-empty", "-m", "nothing")), told([]));
+  // Made in the folder before the first look, and committed since, here or on a branch of its own.
+  w.on("switch", "-qf", "main");
+  w.write("pay.js", text(4));
+  const carried = await w.after(() => {
+    w.on("switch", "-qc", "carried");
+    w.commit("four");
+  });
+  assert.deepEqual(carried, told([]));
+  w.write("pay.js", text(5));
+  assert.deepEqual(await w.after(() => w.commit("five")), told([]));
+  // What the folder shows isn't told a second time.
+  const shown = await w.after(() => {
+    w.write("pay.js", text(6));
+    w.commit("six");
+  });
+  assert.deepEqual(shown, told([]));
+  // A file under another name: of both its names, or gone when that is taken out too.
+  w.on("switch", "-qf", "d");
+  w.write("keys/one.js", "a file with a name that matters\n".repeat(4));
+  w.commit("with a key");
+  w.on("branch", "-f", "e");
+  const named = await on("d", () => {
+    w.on("mv", "keys/one.js", "plain.js");
+    w.on("commit", "-qm", "renamed");
+  });
+  assert.deepEqual(named.committed, ["R keys/one.js > plain.js"]);
+  const taken = await on("e", () => {
+    w.on("mv", "keys/one.js", "plain.js");
+    w.on("commit", "-qm", "renamed");
+    w.on("rm", "-q", "plain.js");
+    w.on("commit", "-qm", "away");
+  });
+  assert.ok(taken.committed.includes("D keys/one.js"), taken.committed.join());
+});
+
 test("what was made here and taken out again, put back, or deleted before and only replayed isn't told as a deletion", async (t) => {
   const w = world(t);
   const made = await w.after(() => {
@@ -290,7 +369,8 @@ test("where git can't say what happened nothing is said to have gone with a bran
   const from = headMark(w.project);
   w.on("switch", "-q", "main");
   const marks = { from, to: headMark(w.project) };
-  const went = async (of: typeof marks, gone = ["src/one.js"], ms?: number) => [...(await leftBehind(w.project, of, gone, async () => ids, ms)).went];
+  const away = (path: string) => ({ status: "D", path }) as const;
+  const went = async (of: typeof marks, gone = ["src/one.js"], ms?: number) => [...(await leftBehind(w.project, of, gone.map(away), async () => ids, ms)).went];
   assert.deepEqual(await went(marks), ["src/one.js"]);
   for (const unknown of [
     { from: null, to: marks.to },
@@ -324,7 +404,7 @@ test("a linked worktree is judged by its own record, in a folder of it too", asy
   assert.equal(headMark(tree), from, "what the main checkout does isn't the worktree's");
   mkdirSync(join(tree, "part", "kept"));
   git(tree, "switch", "-q", "--detach", "main");
-  const left = await leftBehind(join(tree, "part"), { from, to: headMark(tree) }, ["one.js"], async () => ids);
+  const left = await leftBehind(join(tree, "part"), { from, to: headMark(tree) }, [{ status: "D", path: "one.js" }], async () => ids);
   assert.deepEqual([...left.went], ["one.js"]);
 });
 
@@ -390,6 +470,34 @@ test("what it deleted on either branch, or changed on the first that is the owne
     git(s.project, "commit", "-qm", "prices");
   };
   assert.deepEqual(await goesOn(t, { before: pays }), ["open", [["sensitive-change", "files", "A billing/prices.js billing"]]]);
+});
+
+test("a change committed on another branch waits for the owner though the folder held the same before, over a restart too", async (t) => {
+  for (const restart of [false, true]) {
+    const root = folder(t, "ac-team-same-");
+    const s = await setup(root, { files: { "billing/prices.js": "2\n" }, repository: "project", tree: true });
+    // A branch on which the file says something else, made in a folder of its own: nothing changes in the project's.
+    const beside = join(root, "beside");
+    git(s.project, "worktree", "add", "-q", "-b", "feature", beside);
+    writeFileSync(join(beside, "billing", "prices.js"), "1\n");
+    git(beside, "commit", "-qam", "other prices");
+    git(beside, "switch", "-q", "--detach");
+    const claim = await s.claim();
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    await s.baseline();
+    if (restart) await s.stop();
+    git(s.project, "switch", "-q", "feature");
+    writeFileSync(join(s.project, "billing", "prices.js"), "2\n");
+    git(s.project, "commit", "-qam", "prices on the feature");
+    if (restart) await s.start();
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    assert.deepEqual([await s.finish(claim), found(s)], ["open", [["sensitive-change", "files", "M billing/prices.js billing"]]], `restart: ${restart}`);
+    await s.stop();
+  }
 });
 
 test("the looks on both sides of an engine restart are compared by where git's record stood at each", async (t) => {

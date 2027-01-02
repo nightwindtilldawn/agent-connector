@@ -1546,15 +1546,14 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   /**
    * What differs between two looks at a folder that always needs the owner: any file that is gone, and any with a
    * sensitive path. Named, as it is judged, by its path from the repository's root. A file that left the folder with
-   * its branch, when the session went on to another, isn't gone, and what was committed on that branch before counts
-   * though the folder doesn't show it any more (src/branch-files.ts).
+   * its branch, when the session went on to another, isn't gone. What was committed meanwhile, on that branch or on
+   * the one it is on now, counts though the folder doesn't show it (src/branch-files.ts).
    */
   private async between(folder: string, from: Look, to: Look): Promise<File[]> {
     const place = this.placeIn(folderKey(folder));
     const files: File[] = [];
     const changed = await this.deps.snapshots.changed(folder, from.tree, to.tree);
-    const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
-    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, gone);
+    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, changed);
     for (const f of [...changed.map((f) => ({ ...f, branch: went.has(f.path) })), ...committed]) {
       const file = changedFile(f, place);
       if (file.concern && !files.some((other) => other.path === file.path && other.status === file.status)) files.push(file);

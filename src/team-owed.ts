@@ -51,6 +51,9 @@ const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
 /** How long a question to the project's coordinator that nobody answers keeps the leader that asked from being told again. */
 const ASKED_MS = 60 * 60_000;
 
+/** Whether the session's provider stopped it so often in a row that it isn't asked again by itself. */
+const givenUp = (stop: ProviderStop | null) => stop !== null && stop.turns >= PROVIDER_TRIES;
+
 interface Led {
   id: string;
   /** The session of the designation that leads it now, or null. */
@@ -163,10 +166,15 @@ export class TeamOwed {
     if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall, at);
     if (!turns) return;
-    const provider = this.stoppedByProvider(o.session, turns.last, at);
-    const worked = told === null || told.turn === null || provider || this.worked(run.id, o, told.after);
-    // One whose provider stopped it as often as it is asked again isn't waiting for its checks, whatever still runs.
-    if (o.reason === "work-open" && told !== null && !this.stopOf(o.session, turns.last, at) && worked !== null) {
+    // One whose provider stopped it as often as it is asked again isn't asked once more, whatever it had moved on or
+    // reported in the last of those turns, and it isn't waiting for its checks, whatever still runs.
+    const stopped = this.stopOf(o.session, turns.last, at);
+    if (givenUp(stopped)) {
+      if (!stall) this.stop(run, o, turns.last, at);
+      return;
+    }
+    const worked = told === null || told.turn === null || stopped !== null || this.worked(run.id, o, told.after);
+    if (o.reason === "work-open" && told !== null && !stopped && worked !== null) {
       const waits = this.waitsOnChecks(run.id, o, told.after, at);
       if (waits !== false) return;
     }
@@ -195,11 +203,11 @@ export class TeamOwed {
   /**
    * Whether that turn of the session ended because its provider stopped it: at a usage limit, or at an error. It was
    * asked and couldn't answer, so the item is raised again, and the wake-up waits until it is time to ask once more
-   * (src/team-provider-stops.ts). After PROVIDER_TRIES such turns in a row it counts as any other turn that did nothing.
+   * (src/team-provider-stops.ts), but for PROVIDER_TRIES such turns in a row.
    */
   private stoppedByProvider(session: string, turn: number, at: number): boolean {
     const stop = this.stopOf(session, turn, at);
-    return stop !== null && stop.turns < PROVIDER_TRIES;
+    return stop !== null && !givenUp(stop);
   }
 
   /** How its provider stopped that turn of the session, or null where something else ended it. */
@@ -409,7 +417,8 @@ export class TeamOwed {
     const unattended = this.host.unattended?.(run.id, at) ?? false;
     for (const { trouble, told } of this.leftByLeader(run.id, run.leader, at)) {
       const turns = this.turnsSince(run.leader, told, trouble.at, undefined, at);
-      if (!turns || !((unattended && told.turn === null) || this.stoppedByProvider(run.leader, turns.last, at))) continue;
+      const stopped = turns && this.stopOf(run.leader, turns.last, at);
+      if (!turns || givenUp(stopped) || !((unattended && told.turn === null) || stopped)) continue;
       this.host.causes?.arise({ reason: trouble.cause, subject: trouble.subject, task: trouble.task }, null, run.id, {
         now: at,
         notBefore: turns.ended + TEAM_DEFAULTS.askAgainMs,

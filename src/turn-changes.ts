@@ -30,6 +30,8 @@ export type TurnStatus = "complete" | "partial" | "shared";
 export interface StoredFile extends FileChange {
   /** Named by this turn's own tool calls (always true unless the turn is shared). */
   attributed: boolean;
+  /** It stood so already when the session's turn right before this one was measured, whose record has it too. */
+  before?: true;
 }
 export interface TurnChangesView {
   turnAt: number;
@@ -66,11 +68,24 @@ interface Open {
   loose?: "untimed" | "part";
 }
 
+/** A session's turn that ended: where its measurement began and ended, or null where that wasn't a whole one of its own. */
+interface Ended {
+  turnAt: number;
+  endAt: number;
+  cwd: string;
+  saw: Promise<{ tree: string; head: string | null; to: string } | null>;
+}
+
 /** Marks older than this before the engine started are history being read, not live turns. */
 const LIVE_SLACK_MS = 30_000;
 /** What is said of a turn that is measured over a restart of the engine. */
 export const RESTARTED_NOTE =
   "Agent Connector was started again during this turn or right after it. It is measured from before the turn to its first look after that, so files changed right after the turn may be listed too.";
+/** What is said of a turn that is measured together with the one right before it. */
+export const TOGETHER_NOTE =
+  "This turn was over before its folder could be read at its start. It began right after the session's turn before it, and is measured from before that one, so files that turn changed are listed too.";
+/** The next turn of a session began right after the last where no more than this lies between them: nobody looked at the folder since. */
+const RIGHT_AFTER_MS = 10_000;
 /** Where the records don't say which turn a mark is of: a start this soon after another is the same turn's prompt in several parts. */
 const SAME_TURN_MS = 2000;
 
@@ -125,6 +140,8 @@ export class TurnChanges {
   ) => { cwd: string; tree: string; head: string | null } | undefined;
   private open = new Map<string, Open>();
   private finishing = new Map<Promise<void>, Open>();
+  /** The last turn of each session that was over, for one that begins right after it (`together`). */
+  private last = new Map<string, Ended>();
 
   /** `snapshots`: the data folder's store, or the folder itself for a store of its own. One folder takes one store: it queues its git work. */
   constructor(
@@ -269,7 +286,20 @@ export class TurnChanges {
     // By the end's own time, where it has one. (One written later was given a later time, unless the clock was set back
     // meanwhile.) Otherwise by when the runtime was last seen in the turn.
     const ran = turn.restarted || (took && move && (move.endTimed ? !turn.cut && endAt > took.at : move.busyAt !== undefined && move.busyAt > took.ticks));
-    this.track(key, turn, this.finish(key, turn, endAt, { its: move?.endedAt === endAt, ran: Boolean(ran), earlier }));
+    this.complete(key, turn, endAt, { its: move?.endedAt === endAt, ran: Boolean(ran), earlier });
+  }
+
+  /** Finishes a turn's measurement in the background, and keeps what it saw for the session's next turn. */
+  private complete(key: string, turn: Open, endAt: number, how: { its: boolean; ran: boolean; earlier?: { tree: string; head: string | null } }) {
+    const last = this.last.get(key);
+    const after = last && sameFolder(last.cwd, turn.cwd) && turn.turnAt >= last.endAt && turn.turnAt - last.endAt <= RIGHT_AFTER_MS ? last : undefined;
+    const work = this.finish(key, turn, endAt, { ...how, after });
+    this.last.set(key, { turnAt: turn.turnAt, endAt, cwd: turn.cwd, saw: work.catch(() => null) });
+    this.track(
+      key,
+      turn,
+      work.then(() => {}),
+    );
   }
 
   /** The turn's measurement comes to nothing: there will be no row for it. */
@@ -313,7 +343,7 @@ export class TurnChanges {
       const now = this.open.get(r.session);
       if (!turn || (r.ended_at === null && now && now.record !== undefined)) this.note(r.session, () => markTurnChanges(this.db, r.id, "none"));
       else if (r.ended_at === null) this.open.set(r.session, turn);
-      else this.track(r.session, turn, this.finish(r.session, turn, Number(r.ended_at), { its: true, ran: true }));
+      else this.complete(r.session, turn, Number(r.ended_at), { its: true, ran: true });
     }
   }
 
@@ -358,14 +388,16 @@ export class TurnChanges {
 
   /**
    * `its`: the end is the one its record has, so what comes of it can be the measurement of that record. It is where the
-   * turn was still running once its baseline had been taken (`ran`), or is measured from `earlier`.
+   * turn was still running once its baseline had been taken (`ran`), or is measured from `earlier`, or from before the
+   * turn right before it (`after`). What it saw is for the next one: null unless it is a whole measurement of a turn
+   * that had the folder to itself.
    */
   private async finish(
     key: string,
     turn: Open,
     endAt: number,
-    { its, ran, earlier }: { its: boolean; ran: boolean; earlier?: { tree: string; head: string | null } },
-  ) {
+    { its, ran, earlier, after }: { its: boolean; ran: boolean; earlier?: { tree: string; head: string | null }; after?: Ended },
+  ): Promise<Awaited<Ended["saw"]>> {
     let from = { tree: await turn.base, head: turn.head ?? null };
     const to = await this.shots.snapshot(turn.cwd);
     const head = headMark(turn.cwd);
@@ -378,29 +410,41 @@ export class TurnChanges {
     };
     // Its own baseline came too late, or nobody knows that it didn't: then it is measured from right before the turn
     // began, if something was seen there, and nothing of it is missing.
-    const before = earlier && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier.tree, to).catch(() => null) : null;
+    let before = earlier && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier.tree, to).catch(() => null) : null;
     if (before) from = earlier!;
+    // Nothing was seen right before it, because the turn before it had only just ended: a message that had waited for
+    // that one's end began this. Then the two are measured together. What this one changed before the folder was read
+    // at the other's end stands in that one's record, and is marked here (`stood`).
+    let stood: ReadonlySet<string> | undefined;
+    const saw = !before && (early.n > 0 || !ran) && after ? await after.saw : null;
+    if (saw && !this.beside(key, turn.cwd, after!.turnAt, endAt).length) {
+      const [both, since] = await Promise.all([this.shots.diff(turn.cwd, saw.tree, to), this.shots.changed(turn.cwd, saw.to, to)]).catch(() => [null, null]);
+      if (both && since) {
+        [before, from] = [both, saw];
+        const own = new Set(since.map((f) => f.path));
+        stood = new Set(both.flatMap((f) => (own.has(f.path) ? [] : [f.path])));
+      }
+    }
     const changed = before ?? (await this.shots.diff(turn.cwd, from.tree, to));
     const late = early.n > 0 && !before;
     const measured = its && (ran || before !== null);
     // Other sessions in the same folder that did something during the turn.
-    const others = (
-      this.db
-        .prepare(
-          `SELECT DISTINCT s.key FROM sessions s JOIN events e ON e.session = s.key
-           WHERE s.key <> ? AND lower(s.cwd) = lower(?) AND e.at BETWEEN ? AND ?`,
-        )
-        .all(key, turn.cwd, turn.turnAt, endAt + 2000) as Array<{ key: string }>
-    ).map((r) => r.key);
+    const others = this.beside(key, turn.cwd, turn.turnAt, endAt);
     const open = [...this.open.entries()].filter(([k, t]) => k !== key && sameFolder(t.cwd, turn.cwd));
     const othersOpen = open.map(([k]) => k);
     const shared = others.length > 0 || othersOpen.length > 0;
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
     const named = shared ? ownCalls(this.db, this.engine, key, turn.turnAt, endAt) : "";
-    const gone = changed.filter((f) => f.status === "D").map((f) => f.path);
-    const left = gone.length ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, gone).catch(() => null) : null;
-    const files: StoredFile[] = changed.map((f) => ({ ...f, ...(left?.went.has(f.path) && { branch: true }), attributed: !shared || callsName(named, f) }));
+    const left = changed.some((f) => f.status === "D")
+      ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, changed).catch(() => null)
+      : null;
+    const files: StoredFile[] = changed.map((f) => ({
+      ...f,
+      ...(left?.went.has(f.path) && { branch: true }),
+      ...(stood?.has(f.path) && { before: true }),
+      attributed: !shared || callsName(named, f),
+    }));
 
     const status: TurnStatus = late ? "partial" : shared ? "shared" : "complete";
     const note =
@@ -408,7 +452,9 @@ export class TurnChanges {
         ? "The workspace was first read after this turn had already started working; files changed before that may be missing."
         : status === "shared"
           ? `Another session in this folder was active during this turn (${[...new Set([...others, ...othersOpen])].length}); only files this turn's own tool calls named are attributed to it.`
-          : turn.restarted && RESTARTED_NOTE;
+          : stood
+            ? TOGETHER_NOTE
+            : turn.restarted && RESTARTED_NOTE;
     const insert = () =>
       this.db
         .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, note, files) VALUES (?, ?, ?, ?, ?, ?)")
@@ -447,6 +493,19 @@ export class TurnChanges {
     this.engine.emit("change");
     // Older snapshot data can go once no turn in this folder still needs it.
     if (![...this.open.values()].some((t) => sameFolder(t.cwd, turn.cwd))) this.shots.tidy(turn.cwd);
+    return measured && status === "complete" ? { ...from, to } : null;
+  }
+
+  /** The other sessions of a folder that did something between two times, by their logs. */
+  private beside(key: string, cwd: string, from: number, to: number): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT DISTINCT s.key FROM sessions s JOIN events e ON e.session = s.key
+           WHERE s.key <> ? AND lower(s.cwd) = lower(?) AND e.at BETWEEN ? AND ?`,
+        )
+        .all(key, cwd, from, to + 2000) as Array<{ key: string }>
+    ).map((r) => r.key);
   }
 }
 
