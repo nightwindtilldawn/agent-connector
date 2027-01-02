@@ -432,12 +432,33 @@ export function turnsCounted(data: TeamPageData): string {
   return `Each message an agent sends to a session in this project counts as one turn${wakes}. Yours aren't counted, nor is a reply that waits to be read. At ${data.run?.turnLimit}, no more are delivered.`;
 }
 
-const ENDED: Record<string, string> = {
+/** Whether a session is in a turn now: by what its agent says of it, or by the recorded turns where nothing lists it. */
+export function inTurn(data: Pick<TeamPageData, "sessions" | "turns">, session: string): boolean {
+  const s = sessionOf(data, session);
+  if (s && s.open !== null) return s.working || s.state === "running";
+  return data.turns?.some((t) => t.session === session && t.endedAt === null) ?? false;
+}
+/** Whether its agent says that it is in a turn and nothing was heard of that turn for a while: it may be over. */
+export const quietTurn = (data: Pick<TeamPageData, "sessions">, session: string): boolean => {
+  const s = sessionOf(data, session);
+  return s?.state === "running" && !s.working;
+};
+/** Whether the last turn of a session ended at its agent's usage limit. One that is in a turn again is past it. */
+export const atUsageLimit = (data: Pick<TeamPageData, "sessions" | "turns">, session: string): boolean =>
+  !inTurn(data, session) && (data.turns?.some((t) => t.session === session && t.ended === "usage-limit") ?? false);
+
+/** Why a run ended, by the engine's code for it. */
+export const ENDED: Record<string, string> = {
   completed: "Every task of the plan is done.",
   stopped: "You stopped it.",
   "team-off": "Team was turned off for this project.",
   "project-off": "Agents were turned Off for this project.",
 };
+/** What an ended run left undone, in a sentence, or "" where every task of it is done or was set aside. */
+export function workLeft(data: Pick<TeamPageData, "run" | "tasks">): string {
+  const { open, total } = runProgress(data.run, data.tasks);
+  return open.length ? `${open.length} of its ${counted(total, "task")} ${open.length === 1 ? "isn't" : "aren't"} done.` : "";
+}
 
 export type PageState = "no-run" | "ended" | "paused-all" | "paused" | "limit" | "nothing" | "running";
 
@@ -448,7 +469,10 @@ export interface PageNotice {
   text: string;
 }
 
-/** The one word for where the run stands. Pause all comes first: it holds every project, this run included. */
+/**
+ * Whether the run goes on. Pause all comes first: it holds every project, this run included. What a run that goes on
+ * does or waits for now is `standing`'s to say (web/src/team-standing.ts).
+ */
 export function pageState(data: TeamPageData): PageState {
   const run = data.run;
   if (!run) return "no-run";
@@ -461,7 +485,8 @@ export function pageState(data: TeamPageData): PageState {
     data.leader &&
     !needs(data, null).length &&
     !(data.wakes ?? []).some((w) => w.state === "waiting" || w.state === "sending" || w.state === "sent") &&
-    !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready") &&
+    // One that waits for a task outside the run begins by itself once that is done.
+    !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready" || t.column === "waiting") &&
     !data.sessions.some((s) => s.working)
   )
     return "nothing";
@@ -502,7 +527,13 @@ export function notices(data: TeamPageData): PageNotice[] {
       title: "The turn limit is reached",
       text: `This run used ${data.run?.turnsUsed} of ${data.run?.turnLimit} turns, so no more agents' messages are delivered to this project's sessions. Raise the limit to go on, or stop the run.`,
     });
-  if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
+  if (state === "ended")
+    out.push({
+      id: "ended",
+      tone: "neutral",
+      title: "This run has ended",
+      text: [ENDED[data.run?.reason ?? ""] ?? "It ended.", workLeft(data)].filter(Boolean).join(" "),
+    });
   if (state === "nothing")
     // Where sessions are organized, the page also has what others work on and ask: this is said of the run alone.
     out.push({
@@ -751,6 +782,13 @@ export function folderBlockAs(b: TeamFolderBlocker): { label: string; found: str
 
 /** What a holder says it started that finishes by itself, by the kind it gave (src/team-waits.ts). */
 const STARTED: Record<string, string> = { tests: "its tests", build: "a build", ci: "a CI check" };
+type Background = TeamTaskView["background"];
+/** The same in a badge. */
+export const backgroundLabel = (wait: Background): string =>
+  ({ tests: "Waits for its tests", build: "Waits for a build", ci: "Waits for CI" })[wait?.kind ?? ""] ?? "Waits for background work";
+/** The same inside a sentence, with until about when. */
+export const startedAs = (wait: Background): string =>
+  `${(wait && STARTED[wait.kind]) ?? "something its holder started"}${wait ? `, until about ${clock(wait.until)}` : ""}`;
 /**
  * A holder's wait on something it started (docs/team-recovery.md), in a sentence: what, until about when, and that
  * nothing is asked of it before then. Its one line about it is its own words, and is said as that.
@@ -1773,7 +1811,16 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
     if (task.proposal) return { label: "In review", tone: "info" };
     if (task.column === "ready" && work?.phase === "offered") return { label: "Offered", tone: "info" };
     if (task.column === "ready" && work?.queued) return { label: "Waits for its session", tone: "neutral" };
+    if (task.column === "in_progress" && work?.waits === "background") return { label: backgroundLabel(work.background), tone: "info" };
     if (task.column === "in_progress" && !hasReported(data, task)) return { label: "Claimed", tone: "info" };
+    // Claimed and reported on, and nobody is at it now: "Working" is for a session in a turn, or one nothing is known of.
+    if (task.column === "in_progress" && task.holder && quietTurn(data, task.holder)) return { label: "May be working", tone: "info" };
+    if (task.column === "in_progress" && task.holder && !inTurn(data, task.holder)) {
+      const open = sessionOf(data, task.holder)?.open;
+      if (open === false) return { label: "Its session is closed", tone: "warning" };
+      if (atUsageLimit(data, task.holder)) return { label: "At its usage limit", tone: "warning" };
+      if (open) return { label: "Between turns", tone: "neutral" };
+    }
   }
   const [label, tone] = COLUMN[task.column];
   return { label, tone };

@@ -186,6 +186,8 @@ test("Succession: with nobody who can lead, the run keeps its one leader and say
     const opened = sessions();
     const waits = async () => {
       const { handoff, acts } = await h.owner.autonomy(run.id);
+      // The list of runs has the one word for it, so a page can tell a run that recovers from one whose leader is just closed.
+      assert.equal((await shown(h, team)).run.handoff, handoff?.state);
       return {
         acts: kinds(acts),
         leader: (await shown(h, team)).run.leaderSession,

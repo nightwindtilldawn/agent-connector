@@ -178,6 +178,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **A team run says what it waits for.** "Running" covered almost every wait. The header, the overview and each workstream's row now tell apart a run that is worked on, one that waits for you, an agent, CI or other background work, or for billing, memory or a usage limit, one that recovers, and one that was completed or stopped with work left, with a sentence of why ([docs/team.md](docs/team.md)). A task is "Working" only while its session is in a turn. The list of runs has one new field for this, `handoff`.
+- A run whose task waits for a task outside it is no longer shown as having nothing to do.
 - **One answer that fails or hangs no longer freezes the app.** Sessions, approvals, today's figures, the hooks' state and held messages are each read by themselves, and none is waited for longer than 15 seconds. Before, one hung read kept sessions and approvals as they were with nothing said, and one failed read replaced the whole Workbench with "Workspace unavailable" until something changed.
 - Once its tasks were read, the Workbench keeps showing them through a failed read, marked "Tasks not updated", and reads them again by itself. Messages that wait for the owner and couldn't be read are said to be unread.
 - A part of the Team page it can do without, such as the list of possible leaders, no longer takes the page down when it hangs.

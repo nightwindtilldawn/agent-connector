@@ -5,6 +5,7 @@ import type { ScopeSummary } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { clock, goalOf, PLAN_STATE, planBy, runProgress, sessionName, setAsideLabel, streamName } from "./team-view.ts";
+import { streamStanding } from "./team-standing.ts";
 import { PlanTasks } from "./TeamPlan.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import { room } from "./team-window.ts";
@@ -109,28 +110,13 @@ function StreamList({ data, rows, open }: { data: TeamPageData; rows: NonNullabl
   return (
     <Card title="Project summary" label="Workstreams">
       <ul className="team-streams">
-        {listed.map(({ scope, run, tasks, progress, attention }) => {
+        {listed.map(({ progress, ...row }) => {
+          const { scope, run, tasks } = row;
           const name = streamName(data, scope);
           const leader = data.execution?.targets.find((t) => t.scope === scope)?.session;
           const active = run && run.state !== "ended";
           const left = run ? Math.max(0, run.turnLimit - run.turnsUsed) : 0;
-          const status = !run
-            ? "No run"
-            : !active
-              ? "Ended"
-              : run.state === "paused" || data.pausedAll
-                ? "Paused"
-                : !leader
-                  ? "Needs a leader"
-                  : !left
-                    ? "At limit"
-                    : progress.blocked
-                      ? "Blocked"
-                      : attention.includes("Task decision")
-                        ? "Needs you"
-                        : run.latestPlan?.state === "proposed"
-                          ? "Plan waiting"
-                          : "Running";
+          const status = streamStanding(data, row);
           // A workstream without a run has no tasks of one to show.
           const has = run ? progress : null;
           const stuck = has?.open.filter((t) => t.blocker || t.column === "blocked") ?? [];
@@ -163,11 +149,12 @@ function StreamList({ data, rows, open }: { data: TeamPageData; rows: NonNullabl
                         {goalOf(run.goal)}
                       </span>
                     )}
+                    {status.why && <span className="team-stream-line">{status.why}</span>}
                   </>
                 }
                 end={
                   <>
-                    <Badge tone={!active ? "neutral" : status === "Running" ? "success" : "warning"}>{status}</Badge>
+                    <Badge tone={status.tone}>{status.label}</Badge>
                     {counted && (
                       <span className="team-stream-progress">
                         {has && has.total > 0 && (

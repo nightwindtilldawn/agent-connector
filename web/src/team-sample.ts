@@ -16,7 +16,12 @@ export const SAMPLE_STATES = [
   "paused-all",
   "limit",
   "nothing",
+  "waits-agent",
+  "waits-ci",
+  "waits-memory",
+  "recovering",
   "ended",
+  "stopped",
   "same-names",
 ] as const;
 export type SampleState = (typeof SAMPLE_STATES)[number];
@@ -498,8 +503,6 @@ function quiet(data: TeamPageData): TeamPageData {
   data.tasks = data.tasks
     .filter((t) => t.workstream !== "ws-mobile")
     .map((t) => ({ ...t, column: "done" as const, holder: null, proposal: null, needsOwner: [], disagreement: false }));
-  // One task still waits on the owner's next plan: the run isn't complete, and nothing can move.
-  data.tasks.push(task("t-later", "Tidy the sign-in page copy", "ws-login", { column: "waiting", dependencies: ["t-outside"] }));
   data.permissions = [];
   data.wakes = [];
   data.turns = [];
@@ -508,11 +511,19 @@ function quiet(data: TeamPageData): TeamPageData {
   return data;
 }
 
+/** A run that goes on with one task left, which a session holds and isn't at now. Nothing waits for the owner. */
+function between(data: TeamPageData): TeamPageData {
+  const calm = quiet(data);
+  calm.tasks = calm.tasks.map((t) => (t.id === "t-reset" ? { ...t, column: "in_progress", holder: AUTH } : t));
+  return calm;
+}
+
 /** The page's data in one of its states. Each call returns a fresh copy. */
 export function teamSample(state: SampleState): TeamPageData {
   const data = inState(state);
   const open = data.run !== null && data.run.state !== "ended";
-  return { ...data, taskStates: Object.fromEntries(data.tasks.map((t) => [t.id, workFor(t, open)])) };
+  // A state can say more of a task than follows from the task itself.
+  return { ...data, taskStates: Object.fromEntries(data.tasks.map((t) => [t.id, { ...workFor(t, open), ...data.taskStates?.[t.id] }])) };
 }
 
 function inState(state: SampleState): TeamPageData {
@@ -591,9 +602,53 @@ function inState(state: SampleState): TeamPageData {
       };
     case "nothing":
       return quiet(data);
+    case "waits-agent":
+      return between(data);
+    case "waits-ci": {
+      const calm = between(data);
+      const held = calm.tasks.find((t) => t.id === "t-reset")!;
+      return {
+        ...calm,
+        taskStates: {
+          "t-reset": { ...workFor(held, true), waits: "background", background: { kind: "ci", note: "The login tests on the branch.", until: min(25) } },
+        },
+      };
+    }
+    case "waits-memory": {
+      const [, held] = data.wakes!;
+      return {
+        ...between(data),
+        wakes: [
+          {
+            ...held,
+            id: "wake-memory",
+            recipient: AUTH,
+            causes: [{ reason: "work-open", subject: "claim-reset", task: "t-reset", at: min(-4) }],
+            hold: "low-memory",
+            createdAt: min(-4),
+          },
+        ],
+      };
+    }
+    case "recovering": {
+      const calm = between(data);
+      return {
+        ...calm,
+        run: { ...run(), handoff: "grace" },
+        sessions: calm.sessions.map((s) => (s.session === LEADER ? { ...s, open: false } : s)),
+      };
+    }
+    case "stopped": {
+      const left = between(data);
+      return {
+        ...left,
+        run: run({ state: "ended", reason: "stopped", endedAt: min(-1), turnsUsed: 22 }),
+        runScope: null,
+        conversation: [...left.conversation.filter((c) => c.id !== "c9"), { kind: "run", id: "c10", at: min(-1), event: "ended" }],
+      };
+    }
     case "ended": {
       const done = quiet(data);
-      done.tasks = done.tasks.filter((t) => t.id !== "t-later");
       return {
         ...done,
         run: run({ state: "ended", reason: "completed", endedAt: min(-1), turnsUsed: 22 }),

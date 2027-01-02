@@ -439,6 +439,7 @@ For whoever draws this next. Each of these is the engine's own word, so a page n
 | `leads` | `/working-state/autonomy` | Who leads, whether that session is `here`, `gone` or `unknown`, and when it was asked (`readAt`). Null: nobody leads. Absent: the run has ended, or this reader isn't told of that session |
 | `succession` | The same | `order`: whom the run would pass to, in the order they are tried, each with `listed` (the owner's standby, or one that knows the work), `presence` and `lacks`. `off` says why it passes to nobody, `held` why nobody could be named now. Only with a policy that wasn't withdrawn and isn't past its time |
 | `handoff` | The same | A handoff that waits, as the last pass found it, with when that was (`readAt`). It is left out as soon as the leader is there again, before the next pass |
+| `handoff` | Each run of `/working-state/runs` | The same in one word, for a list: `grace` or `no-successor`. It names no session, asks no agent, and is only as new as the last pass. Absent: nothing waits, or this reader isn't told of that leader |
 | `hold` | Each task of `/working-state/runs` (`work`) | A task held after review rounds without progress: since when, after how many rounds, and `with`: whose step it is ([Review rounds](team-review-rounds.md)) |
 | `arbitration` | The same | The latest arbitration asked for on the task, open or over |
 

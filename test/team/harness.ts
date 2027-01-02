@@ -56,7 +56,12 @@ export interface EngineParts extends ComposedParts {
 
 /** A run as the owner's page is given it. */
 export type ShownRun = TeamRun &
-  Pick<TeamRunRecord, "autonomy"> & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[]; planStalled: { session: string; at: number } | null };
+  Pick<TeamRunRecord, "autonomy" | "handoff"> & {
+    tasks: TeamRunTask[];
+    work: TeamTaskView[];
+    leaderLacks: string[];
+    planStalled: { session: string; at: number } | null;
+  };
 
 export interface OwnerAction {
   phase: "setup" | "run";

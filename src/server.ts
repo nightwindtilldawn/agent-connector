@@ -171,6 +171,13 @@ function isDecision(body: Record<string, unknown>): body is Record<string, unkno
   }
 }
 
+/** Whether a run's leader is gone and its place is passing on, for the list of runs. Only a policy that stands hands a run on. */
+function handedOn(autonomy: import("./team-autonomy.ts").TeamAutonomy, run: string, visible: (session: string) => boolean) {
+  if (autonomy.brief(run)?.why !== null) return {};
+  const { handoff } = autonomy.view(run);
+  return handoff && visible(handoff.leader) ? { handoff: handoff.state } : {};
+}
+
 function startOfToday() {
   const d = new Date();
   d.setHours(0, 0, 0, 0);
@@ -957,7 +964,7 @@ export function startServer({
                 ...(includeHistory && { latestPlan: teamPlans?.latestPlan(run.id) ?? null }),
                 ...teamRuns.record(run.id),
                 // How what it may do without asking stands: the numbers alone, by the policy's own reading.
-                ...(teamAutonomy && { autonomy: teamAutonomy.brief(run.id) }),
+                ...(teamAutonomy && { autonomy: teamAutonomy.brief(run.id), ...handedOn(teamAutonomy, run.id, visible) }),
                 tasks: teamRuns.tasks(run.id),
                 work: (workClaims?.runTasks(run.id) ?? []).map((task) => rulingFor(task, visible)),
                 leaderLacks: teamRuns.leaderLacks(run.id),

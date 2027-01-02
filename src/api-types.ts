@@ -1733,6 +1733,12 @@ export interface TeamRunRecord {
    * nothing was ever allowed. Absent: this engine has no autonomy, or one built before it said.
    */
   autonomy?: AutonomyBrief | null;
+  /**
+   * While its leader is gone and what the owner allowed lets another session take over: whether that is under way
+   * (`grace`), or nobody could be named (LeaderHandoff.state). Left out otherwise. Without it a run that recovers by
+   * itself looks like one whose leader is closed for good.
+   */
+  handoff?: LeaderHandoff["state"];
   /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
   leaders: TeamRunLeader[];
   /**
