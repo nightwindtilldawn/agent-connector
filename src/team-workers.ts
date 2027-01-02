@@ -59,6 +59,8 @@ interface Grant extends Omit<Scope, "designation"> {
   reuse: string;
   choices: string;
   pins: string;
+  /** 1 where the owner let it go on with the leader the run's own policy names (`passing`). */
+  continues: number;
   revoked: number | null;
 }
 /**
@@ -76,6 +78,8 @@ const same =
 const ACCEPT = "worker-model-accept";
 const WITHDRAW = "worker-model-withdraw";
 const RESUMED = "worker-grant-resumed";
+/** The run's history, once for each delegation that went on with the leader the run's own policy named. */
+const PASSED = "worker-grant-passed";
 /** How long a choice that couldn't be asked about waits before it is asked about again. */
 const RECHECK_MS = 60_000;
 interface Receipt {
@@ -149,6 +153,8 @@ export interface WorkerDelegation {
   reuse: number;
   /** Whether it was given to the leader the run has now. One given to an earlier leader can't be used by this one. */
   current: boolean;
+  /** Whether the owner let it go on with the leader the run's own policy names. */
+  continues: boolean;
   /**
    * Its choices nothing is created on any more: `retired` after a restart found it no longer what the owner reviewed
    * (with the recorded word for why), or `model-differs` where a worker of the run ran another model than approved.
@@ -170,7 +176,7 @@ export function workerDelegations(db: Db, run: string, now: number): WorkerDeleg
   if (!r || !r.leader_scope || executionMode(db, r.project) !== "workstreams") return null;
   const grants = db
     .prepare(
-      "SELECT id, task, leader, expires, simultaneous, total, reuse, choices, pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>? ORDER BY expires, id",
+      "SELECT id, task, leader, expires, simultaneous, total, reuse, choices, pins, continues FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>? ORDER BY expires, id",
     )
     .all(run, now) as unknown as Grant[];
   const count = creations(db, run);
@@ -187,6 +193,7 @@ export function workerDelegations(db: Db, run: string, now: number): WorkerDeleg
       choices: choices.length,
       reuse: (JSON.parse(g.reuse) as string[]).length,
       current: g.leader === r.leader,
+      continues: g.continues === 1,
       refused: choices.flatMap((c) => {
         const retired = pins.find(same(c))?.retired;
         return modelDiffers(db, run, c) ? [{ ...c, reason: "model-differs" }] : retired ? [{ ...c, reason: retired }] : [];
@@ -401,7 +408,8 @@ export class TeamWorkers {
       const row = this.db.prepare("SELECT * FROM team_worker_grants WHERE id=? AND revoked IS NULL AND expires>?").get(grant.id, now) as unknown as
         | Grant
         | undefined;
-      if (!row) return;
+      // One that was handed on meanwhile is its new leader's: that one's own first call has it compared.
+      if (!row || row.leader !== grant.leader) return;
       this.retry.set(grant.id, now + RECHECK_MS);
       try {
         if (this.scope({ run: row.run, task: row.task, revision: row.revision, designation: row.leader }).binding !== row.binding) return;
@@ -485,6 +493,50 @@ export class TeamWorkers {
       .prepare("SELECT DISTINCT project FROM team_runs WHERE leader_scope<>'' AND leader IS NOT NULL AND state='running'")
       .all()
       .some((r) => executionMode(this.db, String(r.project)) === "workstreams");
+  }
+
+  /** What a grant is bound to under this designation now, or null where it couldn't be used under it now. */
+  private boundTo(grant: Grant, designation: string): string | null {
+    try {
+      return this.scope({ run: grant.run, task: grant.task, revision: grant.revision, designation }).binding;
+    } catch (error) {
+      if (error instanceof ClaimError) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * The run is about to be handed to another session under its own policy (TeamAutonomy.failover), in the transaction
+   * this is called in: each delegation the owner let go on, and that its leader could use now, is marked for that
+   * change. Every other one ends with the leader, by the ledger's own rule for any change of leader. Nothing stays
+   * marked: the transaction commits with `passed`, or not at all.
+   */
+  passing(run: string, revision: number) {
+    const grants = this.db
+      .prepare("SELECT * FROM team_worker_grants WHERE run=? AND continues=1 AND revoked IS NULL AND expires>?")
+      .all(run, this.now()) as unknown as Grant[];
+    for (const grant of grants)
+      if (this.boundTo(grant, grant.leader) === grant.binding) this.db.prepare("UPDATE team_worker_grants SET passing=? WHERE id=?").run(revision, grant.id);
+  }
+
+  /**
+   * The same transaction, once the run is led under `designation`: the marked delegations are its leader's now, with
+   * everything else of them as the owner wrote it. One that couldn't be used under it ends instead. The engine holds
+   * nothing for a delegation that was handed on, as after a restart: its new leader's first call has each choice
+   * compared again with what the owner reviewed (recover).
+   */
+  passed(run: string, designation: string) {
+    const grants = this.db.prepare("SELECT * FROM team_worker_grants WHERE run=? AND passing IS NOT NULL AND revoked IS NULL").all(run) as unknown as Grant[];
+    for (const grant of grants) {
+      const binding = this.boundTo(grant, designation);
+      if (binding === null) this.db.prepare("UPDATE team_worker_grants SET revoked=?, passing=NULL WHERE id=?").run(this.now(), grant.id);
+      else {
+        this.db.prepare("UPDATE team_worker_grants SET leader=?, binding=?, passing=NULL WHERE id=?").run(designation, binding, grant.id);
+        this.note(run, PASSED, "engine", { grant: grant.id, task: grant.task, from: grant.leader, to: designation });
+      }
+      this.leases.delete(grant.id);
+      this.retry.delete(grant.id);
+    }
   }
 
   /** Whether any delegation stands now, by the ledger: a leader is offered its requests for headless sessions only then. */
@@ -586,11 +638,12 @@ export class TeamWorkers {
     const grants = (
       this.db
         .prepare(
-          "SELECT id, task,expires,simultaneous,total,replacement,reuse,choices,pins FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>?",
+          "SELECT id, task,expires,simultaneous,total,replacement,reuse,choices,pins,continues FROM team_worker_grants WHERE run=? AND revoked IS NULL AND expires>?",
         )
         .all(run, this.now()) as unknown as Grant[]
-    ).map(({ pins, ...grant }) => ({
+    ).map(({ pins, continues, ...grant }) => ({
       ...grant,
+      continues: continues === 1,
       // Whether the engine holds its choices now. After a restart it doesn't until the leader's next call has them compared again.
       active: this.leases.has(grant.id),
       retired: (JSON.parse(pins) as Pin[]).flatMap(({ id, model, retired }) => (retired ? [{ id, model, reason: retired }] : [])),
@@ -732,8 +785,8 @@ export class TeamWorkers {
       }
       this.db.prepare("UPDATE team_worker_grants SET revoked=? WHERE task=? AND revoked IS NULL AND expires<=?").run(this.now(), input.task, this.now());
       this.db
-        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,replacement,reuse,choices,simultaneous,total,created,expires,for_policy,pins)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,replacement,reuse,choices,simultaneous,total,created,expires,for_policy,pins,continues)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           id,
           input.run,
@@ -751,6 +804,7 @@ export class TeamWorkers {
           // Given for the policy's time, however short what was left of it made the grant: it ends with that policy.
           long ? 1 : 0,
           JSON.stringify(pins),
+          input.continues ? 1 : 0,
         );
     });
     this.leases.set(id, leases);

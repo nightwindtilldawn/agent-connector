@@ -15,7 +15,7 @@ import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
-import { teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
+import { teamWorkerPassingSchema, teamWorkerRecoverySchema, teamWorkerSchema } from "./team-worker-schema.ts";
 import { teamExecutionSchema } from "./team-execution-schema.ts";
 import { teamDeliverySchema } from "./team-delivery-schema.ts";
 import { developmentRunBranchSchema, developmentSchema } from "./development/schema.ts";
@@ -3578,6 +3578,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     version: 64,
     description: "Team: a run may pay for waking an arbiter its leader asked, and what such a wake-up is for and bound to",
     up: (db) => teamArbiterWakesSchema(db, redefine),
+  },
+  {
+    // Two columns of a worker grant, the rule that ends a grant with its leader, and what storage holds of both.
+    version: 65,
+    description: "Team: a worker delegation may go on with the leader the run's own policy names, where the owner ticked it",
+    up: teamWorkerPassingSchema,
   },
 ];
 

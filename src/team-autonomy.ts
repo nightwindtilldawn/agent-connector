@@ -59,6 +59,7 @@ import { adoptionsOf } from "./team-adoption.ts";
 import { handoffsUsed } from "./team-handoffs.ts";
 import { HANDOFF_LIMITS } from "./team-handoffs-schema.ts";
 import type { HeadlessSessions } from "./team-headless.ts";
+import type { PassingDelegations } from "./team-worker-api.ts";
 import { bars, type LeadTarget, type TeamLeadership } from "./team-leadership.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { LEADER_REASONS } from "./team-wakes.ts";
@@ -400,6 +401,12 @@ export class TeamAutonomy {
    * reviewer that is gone is replaced under the policy, or waits for the owner, as before.
    */
   headless?: HeadlessSessions;
+  /**
+   * The run's worker delegations, set beside `headless`. A handoff of a workstream's run asks it about those the owner
+   * let go on with a leader named here (docs/team-workers.md, "When the leader changes"). Without it each ends with
+   * its leader, as it does with any other change of leader.
+   */
+  delegations?: PassingDelegations;
 
   constructor(db: Db, deps: TeamAutonomyDeps) {
     this.db = db;
@@ -1374,6 +1381,8 @@ export class TeamAutonomy {
           passedOver.push({ session: to, listed, lacks: [lacks] });
           throw new ClaimError(NOT_ELIGIBLE, lacks.says);
         }
+        // Nothing has ended yet: what the owner let go on with this leader's successor is told from what ends with it.
+        this.delegations?.passing(run.id, policy.revision);
       };
       try {
         const allowed = {
@@ -1408,6 +1417,7 @@ export class TeamAutonomy {
             // `chosen` says by which of the owner's two permissions it was named.
             const detail = { from: was, to, fromDesignation: led, toDesignation, chosen: listed ? "listed" : "familiar", ...(scope && { scope }) };
             this.record(run.id, policy.revision, "failover", null, detail, reason, at);
+            this.delegations?.passed(run.id, toDesignation);
           },
         };
         // A workstream's run is led under a scoped grant: its successor is given that grant, for that workstream.

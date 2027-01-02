@@ -136,9 +136,11 @@ These are how the parts behave together when nobody is there. The check says eac
   the run would wake it (`arbiter-woken`).
 - **Nothing gives a coordinator a turn** either ([coordinator](team-coordinator.md), "Limits"). What a leader asks
   it is recorded and stops nothing. It is answered when the coordinator next has a turn.
-- **A worker delegation is the leader's it was given to.** After another session took over as the leader, the new
-  leader can take no worker under it, and an offer the earlier leader made that the worker hasn't taken ends. The
-  owner gives the delegation again.
+- **A worker delegation is the leader's it was given to**, unless the owner let it go on in the delegation itself
+  ([Delegated workers](team-workers.md#when-the-leader-changes)). Then the session the run's policy names as the next
+  leader goes on with it (`delegation-goes-on`). Without that the new leader can take no worker under it
+  (`delegation-leaders`) and the owner gives one again. Either way an offer the earlier leader made that the worker
+  hasn't taken ends.
 - **A worker taken under a delegation claims its task by itself.** Where the project has every claim wait for the
   owner (Ask), that claim waits for the owner too, and the check says so. Where the project lets sessions claim
   (Allow), a session the engine can't tell apart from others still asks. The check can't say that beforehand: how far
@@ -165,7 +167,8 @@ These are how the parts behave together when nobody is there. The check says eac
   wait ends at its CI result, the leader takes a worker under a delegation and goes away, a session that knows the
   work takes over, a review is held and an arbiter rules, and a request waits for the coordinator. The night then
   brings what the check said and nothing it didn't. The same night once more with an arbiter that has nothing else to
-  do: the run wakes it once, as its policy allows.
+  do: the run wakes it once, as its policy allows. And once with a leader that goes away before it took the worker: the
+  delegation goes on with the next leader, as the owner ticked.
 - `test/team-overnight-view.test.ts`: how the Team page groups the lines, and what it says after a read that failed.
 
 ## Where it is

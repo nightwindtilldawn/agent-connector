@@ -74,6 +74,10 @@ reviewed, and nothing is started again on a guess ([After a restart](team-worker
 that reads differently needs the owner again. Going back to a checkpoint is something else: it ends every delegation,
 and what was started under one still counts ([After going back to a checkpoint](team-workers.md#after-going-back-to-a-checkpoint)).
 
+It ends with its leader. Only where the owner ticked it in the delegation does it go on, with the same limits and
+end, and only with the session this policy makes the leader
+([When the leader changes](team-workers.md#when-the-leader-changes)).
+
 ## What is done under it
 
 | Act | Who | When | Through |
@@ -388,8 +392,9 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
 ## Limits
 
 - No session is created to lead a run. Where nobody that exists can lead, the run waits for the owner.
-- A successor isn't given the [worker delegation](team-workers.md) the earlier leader asked for. That grant is bound
-  to the designation that asked, so the successor asks the owner again.
+- A successor isn't given the [worker delegation](team-workers.md) the earlier leader had, unless the owner ticked
+  that in the delegation itself ([When the leader changes](team-workers.md#when-the-leader-changes)). Otherwise it
+  asks the owner again.
 - A session's identity is the one last observed for it, within the time those records are kept. One that hasn't
   called within it isn't known, and the engine doesn't choose it by itself.
 - A run is handed only to a session whose client is connected and has reported the current tool list. A session

@@ -243,6 +243,7 @@ const delegation = (more: Partial<WorkerDelegation> = {}): WorkerDelegation => (
   choices: 1,
   reuse: 0,
   current: true,
+  continues: false,
   refused: [],
   ...more,
 });
@@ -373,6 +374,19 @@ const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = 
     "if:delegation-choice-refused",
   ],
   ["a delegation, which is its leader's alone", (w) => void (w.delegations = [delegation()]), "if:delegation-leaders"],
+  [
+    "a delegation the owner let go on, under a policy that hands no workstream's run on",
+    (w) => void (w.delegations = [delegation({ continues: true })]),
+    "if:delegation-leaders",
+  ],
+  [
+    "a delegation the owner let go on with the leader the policy names",
+    (w) => {
+      w.view.policy = policy({ workstreamHandoff: { role: "r", actions: [], endOpen: true } });
+      w.delegations = [delegation({ continues: true })];
+    },
+    "holds:delegation-goes-on",
+  ],
   ["a delegation given to an earlier leader", (w) => void (w.delegations = [delegation({ current: false })]), "now:delegation-earlier-leader"],
   [
     "a delegation in a project whose claims wait for the owner",

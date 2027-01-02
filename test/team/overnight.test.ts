@@ -363,8 +363,9 @@ function insisting(state: { insists: boolean }): Script {
 
 /**
  * What the third night can have different: an arbiter that has no work of its own that night, which the policy then
- * lets the run wake. And, for the parts that don't fit together yet (docs/team-overnight.md, "Limits"): a leader that
- * goes away before it took the worker the owner's delegation allows, and a project whose claims wait for the owner.
+ * lets the run wake. A leader that goes away before it took the worker the owner's delegation allows, which the owner
+ * then lets go on with the one the policy names. And, for what doesn't fit together yet (docs/team-overnight.md,
+ * "Limits"), a project whose claims wait for the owner.
  */
 interface ThirdNight {
   idleArbiter?: true;
@@ -578,7 +579,15 @@ function thirdNight(variant: ThirdNight = {}) {
       assert.ok(slot, `task d can be delegated: ${JSON.stringify(offered)}`);
       const lead = (await s.runs()).find((r) => r.id === run.id)!.leader;
       const grant = { action: "grant", run: run.id, task: d, revision: slot.revision, designation: lead, binding: slot.binding, replace: null, reuse: [spare] };
-      await owner.act("grant-workers", "POST", workers, { ...grant, choices: [], minutes: 300, simultaneous: 1, total: 1 });
+      await owner.act("grant-workers", "POST", workers, {
+        ...grant,
+        choices: [],
+        minutes: 300,
+        simultaneous: 1,
+        total: 1,
+        // The leader goes before it used the delegation: the owner lets it go on with the one the policy names.
+        ...(variant.leaderGoesFirst && { continues: true }),
+      });
       // What the agents do at once, with the owner still there: the workers take their tasks, the first one pushes its
       // branch and waits on its checks, and the leader asks the coordinator.
       await h.settle({ idleAdvances: 0 });
@@ -611,7 +620,7 @@ function thirdNight(variant: ThirdNight = {}) {
       const ifs = variant.claimsAsk ? IF_LINES.toSpliced(IF_LINES.indexOf("delegation-leaders") + 1, 0, "delegation-asks") : IF_LINES;
       assert.deepEqual(
         said(before, "if"),
-        ifs.filter((id) => !(variant.idleArbiter && id === "arbiter-own-turn")),
+        ifs.filter((id) => !(variant.idleArbiter && id === "arbiter-own-turn") && !(variant.leaderGoesFirst && id === "delegation-leaders")),
         overnightText(before),
       );
       // What it looked at and found in order: a session that knows the work would take over, the delegation stands,
@@ -621,11 +630,13 @@ function thirdNight(variant: ThirdNight = {}) {
         [
           ["succession-ready", second],
           ...(variant.idleArbiter ? [["arbiter-woken", ["a", "b", "c", "d", "e"]]] : []),
+          ...(variant.leaderGoesFirst ? [["delegation-goes-on", ["d"]]] : []),
           ["delegation-stands", ["d"]],
           ["ci-by-result", ["a"]],
         ],
       );
-      assert.deepEqual(lineOf(before, variant.claimsAsk ? "delegation-asks" : "delegation-leaders")?.keys, ["d"]);
+      const ofDelegation = variant.claimsAsk ? "delegation-asks" : variant.leaderGoesFirst ? "delegation-goes-on" : "delegation-leaders";
+      assert.deepEqual(lineOf(before, ofDelegation)?.keys, ["d"]);
 
       // ---- The night. No page is connected from here to the morning. The engine is stopped and started again.
       const asked = h.pageRequests.length;
@@ -640,7 +651,7 @@ function thirdNight(variant: ThirdNight = {}) {
           // Who is accountable for the run, minute by minute, for as long as it runs.
           if (!ended() && leaders.at(-1) !== leader) leaders.push(leader);
           // The first leader's session ends in the middle of the night: once the second worker has taken up task e,
-          // which is after the leader took the worker for task d. Or, in a night that doesn't go through, at its start.
+          // which is after the leader took the worker for task d. Or at the start of the night, before it took one.
           if (leader === leadA && (variant.leaderGoesFirst || work().e.claim)) h.agents.close(leadA);
           return until();
         });
@@ -673,11 +684,12 @@ function thirdNight(variant: ThirdNight = {}) {
       assert.deepEqual([h.pageRequests.slice(asked), over?.state, over?.reason], [[], "ended", "completed"], JSON.stringify(facts()));
 
       // What each leader read of the check in its own status, as the night went: the lines it can do something about,
-      // among them that the delegation is its own alone, and no session's identity.
+      // among them that the delegation is its own alone, unless the owner let it go on, and no session's identity.
       const told = statuses.flatMap((x) => (x.status.unattended ? [{ by: x.by, lines: x.status.unattended.lines as Array<Record<string, unknown>> }] : []));
       assert.deepEqual([...new Set(told.map((t) => t.by))], [leadA, second]);
       assert.ok(told.every((t) => t.lines.every((l) => !("session" in l) && l.when !== "holds")));
-      assert.ok(told.some((t) => t.by === leadA && t.lines.some((l) => l.id === "delegation-leaders")));
+      const alone = told.some((t) => t.by === leadA && t.lines.some((l) => l.id === "delegation-leaders"));
+      assert.equal(alone, !variant.leaderGoesFirst);
 
       // ---- Morning. The owner did nothing after the delegation, and every task is done by the session named for it.
       const doer = (k: string) =>
@@ -716,13 +728,23 @@ function thirdNight(variant: ThirdNight = {}) {
       );
       assert.deepEqual(rows("SELECT rounds, state, how FROM team_review_holds WHERE run = ?", run.id), [[2, "ruled", "arbitration"]]);
       assert.deepEqual(rows("SELECT session, state FROM team_arbitrations WHERE run = ?", run.id), [[arbiter, "ruled"]]);
+      const did = led.filter((l) => l.did !== "ask-coordinator").map((l) => [l.by, l.did, l.answer?.ok]);
       assert.deepEqual(
-        led.filter((l) => l.did !== "ask-coordinator").map((l) => [l.by, l.did, l.answer?.ok]),
+        did.filter(([, what]) => what !== "assign-worker"),
         [
-          [leadA, "assign-worker", true],
           [second, "arbitrate", true],
           [arbiter, "rule", true],
         ],
+      );
+      // The worker was taken once: by the first leader, or, where it went away before it could, by the one the policy
+      // named, under the same delegation, which the run's history says went on with it.
+      assert.deepEqual(
+        did.filter(([, what]) => what === "assign-worker"),
+        [[variant.leaderGoesFirst ? second : leadA, "assign-worker", true]],
+      );
+      assert.deepEqual(
+        rows("SELECT json_extract(detail, '$.grant') FROM team_run_events WHERE run = ? AND action = 'worker-grant-passed'", run.id),
+        variant.leaderGoesFirst ? [[granted.id]] : [],
       );
       // What Search's leader asked the coordinator was recorded once and stopped nothing. Nothing gives a coordinator a
       // turn either: the request is the coordinator's to read when it next has one.
@@ -781,16 +803,14 @@ test("Overnight: the third night with an arbiter that has no work of its own: th
   await thirdNight({ idleArbiter: true });
 });
 
-// Two parts that don't fit an unattended night yet (docs/team-overnight.md, "Limits"). Each is the third night
-// with one thing different. It fails where the run should have ended by itself, and is skipped with the reason. The
-// check names each of the two before the night. To see one fail: OVERNIGHT_NOT_YET=1 with this file and its name.
-const notYet = (reason: string) => ({ skip: process.env.OVERNIGHT_NOT_YET ? false : reason });
+test("Overnight: the third night with a leader that goes away before it took a worker: the delegation goes on with the one the policy names, as the owner ticked, and that one takes the worker", async () => {
+  await thirdNight({ leaderGoesFirst: true });
+});
 
-test(
-  "Overnight, not yet: a worker delegation passes to the leader that takes over",
-  notYet("A delegation is the leader's it was given to: the leader that took over is offered no worker, only to ask the owner, and task d waits."),
-  async () => void (await thirdNight({ leaderGoesFirst: true })),
-);
+// A part that doesn't fit an unattended night yet (docs/team-overnight.md, "Limits"): the third night with one thing
+// different. It fails where the run should have ended by itself, and is skipped with the reason. The check names it
+// before the night. To see it fail: OVERNIGHT_NOT_YET=1 with this file and its name.
+const notYet = (reason: string) => ({ skip: process.env.OVERNIGHT_NOT_YET ? false : reason });
 
 test(
   "Overnight, not yet: a worker taken under a delegation starts without the owner where the project's claims ask",

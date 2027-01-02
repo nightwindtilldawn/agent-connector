@@ -467,7 +467,8 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   for (const d of delegations ?? []) {
     const keys = keyOf.has(d.task) ? { keys: [keyOf.get(d.task)!] } : {};
     const room = Math.max(0, d.total - d.started);
-    // A delegation is the leader's it was given to (docs/team-workers.md): it doesn't pass to a leader that succeeds it.
+    // A delegation is the leader's it was given to, and goes on with no other but one the run's own policy names, where
+    // the owner said so in it (docs/team-workers.md, "When the leader changes").
     if (!d.current) {
       line(
         "workers",
@@ -479,14 +480,24 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       );
       continue;
     }
-    line(
-      "workers",
-      "if",
-      "delegation-leaders",
-      "If another session takes over as the leader, the worker delegation doesn't pass to it, and an offer the leader of now made under it that the worker hasn't taken ends.",
-      "Give the delegation again to the new leader.",
-      { leader: true, ...keys },
-    );
+    if (d.continues && policy?.workstreamHandoff)
+      line(
+        "workers",
+        "holds",
+        "delegation-goes-on",
+        "If a session this run's own policy names takes over as the leader, the worker delegation goes on with it, with the same limits and end.",
+        "",
+        { leader: true, ...keys },
+      );
+    else
+      line(
+        "workers",
+        "if",
+        "delegation-leaders",
+        "If another session takes over as the leader, the worker delegation doesn't pass to it, and an offer the leader of now made under it that the worker hasn't taken ends.",
+        "Give the delegation again to the new leader, or let it go on with the leader the policy names when you give it.",
+        { leader: true, ...keys },
+      );
     if (deps.claimsAsk(run.project))
       line(
         "workers",
