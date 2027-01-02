@@ -16,6 +16,9 @@ import { storedReview } from "./working-reviews.ts";
 /** Rounds shown, newest kept: a task sent back more often than this has a problem a longer list doesn't solve. */
 export const REVIEW_HISTORY_ROUNDS = 8;
 
+/** The action a run's history records under what became of a reviewer between two rounds: resumed, or why not. */
+export const REVIEWER_ROUND = "reviewer-round";
+
 /**
  * What an answer that shows any history says about it, once, in the same words (`historyNote` beside the tasks). None
  * of it comes from an agent.

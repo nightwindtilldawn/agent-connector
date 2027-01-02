@@ -58,6 +58,7 @@ import { memorySnapshot, projectMemoryGraph } from "./knowledge/viewer.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
+import { rulingFor } from "./team-review-rounds.ts";
 import { agentsLeftBehind, leadingRefusal, sessionInLedger, type TeamRuns, withoutSessionsOf } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
@@ -233,6 +234,8 @@ export interface ServerOptions {
   headless?: (project?: string | null, visible?: (session: string) => boolean) => import("./api-types.ts").HeadlessRuns;
   /** The consolidated report of a project's runs (docs/team-report.md); without it, its route is off. */
   report?: (project: string, hours?: number, reader?: import("./team-report.ts").ReportFor) => import("./api-types.ts").TeamReport;
+  /** The readiness check for leaving a run unattended (docs/team-overnight.md); without it, its route is off. */
+  overnight?: (run: string, reader?: import("./team-overnight.ts").OvernightFor) => Promise<import("./api-types.ts").OvernightReadiness | null>;
   /** Branches, CI and integrations, and which versions ran (docs/adr/0010-development-coordination.md); without them, their routes are off. */
   development?: Development;
   deployments?: DeploymentsPage;
@@ -298,6 +301,7 @@ export function startServer({
   organizer,
   headless,
   report,
+  overnight,
   development,
   deployments,
   workbenchKey,
@@ -325,6 +329,8 @@ export function startServer({
       () => engine.emit("change"),
       teamAutonomy && ((run) => teamAutonomy.standing(run)?.until ?? null),
     );
+  // Headless sessions under a run's worker delegation are that same part's (docs/team-headless-sessions.md).
+  if (workers && teamAutonomy) teamAutonomy.headless = workers;
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
@@ -937,6 +943,7 @@ export function startServer({
             if (!scoped && execution?.mode === "workstreams")
               return json(res, 409, { error: "Update the Team page to see this project's independent workstreams." });
             const includeHistory = scoped && !!execution?.revision;
+            const visible = toldOf(desktopOwner);
             const answer = {
               ...(scoped && execution && { execution }),
               // What the project's open runs may use together, and the version of that: a limit edit or a move names
@@ -949,8 +956,10 @@ export function startServer({
                 ...run,
                 ...(includeHistory && { latestPlan: teamPlans?.latestPlan(run.id) ?? null }),
                 ...teamRuns.record(run.id),
+                // How what it may do without asking stands: the numbers alone, by the policy's own reading.
+                ...(teamAutonomy && { autonomy: teamAutonomy.brief(run.id) }),
                 tasks: teamRuns.tasks(run.id),
-                work: workClaims?.runTasks(run.id) ?? [],
+                work: (workClaims?.runTasks(run.id) ?? []).map((task) => rulingFor(task, visible)),
                 leaderLacks: teamRuns.leaderLacks(run.id),
                 planBlocked: teamRuns.planBlocked(run.id),
                 planStalled: workClaims?.planStalled(run.id) ?? null,
@@ -1094,14 +1103,25 @@ export function startServer({
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "GET") {
             const run = url.searchParams.get("run");
             if (!run) return json(res, 400, { error: "Name a run." });
-            return json(res, 200, autonomyFor(teamAutonomy.view(run), toldOf(desktopOwner)));
+            return json(res, 200, autonomyFor(await teamAutonomy.shown(run), toldOf(desktopOwner)));
+          }
+          // The readiness check for leaving a run unattended (docs/team-overnight.md): a read beside the run's policy,
+          // with the same rules as that read. A browser is named no session it isn't told of.
+          if (overnight && path === "/api/v1/working-state/overnight" && method === "GET") {
+            const run = url.searchParams.get("run");
+            if (!run) return json(res, 400, { error: "Name a run." });
+            const check = await overnight(run, { visible: toldOf(desktopOwner), prompting: () => requests.waitingSessions() });
+            return check ? json(res, 200, check) : json(res, 404, { error: "There's no such run." });
           }
           if (teamAutonomy && path === "/api/v1/working-state/autonomy" && method === "POST") {
             try {
               const body = await readBody(req);
               if (body?.action !== "withdraw" && !desktopOwner)
                 return json(res, 403, { error: "Set what a run may do without asking in the Agent Connector desktop app." });
-              return json(res, 200, { ok: true, result: autonomyFor(teamAutonomy.owner(body), toldOf(desktopOwner)) });
+              const written = teamAutonomy.owner(body);
+              // It is written by now: a session that can't be asked afterwards doesn't make that a failure.
+              const view = await teamAutonomy.shown(written.run).catch(() => written);
+              return json(res, 200, { ok: true, result: autonomyFor(view, toldOf(desktopOwner)) });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;

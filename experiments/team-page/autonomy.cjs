@@ -396,7 +396,14 @@ module.exports = async ({ ask, open, room, run, wait, focused, check, shot, at, 
   away.delete("auth");
   const back = await ask({ step: "autonomy-back", by: "auth", run: RUN });
   check(back.handoff === null, `The engine still holds a handoff for a leader that is back: ${JSON.stringify(back)}`);
-  await refresh();
+  // Nobody presses Refresh. What the owner changed in the form and didn't save stays over that read.
+  await openForm("Change what is allowed");
+  await run(`${number(HOLD)}.focus(); ${number(HOLD)}.select(); void 0`);
+  await insert("5");
+  await click(summary("Without asking"), "Without asking, to close it");
+  await sleep(200);
+  await click(summary("Without asking"), "Without asking, to open it again");
   await wait(`!${notice("warning")} && !${notice("info")}`, "nothing is said of a leader that is back");
+  same(await run(`${number(HOLD)}.value`), "5", "What wasn't saved, after the section read itself again");
   same(await ask({ step: "coordinator-runs", streams }), before, "A leader that came back lost its run");
 };

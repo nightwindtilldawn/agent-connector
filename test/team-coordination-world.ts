@@ -15,6 +15,7 @@ import { AgentTools, type ToolCall } from "../src/messaging/agent-tools.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
+import { type DevelopmentSeen, TeamAdoption } from "../src/team-adoption.ts";
 import { TeamAttention } from "../src/team-attention.ts";
 import { TeamAutonomy } from "../src/team-autonomy.ts";
 import { TEAM_RUN_TOOL, teamRunTool } from "../src/team-autonomy-tools.ts";
@@ -84,7 +85,14 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
   /** Every session the world knows, in the project's folder: the coordinator, leaders and workers of two providers. */
   const sessions = new Set(opts.sessions ?? ["alpha:coord", "alpha:l1", "alpha:l2", "beta:l3", "beta:l4", "alpha:w1", "beta:w2", "beta:spare"]);
   /** What a test changes of the world: the folder's identity, the sessions their agent lists, and the engine's time. */
-  const world: { identity: string | null; closed: Set<string>; trust: Map<string, TrustLevel>; elsewhere: Set<string> } = {
+  const world: {
+    identity: string | null;
+    closed: Set<string>;
+    trust: Map<string, TrustLevel>;
+    elsewhere: Set<string>;
+    /** What development coordination would say of the project's branches. Unset: it isn't on for agents here. */
+    development?: DevelopmentSeen;
+  } = {
     identity: "root-identity",
     closed: new Set(),
     trust: new Map(),
@@ -167,7 +175,8 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     clock,
     onChange,
   });
-  const leaderTool = teamRunTool(autonomy, { attention });
+  const adoption = new TeamAdoption(db, { autonomy, runs, claims, development: () => world.development, clock, onChange });
+  const leaderTool = teamRunTool(autonomy, { attention, adoption });
   const tools = new Map([...workingStateTools(claims), teamCoordinateTool(coordination), leaderTool].map((t) => [t.name, t]));
   for (const tool of tools.values()) registry.register(tool);
   let n = 0;
@@ -305,6 +314,7 @@ export function coordinationWorld(dir: string, opts: { file?: string; sessions?:
     reading,
     act,
     attention,
+    autonomy,
     leaderTool,
     ask,
     takeBack,

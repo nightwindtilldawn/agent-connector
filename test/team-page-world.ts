@@ -25,16 +25,22 @@ import { Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
+import { TeamAdoption } from "../src/team-adoption.ts";
 import { TeamAttention } from "../src/team-attention.ts";
 import { TeamAutonomy } from "../src/team-autonomy.ts";
 import { TEAM_RUN_TOOL, teamRunTool } from "../src/team-autonomy-tools.ts";
 import { TeamLeadership } from "../src/team-leadership.ts";
 import { COORDINATE_TOOL, TeamCoordination, teamCoordinateTool } from "../src/team-coordination.ts";
+import { type OvernightFor, teamOvernight } from "../src/team-overnight.ts";
 import { TeamRecipients } from "../src/team-recipient.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { type ReportFor, teamReport } from "../src/team-report.ts";
+import { openArbitration, ReviewRounds, standingHold } from "../src/team-review-rounds.ts";
 import { TeamRuns } from "../src/team-runs.ts";
+import { runWaits } from "../src/team-waits.ts";
 import { TeamWakes } from "../src/team-wakes.ts";
+import { REVIEWER_ROUND } from "../src/team-review-history.ts";
+import { workerDelegations } from "../src/team-workers.ts";
 import { type TeamFolders, teamShows, teamStands, type TurnLogs } from "../src/team-work.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
@@ -50,6 +56,8 @@ export const ROLE = {
   earlierLead: roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id,
   /** The coordinator that can be given authority (ADR 0012). */
   directs: holding("direct"),
+  /** The session a run's leader may ask to rule on a held review (docs/team-review-rounds.md). */
+  arbitrates: holding("arbitrate"),
 };
 
 export const planTask = (key: string, title: string, more: Partial<PlanTask> = {}): PlanTask => ({
@@ -347,6 +355,12 @@ export function teamWorld(
     sessionNow,
     sessionsListed: async () =>
       players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folderOf(p), title: titles[p][1] })),
+    // A session's own source says at once whether it is open and where, as Claude Code's and Codex's do. The engine
+    // names a standby leader only on that, read inside the designation's own write (docs/team-autonomy.md).
+    openNow: (session) => {
+      const p = players.find((x) => keyOf(x) === session);
+      return !p || closed.has(p) ? false : { workspace: folderOf(p) };
+    },
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // Every session here is a top-level one of its own.
     related: () => "none",
@@ -360,6 +374,9 @@ export function teamWorld(
       logs: () => readLogs,
       folders: looked,
       offered,
+      // Review rounds a run's leader manages, read from the run's policy as it stands when a verdict is given, as
+      // src/compose.ts joins it: with no policy that says a number, two change requests in a row wait for the owner.
+      leaderRounds: (run, now) => autonomy.leaderRounds(run, now),
       failed: (error) => {
         throw error;
       },
@@ -369,30 +386,34 @@ export function teamWorld(
   // What a run may do without asking (docs/team-autonomy.md) and the project's report (docs/team-report.md), so the
   // page's sections for them read a real answer. Nothing here makes the engine's pass: no act is taken by itself.
   const presence = async (session: string) => (closed.has(session.slice(session.indexOf(":") + 1) as Player) ? ("gone" as const) : ("here" as const));
+  /** The sessions of which nothing says now whether they are there (`untold`), for the readiness check alone. */
+  const untold = new Set<Player>();
+  const whereabouts = async (session: string) => (untold.has(session.slice(session.indexOf(":") + 1) as Player) ? ("unknown" as const) : presence(session));
   /** The sessions whose client reported the tool list as it is now (`reports`). None does until a test says so. */
   const reported = new Set<Player>();
   /** Time gone by for what a run may do without asking (`later`): a grace time passes without anybody waiting for it. */
   let ahead = 0;
+  // What a connected client reports by itself, for the sessions a test said report: the list as it is now, whole.
+  const readiness = async (sessions: Array<{ agent: string; sessionId: string }>) => {
+    const yes = { state: true as const };
+    const listed: SessionReadiness = {
+      supported: yes,
+      connected: yes,
+      advertised: { ...yes, tools: [...tools.keys()] },
+      sessionVerified: yes,
+      authorized: yes,
+      observedWorking: yes,
+      unattributedRelays: 0,
+    };
+    return new Map(
+      sessions.flatMap((s) =>
+        players.some((p) => p === s.sessionId && titles[p][0] === s.agent && reported.has(p)) ? [[`${s.agent}:${s.sessionId}`, listed] as const] : [],
+      ),
+    );
+  };
   // Who could lead a run (docs/team-autonomy.md, "Who can lead"), read from this world's own sessions and tools.
   const leadership = new TeamLeadership(db, {
-    // What a connected client reports by itself, for the sessions a test said report: the list as it is now, whole.
-    readiness: async (sessions) => {
-      const yes = { state: true as const };
-      const listed: SessionReadiness = {
-        supported: yes,
-        connected: yes,
-        advertised: { ...yes, tools: [...tools.keys()] },
-        sessionVerified: yes,
-        authorized: yes,
-        observedWorking: yes,
-        unattributedRelays: 0,
-      };
-      return new Map(
-        sessions.flatMap((s) =>
-          players.some((p) => p === s.sessionId && titles[p][0] === s.agent && reported.has(p)) ? [[`${s.agent}:${s.sessionId}`, listed]] : [],
-        ),
-      );
-    },
+    readiness,
     // The same of one session at the moment a run is handed on.
     advertised: (session) =>
       players.some((p) => `${titles[p][0]}:${p}` === session && reported.has(p)) ? { state: true, tools: [...tools.keys()] } : undefined,
@@ -490,8 +511,52 @@ export function teamWorld(
     claims,
     onChange: changed,
   });
+  // Review rounds a run's leader manages, with arbitration (src/team-review-rounds.ts), and what a run's leader adopts
+  // (src/team-adoption.ts), through the run leader's own tool as src/compose.ts joins them. Development coordination
+  // isn't in this world: nothing of a branch is read.
+  const reviewRounds = new ReviewRounds(db, { claims, autonomy, runs, onChange: changed });
+  const adoption = new TeamAdoption(db, { autonomy, runs, claims, onChange: changed });
+  /** What the project's development coordination is set to, for the readiness check: null while that part isn't there. */
+  let developing: { mode: string; wake: boolean; github: boolean } | null = null;
+  /**
+   * The readiness check for leaving a run unattended (docs/team-overnight.md), put together from each part's own
+   * reader as src/compose.ts puts it together. It reads only.
+   */
+  const overnight = (run: string, reader: OvernightFor = {}) =>
+    teamOvernight(
+      {
+        run: (id) => runs.run(id),
+        workstream: (id) => {
+          const led = leadership.targetOf(id);
+          return led?.scope ? { id: led.scope, name: plans.workstreams(led.project).find((w) => w.id === led.scope)?.name ?? null } : null;
+        },
+        pausedAll: () => runs.pausedAll().paused,
+        equipped: async (id, session, known) => {
+          const led = leadership.targetOf(id);
+          return led && leadership.equipped(led, session, known);
+        },
+        tasks: (id) => claims.runTasks(id),
+        planWaits: (id) => !!plans.waitingFor(id),
+        autonomy,
+        hold: (task) => standingHold(db, task),
+        arbitration: (task) => openArbitration(db, task),
+        arbiters: (id, task) => reviewRounds.arbiters(id, task),
+        delegations: (id, now) => workerDelegations(db, id, now),
+        claimsAsk: (at) => claims.claimsAsk(at),
+        waits: (id, now) => runWaits(db, id, now),
+        development: () => developing,
+        wakes: (id) => wakes.list({ run: id }),
+        presence: (session) => whereabouts(session),
+        readiness: (sessions) => readiness(sessions),
+        coordination: (at) => coordination.view(at),
+        asking: (id) => attention.of(id),
+        clock: () => Date.now() + ahead,
+      },
+      run,
+      reader,
+    );
   const tools = new Map(
-    [...workingStateTools(claims), teamCoordinateTool(coordination), teamRunTool(autonomy, { attention })].map((t) => [
+    [...workingStateTools(claims), teamCoordinateTool(coordination), teamRunTool(autonomy, { attention, rounds: reviewRounds, adoption })].map((t) => [
       t.name,
       t.name === "list_tasks" ? wakes.watching(t) : t,
     ]),
@@ -537,6 +602,7 @@ export function teamWorld(
           teamWakes: wakes,
           teamAutonomy: autonomy,
           teamLeadership: leadership,
+          overnight,
           report,
           teamRecipients: recipients,
           teamCoordination: coordination,
@@ -571,6 +637,36 @@ export function teamWorld(
     reports: (p: Player, on = true) => void (on ? reported.add(p) : reported.delete(p)),
     /** This much time goes by for what a run may do without asking: a session that is gone has been gone that much longer. */
     later: (ms: number) => void (ahead += ms),
+    /** The readiness check for leaving a run unattended, as the page's route answers the desktop app's owner. */
+    overnight,
+    /** Nothing says now whether the session is there, or it can be told again: for the readiness check alone. */
+    untold: (p: Player, on = true) => void (on ? untold.add(p) : untold.delete(p)),
+    /** The project's development coordination as the readiness check reads it (null: that part isn't there). */
+    develops: (as: { mode: string; wake: boolean; github: boolean } | null) => void (developing = as),
+    /**
+     * What the engine records in a run's history when a reviewer's headless session is taken up again for a next
+     * round, or couldn't be (src/team-workers.ts, `reviewerRound`), written as that writes it. No agent of this world
+     * has headless sessions, so nothing here takes one up: the record alone is there, for the page to read.
+     */
+    reviewerRound(run: string, detail: { task: string; proposal: string; session: string; outcome: "resumed" | "not-resumed"; reason?: string }) {
+      db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES (?, ?, 'engine', ?, ?)").run(
+        run,
+        REVIEWER_ROUND,
+        JSON.stringify(detail),
+        Date.now(),
+      );
+      changed();
+    },
+    /** One more session of the project, open like the four it begins with. Answers its key. */
+    joins(p: string, agent: "codex" | "claude", title: string, trust: TrustLevel = "corroborated"): string {
+      const player = p as Player;
+      titles[player] = [agent, title, trust];
+      players.push(player);
+      writeFileSync(log(player), "");
+      insert.run(keyOf(player), agent, player, folder, log(player), title, Date.now() - 3_600_000, Date.now());
+      changed();
+      return keyOf(player);
+    },
     /** One pass of the engine over what the owner allowed, as its housekeeping makes. */
     async pass() {
       const acts = await autonomy.pass();

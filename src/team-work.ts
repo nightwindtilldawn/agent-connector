@@ -23,6 +23,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   CLEARABLE_REASONS,
+  type HeldWith,
   type LeaderItem,
   type LeaderUntold,
   NEEDS_OWNER_REASONS,
@@ -43,15 +44,17 @@ import { type BesideKnows, type BesideWhen, type Judged, judgedBeside, type Othe
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
+import { lateWrites } from "./team-handoffs.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
+import { REVIEWER_ROUND } from "./team-review-history.ts";
 import {
+  arbitrationOf,
   dismissedWhole,
   type LeaderRounds,
   lastHeldReview,
   leadersRound,
-  openArbitration,
   progressOf,
   roundOf,
   standingHold,
@@ -2158,6 +2161,11 @@ export class TeamWork {
       if (missing) missing.key += `|${untold}`;
       else find(`untold:${session}|${untold}`, "unassessed", "no-record", session);
     }
+    // A session a handoff took the task from that changed the task's files after it (src/team-handoffs.ts): nobody
+    // holds those changes. None for a task no handoff moved.
+    const late = lateWrites(this.db, task);
+    for (const w of late.waits) waitFor(w.what, w.session);
+    for (const w of late.writes) find(w.key, "unassessed", "shared-folder", w.session, w.files);
     // A log is named before a folder that wasn't looked at: with one unread, no look is the last word anyway.
     const wait = waits.has("folder") && waits.has("history") ? "history" : ([...waits.keys()][0] ?? null);
     return { wait, waits, findings: [...findings.values()], holds: windows, turns: [...turns] };
@@ -2581,6 +2589,42 @@ export class TeamWork {
     return rows.filter((r) => this.host.reviews.countsByRule(r, settings)).length;
   }
 
+  /**
+   * A task's review history round by round (TeamTaskView.reviewRounds): each verdict with whether its reviewer was the
+   * session of the round before, there or taken up again, or another. Read from the verdicts themselves and from what
+   * the run's history says became of a reviewer between two rounds (REVIEWER_ROUND). It decides nothing.
+   */
+  private reviewRounds(run: string, task: string): NonNullable<TeamTaskView["reviewRounds"]> {
+    // A verdict's own number counts within its proposal only. Across a task's proposals the order is the ledger's, as
+    // the review history has it (src/team-review-history.ts): a clock can be set back, a sequence can't.
+    const given = this.db
+      .prepare(
+        `SELECT r.id, r.proposal, r.session, r.state, r.verdict_at,
+                (SELECT max(e.seq) FROM work_events e WHERE e.review = r.id AND e.action = 'review-verdict' AND e.outcome <> 'refused') AS given
+           FROM work_reviews r
+          WHERE r.task = ? AND r.verdict_seq IS NOT NULL AND r.state IN ('approved', 'changes-requested') ORDER BY given, r.verdict_at, r.id`,
+      )
+      .all(task) as Array<{ id: string; proposal: string; session: string; state: string; verdict_at: number | null }>;
+    if (!given.length) return [];
+    const noted = (
+      this.db
+        .prepare(`SELECT detail FROM team_run_events WHERE run = ? AND action = '${REVIEWER_ROUND}' AND json_extract(detail, '$.task') = ? ORDER BY seq`)
+        .all(run, task) as Array<{ detail: string }>
+    ).map((e) => JSON.parse(e.detail) as { proposal?: string; session?: string; outcome?: string; reason?: string });
+    return given.map((v, i) => {
+      const round = { review: v.id, reviewer: v.session, verdict: v.state, at: Number(v.verdict_at ?? 0) };
+      const before = given[i - 1];
+      if (!before) return { ...round, continuity: "first" as const };
+      if (before.session === v.session) {
+        const resumed = noted.some((n) => n.outcome === "resumed" && n.proposal === v.proposal && n.session === v.session);
+        return { ...round, continuity: resumed ? ("resumed" as const) : ("same" as const) };
+      }
+      // Why the reviewer of the round before wasn't taken up again for this proposal, where the engine tried to.
+      const reason = noted.findLast((n) => n.outcome === "not-resumed" && n.proposal === v.proposal && n.session === before.session)?.reason;
+      return { ...round, continuity: "replaced" as const, ...(typeof reason === "string" && { reason }) };
+    });
+  }
+
   /** Each task of a run as the owner's page shows it: where it stands, why the owner is shown it, and what the owner can do. */
   tasks(run: string): TeamTaskView[] {
     const rows = this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY position").all(run) as unknown as Array<{
@@ -2667,6 +2711,16 @@ export class TeamWork {
           ? task.dependencies.find((d) => (this.host.task(d)?.status ?? "cancelled") === "cancelled")
           : undefined;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
+      const arbitration = arbitrationOf(this.db, row.task, this.host.clock());
+      const hold = running && t?.approved && task.status === "open" ? standingHold(this.db, row.task) : null;
+      // With no policy that lets the leader manage rounds (withdrawn, past its time, its steps used) nobody but the
+      // owner can end the hold, from that moment: the engine marks the task when it next looks at it.
+      const heldWith: HeldWith =
+        needsOwner.includes("disagreement") || (hold && this.leaderRounds(hold.run) === null)
+          ? "with-owner"
+          : arbitration?.state === "open" && arbitration.current
+            ? "with-arbiter"
+            : "with-leader";
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
         // Whatever it was listed for, and also once it is edited: until its part is there again, no session can do anything with it.
@@ -2678,14 +2732,7 @@ export class TeamWork {
         if (adrift) return now("scope-unavailable", task.updatedAt);
         if (edited) return now("task-edited", task.updatedAt);
         // Held after review rounds without progress (src/team-review-rounds.ts). `last`: whose it is to end now.
-        const hold = standingHold(this.db, row.task);
-        if (hold)
-          return {
-            id: `held:${hold.held}`,
-            reason: "no-progress",
-            at: hold.at,
-            last: needsOwner.includes("disagreement") ? "with-owner" : openArbitration(this.db, row.task) ? "with-arbiter" : "with-leader",
-          };
+        if (hold) return { id: `held:${hold.held}`, reason: "no-progress", at: hold.at, last: heldWith };
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
@@ -2769,6 +2816,12 @@ export class TeamWork {
           ...(background && { background: { kind: background.kind, note: background.note, until: background.until } }),
           folder: waited === "folder-unread" || shown?.reason === "folder-unread" ? this.folderBlock(row.agent) : null,
           listed: shown,
+          // The leader's only while it is there to be told: with none, or one that isn't told, nobody but the owner acts.
+          ...(hold &&
+            shown?.reason === "no-progress" && {
+              hold: { at: hold.at, rounds: hold.rounds, with: heldWith === "with-leader" && (!t?.leader || shown.leaderUntold) ? "with-owner" : heldWith },
+            }),
+          ...(arbitration && { arbitration }),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal
@@ -2811,6 +2864,7 @@ export class TeamWork {
             beforeSetting: trusted(v) && this.host.reviews.adviceThen(v),
             at: Number(v.verdict_at ?? 0),
           })),
+          reviewRounds: this.reviewRounds(row.run, row.task),
           sentBack: settings ? this.sentBack(row.task, settings) : 0,
           completed: completedBy ? { by: completedBy, at: this.doneAt(task) } : null,
           late: this.lateOf(w),

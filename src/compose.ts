@@ -33,18 +33,22 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { blockerRecovery, blockerSaid, TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
+import { type DevelopmentSeen, TeamAdoption } from "./team-adoption.ts";
 import { TeamAttention } from "./team-attention.ts";
 import { TeamAutonomy } from "./team-autonomy.ts";
 import { TeamLeadership } from "./team-leadership.ts";
 import { teamRunTool } from "./team-autonomy-tools.ts";
-import { ReviewRounds } from "./team-review-rounds.ts";
+import { TeamHandoffs, type TeamHandoffsDeps } from "./team-handoffs.ts";
+import { openArbitration, ReviewRounds, standingHold } from "./team-review-rounds.ts";
+import { leadersPart, type OvernightFor, teamOvernight } from "./team-overnight.ts";
+import { workerDelegations } from "./team-workers.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { CoordinatorWakes } from "./team-coordinator-wakes.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
-import type { ChecksSource } from "./team-waits.ts";
+import { type ChecksSource, runWaits } from "./team-waits.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { sessionProject } from "./session-projects.ts";
 import { headlessRuns } from "./headless-runs.ts";
@@ -86,12 +90,30 @@ export interface ComposeOptions {
   teamLimits?: TeamLimits;
   /** Where development coordination reads checks from, and how it runs the owner's. Default: GitHub Actions, and a shell. */
   development?: Pick<DevelopmentDeps, "sources" | "run" | "clock">;
+  /**
+   * Behaviour that is built and stays off until it is independently reviewed (docs/team-reassignment.md). Nothing that
+   * starts an engine for an owner passes this: not src/main.ts, not the desktop app, and no setting, file or
+   * environment variable is read for it. Only the rehearsal harness does (test/team/harness.ts).
+   * `proactiveReassignment`: a run's policy may let its leader hand a task to another session (src/team-handoffs.ts).
+   * `handoffProbe`: called at each named step of a handoff, for fault injection.
+   */
+  qualified?: { proactiveReassignment?: true; handoffProbe?: TeamHandoffsDeps["probe"] };
 }
 
 export type EngineParts = ReturnType<typeof composeEngine>;
 
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
-export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits, development: outside }: ComposeOptions) {
+export function composeEngine({
+  ledger,
+  dataDir,
+  agents,
+  integrations: register,
+  reads,
+  freeMemoryMb,
+  teamLimits,
+  development: outside,
+  qualified,
+}: ComposeOptions) {
   const db = openDb(ledger);
   // After a restoration to a version that had no place for them: what stays comes back before anything is allowed by it.
   try {
@@ -496,6 +518,22 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
     reviews: (agent) => !!offered(agent, "review_task"),
     wrote: (run, at) => coordinatorWakes.raise(run, at),
+    qualified: { reassignment: qualified?.proactiveReassignment === true },
+    reassigned: (run) => teamHandoffs.of(run),
+    onChange: () => engine.emit("change"),
+  });
+  // Proactive reassignment (docs/team-reassignment.md): OFF. `qualified` is false in every engine an owner starts, and
+  // then this refuses every call, its actions are in no tool, and no policy can say its term.
+  const teamHandoffs = new TeamHandoffs(db, {
+    qualified: qualified?.proactiveReassignment === true,
+    autonomy: teamAutonomy,
+    runs: teamRuns,
+    claims: workClaims,
+    wakes: teamWakes,
+    logs: () => turnLogs.now,
+    presence,
+    openNow,
+    probe: qualified?.handoffProbe,
     onChange: () => engine.emit("change"),
   });
   // What a workstream's leader asks the project's coordinator (src/team-attention.ts). The coordination service is
@@ -511,8 +549,32 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
   const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
+  // What a run's leader finds under way outside its run, and adopts where the run's policy says so
+  // (docs/team-adoption.md). What it reads of branches is set where development coordination is composed, below.
+  const branchesSeen: { by?: DevelopmentSeen } = {};
+  const teamAdoption = new TeamAdoption(db, {
+    autonomy: teamAutonomy,
+    runs: teamRuns,
+    claims: workClaims,
+    development: () => branchesSeen.by,
+    onChange: () => engine.emit("change"),
+  });
   tools.register(
-    teamWakes.watching(teamRunTool(teamAutonomy, { rounds: reviewRounds, attention: teamAttention }), (out) => coordinatorWakes.readByLeader(out)),
+    teamWakes.watching(
+      teamRunTool(teamAutonomy, {
+        rounds: reviewRounds,
+        attention: teamAttention,
+        adoption: teamAdoption,
+        sessions: () => teamAutonomy.headless,
+        handoffs: teamHandoffs,
+        // The check is put together further down, and read only when a leader asks for its run's status.
+        unattended: async (run) => {
+          const check = await overnight(run);
+          return check && leadersPart(check);
+        },
+      }),
+      (out) => coordinatorWakes.readByLeader(out),
+    ),
   );
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
   // tasks, claims and roles, and decides none of them. main.ts runs its pass on a timer.
@@ -535,6 +597,22 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     branches: (project) => development.branches.rows(project),
     found: (project, commit, branch) => development.ci.found(project, commit, branch),
   };
+  // A run's leader is told of branches only where the owner lets agents take part in development coordination, as its
+  // own tool tells them. No result counts after another target was chosen until somebody looked, and none of a source
+  // the owner turned off.
+  branchesSeen.by = (project) =>
+    development.projects.of(project).mode !== "coordinate"
+      ? null
+      : {
+          branches: development.branches.rows(project),
+          // A branch's checks are the runs that were for that branch. Where a run of the commit says no branch, whose
+          // it was can't be told, and nothing is said of the branch's checks (as for a wait: CiMonitor.found).
+          checks: (commit, branch) => {
+            const found = development.branches.retargeted(project) ? null : development.ci.found(project, commit, branch);
+            const checks = found?.read && !found.unattributed ? found.checks : null;
+            return checks && { state: checks.state, passed: checks.passed, failed: checks.failed, pending: checks.pending };
+          },
+        };
   // Who an owner's message from the Team page is for (docs/team-conversation.md): what the page is told of each
   // session it could write to, and the same reading asked again when a message arrives and before it is handed over.
   const teamRecipients = new TeamRecipients(db, {
@@ -576,6 +654,43 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     return coordination ? { project: who.project, coordination } : null;
   });
   tools.register(teamWakes.watching(coordinateTool, (out) => coordinatorWakes.readByCoordinator(out)));
+  /**
+   * The readiness check for leaving a run unattended (docs/team-overnight.md): one read, put together from each
+   * part's own reader. It writes nothing and allows nothing. `reader` says whose sessions may be named.
+   */
+  const overnight = (run: string, reader: OvernightFor = {}) =>
+    teamOvernight(
+      {
+        run: (id) => teamRuns.run(id),
+        workstream: (id) => {
+          const led = teamLeadership.targetOf(id);
+          return led?.scope ? { id: led.scope, name: teamPlans.workstreams(led.project).find((w) => w.id === led.scope)?.name ?? null } : null;
+        },
+        pausedAll: () => teamRuns.pausedAll().paused,
+        equipped: async (id, session, known) => {
+          const led = teamLeadership.targetOf(id);
+          return led && teamLeadership.equipped(led, session, known);
+        },
+        tasks: (id) => workClaims.runTasks(id),
+        planWaits: (id) => !!teamPlans.waitingFor(id),
+        autonomy: teamAutonomy,
+        hold: (task) => standingHold(db, task),
+        arbitration: (task) => openArbitration(db, task),
+        arbiters: (id, task) => reviewRounds.arbiters(id, task),
+        delegations: (id, now) => workerDelegations(db, id, now),
+        claimsAsk: (project) => workClaims.claimsAsk(project),
+        waits: (id, now) => runWaits(db, id, now),
+        development: (project) => development.projects.of(project),
+        wakes: (id) => teamWakes.list({ run: id }),
+        presence,
+        readiness: (sessions) => readinessOf(readinessDeps, sessions),
+        coordination: (project) => teamCoordination.view(project),
+        asking: (id) => teamAttention.of(id),
+        clock: () => Date.now(),
+      },
+      run,
+      reader,
+    );
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
@@ -711,6 +826,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamPlans,
     teamWakes,
     teamAutonomy,
+    teamHandoffs,
     teamLeadership,
     teamRecipients,
     teamCoordination,
@@ -724,6 +840,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     organizer,
     headless,
     report,
+    overnight,
     development,
     messaging,
     registry,

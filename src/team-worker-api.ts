@@ -48,6 +48,19 @@ export const command = z.strictObject({
   reason: z.string().trim().min(1).max(240).optional(),
 });
 export type WorkerAction = z.infer<typeof command>;
+/**
+ * What a request for a headless session adds to a worker action (docs/team-headless-sessions.md). It is no part of
+ * `team_workers`' own input: a leader asks through `team_run` (src/team-headless.ts), and the request goes the way of
+ * every worker action, under the same grant, bounds and receipts. `headless`: the creation is a headless session, or
+ * the retirement ends one. `resumes`: no new session, the same one taken up again, named by its creation.
+ */
+export type SessionAction = WorkerAction & { headless?: true; resumes?: string };
+/**
+ * What came of asking for a reviewer's headless session to be taken up again for another round. `off`: the task never
+ * had a delegation in this run, so nothing here applies and nothing is recorded. `changed`: what was read is no
+ * longer so, and nothing was done. `not-resumed`: one fixed word for why, as the run's history has it.
+ */
+export type ReviewerRound = { outcome: "off" | "changed" | "resumed" } | { outcome: "not-resumed"; reason: string };
 export type WorkerPolicy = z.infer<typeof policy>;
 export type WorkerOwner = z.infer<typeof owner>;
 export function ownerCommand(input: unknown): WorkerOwner | undefined {
@@ -88,6 +101,14 @@ export interface WorkerView {
     offer: string | null;
     updated: number;
     reason?: string;
+    /** A creation that is a headless session (docs/team-headless-sessions.md). */
+    headless?: true;
+    /**
+     * A row that made nothing: it took a session up again. `resumes`: the creation it was asked for by the run's leader,
+     * or, by the engine for a reviewer's round, that reviewer's session. It is listed as the start it was.
+     */
+    resumes?: string;
+    by?: "run-leader" | "engine";
   }[];
   tasks: {
     run: string;

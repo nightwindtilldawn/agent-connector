@@ -69,6 +69,17 @@ export interface Allowed {
   coordination?: string;
 }
 
+/**
+ * The leader a task is adopted for under its run's policy (src/team-adoption.ts): what allowed it, the session that
+ * asked under which designation, and its request, by which the same request sent again is known.
+ */
+export interface AdoptedBy extends Allowed {
+  session: string;
+  designation: string;
+  request: string;
+  hash: string;
+}
+
 /** What the owner reviewed when changing a limit: the limit it was, and the project's turns revision the page showed. */
 export interface TurnsSeen {
   limit: number;
@@ -978,12 +989,17 @@ export class TeamRuns {
    * - The owner adopts what they read: `shown` names the task's revision and the claim on it (null for none) as the
    *   page showed them. What changed since is refused, after claims, requests and offers that are due were settled.
    * - Nothing else may be open on it: an offer or a request to hold it is answered first.
+   *
+   * `by`: the run's leader adopts it under the run's policy (src/team-adoption.ts, which decides whether it may). The
+   * same act with the same checks, recorded as the engine's with the revision that allowed it and who asked, never as
+   * the owner's: so its completion stays the owner's to confirm (TeamWork.planLeaves reads the owner's adoption only).
    */
   adoptTask(
     run: unknown,
     task: unknown,
     shown: { revision?: unknown; claim?: unknown },
     as: { key?: unknown; agent?: unknown; reviewer?: unknown } = {},
+    by?: AdoptedBy,
   ): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
@@ -1059,13 +1075,13 @@ export class TeamRuns {
       const revision = Number(found.revision);
       const written = this.db
         .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision, claim) VALUES (?, 'adopt-task', 'adopted', ?, ?, ?, ?)")
-        .run(at, JSON.stringify({ kind: "owner" }), task, revision, held?.id ?? null);
+        .run(at, JSON.stringify(by ? AUTONOMY : { kind: "owner" }), task, revision, held?.id ?? null);
       const cutoff = Number(written.lastInsertRowid);
       this.recordTask(r.id, { task, key, revision, agent, reviewer });
       this.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = ?").run(cutoff, task);
-      this.event(r.id, "adopt-task", "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff }, at);
+      this.event(r.id, "adopt-task", by ? "engine" : "owner", { task, key, revision, agent, reviewer, claim: held?.id ?? null, cutoff, ...by }, at);
       // As when the owner names a reviewer: a review of the task another session had taken up ends here.
-      this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff });
+      this.deps.reviewerChanged?.({ run: r.id, task, from: null, to: reviewer, cutoff, ...(by && { delegated: true }) });
       this.deps.acted?.(r.id);
       // Those two settle what is due once more, each at its own later reading of the clock. A claim that ran out
       // between the first settlement and theirs is no longer the one the owner adopted the task with: then nothing
@@ -1075,6 +1091,15 @@ export class TeamRuns {
         throw new ClaimError("stale", "The claim on the task ended while it was being adopted. Nothing changed. Read it again.");
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as unknown as RunTaskRow);
     });
+  }
+
+  /**
+   * A task the run's leader asked to adopt and the engine left where it was, for the owner (src/team-adoption.ts):
+   * one line of the run's history, written in that request's transaction. It changes nothing about the task.
+   */
+  recordLeft(run: string, detail: AdoptedBy & { task: string; revision: number; claim: string | null; reasons: readonly string[] }, at: number): void {
+    if (!this.db.isTransaction) throw new Error("recordLeft is called inside the request's transaction.");
+    this.event(run, "adopt-left", "engine", { ...detail }, at);
   }
 
   /** A run's task the owner may rename a session for (its run not ended, still in the run's project), and the name. */

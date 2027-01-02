@@ -516,6 +516,8 @@ export const api = {
   /** Writes or withdraws the authority, or decides an escalation. Writing one is refused outside the desktop app. */
   changeTeamCoordination: (body: Record<string, unknown>) =>
     post<{ ok: true; result: import("../../src/api-types.ts").CoordinationView }>("/api/v1/working-state/coordination", body),
+  /** The readiness check for leaving a run unattended (docs/team-overnight.md). It reads only. */
+  teamOvernight: (run: string) => get<import("../../src/api-types.ts").OvernightReadiness>(`/api/v1/working-state/overnight?run=${encodeURIComponent(run)}`),
   /** A project's runs over the last hours, across its workstreams (docs/team-report.md). */
   teamReport: (project: string, hours: number) =>
     get<import("../../src/api-types.ts").TeamReport>(`/api/v1/working-state/report?project=${encodeURIComponent(project)}&hours=${hours}`),

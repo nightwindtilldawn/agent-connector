@@ -79,6 +79,8 @@ here writes to memory by itself.
 - A history is built per task. Findings on one task aren't shown to the reviewer of another.
 - Nobody marks an earlier finding as resolved. The next verdict is the record of that.
 - Outside a team run, a reviewer's and a holder's views are what they were.
+- This is about what a reviewer is shown. Keeping the same reviewer session for the next round, where it is a
+  headless one that can be resumed, is in [Headless sessions a leader manages](team-headless-sessions.md).
 
 ## Where it is
 

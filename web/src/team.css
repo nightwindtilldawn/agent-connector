@@ -377,10 +377,17 @@
 .team-task > .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-2); }
 .team-task-summary { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
 .team-task-title { min-width: 0; overflow-wrap: anywhere; }
+/* A review round's line names its reviewer's session, which is as long as its owner made it. The name wraps, and what
+   the round came to keeps up to half the line, so neither is cut or squeezed to a word a line in a narrow window. */
+.team-task .ui-status-list--wrap .ui-status-label { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.team-task .ui-status-list--wrap .ui-status-value { flex: 0 1 auto; max-width: 50%; }
+.team-task .ui-status-list--wrap .ui-status--noted { grid-template-columns: auto minmax(0, 1fr) fit-content(50%); }
+.team-task .ui-status-list--wrap .ui-status--noted .ui-status-value { max-width: none; }
 .team .team-rubric { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; }
 .team-rubric > li > span { display: block; }
 .team-rubric .ui-badge { vertical-align: baseline; }
 .team .team-reasons { padding-left: var(--space-5); list-style: disc; font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
+.team ol.team-reasons { list-style: decimal; }
 .team .team-plan-tasks { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; font-size: var(--font-size-md); }
 .team-plan-tasks > li > :is(.team-agent-text, .team-meta) { display: block; }
 

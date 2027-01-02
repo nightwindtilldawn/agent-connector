@@ -16,7 +16,7 @@
 // Its independence is read when it is asked and again in the write that records its ruling, here and in storage
 // (src/team-review-rounds-schema.ts).
 import { randomUUID } from "node:crypto";
-import type { TeamRun } from "./api-types.ts";
+import type { TaskArbitration, TeamRun, TeamTaskView } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { sessionKey } from "./messaging/principal.ts";
 import type { TeamAutonomy } from "./team-autonomy.ts";
@@ -234,6 +234,47 @@ export function openArbitration(db: Db, task: string): { id: string; session: st
   return row ? { id: row.id, session: row.session, lapsesAt: Number(row.lapses_at) } : null;
 }
 
+/**
+ * The latest arbitration asked for on a task, as it stands at `now`, for the owner's view. One whose hold is over or
+ * whose time has passed is over already, though the record of that is written when the rounds are next looked at
+ * (`settle`): a page that still named its arbiter as the one everybody waits for would be wrong until then.
+ */
+export function arbitrationOf(db: Db, task: string, now: number): TaskArbitration | null {
+  const a = db.prepare("SELECT * FROM team_arbitrations WHERE task = ? ORDER BY asked_at DESC, id DESC LIMIT 1").get(task) as unknown as
+    | (Arbitration & { reason: string | null; ended_at: number | null })
+    | undefined;
+  if (!a) return null;
+  const hold = standingHold(db, task);
+  const current = hold?.id === a.hold;
+  const over = a.state !== "open" ? null : !current || hold.state !== "held" ? "hold-ended" : now >= Number(a.lapses_at) ? "lapsed" : null;
+  const ruling = (JSON.parse(a.ruling ?? "[]") as Array<{ ruling: string }>).map((f) => f.ruling);
+  return {
+    id: a.id,
+    arbiter: a.session,
+    askedBy: a.asked_by,
+    askedAt: Number(a.asked_at),
+    lapsesAt: Number(a.lapses_at),
+    state: over ? "ended" : a.state,
+    current,
+    endedAt: over === "lapsed" ? Number(a.lapses_at) : a.ended_at === null ? null : Number(a.ended_at),
+    ended: over ?? ((a.reason as TaskArbitration["ended"]) || null),
+    upheld: ruling.filter((r) => r === "upheld").length,
+    dismissed: ruling.filter((r) => r === "dismissed").length,
+    summary: a.summary,
+  };
+}
+
+/**
+ * A task as one reader is told of it: an arbiter's summary is an agent's words and could name anybody, so a reader that
+ * isn't told of every session with a part in the task isn't given it. That there was a ruling, and its counts, stay.
+ */
+export function rulingFor(task: TeamTaskView, visible: (session: string) => boolean): TeamTaskView {
+  const a = task.arbitration;
+  if (!a?.summary) return task;
+  const about = [a.arbiter, a.askedBy, task.reservedFor, task.reviewer, task.claim?.session];
+  return about.every((s) => !s || visible(s)) ? task : { ...task, arbitration: { ...a, summary: null } };
+}
+
 // ---- what a leader and an arbiter may ask (the shape of it: src/team-review-rounds-command.ts) ----
 
 export const ROUNDS_LIMITS = { reason: 400, evidence: 1000, summary: 1000, findings: 50 } as const;
@@ -300,6 +341,31 @@ export class ReviewRounds {
       if (error instanceof ClaimError) return { ok: false, code: error.code, refused: error.message };
       throw error;
     }
+  }
+
+  /**
+   * The sessions that could be asked to rule on one of a run's tasks now: each session with a live role in the run's
+   * project that passes the very check a leader's `arbitrate` and an arbiter's `rule` make (`independent`). A reading,
+   * for the readiness check (src/team-overnight.ts): it asks nobody, records nothing, and the request and the ruling
+   * each check again.
+   */
+  arbiters(runId: string, task: string, now = this.clock()): string[] {
+    const run = this.deps.runs.run(runId);
+    if (!run || run.state === "ended") return [];
+    const designated = this.db
+      .prepare("SELECT DISTINCT session FROM work_designations WHERE project = ? AND state = 'live' ORDER BY session")
+      .all(run.project) as Array<{ session: string }>;
+    return designated
+      .map((d) => d.session)
+      .filter((session) => {
+        try {
+          this.independent(run, task, session, now);
+          return true;
+        } catch (error) {
+          if (error instanceof ClaimError) return false;
+          throw error;
+        }
+      });
   }
 
   /**

@@ -59,6 +59,41 @@ export interface WorkerStart {
   pin: WorkerPin | null;
   /** Whether the adapter confirms the model only after a first turn (NativeStart.modelUnverified). */
   modelUnverified: boolean;
+  /**
+   * The adapter's headless sessions (NativeStart.headless), under the same gate as `open`: the same reviewed
+   * installation, project, billing connection and lifetime, and `authorize` asked right before the client is reached.
+   * Null where the adapter declares none, read each time it is asked.
+   */
+  readonly headless: {
+    open(name: string, authorize: () => void): Promise<string>;
+    resumable(session: string): boolean;
+    resume(session: string, authorize: () => void): Promise<void>;
+    end(session: string): Promise<void>;
+  } | null;
+}
+/**
+ * Sessions nobody sits at: a client that is started for one conversation, takes what is delivered to it and exits,
+ * and can take the same conversation up again later. Declared by an adapter that has them, and by no other: the
+ * shared code asks only whether this is there. What starts such a client, and where, is the adapter's.
+ */
+export interface NativeHeadless {
+  /**
+   * `open`'s twin: a new top-level conversation with nobody at it, in the verified folder, with the reviewed settings
+   * and model. No turn, and nothing spent: it can be delivered to afterwards, and each delivery is billing's to decide.
+   */
+  open(root: string, name: string, recheck: () => void, model?: string, retained?: string): Promise<string>;
+  /**
+   * Whether the conversation under this id is one of this adapter's headless ones and can be taken up again now: it
+   * still exists, in that folder. Read now, with nothing awaited, so it can be asked in the step that decides.
+   */
+  resumable(id: string, root: string): boolean;
+  /**
+   * Takes the same conversation up again after its process exited, so that it can be delivered to. Never another
+   * conversation in its place: one that is gone is refused. No turn, and nothing spent.
+   */
+  resume(id: string, root: string, recheck: () => void): Promise<void>;
+  /** Where the client keeps anything going for a session between deliveries: stops it. The conversation stays the owner's. */
+  end?(id: string, root: string): Promise<void>;
 }
 export interface NativeStart {
   /** Explicit adapter contract: a new top-level blank conversation, verified cwd, settings and model, no turn or automatic spending. */
@@ -84,6 +119,11 @@ export interface NativeStart {
    * into the conversation before then.
    */
   untouched?(id: string, root: string): boolean;
+  /**
+   * Headless sessions, for an adapter that has them. Without it every request for one is refused, and says that the
+   * adapter declares none: nothing here guesses how a client would be run with nobody at it.
+   */
+  headless?: NativeHeadless;
   note: string;
   /** What the installed client offers now. Absent: the client's own default is the only choice. */
   models?(): Promise<NativeModels>;
@@ -348,10 +388,59 @@ export class NativeStarts {
         throw new LaunchRefusal(changed);
       gate();
     };
+    /** One client start of this adapter at a time, each with everything checked again right before the client is reached. */
+    const launch = async <T>(authorize: () => void, reach: (recheck: () => void) => Promise<T>): Promise<T> => {
+      if (this.busy.has(id)) throw new LaunchRefusal("Another session is opening.");
+      this.busy.add(id);
+      try {
+        const recheck = () => {
+          current();
+          authorize();
+        };
+        recheck();
+        return await reach(recheck);
+      } finally {
+        this.busy.delete(id);
+      }
+    };
+    const own = (session: string) => session.startsWith(id + ":") && start === provider.workbench?.nativeStart;
+    const bare = (session: string) => session.slice(id.length + 1);
+    // The headless sessions the adapter declared when this start was reviewed, or compared again after a restart. Like
+    // `open`, they are that capability and no other: one declared later, or put in its place, is none of this start's.
+    const declared = start.headless;
+    const still = () => {
+      if (!declared || start.headless !== declared) throw new LaunchRefusal(changed);
+      return declared;
+    };
+    const sessions: WorkerStart["headless"] = declared
+      ? {
+          open: (name, authorize) =>
+            launch(authorize, async (recheck) => {
+              const key = await still().open(project, name, recheck, model, retained);
+              if (!/^[\w-]{1,128}$/.test(key)) throw Error(changed);
+              return id + ":" + key;
+            }),
+          resumable: (session) => own(session) && start.headless === declared && declared.resumable(bare(session), project) === true,
+          resume: (session, authorize) =>
+            launch(authorize, async (recheck) => {
+              const headless = still();
+              // The same conversation or nothing: one its client no longer has is never replaced by another here.
+              if (!own(session) || headless.resumable(bare(session), project) !== true) throw new LaunchRefusal(changed);
+              await headless.resume(bare(session), project, recheck);
+            }),
+          end: async (session) => {
+            if (own(session) && start.headless === declared) await declared.end?.(bare(session), project);
+          },
+        }
+      : null;
     return {
       current,
       pin,
       modelUnverified: !!start.modelUnverified,
+      // Read where it is asked: an adapter that stopped declaring them has none from then on.
+      get headless() {
+        return start.headless === declared ? sessions : null;
+      },
       untouched: (session) =>
         session.startsWith(id + ":") &&
         (!start.untouched || (start.untouched(session.slice(id.length + 1), project) && start === provider.workbench?.nativeStart)),
@@ -359,22 +448,12 @@ export class NativeStarts {
         if (!session.startsWith(id + ":") || start !== provider.workbench?.nativeStart) return false;
         return !start.ready || start.ready(session.slice(id.length + 1), project);
       },
-      open: async (name, authorize) => {
-        if (this.busy.has(id)) throw new LaunchRefusal("Another session is opening.");
-        this.busy.add(id);
-        try {
-          const recheck = () => {
-            current();
-            authorize();
-          };
-          recheck();
+      open: (name, authorize) =>
+        launch(authorize, async (recheck) => {
           const key = await start.open(project, name, recheck, model, retained);
           if (!/^[\w-]{1,128}$/.test(key)) throw Error(changed);
           return id + ":" + key;
-        } finally {
-          this.busy.delete(id);
-        }
-      },
+        }),
     };
   }
 
