@@ -271,7 +271,7 @@ function Inspector({
   return (
     <aside className="mx-inspect ui-inspector" aria-label="Record inspector">
       <div className="mx-line">
-        <strong className="mx-kicker">{graphTopic || "Inspector"}</strong>
+        <strong className="mx-kicker">{graphTopic ? "Topic · " + graphTopic : "Inspector"}</strong>
         {navigation}
       </div>
       <Mark row={row} />

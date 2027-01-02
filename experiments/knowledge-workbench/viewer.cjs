@@ -77,6 +77,7 @@ app.whenReady().then(async () => {
         await shot("topics");
         await wait("document.querySelectorAll('.mx-sky line[data-tone=correction]').length===1");
         await wait("document.querySelectorAll('.mx-sky line[data-tone=suggested]').length>0");
+        await wait("document.querySelector('.mx-network [aria-label=\"Zoom out\"]').disabled");
         const collisions = await run(`(() => {
           const boxes = [...document.querySelectorAll('.mx-star button,.mx-caption,.mx-topic strong')].map(el=>({...el.getBoundingClientRect().toJSON(),tag:el.tagName}));
           return boxes.flatMap((b,i)=>boxes.slice(i+1).filter(c=>Math.min(b.right,c.right)-Math.max(b.left,c.left)>1 && Math.min(b.bottom,c.bottom)-Math.max(b.top,c.top)>1).map(c=>[b,c])).slice(0,2);

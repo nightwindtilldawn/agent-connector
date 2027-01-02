@@ -38,7 +38,7 @@ export function ProjectGraph({ network, rows, active, select, topics, topic, foc
           {rows.length} of {network.nodes.length} records
         </span>
       </div>
-      {focused && <span className="mx-meta">Direct links to {brief(focused.text, 60)}</span>}
+      {focused && <span className="mx-meta">Direct links to {brief(focused.text.split("\n")[0], 60)}</span>}
       {rows.length === 0 ? (
         <EmptyState>No records match these filters. Clear the search or choose another topic.</EmptyState>
       ) : (
@@ -237,7 +237,7 @@ function Canvas({ rows, network, active, select, topics }: Pick<Props, "rows" | 
           <span>Reported correction</span>
         </div>
         <Actions>
-          <IconButton label="Zoom out" icon={<MinusIcon />} disabled={zoom <= 0.75} onClick={() => scale(zoom - 0.25)} />
+          <IconButton label="Zoom out" icon={<MinusIcon />} disabled={zoom <= 1} onClick={() => scale(zoom - 0.25)} />
           <Button
             variant="quiet"
             title="Reset zoom and positions"

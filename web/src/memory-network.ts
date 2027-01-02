@@ -1,7 +1,7 @@
 import type { ProjectMemoryGraph } from "../../src/api-types.ts";
 import { memoryRows, type MemoryRow } from "./memory-model.ts";
 
-export type GraphNode = MemoryRow & { visibility: string; topic: string };
+export type GraphNode = MemoryRow & { visibility: string; topic: string; unavailable?: boolean };
 export type GraphEdge = {
   from: GraphNode;
   to: GraphNode;
@@ -57,7 +57,7 @@ function suggest(nodes: GraphNode[], edges: GraphEdge[]) {
   const index = new Map<string, number[]>();
   const labels = new Map<string, number>();
   for (const [i, d] of docs.entries()) {
-    if (d.node.status === "Source unavailable") continue;
+    if (d.node.unavailable) continue;
     for (const word of [...d.terms, ...d.paths]) {
       const entries = index.get(word) ?? [];
       entries.push(i);
@@ -70,7 +70,7 @@ function suggest(nodes: GraphNode[], edges: GraphEdge[]) {
     .slice(0, 12)
     .map(([name]) => name);
   // For untagged projects prefer recurring, distinctive title terms.
-  const untagged = docs.filter((d) => !d.category && d.node.status !== "Source unavailable");
+  const untagged = docs.filter((d) => !d.category && !d.node.unavailable);
   const count = new Map<string, number>();
   for (const d of untagged) for (const word of d.title) count.set(word, (count.get(word) ?? 0) + 1);
   for (const [word, n] of [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
@@ -80,7 +80,7 @@ function suggest(nodes: GraphNode[], edges: GraphEdge[]) {
     if (!topics.includes(name)) topics.push(name);
   }
   for (const d of docs) {
-    if (d.node.status === "Source unavailable") continue;
+    if (d.node.unavailable) continue;
     d.node.topic =
       d.category && topics.includes(d.category)
         ? d.category
@@ -99,7 +99,7 @@ function suggest(nodes: GraphNode[], edges: GraphEdge[]) {
   }
   const candidates: { i: number; j: number; score: number; path?: string; terms: string[] }[] = [];
   for (const [i, d] of docs.entries()) {
-    if (d.node.status === "Source unavailable") continue;
+    if (d.node.unavailable) continue;
     const pairs = new Map<number, (typeof candidates)[number]>();
     for (const word of [...d.paths, ...d.terms]) {
       const postings = index.get(word);
@@ -176,7 +176,7 @@ export function networkOf(data: ProjectMemoryGraph) {
     const c = data.observations.rows[i];
     const source = c.excerpt === null ? undefined : revisions.get(c.revision);
 
-    const node = { ...r, key: "observation:" + r.id, topic: "Other", visibility: "Owner only" };
+    const node = { ...r, key: "observation:" + r.id, unavailable: c.excerpt === null, topic: "Other", visibility: "Owner only" };
     nodes.push(node);
     if (source?.item === c.item) edges.push({ from: node, to: source.node, relation: "Cites" });
   }

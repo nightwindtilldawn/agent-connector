@@ -97,3 +97,51 @@ test("topic force layout is stable, separates targets, responds to edges and bou
     }
   }
 });
+
+test("unavailable excerpts never generate suggestions, even on dismissed observations", () => {
+  const data = snapshot();
+  for (const status of ["dismissed", "dismissed", "candidate"] as const) {
+    data.observations.rows.push({
+      id: randomUUID(),
+      revision: randomUUID(),
+      item: randomUUID(),
+      kind: "observation",
+      author: "Task",
+      proposedAt: 1,
+      status,
+      excerpt: null,
+      digest: null,
+      start: 0,
+      end: 2,
+      current: false,
+    });
+  }
+  const { nodes, edges } = networkOf(data);
+  assert.equal(nodes.length, 3);
+  assert.equal(edges.length, 0);
+  assert.ok(nodes.every((n) => n.topic === "Other"));
+  assert.equal(nodes[0].status, "Dismissed");
+});
+test("a lone topic retains both heading and target beside a large cluster", () => {
+  for (const length of [164, 500]) {
+    const { nodes, edges } = networkOf(
+      snapshot(...Array.from({ length }, (_, i) => report("Item " + i + "\nSupported at 12abcdef · " + (i ? "Billing" : "Providers")))),
+    );
+    for (const [w, h] of [
+      [290, 355],
+      [800, 620],
+    ]) {
+      const layout = graphLayout(nodes, edges, w, h);
+      const b = layout.boxes.get("Providers")!;
+      assert.ok(b.w >= 128 && b.h >= 96);
+      const p = layout.points.get(nodes[0].key)!;
+      assert.ok(p.y >= b.y + 40 && p.y <= b.y + b.h - 12);
+      for (const target of layout.points.values()) {
+        for (const box of layout.boxes.values()) {
+          if (target.x < box.x || target.x > box.x + box.w) continue;
+          assert.ok(target.y <= box.y - 12 || target.y >= box.y + 39);
+        }
+      }
+    }
+  }
+});

@@ -12,14 +12,34 @@ function anchors(entries: [string, number][], box: Box, out: Map<string, Box>) {
     return;
   }
   const total = entries.reduce((sum, [, n]) => sum + n, 0);
-  let first = entries[0][1],
-    i = 1;
-  while (i < entries.length - 1 && first + entries[i][1] / 2 < total / 2) first += entries[i++][1];
   const { x, y, w, h } = box;
-  const split = first / total;
-  const wide = w > h * 1.12;
-  anchors(entries.slice(0, i), wide ? { x, y, w: w * split, h } : { x, y, w, h: h * split }, out);
-  anchors(entries.slice(i), wide ? { x: x + w * split, y, w: w * (1 - split), h } : { x, y: y + h * split, w, h: h * (1 - split) }, out);
+  // Respect minimum dimensions recursively. On a skewed import, a minority
+  // topic still needs a readable heading and a button below it.
+  const wide = w >= 128 * 2 && (h < 96 * 2 || w > h * 1.12);
+  const length = wide ? w : h,
+    unit = wide ? 128 : 96,
+    across = wide ? Math.floor(h / 96) : Math.floor(w / 128);
+  const reserve = (n: number) => Math.ceil(n / across) * unit;
+  let weight = 0,
+    split = 0,
+    cut = 0,
+    best = Infinity;
+  for (let i = 1; i < entries.length; i++) {
+    weight += entries[i - 1][1];
+    const min = reserve(i),
+      max = length - reserve(entries.length - i);
+    if (min > max) continue;
+    const ideal = (length * weight) / total;
+    const actual = clamp(Math.round(ideal), min, max);
+    const cost = Math.abs(ideal - length / 2) + Math.abs(ideal - actual);
+    if (cost < best) {
+      split = i;
+      cut = actual;
+      best = cost;
+    }
+  }
+  anchors(entries.slice(0, split), wide ? { x, y, w: cut, h } : { x, y, w, h: cut }, out);
+  anchors(entries.slice(split), wide ? { x: x + cut, y, w: w - cut, h } : { x, y: y + cut, w, h: h - cut }, out);
 }
 
 export function graphLayout(nodes: GraphNode[], edges: GraphEdge[] = [], width = 700, height = 560) {
@@ -27,8 +47,8 @@ export function graphLayout(nodes: GraphNode[], edges: GraphEdge[] = [], width =
   for (const n of nodes) counts.set(n.topic, (counts.get(n.topic) ?? 0) + 1);
   const groups = Array.from(counts, ([name, n]): [string, number] => [name, Math.max(7, n + 2)]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const area = groups.reduce((sum, [, n]) => sum + n, 0) * 1920;
-  const w = Math.round(Math.max(width, Math.sqrt(area * clamp(width / height, 0.85, 1.6)), Math.min(groups.length, 3) * 128));
-  const h = Math.round(Math.max(height, area / w, 300));
+  const w = Math.round(Math.max(width, Math.sqrt(area * clamp(width / height, 0.85, 1.6)), Math.max(1, Math.min(groups.length, 3)) * 128));
+  const h = Math.round(Math.max(height, area / w, 300, Math.ceil(groups.length / Math.floor(w / 128)) * 96));
   const boxes = new Map<string, Box>();
   if (groups.length) anchors(groups, { x: 0, y: 0, w, h }, boxes);
   // Reproducible initial conditions keep refreshes still. No animation loop,
@@ -128,7 +148,7 @@ export function graphLayout(nodes: GraphNode[], edges: GraphEdge[] = [], width =
   }
   const allBoxes = [...boxes.values()];
   for (const p of particles) {
-    if (place(p, p.x, p.y)) continue;
+    if (p.y >= p.box.y + 41 && place(p, p.x, p.y)) continue;
     const b = p.box;
     // Try nearest positions first. Keep the last resort clear of topic headings.
     const fits = (x: number, y: number) =>
