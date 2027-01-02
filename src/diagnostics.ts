@@ -2,6 +2,7 @@
 // No result here supplies consent, account facts or a dispatch capability.
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { constants } from "node:os";
 import { pathToFileURL } from "node:url";
 import { SCHEMA_VERSION, supportedVersion } from "./migrations.ts";
 import { join } from "node:path";
@@ -361,12 +362,42 @@ export class DiagnosticLifecycle {
   }
 }
 
-// For the log. Our own failures are one plain sentence. Any other error may
-// carry a path, a command or its output, so only a system error code is kept.
+// The only reasons the log may give: what a watched check throws itself. Any
+// other error may carry a path, a command or its output. Add a new reason here.
+const publicReasons = new Set([
+  "Changed image.",
+  "Changed installation.",
+  "Changed native directory.",
+  "Changed temporary directory.",
+  "Check cleanup unconfirmed.",
+  "Check in progress.",
+  "Check superseded.",
+  "Check withdrawn before launch.",
+  "Diagnostic lease withdrawn.",
+  "Downgrade or changed release requires review.",
+  "Evidence changed.",
+  "Image verification unavailable.",
+  "Installation changed.",
+  "Invalid check scope.",
+  "Invalid installation.",
+  "Invalid operation scope.",
+  "Isolated check unavailable.",
+  "Malformed check lease.",
+  "Missing or redirected installation.",
+  "Native installation unavailable.",
+  "Unconfirmed check shutdown.",
+  "Unqualified native directory.",
+  "Unrecognized version.",
+  "Unsupported check argument.",
+  "Unsupported diagnostic.",
+  "Unverified installation.",
+  "Unverified inventory.",
+]);
+const publicCodes = new Set([...Object.keys(constants.errno), "ERR_SQLITE_ERROR"]);
 function failureReason(error: unknown) {
-  const { message, code } = error instanceof Error ? (error as NodeJS.ErrnoException) : {};
-  if (code === undefined) return message && /^[A-Z][A-Za-z -]{0,99}\.$/.test(message) ? message : "Unexpected failure.";
-  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? `Unexpected failure (${code}).` : "Unexpected failure.";
+  const { message = "", code = "" } = error instanceof Error ? (error as NodeJS.ErrnoException) : {};
+  if (publicReasons.has(message)) return message;
+  return publicCodes.has(code) ? `Unexpected failure (${code}).` : "Unexpected failure.";
 }
 
 // The inexpensive poll only hints at changes. Always verify the actual image before use.
