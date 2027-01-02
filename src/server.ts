@@ -42,8 +42,7 @@ import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
-import { cursorQuota } from "./grok-usage.ts";
-import { grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
+import { desktopGrokQuotas, grokBotDir, grokBuildAllowance } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import type { PolicyStore } from "./messaging/policy.ts";
@@ -420,7 +419,7 @@ export function startServer({
       const dir = grokBotDir();
       for (const name of readdirSync(dir).sort()) {
         const st = statSync(join(dir, name));
-        sig += `${name}:${st.size}:${st.mtimeMs};`;
+        sig += `${name}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs};`;
       }
     } catch {} // no Grok Bot here, or a file being rewritten
     for (const file of [antigravityDb(), antigravityDb() + "-wal"]) {
@@ -482,14 +481,13 @@ export function startServer({
   function displayQuotas(desktop: boolean) {
     const list = quotas?.list() ?? [];
     if (!desktop) return list;
+    let view: import("./api-types.ts").NativeReleaseView | undefined;
     try {
-      const catalog = nativeReleases.find((r) => r.legacy);
-      const reading = catalog && grokBuildAllowance(catalog.view());
-      if (reading) return [...list, cursorQuota(reading)];
+      view = nativeReleases.find((r) => r.legacy)?.view();
     } catch {
       // A broken optional catalog must not hide other providers' limits.
     }
-    return list;
+    return desktopGrokQuotas(list, view);
   }
 
   const server = boundServer ?? createServer();

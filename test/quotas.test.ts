@@ -420,6 +420,25 @@ test("a failed read keeps the last windows, and readings survive a restart", asy
   assert.ok(JSON.parse(readFileSync(join(dataDir, "quotas.json"), "utf8")).length === 1);
 });
 
+test("CLI renewal without account continuity drops the previous account and credits across restart", async () => {
+  const dataDir = join(root, "renewal");
+  const base = { agent: "grok", source: "CLI", observedAt: 1 };
+  const window = { id: "week", name: "Weekly", short: "Week", usedPercent: 9, resetAt: null, windowSeconds: null };
+  const sequence = [
+    { ...base, account: { label: "first" }, windows: [window] },
+    { ...base, observedAt: null, windows: [], error: "pending", renewalPending: true },
+    { ...base, observedAt: null, windows: [], error: "offline" },
+    { ...base, account: { label: "second" }, windows: [{ ...window, usedPercent: 22 }] },
+  ];
+  const reader = { agent: "grok", everyMs: 0, read: async () => sequence.shift()! };
+  for (const expected of [...sequence]) {
+    const quotas = new Quotas([reader], dataDir);
+    await quotas.refresh();
+    const [saved] = new Quotas([reader], dataDir).list();
+    assert.deepEqual(saved, expected);
+  }
+});
+
 test("saved readings replace the file whole, and readings that can't be saved still show", async () => {
   const window = (usedPercent: number) => [{ id: "session", name: "s", short: "5h", usedPercent, resetAt: null, windowSeconds: null }];
   let used = 9;
