@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { ProjectMemoryGraph, SessionRecord } from "../src/api-types.ts";
 import { networkOf, related } from "../web/src/memory-network.ts";
-import { graphLayout, captions } from "../web/src/memory-layout.ts";
+import { graphLayout, captions, fitView, panView, zoomAt, maxZoom } from "../web/src/memory-layout.ts";
 
 function report(body: string, grounds = ""): SessionRecord {
   return {
@@ -143,5 +143,37 @@ test("a lone topic retains both heading and target beside a large cluster", () =
         }
       }
     }
+  }
+});
+
+test("zoom preserves the cursor's world point through fractional and clamped steps", () => {
+  const anchor = { x: 85.625, y: 241.75 };
+  let view = { x: -182.3, y: 20.02, zoom: 1.5 };
+  const x = (anchor.x - view.x) / view.zoom,
+    y = (anchor.y - view.y) / view.zoom;
+  for (const z of [1.625, 1.01, 2.2, 100, 0, 0.85, 1.5]) {
+    view = zoomAt(view, anchor, z, 0.6);
+    assert.equal(view.zoom, Math.min(maxZoom, Math.max(0.6, z)));
+    assert.ok(Math.abs(view.x + x * view.zoom - anchor.x) < 1e-9);
+    assert.ok(Math.abs(view.y + y * view.zoom - anchor.y) < 1e-9);
+  }
+});
+
+test("fit centers the whole layout even on a portrait viewport, pan works without overflow", () => {
+  for (const port of [
+    { w: 292, h: 300 },
+    { w: 1000, h: 355 },
+    { w: 800, h: 600 },
+  ]) {
+    for (const graph of [port, { w: 2400, h: 1380 }, { w: 384, h: 300 }]) {
+      const v = fitView(graph, port);
+      assert.ok(v.x >= -1e-9 && v.y >= -1e-9 && v.zoom <= 1);
+      assert.equal(v.x * 2 + graph.w * v.zoom, port.w);
+      assert.equal(v.y * 2 + graph.h * v.zoom, port.h);
+      const moved = panView({ ...v, x: 10000, y: -10000 }, graph, port);
+      assert.ok(moved.x < port.w && moved.y + graph.h * moved.zoom > 0);
+    }
+    const p = { x: 47, y: -25, zoom: 1 };
+    assert.deepEqual(panView(p, port, port), p);
   }
 });

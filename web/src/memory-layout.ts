@@ -205,3 +205,29 @@ export function captions(layout: ReturnType<typeof graphLayout>, zoom: number, o
   }
   return labels;
 }
+
+// A view maps a layout point p to a viewport pixel via translation + p * zoom.
+// Keep fractional offsets through successive wheel events, even at page zoom.
+export type GraphView = Point & { zoom: number };
+type Size = { w: number; h: number };
+export const maxZoom = 3;
+
+export function fitView(graph: Size, port: Size): GraphView {
+  const zoom = port.w && port.h ? Math.min(1, port.w / graph.w, port.h / graph.h) : 1;
+  return { zoom, x: (port.w - graph.w * zoom) / 2, y: (port.h - graph.h * zoom) / 2 };
+}
+
+export function zoomAt(view: GraphView, anchor: Point, requested: number, minimum: number): GraphView {
+  const zoom = clamp(requested, minimum, maxZoom);
+  const ratio = zoom / view.zoom;
+  return { zoom, x: anchor.x + (view.x - anchor.x) * ratio, y: anchor.y + (view.y - anchor.y) * ratio };
+}
+
+export function panView(view: GraphView, graph: Size, port: Size): GraphView {
+  // The middle of the viewport can reach either edge, even at 100%.
+  const bound = (offset: number, extent: number, span: number) => {
+    const inset = Math.min(span, extent * view.zoom) / 2;
+    return clamp(offset, inset - extent * view.zoom, span - inset);
+  };
+  return { zoom: view.zoom, x: bound(view.x, graph.w, port.w), y: bound(view.y, graph.h, port.h) };
+}
