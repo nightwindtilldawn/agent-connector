@@ -250,11 +250,12 @@ export type TeamPlanChange =
 
 /**
  * The owner's changes to a project's coordination (POST /api/v1/working-state/coordination). `grant` is the desktop
- * app's alone, as the engine says. `remove` ends the coordinator's designation by the route every role is ended by:
+ * app's alone, as the engine says, and so is `appoint`: a coordinator and its authority as one decision. `remove` ends the coordinator's designation by the route every role is ended by:
  * its authority ends with it, and no run changes.
  */
 export type TeamCoordinationChange =
   | { action: "grant"; project: string; authority: Record<string, unknown> }
+  | { action: "appoint"; project: string; session: string; role: string; authority: Record<string, unknown> }
   | { action: "withdraw"; project: string; expected: number }
   /** `seen`: for a request for turns, the run's limit and the turns version the page showed. */
   | { action: "decide"; project: string; escalation: string; decision: "accept" | "decline" | "close"; seen?: { limit: number; revision: number } }
@@ -274,8 +275,9 @@ export type TeamAction =
   /**
    * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `run`, it also
    * becomes that run's leader: one decision of the engine's, so a run that can't take it leaves everything as it was.
+   * With `vacant`, it is made only while nobody holds the role: otherwise it replaces who does, as the page said.
    */
-  | { to: "designate"; project: string; session: string; role: string; run: string | null }
+  | { to: "designate"; project: string; session: string; role: string; run: string | null; vacant?: true }
   /** A role for one workstream, or a task delegated to its part of the project. Made only where it ends nothing else. */
   | { to: "scope"; request: ScopeRequest }
   /** Previewed in the room, applied only by a second, explicit owner press. */

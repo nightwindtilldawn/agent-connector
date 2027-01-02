@@ -2856,6 +2856,12 @@ export class WorkClaims {
        */
       last?: () => Promise<void>;
     },
+    /**
+     * The rest of what the owner decided with it (src/team-coordination.ts, `appoint`; that it replaces nobody,
+     * `onlyVacant`), told the new designation and the ones it ended, inside the same transaction: a throw leaves
+     * everything as it was, and nobody is designated.
+     */
+    also?: (made: { designation: string; replaced: readonly string[] }, at: number) => void,
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
@@ -2965,6 +2971,7 @@ export class WorkClaims {
         this.deps.team.setLeader(leads.id, id, by);
       }
       made?.(id);
+      also?.({ designation: id, replaced }, at);
       return { state: "live", designation: id, replaced };
     });
   }

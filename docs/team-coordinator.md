@@ -96,4 +96,6 @@ reason of an act is the engine's own fixed sentence, and none of it is an instru
   inside its own run. Nothing lets a coordinator or a leader propose one across runs yet.
 - Shared resources are read from the records only: sessions and task dependencies. Agent Connector doesn't know which
   files, branches or services two workstreams both need.
-- Only the Team page's view of all workstreams shows who coordinates and appoints one (ADR 0012).
+- Only the Team page's view of all workstreams appoints a coordinator and shows its authority (ADR 0012). A workstream's
+  view names who coordinates and leads there. Where the project runs one run at a time there is nothing to coordinate:
+  the same place says so and has **Enable independent workstreams**.

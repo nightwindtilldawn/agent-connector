@@ -8,3 +8,12 @@ export class ClaimError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * For a role the owner gave while nobody held it, as they were shown it (`WorkClaims.designate`, `also`). Asked inside
+ * that transaction with who the new designation would end: whoever got the role meanwhile keeps it, with everything
+ * that stands on it.
+ */
+export function onlyVacant(replaced: readonly string[]): void {
+  if (replaced.length) throw new ClaimError("stale", "Another session got this role after you opened this. Nothing changed. Review it again.");
+}
