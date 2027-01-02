@@ -144,9 +144,10 @@ export class Quotas extends EventEmitter {
     if (!reading) {
       if (!before) return;
       this.readings.delete(agent);
-    } else if (reading.error && !reading.windows.length && !reading.balances && (before?.windows.length || before?.balances)) {
-      // A failed read keeps the windows last seen, saying why they are old.
-      this.readings.set(agent, { ...before, error: reading.error, renewalPending: reading.renewalPending });
+    } else if (reading.error && !reading.renewalPending && !reading.windows.length && !reading.balances && (before?.windows.length || before?.balances)) {
+      // A failed read keeps the last windows. A pending renewal has no
+      // account continuity and must replace the whole previous reading.
+      this.readings.set(agent, { ...before, error: reading.error });
     } else {
       this.readings.set(agent, reading);
     }

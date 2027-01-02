@@ -6,7 +6,7 @@
 //
 // The token is never refreshed or written. It lives a few hours and the CLI
 // renews it whenever it runs, so an expired one is the CLI's ordinary state
-// between uses, not a sign-out: the last credits stay until the CLI runs again.
+// between uses. The previous credits might belong to a different sign-in.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "../config.ts";

@@ -335,9 +335,9 @@ const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   everyMs: 60_000,
   read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:exampleCodex}),
     ...(args["agents-only"] && agent==="claude" && {windows:exampleClaude}),
-    ...(args["agents-only"] && agent==="grok" && {...(process.env.UI_PREVIEW_CURSOR==="stale"
-      ? {error:"Grok CLI renews its sign-in the next time it runs; the credits update then.",renewalPending:true}
-      : {error:"Synthetic offline reading"}),windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
+    ...(args["agents-only"] && agent==="grok" && (process.env.UI_PREVIEW_CURSOR==="stale"
+      ? {error:"Grok CLI renews its sign-in the next time it runs; the credits update then.",renewalPending:true,account:undefined,observedAt:null}
+      : {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]})) }),
 });
 const wallet = {
   agent:"deepseek",everyMs:60_000,read:async()=>({agent:"deepseek",source:"Example balances",observedAt:Date.now(),windows:[],balances:[
