@@ -182,7 +182,7 @@ async function withFullDisk(t: TestContext, from: number, body: (at: At) => Prom
       );
       const found = [s.db.prepare("PRAGMA integrity_check").all(), s.db.prepare("PRAGMA foreign_key_check").all()];
       assert.deepEqual([found[0]!.map((r) => r.integrity_check), found[1]], [["ok"], []]);
-      // src/main.ts catches a failure of each of these but `follow`: that is what the register says is still missing.
+      // src/main.ts runs each of these by itself and goes on when it fails (test/app-engine.test.ts).
       for (const part of failed) assert.ok(["follow", "sweep", "reconcile", "wakes"].includes(part), part);
     };
     await body({ s, run, ids, disk, night, whole });

@@ -766,6 +766,16 @@ export const SCENARIOS: readonly Scenario[] = [
         UNHEARD,
         "A failure whose notice may not have arrived isn't sent to the worker again. An hour later the leader is woken for it, once.",
       ),
+      proof(
+        `${T}background.test.ts`,
+        "Team background: in a project with independent workstreams a failed check wakes the run's own worker, and that run pays for the turn",
+        "The same where each workstream has a run of its own.",
+      ),
+      proof(
+        `${T}background.test.ts`,
+        "Team background: a worker that only says that it waits for its branch's checks is told how to, and is asked once more at the most until they end",
+        "A worker that never reported its wait is woken for the result all the same.",
+      ),
     ],
   },
   {
@@ -996,12 +1006,16 @@ export const SCENARIOS: readonly Scenario[] = [
         "Scenario 31: the disk is full between the record of a wake-up and its handoff: it never leaves, it counts as uncertain and is named to the owner, and the run goes on once the owner dismisses it",
         "The one moment that leaves the owner something: a wake-up that was recorded and couldn't be handed over.",
       ),
-    ],
-    missing: [
-      {
-        gap: null,
-        what: "With no space at all the engine's process ends: src/main.ts runs the messages' follower, the search for new logs and two usage readers on timers that catch no failed write.",
-      },
+      proof(
+        "test/app-engine.test.ts",
+        "an engine whose ledger is out of reach for a while runs on, says once what fails, and works again after it",
+        "A real engine's process: none of its timers ends it, and each works again once the ledger does.",
+      ),
+      proof(
+        "test/app-engine.test.ts",
+        "an engine that ended by itself is started again on the same data, and a clean end stays one",
+        "Where the process ends all the same, the app starts it again.",
+      ),
     ],
     limits: ["The full disk is the ledger's: its commits are refused as SQLite refuses them. What the engine writes to other files isn't tested."],
   },

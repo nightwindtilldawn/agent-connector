@@ -188,7 +188,7 @@ What these tests can't show:
 - **A turn that hangs (4)** can't be told from one that works in silence. Its task is listed after an hour, and its session is never replaced for that.
 - **Interrupted upgrades (28)** are tried at every ledger step from 55 on.
 - **The page (30)** is tested by its own reading code, with a clock and answers of the test. No browser shows it.
-- **A full disk (31)** is the ledger's: `test/team/scenarios-disk.test.ts` refuses its commits as SQLite does for want of space. What the engine writes to other files isn't tried. The scenario isn't proven yet: the run recovers, but `src/main.ts` has timers that don't catch such a failure, and the engine's process would end at one.
+- **A full disk (31)** is the ledger's: `test/team/scenarios-disk.test.ts` refuses its commits as SQLite does for want of space. What the engine writes to other files isn't tried. That its process goes on meanwhile is `test/app-engine.test.ts`, with a real engine whose every use of the ledger fails for a while.
 - **Real clients.** The agents are test agents here as everywhere on this page.
 
 ## The demo command
