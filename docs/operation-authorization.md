@@ -96,6 +96,9 @@ Two entries of [development coordination](development-coordination.md):
 another, and one with something in its way. So here the owner doesn't rely on what the requester says it will do: the page shows the engine's own plan. The use is spent a second time in the deployment history,
 which a restoration doesn't replace. The command ends its request as soon as it has used it, so the next plan can be asked for.
 
+**Waiting survives a lost answer, and a step doesn't.** While the command waits it only reads its request, so where no answer comes it reads again, also from an engine that was started again meanwhile, until the request runs out.
+The request itself and its step are asked for once each. Where either answer is lost nothing starts, and after a lost step the plan may have to be made again. A command that gives up ends its request where it can. Where the engine didn't confirm that it is closed, the command says that one may still be open.
+
 ## The runner
 
 - It finds the engine as the hooks do, through `server.json`, waits in the same process for the decision, and keeps its
