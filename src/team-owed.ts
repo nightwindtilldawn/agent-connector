@@ -462,9 +462,10 @@ export class TeamOwed {
    * null while it is somebody else's: the coordinator's while the question is open, for an hour at the most, and the
    * owner's while what the coordinator asked them because of it waits for them. 0 where it asked nothing. `tasks`: the
    * task, or all of a circle, which a question is about that names any of them. `from`: when it first went wrong, however
-   * often that was said since. A question that names other tasks of the run and none of these isn't about it. What the coordinator asks the owner is because of
-   * it only by its own words: they name such a task, or the answer to the leader names it, or they the leader's question, and
-   * they name no other task of the run alone. That both came at one time says nothing: a coordinator asks for several runs.
+   * often that was said since. A question that names other tasks of the run and none of these isn't about it. What the
+   * coordinator asks the owner is because of it only by its own words: they name such a task, or the answer to the leader
+   * names it, or they the leader's question, and they name no other task of the run alone. That both came at one
+   * time says nothing: a coordinator asks for several runs.
    */
   private handedOn(run: string, leader: string, tasks: readonly string[], from: number, now: number): number | null {
     const asked = this.rows<{ id: string; words: string; answer: string | null; by: string | null; at: number; settled: number | null }>(

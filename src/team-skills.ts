@@ -82,6 +82,7 @@ export const TEAM_SKILLS: Record<TeamSkillRole, TeamSkill> = {
         "Start every turn with list_tasks. Take the offer made to you with claim_task, naming the offer.",
         "Read the task's objective, acceptance criteria and dependencies before changing anything. Work only on the task you hold.",
         "Take one task at a time unless the tasks offered to you are plainly independent.",
+        "Make scratch files and copies of the project outside its folder, such as in the computer's temporary folder. A file of a kind the owner checks (dependencies and releases, migrations, billing, access, secrets) that appears in the project's folder puts your task to the owner, also where Git ignores it.",
       ],
       reporting: [
         "Report with report_progress when you start, when something blocks you, and when you propose completion.",
