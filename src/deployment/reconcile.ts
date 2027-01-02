@@ -52,6 +52,9 @@ const RULES: ReadonlyArray<readonly [RegExp, Rule]> = [
   [/^team_priorities$/, "as then"],
   // How often somebody called in the last minute.
   [/^(work_agent_writes|team_plan_calls|organize_calls)$/, "stays"],
+  // That tasks waited for each other goes with what their workers said they were blocked on, and with what their leader
+  // was told of that: all of it is about claims and reports, and those since are gone.
+  [/^team_(blockers(_facts|_written|_written_as)?|circles)$/, "as now"],
   // What a workstream is for. Whether it is hidden from agents is a bar, and is taken over (HIDDEN).
   [/^team_workstream_notes$/, "as then"],
   [/^(agent_|work_|team_|knowledge_|initiative_|development_|native_startup$)/, "as now"],

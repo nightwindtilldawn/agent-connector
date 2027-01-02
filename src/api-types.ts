@@ -2113,10 +2113,15 @@ export interface LeaderItem {
    * `review` of a proposal, the `blocker` its holder reported, or the `task` itself, which nobody goes on with.
    */
   item: "offer" | "work" | "changes" | "review" | "blocker" | "task";
-  /** `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed). */
+  /**
+   * `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed).
+   * `waits-in-circle`: a blocker of tasks that wait for each other, while the owner's policy stands for the run.
+   */
   reason: string;
   /** Whose it is to do. Left out for a task, and for the holder where the caller could also review the task. */
   session?: string;
+  /** With `waits-in-circle`: the ids of the tasks that wait for each other, this one among them. Each task that is blocked in it has the same item. */
+  circle?: string[];
   since: string;
   /**
    * What the leader may do, which the engine would let it do now: send that session a message, offer the task to one, or

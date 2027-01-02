@@ -313,18 +313,27 @@ const leaderOf = (db: Db, designation: string | null): string | null =>
 /** Whether the holder of a run's task waits for somebody else now. */
 export const waitsOnBlocker = (db: Db, t: Task): boolean => Number(openOf(db, t.task)?.revision ?? 0) === t.revision;
 
+/** Why an open blocker isn't the leader's to act on, whatever it waits for: the owner's since answers didn't settle it, or nobody else leads the run. */
+function notLeaders(db: Db, t: Task, row: BlockerRow): "answered" | "no-leader" | null {
+  if (escalated(db, t.task, Number(row.revision))) return "answered";
+  const led = leaderOf(db, t.leader);
+  return led === null || led === row.session ? "no-leader" : null;
+}
+
+/**
+ * Whether a task's holder waits for another task, and the leader could act on that if the two didn't wait for each
+ * other: for whose a circle is (src/team-circles.ts). Null: it waits for no other task by a blocker.
+ */
+export function leaderCould(db: Db, t: Task): boolean | null {
+  const row = openOf(db, t.task);
+  return row?.waits_on == null ? null : Number(row.revision) === t.revision && notLeaders(db, t, row) === null;
+}
+
 /** What the holder of a run's task waits for now, or null: it isn't blocked, or somebody acted on it since. */
 export function blockerOf(db: Db, t: Task): Blocker | null {
   const row = openOf(db, t.task);
   if (!row || Number(row.revision) !== t.revision) return null;
-  const led = leaderOf(db, t.leader);
-  const why = Number(row.circle)
-    ? "circular"
-    : escalated(db, t.task, Number(row.revision))
-      ? "answered"
-      : led === null || led === row.session
-        ? "no-leader"
-        : null;
+  const why = Number(row.circle) ? "circular" : notLeaders(db, t, row);
   return {
     subject: row.subject as string,
     on: row.waits_on,
@@ -386,30 +395,59 @@ export function sameBlocker(db: Db, subject: string, shown: { blocker: string; c
 /** Whether what a claim proposed is on its way through a review: a pending proposal that no verdict that counts is against. */
 export type UnderReview = (claim: string) => boolean;
 
-/** Records whether the task a blocker names waits for this one now. For the transaction of anything that can change that. */
-export function followCircle(db: Db, task: string, underReview: UnderReview): void {
+/**
+ * Records whether the task a blocker names waits for this one now, and that is the owner's to break. `leaders`: the
+ * circle the task waits in is its leader's first (src/team-circles.ts), so its blocker is like any other. For the
+ * transaction of anything that can change that.
+ */
+export function markCircle(db: Db, task: string, underReview: UnderReview, leaders: boolean): void {
   const row = db.prepare("SELECT id, waits_on, circle FROM team_blockers WHERE task = ? AND state = 'current'").get(task) as
     | Pick<BlockerRow, "id" | "waits_on" | "circle">
     | undefined;
   if (!row) return;
-  const circle = circleOf(db, task, underReview, row.waits_on) ? 1 : 0;
+  const circle = !leaders && circleOf(db, task, underReview, row.waits_on) ? 1 : 0;
   if (circle !== Number(row.circle)) db.prepare("UPDATE team_blockers SET circle = ? WHERE id = ?").run(circle, row.id);
 }
 
+type Waits = (task: string) => Array<{ id: string; at: number }>;
 /**
- * The tasks that wait for each other through this one, or null: it waits for a task (`on`, or any it waits for now)
- * that waits, directly or through others, for it. None of them goes on until somebody breaks that. A task waits for
- * each dependency that isn't done, and for the task its worker named, unless what the worker proposed is on its way
- * through a review.
+ * What a task waits for now: each dependency that isn't done, and the task its worker named, unless what the worker
+ * proposed is on its way through a review.
  */
-export function circleOf(db: Db, task: string, underReview: UnderReview, on?: string | null): { at: number } | null {
+function waitsNow(db: Db, underReview: UnderReview): { next: Waits; open(task: string): boolean } {
   const waits = db.prepare(
     `SELECT d.value AS id, 0 AS at, NULL AS claim FROM work_tasks t, json_each(t.body, '$.dependencies') d WHERE t.id = ?1 AND json_extract(t.body, '$.status') <> 'done'
      UNION ALL SELECT b.waits_on, b.at, b.claim FROM team_blockers_waiting b WHERE b.task = ?1 AND b.waits_on IS NOT NULL`,
   );
-  const open = db.prepare("SELECT 1 FROM work_tasks WHERE id = ? AND json_extract(body, '$.status') <> 'done'");
-  const next = (id: string) =>
-    (waits.all(id) as Array<{ id: string; at: number; claim: string | null }>).filter((w) => open.get(w.id) && !(w.claim && underReview(w.claim)));
+  const notDone = db.prepare("SELECT 1 FROM work_tasks WHERE id = ? AND json_extract(body, '$.status') <> 'done'");
+  const open = (id: string) => notDone.get(id) !== undefined;
+  return {
+    open,
+    next: (id) => (waits.all(id) as Array<{ id: string; at: number; claim: string | null }>).filter((w) => open(w.id) && !(w.claim && underReview(w.claim))),
+  };
+}
+
+/** Every task that waits for this one and that this one waits for, directly or through others, with itself, by their ids; none where it is in no circle. */
+export function circleMembers(db: Db, task: string, underReview: UnderReview): string[] {
+  const { next } = waitsNow(db, underReview);
+  const from = new Map<string, string[]>();
+  const reached = new Set([task]);
+  for (const id of reached)
+    for (const w of next(id)) {
+      from.set(w.id, [...(from.get(w.id) ?? []), id]);
+      reached.add(w.id);
+    }
+  const members = new Set([task]);
+  for (const id of members) for (const before of from.get(id) ?? []) members.add(before);
+  return members.size > 1 ? [...members].sort() : [];
+}
+
+/**
+ * The tasks that wait for each other through this one, or null: it waits for a task (`on`, or any it waits for now)
+ * that waits, directly or through others, for it. None of them goes on until somebody breaks that.
+ */
+export function circleOf(db: Db, task: string, underReview: UnderReview, on?: string | null): { at: number } | null {
+  const { next, open } = waitsNow(db, underReview);
   const seen = new Set<string>();
   const walk = (id: string, at: number): { at: number } | null => {
     if (id === task) return { at };
@@ -421,7 +459,7 @@ export function circleOf(db: Db, task: string, underReview: UnderReview, on?: st
     }
     return null;
   };
-  for (const w of on === undefined ? next(task) : on !== null && open.get(on) ? [{ id: on, at: 0 }] : []) {
+  for (const w of on === undefined ? next(task) : on !== null && open(on) ? [{ id: on, at: 0 }] : []) {
     const found = walk(w.id, Number(w.at));
     if (found) return found;
   }

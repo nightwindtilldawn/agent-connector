@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { writeTransaction } from "./transaction.ts";
 import { teamAdoptionSchema, teamAutonomySchema, teamSuccessionSchema } from "./team-autonomy-schema.ts";
+import { teamCirclesSchema } from "./team-circles-schema.ts";
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
 import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
@@ -3570,6 +3571,13 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description: "Team: how many tasks a run's leader may hand to another session where the owner's policy says so, and each handoff made",
     makes: ["team_handoffs"],
     up: teamHandoffsSchema,
+  },
+  {
+    // The number is this branch's until it lands.
+    version: 64,
+    description: "Team: tasks that wait for each other and are their run's leader's to break first",
+    makes: ["team_circles"],
+    up: teamCirclesSchema,
   },
 ];
 
