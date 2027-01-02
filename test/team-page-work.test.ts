@@ -1,6 +1,7 @@
 // The Team page's tasks and wake-ups on the engine's own answers (docs/team.md, "The Team page"): each reason a run's
 // task can wait for the owner, in one sentence, with a control that settles it; and each wake-up, with why it waits.
 // Every state here is made by the engine from what a session or the owner did. No agent runs.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
