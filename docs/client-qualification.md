@@ -12,7 +12,7 @@ Use [ClientAdapter](../src/client-compatibility.ts) for every provider. The [ada
 | `isolated-version` | Explicit local operator request for one exact signed digest on supported adapters | Run only `--version` in a fresh no-capability Windows AppContainer with an empty environment profile. Require pinned staging, exact output grammar, confirmed exit and cleanup. Never fall back to an ordinary process. No automatic execution for images with unknown release order. |
 | `account-status`, `quota-read` | Separately enrolled [Claude diagnostic](diagnostic-compatibility.md) only | Recheck the existing signed-out contracts and plugin inventory. Passive discovery cannot enroll a client. Authenticated diagnostics require separate authorization. |
 
-The engine watches the adapter defaults every minute and repeats full measurements at least every 15 minutes while present. Extra installations are explicit operator checks. Passive checks never select a release. A channel describes the requested source, not proof of a distribution.
+The engine watches the adapter defaults every minute and repeats full measurements at least every 15 minutes while present. Extra installations are explicit operator checks. Passive checks never select a release. A channel describes the requested source, not proof of a distribution. A check that can't finish writes one line to `engine.log` with the channel, the kind of check and the reason. The reason is one of the checks' own fixed sentences or a system error code, never a path, a command or its output.
 
 | Channel | Source and launch boundary |
 |---|---|
@@ -21,7 +21,7 @@ The engine watches the adapter defaults every minute and repeats full measuremen
 | `codex-native` | Native PATH entry or the active Windows package. Requery the package for launches even if an older copy survives. Availability hints are display only. |
 | `grok-standalone` | Ordinary CLI override or PATH. The previous public name `grok-native` is retired. Keep its internal ledger key to retain the conservative version floor. The changed fingerprint requires fresh file checks. |
 | `grok-unified` | Explicit ACP executable or named path only. No PATH fallback. Passive only pending independent distribution evidence and a demonstrated command contract. The installed release catalog still takes its own exact absolute path and digest. |
-| `antigravity-desktop` | The language server in the Antigravity app's default folder, signed by Google LLC. Passive file checks only. No version contract, so no route can execute it. |
+| `antigravity-desktop` | The language server in the Antigravity app's default folder, signed by Google LLC. Use the folder's letter case on disk. Refuse a path that is redirected anywhere else. Passive file checks only. No version contract, so no route can execute it. |
 | `muse-native` | `AGENT_CONNECTOR_MUSE_EXE` or a drive-path `muse.exe` on PATH, signed by Meta Platforms, Inc. Passive file checks only. No version contract, so no route can execute it. The [scripted MSP work](muse.md) uses no installation and takes no evidence from this channel. |
 
 If the configured Grok routes alias one file, withhold attribution. Distinct copies, filenames and a common signer cannot prove product lineage. Confirm distribution provenance independently. Do not set ACP environment variables on a running engine to perform a check. The older rehearsal uses separate enablement and its own exact build.

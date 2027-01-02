@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { installationFileIdentity } from "../windows-installation.ts";
@@ -15,8 +15,20 @@ export const dedicatedClaude = () => join(homedir(), ".local", "bin", "claude.ex
 export const interactiveClaude = () => onPath("claude.exe");
 export const antigravityConfigDir = () => process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), ".gemini", "config");
 export const antigravityHelper = () => join(antigravityConfigDir(), "sidecars", "agent-connector-replies", "replies.mjs");
+// Windows ignores letter case, but the installation checks compare the exact path. Take the spelling on disk
+// only where nothing but letter case differs, so a redirected folder keeps its requested path and is refused.
+function diskSpelling(path: string) {
+  if (!/^[a-z]:\\/i.test(path)) return path;
+  try {
+    const real = realpathSync.native(path);
+    return real.toLowerCase() === path.toLowerCase() ? real : path;
+  } catch {
+    return path;
+  }
+}
+// An installed copy was found in "antigravity", in small letters.
 export const antigravityDesktopServer = () =>
-  join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe");
+  diskSpelling(join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe"));
 // The installer's own folder, or a drive-path PATH entry. The Desktop app ships a different program.
 export const antigravityCli = () => {
   const own = join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "agy", "bin", "agy.exe");

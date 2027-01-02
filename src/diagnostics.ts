@@ -361,6 +361,14 @@ export class DiagnosticLifecycle {
   }
 }
 
+// For the log. Our own failures are one plain sentence. Any other error may
+// carry a path, a command or its output, so only a system error code is kept.
+function failureReason(error: unknown) {
+  const { message, code } = error instanceof Error ? (error as NodeJS.ErrnoException) : {};
+  if (code === undefined) return message && /^[A-Z][A-Za-z -]{0,99}\.$/.test(message) ? message : "Unexpected failure.";
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? `Unexpected failure (${code}).` : "Unexpected failure.";
+}
+
 // The inexpensive poll only hints at changes. Always verify the actual image before use.
 export function watchDiagnostics(
   db: Db,
@@ -368,6 +376,7 @@ export function watchDiagnostics(
   identity: (signal: AbortSignal) => string | undefined | Promise<string | undefined>,
   refresh: (signal: AbortSignal) => Promise<void>,
   mode: "enrolled" | "passive" = "enrolled",
+  name = slot.scope?.harness ?? "an unnamed client",
 ) {
   const registry = new Registry(db);
   const controller = new AbortController();
@@ -389,8 +398,11 @@ export function watchDiagnostics(
       next = Date.now() + 15 * 60000;
       await refresh(signal);
     })()
-      .catch(() => {
-        if (!signal.aborted) console.error("[diagnostics] Offline verification unavailable. Check the installation and review changed builds.");
+      .catch((error) => {
+        if (signal.aborted) return;
+        console.error(
+          `[diagnostics] Offline verification unavailable for ${name} (${mode} check): ${failureReason(error)} Check the installation and review changed builds.`,
+        );
       })
       .finally(() => {
         running = undefined;
