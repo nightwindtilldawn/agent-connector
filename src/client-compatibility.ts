@@ -211,6 +211,7 @@ export function watchClients(db: Db, adapters: readonly ClientAdapter[], inspect
         await inspect(db, adapter, signal);
       },
       "passive",
+      adapter.channel,
     );
     return adapter.watchEnrolled ? [passive, adapter.watchEnrolled(db)] : [passive];
   });

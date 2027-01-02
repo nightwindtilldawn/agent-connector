@@ -14,6 +14,8 @@ export const AUTONOMY_FORM = {
   acts: { min: 1, max: 200, default: 40 },
   /** Review rounds in a row without progress before a task is held for its leader, where the owner lets the leader manage rounds. */
   rounds: { min: 2, max: 5, default: 2 },
+  /** Wake-ups of the project's coordinator a workstream's run pays for, where the owner lets it. */
+  wakes: { min: 1, max: 20, default: 5 },
 } as const;
 
 export const REVIEWER_RULE: Record<ReviewerRule, string> = {
@@ -88,6 +90,14 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
     policy.reviewRounds
       ? `The leader manages review rounds. After ${policy.reviewRounds} in a row without progress a task is held, and the leader may ask an arbiter.`
       : "Two change requests in a row wait for you.",
+    // Only a workstream's run has a coordinator to wake.
+    ...(scoped
+      ? [
+          policy.coordinatorWakes
+            ? `The project's coordinator is woken for this run when something waits for its decision: at most ${policy.coordinatorWakes} ${policy.coordinatorWakes === 1 ? "time" : "times"}, each for one of this run's turns.`
+            : "The project's coordinator isn't woken for this run. What waits for its decision waits until it works next.",
+        ]
+      : []),
     `A session counts as gone after ${Math.round(policy.graceMs / 60_000)} minutes. At most ${policy.actsMax} steps are taken without asking.`,
   ];
 }
@@ -188,6 +198,9 @@ export interface AutonomyDraft {
   /** Whether the leader manages review rounds, and after how many in a row without progress a task is held for it. */
   leaderRounds: boolean;
   rounds: string;
+  /** For a workstream's run: whether it pays for waking the project's coordinator, and for how many wake-ups at most. */
+  wakeCoordinator: boolean;
+  wakes: string;
 }
 
 /** A form that allows nothing but the time, with the engine's own limits. */
@@ -204,6 +217,8 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
   acts: String(AUTONOMY_FORM.acts.default),
   leaderRounds: false,
   rounds: String(AUTONOMY_FORM.rounds.default),
+  wakeCoordinator: false,
+  wakes: String(AUTONOMY_FORM.wakes.default),
 };
 
 /** Whether the policy itself stands: written, not withdrawn, its time not passed. What a form was opened over. */
@@ -250,6 +265,9 @@ export function draftOf(policy: AutonomyPolicy | null, now: number, scoped?: Sco
     // An engine that says nothing of review rounds doesn't manage them: off.
     leaderRounds: !!policy.reviewRounds,
     rounds: String(policy.reviewRounds || AUTONOMY_FORM.rounds.default),
+    // Nor does one that says nothing of the coordinator wake it.
+    wakeCoordinator: !!policy.coordinatorWakes,
+    wakes: String(policy.coordinatorWakes || AUTONOMY_FORM.wakes.default),
   };
 }
 
@@ -282,6 +300,10 @@ export function writeOf(
   const rounds = Number(draft.rounds);
   if (draft.leaderRounds && (draft.rounds.trim() === "" || !Number.isInteger(rounds) || rounds < AUTONOMY_FORM.rounds.min || rounds > AUTONOMY_FORM.rounds.max))
     return { error: `Hold a task after ${AUTONOMY_FORM.rounds.min} to ${AUTONOMY_FORM.rounds.max} review rounds without progress.` };
+  const wakes = Number(draft.wakes);
+  const waking = draft.wakeCoordinator && !!scoped;
+  if (waking && (draft.wakes.trim() === "" || !Number.isInteger(wakes) || wakes < AUTONOMY_FORM.wakes.min || wakes > AUTONOMY_FORM.wakes.max))
+    return { error: `Allow ${AUTONOMY_FORM.wakes.min} to ${AUTONOMY_FORM.wakes.max} wake-ups of the coordinator.` };
   return {
     body: {
       action: "set",
@@ -301,6 +323,7 @@ export function writeOf(
       actsMax: acts,
       // Always sent: left out, the engine writes it off.
       reviewRounds: draft.leaderRounds ? rounds : 0,
+      coordinatorWakes: waking ? wakes : 0,
     },
   };
 }

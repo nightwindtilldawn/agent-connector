@@ -456,6 +456,29 @@ const steps = {
     world.changed();
     return { act: moved.act };
   },
+  /** What waking the coordinator came to by now, for the page's report of it: two runs that pay, and one wait. */
+  "coordinator-woken": ({ streams }) => {
+    const [a, b] = streams.map((scope) => world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope).id);
+    const at = Date.now();
+    world.wakeupsAre({
+      runs: [
+        { run: a, workstream: streams[0], allowed: 5, used: 2, waiting: 1, hold: "busy" },
+        { run: b, workstream: streams[1], allowed: 0, used: 1, waiting: 0, hold: null },
+      ],
+      hours: 24,
+      coordinator: 3,
+      leaders: 1,
+      tokens: { input: 5_230, cached: 148_000, output: 2_940 },
+      unmeasured: 1,
+      withoutWake: 2,
+      recent: [
+        { id: "w-3", run: a, answer: false, reasons: ["coordination-asked", "coordination-plan"], state: "sent", at: at - 60_000, tokens: null },
+        { id: "w-2", run: a, answer: true, reasons: ["coordination-answered"], state: "answered", at: at - 1_500_000, tokens: { input: 1_120, cached: 61_000, output: 840 } },
+        { id: "w-1", run: b, answer: false, reasons: ["coordination-turns"], state: "answered", at: at - 5_400_000, tokens: { input: 4_110, cached: 87_000, output: 2_100 } },
+      ],
+    });
+    world.changed();
+  },
   // ---- what a run may do without asking (autonomy.cjs): the engine's side of what the page shows ----
   /** What the engine holds for a run: the policy that stands, what was done under it, and a handoff that waits. */
   "autonomy-view": ({ run }) => world.autonomy.view(run),
@@ -483,6 +506,7 @@ const steps = {
         graceMinutes: Math.round(policy.graceMs / 60_000),
         actsMax: policy.actsMax,
         reviewRounds: policy.reviewRounds,
+        coordinatorWakes: policy.coordinatorWakes,
         ...change,
       });
     } catch (error) {

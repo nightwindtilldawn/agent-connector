@@ -497,6 +497,116 @@ test("a leader is named only inside the terms: a listed session, the exact leade
   void b;
 });
 
+test("a plan it may decide is shown with its tasks, and with no session one of them names", async () => {
+  const { w, a, b, c } = await three();
+  const read = async (args: Record<string, unknown> = {}) => {
+    const answer = await w.call("alpha:coord", "team_coordinate", args);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return new Map((answer.plans as Array<Record<string, any>>).map((p) => [p.run as string, p]));
+  };
+  const tasks = [
+    planTask("parse", { agent: "beta:w1", reviewer: "alpha:r1", objective: "Parse it. beta:w1 knows how; localhost:4321 shows it." }),
+    planTask("store", { dependencies: ["parse"], ownerOnly: true }),
+  ];
+  assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, tasks), { ok: true, state: "received" });
+  // Not its own to decide: that one names it, and the next one's workstream is hidden from agents.
+  assert.deepEqual(await w.propose("alpha:l2", b.run, b.scope, [planTask("ship", { reviewer: "alpha:coord" })]), { ok: true, state: "received" });
+  assert.deepEqual(await w.propose("beta:l3", c.run, c.scope, [planTask("write")]), { ok: true, state: "received" });
+  w.plans.describeWorkstream(c.scope, { hideFromAgents: true });
+  const plans = await read();
+  assert.deepEqual(plans.get(a.run.id)!.tasks, [
+    {
+      key: "parse",
+      title: "Task parse",
+      objective: "Parse it. a session knows how; localhost:4321 shows it.",
+      acceptance: ["parse works"],
+      dependencies: [],
+      worker: true,
+      reviewer: true,
+    },
+    {
+      key: "store",
+      title: "Task store",
+      objective: "Do store.",
+      acceptance: ["store works"],
+      dependencies: ["parse"],
+      worker: false,
+      reviewer: false,
+      ownerOnly: true,
+    },
+  ]);
+  const named = plans.get(b.run.id)!;
+  assert.deepEqual([named.mayDecide, "tasks" in named], [false, false]);
+  const hidden = plans.get(c.run.id)!;
+  assert.deepEqual([hidden.mayDecide, "tasks" in hidden], [false, false]);
+  assert.match(hidden.why, /hid that workstream/);
+  assert.equal("tasks" in (await read({ plan: hidden.plan })).get(c.run.id)!, false, "nor by its id");
+  // What it can't read it can't approve.
+  assert.equal(refusedAs(await w.act("approve-plan", { plan: hidden.plan, seen: { plan: hidden.revision } })), "workstream-hidden");
+  assert.equal(w.plans.plan(hidden.plan)!.state, "proposed");
+  // Shown again, it can be read.
+  w.plans.describeWorkstream(c.scope, { hideFromAgents: false });
+  assert.deepEqual(
+    (await read()).get(c.run.id)!.tasks.map((t: { key: string }) => t.key),
+    ["write"],
+  );
+});
+
+test("no plan is shown under an authority that doesn't stand, whenever it was proposed", async () => {
+  const stops: Array<[string, RegExp, (w: ReturnType<typeof world>) => void]> = [
+    ["withdrawn", /withdrew/, (w) => void w.coordination.withdraw(w.project, w.coordination.view(w.project).version)],
+    ["expired", /time has passed/, (w) => void (w.time.now = Number(w.db.prepare("SELECT max(until) AS at FROM team_coordination").get()!.at))],
+    ["everything paused", /paused/, (w) => void w.runs.pauseAll()],
+  ];
+  for (const [what, says, stop] of stops) {
+    const { w, a, b } = await three();
+    assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, [planTask("before")]), { ok: true, state: "received" });
+    stop(w);
+    if (what !== "everything paused") assert.deepEqual(await w.propose("alpha:l2", b.run, b.scope, [planTask("after")]), { ok: true, state: "received" });
+    for (const { id } of w.db.prepare("SELECT id FROM team_plans WHERE state = 'proposed'").all()) {
+      const read = await w.call("alpha:coord", "team_coordinate", { plan: id });
+      assert.equal(read.stands, false, what);
+      for (const plan of read.plans as Array<Record<string, any>>) {
+        assert.deepEqual([plan.mayDecide, "tasks" in plan], [false, false], what);
+        assert.match(plan.why, says);
+      }
+      assert.doesNotMatch(JSON.stringify(read), /Task (before|after)/, what);
+    }
+  }
+});
+
+test("a plan the owner rewrote is the owner's to decide: the coordinator neither reads nor approves it", async () => {
+  const { w, a } = await three();
+  assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, [planTask("parse")]), { ok: true, state: "received" });
+  const waiting = w.waiting(a.run.id);
+  const edited = w.plans.edit(waiting.id, waiting.revision, { ...waiting.proposal, tasks: [planTask("owners")] });
+  const [plan] = (await w.reading()).plans as Array<Record<string, any>>;
+  assert.deepEqual([plan.plan, plan.mayDecide, "tasks" in plan], [edited.id, false, false]);
+  assert.match(plan.why, /owner wrote/);
+  assert.equal(refusedAs(await w.act("approve-plan", { plan: edited.id, seen: { plan: edited.revision } })), "owners-plan");
+  assert.equal(w.plans.approve(edited.id, edited.revision).state, "approved");
+});
+
+test("a reading stays short whatever the plans hold: one that doesn't fit is read by its id, whole", async () => {
+  const { w, a, b } = await three();
+  const long = Array.from({ length: 12 }, (_, i) => planTask(`t${i}`, { objective: "Much to do. ".repeat(160).trim() }));
+  assert.deepEqual(await w.propose("alpha:l1", a.run, a.scope, long), { ok: true, state: "received" });
+  assert.deepEqual(await w.propose("alpha:l2", b.run, b.scope, [planTask("ship")]), { ok: true, state: "received" });
+  const read = async (args: Record<string, unknown> = {}) => {
+    const answer = await w.call("alpha:coord", "team_coordinate", args);
+    return { size: JSON.stringify(answer).length, plans: new Map((answer.plans as Array<Record<string, any>>).map((p) => [p.run as string, p])) };
+  };
+  const short = await read();
+  assert.ok(short.size < 20_000, String(short.size));
+  const [first, second] = [short.plans.get(a.run.id)!, short.plans.get(b.run.id)!];
+  assert.deepEqual([first.mayDecide, "tasks" in first], [true, false]);
+  assert.match(first.unread, /Call team_coordinate with its id as plan/);
+  assert.equal(second.tasks.length, 1, "one that fits is shown whatever came before it");
+  const whole = await read({ plan: first.plan });
+  assert.equal(whole.plans.get(a.run.id)!.tasks.length, 12);
+  assert.equal(whole.plans.get(a.run.id)!.tasks[11].objective, long[11].objective);
+});
+
 test("approval and judgment stay apart in both orders", async () => {
   const { w, a, b, c } = await three();
   // Auth's leader proposes a plan. The coordinator has no part in Auth, so it may decide it.
@@ -980,6 +1090,38 @@ test("who approved a workstream's plan is given no role for it afterwards, also 
         .run(before.designation),
     /takes no other part in that workstream/,
   );
+});
+
+test("a later plan that names who approved one for the workstream is known to conflict, by the owner's card and by the next coordinator", async () => {
+  const { w, a } = await three();
+  await w.propose("alpha:l1", a.run, a.scope);
+  const first = w.waiting(a.run.id);
+  assert.equal((await w.act("approve-plan", { plan: first.id, seen: { plan: first.revision } })).ok, true);
+  w.runs.stop(a.run.id);
+  // Another session is the coordinator now. The one before it is an ordinary session again, but not for this workstream.
+  await w.appoint("beta:spare");
+  w.grant([a.scope], { plans: { claimsWithoutAsking: true } });
+  const run = w.begin(a.scope, 5);
+  for (const named of ["agent", "reviewer"] as const) {
+    await w.propose("alpha:l1", run, a.scope, [planTask("again", { [named]: "alpha:coord" })]);
+    const plan = w.waiting(run.id);
+    const card = await w.plans.card(plan.id);
+    assert.deepEqual([card!.approvable, card!.conflicts.map((c) => [c.code, c.key])], [false, [["apart", "again"]]], named);
+    assert.throws(
+      () => w.plans.approve(plan.id, plan.revision),
+      (error: Error) => error instanceof ClaimError && error.code === "plan-conflict",
+    );
+    // The next coordinator is told that something stands in the way, and not who or what.
+    const [read] = (await w.reading("beta:spare")).plans as Array<Record<string, any>>;
+    assert.deepEqual([read.plan, read.mayDecide, "tasks" in read], [plan.id, false, false], named);
+    assert.doesNotMatch(JSON.stringify(read), /alpha:coord/);
+    assert.equal(refusedAs(await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } }, "beta:spare")), "plan-conflict");
+    assert.equal(w.plans.plan(plan.id)!.state, "proposed");
+  }
+  // A plan that names somebody else is its to approve.
+  await w.propose("alpha:l1", run, a.scope, [planTask("again")]);
+  const plan = w.waiting(run.id);
+  assert.equal((await w.act("approve-plan", { plan: plan.id, seen: { plan: plan.revision } }, "beta:spare")).ok, true);
 });
 
 test("who has or had a role for a workstream can't approve its plan, also before any run of it was led", async () => {

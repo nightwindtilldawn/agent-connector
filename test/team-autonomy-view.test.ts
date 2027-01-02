@@ -51,6 +51,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   graceMs: 600_000,
   actsMax: 40,
   reviewRounds: 0,
+  coordinatorWakes: 0,
   withdrawnAt: null,
   ...more,
 });
@@ -107,7 +108,7 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
   const scoped = { workstream: "ws1", role: "lead-role", label: "Workstream leader", actions: ["propose", "offer"] };
   const listed = policy({ standby: ["claude:b"] });
   assert.equal(autonomyAllows(listed, name, scoped)[2], "If the leader is gone, the run waits for you: you haven't allowed handing this workstream's run on.");
-  assert.equal(autonomyAllows(listed, name, scoped).length, 5, "nothing more of the handoff: the other lines are as for any run");
+  assert.equal(autonomyAllows(listed, name, scoped).length, 6, "nothing more of the handoff: the other lines are as for any run, and one on the coordinator");
   const terms = (endOpen: boolean, actions = ["offer", "propose"]) =>
     policy({ standby: ["claude:b"], workstreamHandoff: { role: "lead-role", actions, endOpen } });
   assert.deepEqual(autonomyAllows(terms(false), name, scoped).slice(2, 4), [
@@ -298,6 +299,30 @@ test("under a choice of who leads, what the session lacks and who could instead 
   assert.match(panel, /return said && <FieldMessage tone=\{said\.tone\}>\{said\.text\}<\/FieldMessage>;/);
 });
 
+test("waking the coordinator is off until the owner ticks it, for a workstream's run alone, within the engine's own limits", () => {
+  const scoped = { workstream: "w1", role: "team-leader", label: "Team leader", actions: ["offer", "propose"] };
+  const sent = (draft: ReturnType<typeof draftOf>) => {
+    const write = writeOf(draft, { id: "r1" }, 2, true, scoped);
+    return "body" in write ? write.body.coordinatorWakes : write.error;
+  };
+  assert.deepEqual({ ...AUTONOMY_FORM.wakes }, { ...AUTONOMY_LIMITS.coordinatorWakes });
+  assert.deepEqual([draftOf(null, 0).wakeCoordinator, draftOf(policy(), 0, scoped).wakeCoordinator, sent(draftOf(policy(), 0, scoped))], [false, false, 0]);
+  // What stands is shown and sent back as it is, so changing something else changes nothing here.
+  const on = draftOf(policy({ coordinatorWakes: 3 }), 0, scoped);
+  assert.deepEqual([on.wakeCoordinator, on.wakes, sent({ ...on, acts: "12" })], [true, "3", 3]);
+  assert.equal(sent({ ...on, wakeCoordinator: false }), 0);
+  // A project that runs one run at a time has no coordinator: the form offers it nothing, and sends off.
+  const single = writeOf(on, { id: "r1" }, 2, true);
+  assert.equal("body" in single && single.body.coordinatorWakes, 0);
+  for (const wakes of ["", "0", "21", "1.5"]) assert.match(String(sent({ ...on, wakes })), /1 to 20 wake-ups of the coordinator/);
+  // One withdrawn or over is offered back as nothing.
+  assert.equal(draftOf(policy({ coordinatorWakes: 3, withdrawnAt: 5 }), 0, scoped).wakeCoordinator, false);
+  // What stands says who pays, and that it is off where it is.
+  assert.match(autonomyAllows(policy({ coordinatorWakes: 3 }), name, scoped).join(" "), /at most 3 times, each for one of this run's turns/);
+  assert.match(autonomyAllows(policy(), name, scoped).join(" "), /isn't woken for this run/);
+  assert.doesNotMatch(autonomyAllows(policy({ coordinatorWakes: 3 }), name).join(" "), /coordinator/);
+});
+
 test("the form opens on what stands, and asks for one write the engine's own limits allow", () => {
   const nothing = {
     hours: "10",
@@ -312,6 +337,8 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     acts: "40",
     leaderRounds: false,
     rounds: "2",
+    wakeCoordinator: false,
+    wakes: "5",
   };
   assert.deepEqual(draftOf(null, 0), nothing);
   // What stands is what the form shows, with both of its limits. Its hours are empty: the end it has is kept.
@@ -328,6 +355,8 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     acts: "40",
     leaderRounds: false,
     rounds: "2",
+    wakeCoordinator: false,
+    wakes: "5",
   });
   // Review rounds the leader manages open as they stand, and are sent as the owner's number: off is always 0.
   assert.deepEqual([draftOf(policy({ reviewRounds: 4 }), 0).leaderRounds, draftOf(policy({ reviewRounds: 4 }), 0).rounds], [true, "4"]);
@@ -366,6 +395,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       graceMinutes: 10,
       actsMax: 40,
       reviewRounds: 0,
+      coordinatorWakes: 0,
     },
   });
   // Handing a workstream's run on is never ticked by default, and is sent only for the role the form named. Over a
@@ -423,6 +453,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       graceMinutes: 10,
       actsMax: 40,
       reviewRounds: 0,
+      coordinatorWakes: 0,
     },
   });
   // With nothing standing there is no end to keep: empty hours are asked for, never sent.
@@ -457,6 +488,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "graceMinutes",
     "actsMax",
     "reviewRounds",
+    "coordinatorWakes",
   ]);
   // A run that doesn't exist yet has no leader whose role could be named: nothing of handing it on goes with a start.
   assert.equal("body" in first && firstPolicy(first.body).workstreamHandoff, null);

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, writeFileSync, rmSync, renameSync, linkSync } from "node:fs";
-import { join, toNamespacedPath } from "node:path";
+import { mkdirSync, writeFileSync, rmSync, renameSync, linkSync, rmdirSync, symlinkSync } from "node:fs";
+import { dirname, join, toNamespacedPath } from "node:path";
 import { clientRequest } from "../src/client-check.ts";
 import { atInstallation, inspectClient } from "../src/client-compatibility.ts";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { codexExecutable } from "../src/agents/codex-hook-review.ts";
-import { interactiveClaude, nativeCodexPath, onPath, standaloneGrok } from "../src/agents/native-locations.ts";
-import { pinInstallation, temporaryDirectory } from "../src/windows-installation.ts";
+import { antigravityDesktopServer, interactiveClaude, nativeCodexPath, onPath, standaloneGrok } from "../src/agents/native-locations.ts";
+import { diagnosticPin, pinInstallation, temporaryDirectory } from "../src/windows-installation.ts";
 import { discoverInstalledGrok } from "../src/grok-installed.ts";
 import { grokExecutable } from "../src/agents/grok-presence.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
@@ -66,6 +66,46 @@ test("Windows drive paths preserve Claude and Codex precedence across separator 
   );
   for (const unsupported of [first.slice(2), toNamespacedPath(first), ".", "C:relative", slash(join(root, "missing"))])
     assert.equal(onPath("claude.exe", unsupported), undefined);
+});
+
+test("Antigravity Desktop is found under the letter case on disk, and a redirected folder is still refused", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const scratch = await temporaryDirectory("ac-letter-case-");
+  const root = scratch.path;
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    if (scratch.current()) rmSync(root, { recursive: true, force: true });
+  });
+  const programs = join(root, "Programs");
+  const server = (folder: string) => join(programs, folder, "resources", "bin", "language_server.exe");
+  const desktop = entry("antigravity-desktop");
+  assert.equal(await desktop.locate(signal), undefined);
+
+  // As found on an installed copy: the folder is in small letters.
+  mkdirSync(dirname(server("antigravity")), { recursive: true });
+  writeFileSync(server("antigravity"), "synthetic, never executed");
+  assert.equal(await desktop.locate(signal), server("antigravity"));
+  const pin = pinInstallation(antigravityDesktopServer);
+  assert.equal(pin.exe, server("antigravity"));
+  assert.ok(pin.current());
+  assert.ok((await diagnosticPin(dirname(pin.exe), signal)).current());
+
+  // The same files reached through a link, whatever the link's letter case.
+  renameSync(join(programs, "antigravity"), join(programs, "elsewhere"));
+  assert.ok(!pin.current());
+  for (const link of ["Antigravity", "antigravity"]) {
+    symlinkSync(join(programs, "elsewhere"), join(programs, link), "junction");
+    const path = (await desktop.locate(signal))!;
+    assert.ok(!path.includes("elsewhere"));
+    assert.throws(() => pinInstallation(antigravityDesktopServer), /Unverified native selection/);
+    await assert.rejects(diagnosticPin(dirname(path), signal), /Unqualified native directory/);
+    assert.ok(!pin.current());
+    rmdirSync(join(programs, link));
+  }
 });
 
 test("changed PATH invalidates selection for all three clients while original files remain", { skip: process.platform !== "win32" }, async (t) => {

@@ -57,13 +57,20 @@ export interface CoordinatorDeps {
  */
 export function forCoordinator(report: TeamReport, sessions?: SessionKeys): Record<string, unknown> {
   if (!sessions) return fieldsForCoordinator(report);
-  const agents = sessions.agents();
-  // Known as a session: by the ledger, or by the whole report naming it as one (a worker, a reviewer, what an act recorded).
-  const named = sessionsNamedIn(report, agents);
   const { text: _text, ...parts } = report;
-  const scrubbed = withoutSessionsOf(parts, { agents, known: (key) => named.has(key) || sessions.known(key), standIn: () => "a session" });
+  const scrubbed = untold(parts, report, sessions);
   const told = { ...scrubbed, runs: scrubbed.runs.map((r, i) => ({ ...r, leaders: report.runs[i].leaders })) };
   return fieldsForCoordinator({ ...told, text: reportText(told) });
+}
+
+/**
+ * What a coordinator is told of something, with every session named in it reading "a session". One is known as that
+ * by the ledger, or by the whole it is taken from naming it as one (a worker, a reviewer, what an act recorded).
+ */
+export function untold<T>(part: T, whole: unknown, sessions: SessionKeys): T {
+  const agents = sessions.agents();
+  const named = sessionsNamedIn(whole, agents);
+  return withoutSessionsOf(part, { agents, known: (key) => named.has(key) || sessions.known(key), standIn: () => "a session" });
 }
 
 function fieldsForCoordinator(report: TeamReport): Record<string, unknown> {

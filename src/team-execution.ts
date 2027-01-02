@@ -4,6 +4,9 @@ import type { Integrations } from "./messaging/integration.ts";
 import type { Db } from "./db.ts";
 import { ClaimError } from "./working-errors.ts";
 
+/** The project coordinator's own tool (src/team-coordination.ts), by name: its wake-up names it (src/team-wakes.ts). */
+export const COORDINATE_TOOL = "team_coordinate";
+
 export type ExecutionMode = "single" | "workstreams";
 export interface ExecutionTarget {
   project: string;

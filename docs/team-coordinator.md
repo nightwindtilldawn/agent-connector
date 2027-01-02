@@ -84,10 +84,11 @@ reason of an act is the engine's own fixed sentence, and none of it is an instru
 
 ## Limits
 
-- The coordinator isn't woken by anything. It reads when it has a turn: when the owner writes to it, or another
+- Unless the owner lets a run pay for it ([Waking the coordinator](team-autonomy.md#waking-the-coordinator), off by
+  default), nothing wakes the coordinator. It reads when it has a turn: when the owner writes to it, or another
   session does. That holds for what a workstream's leader asks it too
   ([ADR 0012](adr/0012-project-coordinator-and-team-conversation.md), "Asking the coordinator"): a request is a
-  record the coordinator reads at its next turn.
+  record the coordinator reads at its next turn. A report, as this page describes it, is never a reason to wake it.
 - A dependency between two workstreams exists only where the owner set it on the tasks. A plan's dependencies are
   inside its own run. Nothing lets a coordinator or a leader propose one across runs yet.
 - Shared resources are read from the records only: sessions and task dependencies. Agent Connector doesn't know which

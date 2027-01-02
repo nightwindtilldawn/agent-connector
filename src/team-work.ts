@@ -37,6 +37,7 @@ import {
   type TeamTaskView,
   type WakeCause,
   type WakeReason,
+  type WorkWakeReason,
 } from "./api-types.ts";
 import { type BesideKnows, type BesideWhen, type Judged, judgedBeside, type Others, othersBeside } from "./team-beside.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
@@ -493,7 +494,7 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
  * are news for the leader. Each stands for the one event its subject names: once the same has happened again to the
  * same record, that is another cause, and this one is over.
  */
-export function teamStands(db: Db, owes: TeamWorkHost["owes"], blind: TeamWorkHost["leaderBlind"]): Record<WakeReason, StandsNow> {
+export function teamStands(db: Db, owes: TeamWorkHost["owes"], blind: TeamWorkHost["leaderBlind"]): Record<WorkWakeReason, StandsNow> {
   const asks: StandsNow = (cause, recipient, run) => {
     const o = stillOwed(owes(run.id, cause.task), { ...cause, session: recipient });
     return o ? (o.stop ? null : true) : false;
@@ -548,7 +549,7 @@ type ShowsIt = (cause: WakeCause, recipient: string, run: { id: string; leader: 
  * run's plan as it was decided, the task as blocked, stopped or done. A cause the answer didn't show hasn't
  * been seen, whatever else the caller read, and keeps its wake-up.
  */
-export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
+export function teamShows(db: Db): Record<WorkWakeReason, ShowsIt> {
   type Answer = { tasks?: AgentTask[]; run?: LeaderRunView };
   const taskOf = (cause: WakeCause, answer: Answer) => answer.tasks?.find((t) => t.id === cause.task);
   /** The run the answer shows its leader, when it is this one, under the designation that leads it. */
