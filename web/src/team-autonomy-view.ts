@@ -172,7 +172,7 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
       : []),
     policy.replaceStopped
       ? followed
-        ? "A worker or leader that is there but has stopped counts as gone: a usage limit or its provider's errors keep it from working, or it left the same work twice."
+        ? "A worker or leader that is there but has stopped counts as gone: a usage limit or its provider's errors keep it from working, it left the same work twice, or it gives no sign of life with a message that may not have reached it. A task its worker turned down is offered to it again once it has nothing else, if nobody else can take it."
         : "A worker or leader that has stopped would count as gone, but you allowed no session to take its place, so none does."
       : "A session that is there but has stopped keeps its place: after a usage limit or its provider's errors it is asked again by itself.",
     policy.adoption
@@ -185,6 +185,7 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
 const ACT: Record<AutonomyAct["kind"], string> = {
   "end-claim": "A gone worker's claim ended",
   "replace-worker": "Worker replaced",
+  "offer-again": "Task offered again",
   "appoint-reviewer": "Reviewer appointed",
   "replace-reviewer": "Reviewer replaced",
   failover: "Leader replaced",

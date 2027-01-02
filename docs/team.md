@@ -683,7 +683,8 @@ Each of the run's tasks carries `overseen`:
 
 | Field | Holds |
 |---|---|
-| `run` | The run's id. The only field while nobody holds the task and it isn't done. |
+| `run` | The run's id. The only field while nobody holds the task, it is kept for nobody and it isn't done. |
+| `reservedFor` | While the task is open and nobody holds it: the session it is kept for, which alone may take it. So a leader that took the run over knows whom to ask. Left out as `holder` is. |
 | `holder` | The session holding it, as `<agent>:<session id>`. Left out when the leader also holds a designation that lets it review the task, with or without a proposal waiting (below). |
 | `progress` | `in_progress` or `blocked`. |
 | `blockedOn` | The task the holder says it waits on. `blockedOnTaskOutsideView: true` instead when that task is outside the caller's view. |
@@ -948,7 +949,7 @@ Nothing can be read first where the end is made inside a transaction that is abo
 
 A change of a project's setting (Off, or leaving Allow) ends every claim and offer of that project at once, and isn't read first either. It frees a run's task only for a session that also holds work in another project than the run's.
 
-The engine offers a task once. After that the task is the owner's to offer again (`offer-again`), give to another session or release:
+The engine offers a task once. After that the task is the owner's to offer again (`offer-again`), give to another session or release. Under a policy that lets it deal with sessions that stopped, the engine may do the first two itself ([a session that has stopped](team-autonomy.md#a-session-that-has-stopped)):
 
 | `listed.reason` | What happened |
 |---|---|
@@ -1178,9 +1179,11 @@ A turn's check begins at the latest look finished before its own start mark and 
 - The branch the checkout was on at the first look was left, and **the commit it was left at still has the file**. So nobody had deleted it there.
 - It is there with the content the folder held at the first look. Or it was changed in a commit before the branch was left, and then that change counts as one of the turn's.
 - A branch of the repository, local or remote, still has that commit. So nothing of the file is lost.
-- The commit the checkout came to its present branch at doesn't have the file. So nobody took it out of this branch.
+- The commit the checkout came to its present branch at doesn't have the file, and the one both branches come from doesn't either. Or the present branch had lost it before the work began that is looked at, by the times of its commits: then others took it out. So nobody took it out of this branch meanwhile. A deletion that was committed in another worktree counts once this checkout goes to its branch, because the record of its HEAD says nothing of that.
 
 **A file that is back as it was** because such a branch was left is no change either, where its path is on the owner's list and the branch had changed, added, deleted or renamed it. The rule is stricter here. The commit the branch was left at holds just what the folder held at the first look, or has no such file where the folder had none, and a branch still has that commit. The folder now holds what the present branch had when the checkout came to it. And that is what both branches began with: what somebody changed on the present one since then comes with it, and waits for the owner. A deletion that an earlier look told isn't told again when it is committed and its branch left for one that has the file.
+
+**What a merge left out counts.** A worker that merges another branch and keeps its own side of a file drops what the other side had changed or added there. The folder shows nothing of it, and merged back it would take that work away. So where a merge made here has such a file as its own side had it, and the branch hasn't the other's by now after all, it counts as changed, or as deleted where the other side had added it.
 
 **What was committed on a branch before it was left counts,** though the folder doesn't show it any more: a file added, changed or deleted there is judged as one changed in the folder would be, also one that no look ever saw. So does a file that came in with a branch or a merge between two looks and was deleted before the second, on the branch the checkout is still on too: in a commit made here, or from the folder alone. A deletion that was made before and only comes along isn't one: an older commit that a branch or a merge brings, a commit that a rebase replays, or a file that was made here and taken out again. And so does what a commit made here added, changed or renamed on the branch the checkout is still on, where the folder doesn't show it: it held the same at the first look, from the branch it was on then, or it was put back without a commit. That branch has something it didn't have. The same holds for every other branch, local or remote, and every tag that has a commit made here, wherever the checkout's own branch stands by then: one it was put on or pushed to before its own was reset, begun anew or reverted. What is there counts, a deletion too, but not what others put on top of it in other files. A commit that no branch and no tag has any more isn't told. What the folder held at the first look in no commit yet, and was only committed since, was told when it was written.
 

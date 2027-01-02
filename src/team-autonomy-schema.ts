@@ -55,7 +55,7 @@ export function teamAutonomySchema(db: Db) {
     CREATE TABLE team_autonomy_acts (
       seq INTEGER PRIMARY KEY, run TEXT NOT NULL, revision INTEGER NOT NULL,
       -- Every act is the engine's own: no session's call is one, so there is no actor to record.
-      kind TEXT NOT NULL CHECK (kind IN ('end-claim', 'replace-worker', 'appoint-reviewer', 'replace-reviewer', 'failover')),
+      kind TEXT NOT NULL CHECK (kind IN ('end-claim', 'replace-worker', 'offer-again', 'appoint-reviewer', 'replace-reviewer', 'failover')),
       task TEXT,
       -- What it changed: the names before and after.
       detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail)),

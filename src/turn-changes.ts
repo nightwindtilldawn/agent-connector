@@ -453,7 +453,9 @@ export class TurnChanges {
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
     const named = shared ? ownCalls(this.db, this.engine, key, turn.turnAt, endAt) : "";
-    const left = changed.length ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, changed, to).catch(() => null) : null;
+    const left = changed.length
+      ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, changed, to, { since: turn.turnAt }).catch(() => null)
+      : null;
     const files: StoredFile[] = changed.map((f) => ({
       ...f,
       ...(left?.went.has(f.path) && { branch: true }),

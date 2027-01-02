@@ -87,8 +87,9 @@ end, and only with the session this policy makes the leader
 | --- | --- | --- | --- |
 | `end-claim` | The engine, only with `endGoneClaims` | The session that holds the task is gone for the grace period and the task's own work waits for it | `WorkClaims.revokeClaim` |
 | `replace-worker` | The engine | The named worker is gone for the grace period, the time before the engine ended its claim on this task included. It holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
+| `offer-again` | The engine, only with `replaceStopped` | The named worker declined the task's offer or let it expire, the grace period is over, nobody of `workers` can take the task, and that worker is there, in no turn, and holds and is offered nothing in any project. Three times at most for a task and its worker | `WorkClaims.offerAgainUnder` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
-| `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, or was gone | `TeamRuns.setReviewer` |
+| `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, was silent with a request that may not have reached it, or was gone | `TeamRuns.setReviewer` |
 | `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader. With `replaceStopped`, also one that has stopped. For a workstream's run, only with `workstreamHandoff` | `WorkClaims.designate`, or `WorkClaims.succeed` for a workstream's run |
 
 Each act goes through the code path the owner's own button uses, so every check that path makes still holds:
@@ -183,14 +184,28 @@ With it, a worker or a leader has stopped when one of these is so, and has been 
   ([When a provider stops a session](team.md#when-a-provider-stops-a-session)). The time runs from the first of them, but
   never from before the session got this part: what stopped it earlier doesn't cost one you name now its grace time.
 - It was asked twice and left the work, so the task is listed as `stalled`.
-- It went away with a wake-up that may or may not have arrived. That one is never sent again, so nothing else would
-  reach it. This needs no `replaceStopped`: the session is gone.
+- It has been silent with a wake-up that may or may not have arrived, as when the engine ends while it hands one over.
+  That one is never sent again and nothing else reaches the session until it reads its tasks, so its part would wait
+  without end. It may be at work in a turn that no record tells of, so it is left alone for half an hour after the
+  wake-up, whatever the grace time. Nothing is done twice if the message did arrive: the session may no longer take
+  what was given to another. A pass that can't tell whether the session is there replaces nobody.
+- It went away with such a wake-up. This needs no `replaceStopped`: the session is gone.
+
+A reviewer that is silent so is replaced under `reviewers`, as one that ended its turns without a verdict is. Nobody
+takes the place of the project's coordinator or of an arbiter: what such a wake-up holds there waits for the owner.
+
+A worker whose hands are full may turn a task down that is offered to it. That task would wait for the owner although
+its worker has time an hour later. So it is offered to the same session again once that holds nothing and is offered
+nothing any more, where nobody the owner listed can take it first. The owner approved that session for that task, and
+this names no other. After the third time the task is the owner's. An offer that the owner or a leader ended, and a
+task that was given back with a reason, are never offered again by this.
 
 What is then done is what is done for a session that is gone, by the same acts, with the same checks, limits and
 record. A live claim is ended only with `endGoneClaims`, and only if a listed session can take the task at that
 moment. A session in a turn is never taken to have stopped.
 
-Nobody is named who can't help. A session whose own provider stopped it is passed over while it waits. So is every
+Nobody is named who can't help. A session whose own provider stopped it is passed over while it waits, and one that a
+wake-up may not have reached is passed over until that is settled. So is every
 session of an agent whose last known turn ended at a usage limit: it is likely the same account. To keep a run going
 over a limit, list sessions of another provider. Which account a session uses, and what it may spend, stays as it is.
 

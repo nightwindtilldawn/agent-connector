@@ -367,7 +367,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                 )}
                 <Checkbox
                   label="Also replace a worker or leader that has stopped"
-                  help="It is there, but a usage limit or its provider's errors keep it from working, or it left the same work twice. Only sessions you allowed above take its place, after the time below. Off, it is asked again by itself and the work waits for it."
+                  help="It is there, but a usage limit or its provider's errors keep it from working, it left the same work twice, or it gives no sign of life with a message that may not have reached it. Only sessions you allowed above take its place, after the time below. A task its worker turned down is offered to it again, up to three times, once it has nothing else. Off, it is asked again by itself and the work waits for it."
                   checked={form.replaceStopped}
                   onChange={(e) => change({ replaceStopped: e.target.checked })}
                 />

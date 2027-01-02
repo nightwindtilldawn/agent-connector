@@ -251,6 +251,7 @@ interface WakeRow {
   message: string | null;
   causes: string | null;
   created_at: number;
+  sending_at: number | null;
   sent_at: number | null;
   handed_at: number | null;
   upto: string | null;
@@ -645,6 +646,7 @@ export class TeamWakes {
       messageId: row.message,
       createdAt: Number(row.created_at),
       sentAt: row.sent_at === null ? null : Number(row.sent_at),
+      ...(row.state === "uncertain" && row.sending_at !== null && { triedAt: Number(row.sending_at) }),
       settledAt: row.settled_at === null ? null : Number(row.settled_at),
     };
   }

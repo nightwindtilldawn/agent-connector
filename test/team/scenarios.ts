@@ -209,6 +209,11 @@ export const SCENARIOS: readonly Scenario[] = [
         "The uncertain wake-up doesn't hold the run: the standby is told of the same blocker, answers it, and the run completes.",
       ),
       proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 06: under the owner's policy a leader that is there and silent with a message that may have reached it is replaced, and nothing is sent to the first one again",
+        "The same for one that is still open but gives no sign of life, where the owner allowed that.",
+      ),
+      proof(
         "test/team-provider-stops.test.ts",
         "a leader that leaves a blocked worker waiting is told once more while the run is unattended, and only then counts as stopped",
         "One that is there and does nothing is told twice, and is then replaced where the owner allowed that. Its successor is told of the same worker.",
@@ -282,6 +287,11 @@ export const SCENARIOS: readonly Scenario[] = [
         `${T}headless-review.test.ts`,
         "Headless review: a reviewer session that can't be taken up again is replaced under the owner's policy, and the record says why",
         "The same session is tried first. The reason it couldn't go on is kept with the replacement.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 08: a reviewer that is there and silent with a request that may have reached it is replaced after the grace time, and the other one decides",
+        "It was asked once, and is never asked again. The other reviewer approves, and the run completes.",
       ),
     ],
   },
@@ -534,8 +544,8 @@ export const SCENARIOS: readonly Scenario[] = [
     title: "The engine restarts during message delivery",
     initial: "The engine stops after something was handed to an agent's client and before the result is recorded.",
     expected:
-      "It is never sent again while its arrival is uncertain. The session's own log settles it where it arrived. Where nothing does, a session that is there waits for the owner, who is told, and the others work on. One that is gone is replaced under the policy. News of a check goes to the leader instead.",
-    recovery: "The session's log, or the owner, who is shown the uncertain delivery.",
+      "It is never sent again while its arrival is uncertain. The session's own log settles it where it arrived. Where nothing does, a session that is there waits for the owner, who is told, and the others work on. One that is gone is replaced under the policy, and so is one that is there and silent, where the owner allowed that. News of a check goes to the leader instead.",
+    recovery: "The session's log, another session under the policy, or the owner, who is shown the uncertain delivery.",
     final: "The run goes on without a second copy.",
     tests: [
       proof(
@@ -568,10 +578,30 @@ export const SCENARIOS: readonly Scenario[] = [
         "Scenario 17: a worker that went away with a message that may have reached it is replaced, and the session named in its place does the task in the same folder",
         "Where the session is gone nothing waits for the owner, and the run completes.",
       ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: under the owner's policy a worker that is there and silent with an offer that may have reached it is replaced, and can't take the task any more",
+        "Each session gets one prompt. What reaches the first one late finds nothing to take, and the run completes.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: a worker that reads its tasks before half an hour is over keeps an offer that may not have reached it, and a turn of it that goes on is no silence",
+        "Nobody is replaced, and the unattended check says what would happen.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: a session that is silent with a message that may have reached it is nobody's replacement",
+        "Two silent workers on each other's list: both tasks go to a third one.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 17: a silent session is left alone by a pass that can't tell whether it is there, and replaced once it is known to be",
+        "Nobody is replaced on what isn't known.",
+      ),
       proof(`${T}background.test.ts`, UNHEARD, "News of a failed check isn't sent to the worker again either. An hour later the leader is woken for it, once."),
     ],
     limits: [
-      "Only the owner can say that a wake-up to a session that is there never arrived (docs/team.md, States and holds). Until then that session gets no other.",
+      "Only the owner can say that a wake-up to a session that is there never arrived (docs/team.md, States and holds). Until then that session gets no other, and without the policy's word for sessions that stopped its work waits.",
     ],
   },
   {
@@ -1135,6 +1165,16 @@ export const SCENARIOS: readonly Scenario[] = [
         `${T}scenarios-stopped.test.ts`,
         "Scenario 36: a worker and a leader that do nothing with the owner away: each is asked twice, the other task is done, and the rest stands listed without another turn",
         "Under a policy the leader is told of the stalled task a second time. Then it is the owner's, and eight hours cost no further turn.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 36: a task that its worker turned down while it had other work is offered to it again once it holds nothing, without the owner",
+        "A worker with its hands full says no, and gets the task again once it is done with the rest.",
+      ),
+      proof(
+        `${T}scenarios-stopped.test.ts`,
+        "Scenario 36: a worker that turns a task down every time is asked three times more, and then the task is the owner's",
+        "The engine doesn't go on asking: after the third time eight hours cost no further turn.",
       ),
     ],
   },

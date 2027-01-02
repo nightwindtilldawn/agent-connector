@@ -380,6 +380,7 @@ export function teamReport(db: Db, deps: ReportDeps, project: string, hours: num
 
 const ACT_WORDS: Record<string, string> = {
   "replace-worker": "named another worker",
+  "offer-again": "offered a task again to its worker",
   "end-claim": "ended the claim of a worker that was gone",
   "appoint-reviewer": "named a reviewer",
   "replace-reviewer": "named another reviewer",

@@ -209,7 +209,7 @@ test("a file that came in between two looks and was deleted there is told, on th
     w.on("commit", "-qm", "takes d in");
   });
   assert.deepEqual(within.gone, ["old.txt"]);
-  assert.deepEqual(within.committed, ["D old.txt"], "what every branch of a merge had, and not what it just didn't take");
+  assert.deepEqual(within.committed, ["D d/file.js", "D old.txt"], "what every branch of a merge had, and what the other one had added");
   // Its own branch is gone from the folder with a file that the branch it is on by then takes in, and deletes.
   w.on("switch", "-q", "e");
   const taken = await w.after(() => {
@@ -493,7 +493,9 @@ test("where git can't say what happened nothing is said to have gone with a bran
   w.on("switch", "-q", "main");
   const marks = { from, to: headMark(w.project) };
   const away = (path: string) => ({ status: "D", path }) as const;
-  const went = async (of: typeof marks, gone = ["src/one.js"], ms?: number) => [...(await leftBehind(w.project, of, gone.map(away), async () => ids, ms)).went];
+  const went = async (of: typeof marks, gone = ["src/one.js"], ms?: number) => [
+    ...(await leftBehind(w.project, of, gone.map(away), async () => ids, { ms })).went,
+  ];
   assert.deepEqual(await went(marks), ["src/one.js"]);
   for (const unknown of [
     { from: null, to: marks.to },
@@ -658,6 +660,127 @@ test("a commit put on another branch before its own was set back waits for the o
     on("reset", "-q", "--hard", "HEAD~1");
   };
   assert.deepEqual(await works(t, moved), ["open", [["sensitive-change", "files", "M billing/prices.js billing"]]]);
+});
+
+test("a tracked file that the looks leave out is told as deleted where a commit that only another branch keeps took it out", async (t) => {
+  const built = (gone: boolean) => (on: Git, at: string) => {
+    mkdirSync(join(at, "dist"));
+    writeFileSync(join(at, "dist", "app.js"), "built\n");
+    on("add", "-f", "dist/app.js");
+    on("commit", "-qm", "what is delivered");
+    if (gone) rmSync(join(at, "dist", "app.js"));
+  };
+  const takes = (kept: boolean, back: string) => async (s: World, on: Git) => {
+    await s.poll();
+    on("rm", "-q", "--ignore-unmatch", "dist/app.js");
+    on("commit", "-qam", "nothing is delivered");
+    if (kept) on("branch", "feature");
+    on("reset", "-q", back, "HEAD~1");
+  };
+  const waits = ["open", [["sensitive-change", "files", "D dist/app.js deleted"]]];
+  assert.deepEqual(await works(t, takes(true, "--hard"), built(false)), waits, "the other branch has the commit");
+  assert.deepEqual(await works(t, takes(false, "--hard"), built(false)), ["done", []], "no branch has it, and the file is back");
+  assert.deepEqual(await works(t, takes(true, "--mixed"), built(false)), waits, "it is gone from the folder too, and told once");
+  assert.deepEqual(await works(t, takes(true, "--mixed"), built(true)), ["done", []], "it was missing before the worker began");
+});
+
+test("a deletion that the next branch brings waits for the owner, unless that branch had it before the task began", async (t) => {
+  // In another worktree, as a client's helpers work: nothing of it is in the record of this checkout's HEAD.
+  const beside = (on: Git, main: string, project: string) => {
+    const other = join(project, "..", "other");
+    on("worktree", "add", "-q", "-b", "fix", other, main);
+    git(other, "rm", "-q", "billing/prices.js");
+    git(other, "commit", "-qm", "no more prices");
+    on("worktree", "remove", other);
+  };
+  const waits = ["open", [["sensitive-change", "files", "D billing/prices.js deleted"]]];
+  for (const looked of [false, true]) {
+    const during = async (s: World, on: Git, main: string) => {
+      await s.poll();
+      beside(on, main, s.project);
+      // Also with a look at the folder in between: it is the same task's work.
+      if (looked) {
+        await wait(2);
+        await s.baseline();
+      }
+      on("switch", "-q", "fix");
+    };
+    assert.deepEqual(await works(t, during), waits, `a look in between: ${looked}`);
+  }
+  // Others took it out of main before, and the worker comes from a branch that is older than that.
+  const before = (on: Git) => {
+    const main = ["switch", "-q", "-"];
+    on("switch", "-qc", "old");
+    on(...main);
+    on("rm", "-q", "billing/prices.js");
+    process.env.GIT_COMMITTER_DATE = new Date(Date.now() - 3_600_000).toISOString();
+    try {
+      on("commit", "-qm", "no more prices");
+    } finally {
+      delete process.env.GIT_COMMITTER_DATE;
+    }
+    on(...main);
+  };
+  const goes = async (s: World, on: Git, main: string) => {
+    await s.poll();
+    on("switch", "-qc", "next", main);
+  };
+  assert.deepEqual(await works(t, goes, before), ["done", []], "others had taken it out");
+});
+
+test("a merge that leaves out what the other side changed or added waits for the owner", async (t) => {
+  const upstream = (path: string) => (on: Git, at: string) => {
+    on("switch", "-qc", "upstream");
+    writeFileSync(join(at, path), "the owner's fix\n");
+    on("add", "-A");
+    on("commit", "-qm", "fix");
+    on("switch", "-q", "-");
+  };
+  const merges = (how: string, path: string) => async (s: World, on: Git) => {
+    await s.poll();
+    if (how === "by strategy") on("merge", "-q", "-s", "ours", "-m", "merge", "upstream");
+    else {
+      on("merge", "-q", "--no-commit", "--no-ff", "upstream");
+      if (how !== "taken") on(...(path === "new.js" ? ["rm", "-qf", path] : ["checkout", "HEAD", "--", path]));
+      on("commit", "-qm", "merge");
+      if (how === "taken later") {
+        on("checkout", "upstream", "--", path);
+        on("commit", "-qm", "the fix after all");
+      }
+    }
+  };
+  const changed = ["open", [["sensitive-change", "files", "M billing/prices.js billing"]]];
+  const gone = ["open", [["sensitive-change", "files", "D new.js deleted"]]];
+  for (const how of ["by hand", "by strategy"]) {
+    assert.deepEqual(await works(t, merges(how, "billing/prices.js"), upstream("billing/prices.js")), changed, how);
+    assert.deepEqual(await works(t, merges(how, "new.js"), upstream("new.js")), gone, how);
+  }
+  // Nothing was left out: the file is there as the other side has it, and is no sensitive one.
+  for (const how of ["taken", "taken later"]) assert.deepEqual(await works(t, merges(how, "new.js"), upstream("new.js")), ["done", []], how);
+});
+
+test("a file made in a commit that was dropped again doesn't make another's of the same name the worker's own", async (t) => {
+  const others = (on: Git, at: string) => {
+    on("switch", "-qc", "others");
+    writeFileSync(join(at, "new.js"), "theirs\n");
+    on("add", "-A");
+    on("commit", "-qm", "theirs");
+    on("switch", "-q", "-");
+  };
+  const during = (dropped: boolean) => async (s: World, on: Git) => {
+    await s.poll();
+    s.write("new.js", "mine\n");
+    on("add", "-A");
+    on("commit", "-qm", "mine");
+    if (dropped) {
+      on("reset", "-q", "--hard", "HEAD~1");
+      on("merge", "-q", "--ff-only", "others");
+    } else on("commit", "-q", "--amend", "-m", "mine, with better words");
+    on("rm", "-q", "new.js");
+    on("commit", "-qm", "gone");
+  };
+  assert.deepEqual(await works(t, during(true), others), ["open", [["sensitive-change", "files", "D new.js deleted"]]]);
+  assert.deepEqual(await works(t, during(false), others), ["done", []], "what was made here and taken out again was nobody's");
 });
 
 test("a worker that leaves the branch of an earlier task, with what that changed or deleted, completes without the owner", async (t) => {

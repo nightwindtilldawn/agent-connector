@@ -2166,6 +2166,8 @@ export interface OverseenTask {
   run: string;
   /** The session holding it, as "<agent>:<session id>". Left out when nobody holds it, and where the caller could also review the task. */
   holder?: string;
+  /** While nobody holds it and it is open: the session it is kept for, which alone may take it. Left out where the caller could also review the task. */
+  reservedFor?: string;
   /** The holder's progress, while someone holds it. */
   progress?: "in_progress" | "blocked";
   /** The task the holder says it waits on, when that task is in the caller's view; otherwise only that there is one. */
@@ -2387,6 +2389,8 @@ export interface TeamWake {
   messageId: string | null;
   createdAt: number;
   sentAt: number | null;
+  /** With `uncertain`, and only then: when it went to the recipient's client, whether or not it arrived. */
+  triedAt?: number;
   settledAt: number | null;
 }
 
@@ -2458,7 +2462,7 @@ export interface HeadlessRuns {
 export const REVIEWER_RULES = ["off", "any", "prefer-cross-provider", "require-cross-provider"] as const;
 export type ReviewerRule = (typeof REVIEWER_RULES)[number];
 
-export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "appoint-reviewer", "replace-reviewer", "failover"] as const;
+export const AUTONOMY_ACTS = ["end-claim", "replace-worker", "offer-again", "appoint-reviewer", "replace-reviewer", "failover"] as const;
 export type AutonomyActKind = (typeof AUTONOMY_ACTS)[number];
 
 /**

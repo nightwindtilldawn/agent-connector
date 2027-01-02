@@ -140,6 +140,8 @@ interface HoldIn {
   seenAt: string;
   task: string;
   run: string;
+  /** When the claim or the offer began. */
+  began: number;
   ended: number;
 }
 
@@ -1402,6 +1404,11 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     }
   }
 
+  /** When the earliest of the work began that is watched in this checkout: a claim or an offer, or what came after its last look. */
+  private workBegan(key: string, last: Look): number {
+    return Math.min(last.finished, ...this.holds().flatMap((h) => (h.key === key ? [Number(h.began)] : [])));
+  }
+
   /** `again`: HEAD moved while this look was made the first time. */
   private async take(folder: string, key: string, again = false): Promise<Look> {
     const n = ++this.begun;
@@ -1419,7 +1426,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       const logs = this.logsOf(key);
       const last = this.looks.get(key)?.at(-1);
       if (last)
-        look.since = await this.between(folder, last, look).catch((error) => {
+        look.since = await this.between(folder, last, look, this.workBegan(key, last)).catch((error) => {
           this.say("", "couldn't compare two looks at a folder", error);
           return null;
         });
@@ -1466,7 +1473,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   private holds(of: { task?: string; session?: string } = {}): HoldIn[] {
     const rows = this.db
       .prepare(
-        `SELECT f.hold, f.folder, f.closed, h.task, rt.run, h.ended IS NOT NULL AS ended FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold
+        `SELECT f.hold, f.folder, f.closed, h.task, rt.run, h.began, h.ended IS NOT NULL AS ended FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold
            JOIN team_watched_tasks rt ON rt.task = h.task
           WHERE f.hold IN (SELECT hold FROM team_hold_folders WHERE closed = 0) AND (?1 IS NULL OR h.task = ?1)
             AND (?2 IS NULL OR h.session = ?2)`,
@@ -1595,15 +1602,18 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * sensitive path. Named, as it is judged, by its path from the repository's root. A file that left the folder with
    * its branch, when the session went on to another, isn't gone, and one that came back so didn't change. What was
    * committed meanwhile, on that branch, on the one it is on now or on any other, counts though the folder doesn't show
-   * it (src/branch-files.ts).
+   * it (src/branch-files.ts). What the branch it went to had before `since`, others did.
    */
-  private async between(folder: string, from: Look, to: Look): Promise<File[]> {
+  private async between(folder: string, from: Look, to: Look, since?: number): Promise<File[]> {
     const place = this.placeIn(folderKey(folder));
     const files: File[] = [];
     const changed = await this.deps.snapshots.changed(folder, from.tree, to.tree);
     // (One the first snapshot only left out was there before. So it isn't one that came back.)
     const asked = changed.filter((f) => !(f.status === "A" && from.left.has(f.path)));
-    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, asked, to.tree);
+    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, asked, to.tree, {
+      since,
+      beside: from.left,
+    });
     for (const f of [...changed.map((f) => ({ ...f, branch: went.has(f.path) })), ...committed]) {
       const file = changedFile(f, place);
       if (file.concern && !files.some((other) => other.path === file.path && other.status === file.status)) files.push(file);
@@ -1620,7 +1630,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       if (held.has(path)) continue;
       const status = !from.left.has(path) ? "A" : !to.left.has(path) ? "D" : "M";
       const file = changedFile({ path, status }, place);
-      if (file.concern) files.push(file);
+      if (file.concern && !files.some((other) => other.path === file.path && other.status === file.status)) files.push(file);
     }
     return files;
   }

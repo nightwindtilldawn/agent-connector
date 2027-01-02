@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TEAM_DEFAULTS } from "../../src/api-types.ts";
-import { engine, LEAD, OTHER, REVIEWER, type Setup, task, type Turn, WORKER, WORKER2 } from "../team-engine.ts";
+import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, type Turn, WORKER, WORKER2 } from "../team-engine.ts";
 
 const MINUTE = 60_000;
 
@@ -43,7 +43,7 @@ const allow = (s: Setup, run: string, more: Record<string, unknown>) =>
     action: "set",
     run,
     revision: s.teamAutonomy.view(run).policy?.revision ?? 0,
-    standing: false,
+    standing: s.teamAutonomy.view(run).stands,
     minutes: 1200,
     graceMinutes: 10,
     ...more,
@@ -190,6 +190,172 @@ test("Scenario 17: a worker that went away with a message that may have reached 
     s.away.add(WORKER);
     const ran = await night(s, { [WORKER2]: works(s), [REVIEWER]: reviews(s) });
     assert.deepEqual([acts(s, run), ended(s, run), sentTo(s, WORKER)], [["replace-worker"], COMPLETED, 1], ran.join());
+  }));
+
+test("Scenario 17: under the owner's policy a worker that is there and silent with an offer that may have reached it is replaced, and can't take the task any more", () =>
+  within(async (s) => {
+    s.answers.set(WORKER, "uncertain");
+    const { run, ids } = await s.planned([task("one")]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    const ran = await night(s, { [WORKER2]: works(s), [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run), sentTo(s, WORKER), sentTo(s, WORKER2)], [["replace-worker"], COMPLETED, 1, 1], ran.join());
+    assert.equal(taskOf(s, run).claim?.session, WORKER2);
+    assert.equal(s.teamAutonomy.view(run).acts[0]!.reason, "The named worker's session stopped, and the task waited for it.");
+    // The message reached it after all, hours later: there is nothing for it to take, and nobody does the task twice.
+    assert.deepEqual(
+      (await s.read(WORKER)).tasks.filter((t: any) => t.offer || t.claim).map((t: any) => t.id),
+      [],
+      ids.one,
+    );
+  }));
+
+/** Turns the offers of these tasks down as often as it says, and does everything else. */
+const declines =
+  (s: Setup, ids: readonly string[], times: number, asked: string[] = []): Turn =>
+  async (session) => {
+    for (const t of (await s.read(session)).tasks as any[]) {
+      if (t.offer && ids.includes(t.id) && asked.length < times) {
+        asked.push(t.id);
+        await s.call(session, "release_task", { offer: t.offer.id });
+      } else {
+        const claim = t.offer ? await s.accept(t.id, session) : t.claim?.id;
+        if (claim && !t.claim?.proposal) await s.complete(t.id, claim, session);
+      }
+    }
+  };
+
+test("Scenario 36: a task that its worker turned down while it had other work is offered to it again once it holds nothing, without the owner", () =>
+  within(async (s) => {
+    s.workClaims.setSettings(s.project, { limits: { claimsPerSession: 3 } });
+    const { run, ids } = await s.planned([task("one"), task("two")]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    // Nobody could take the worker's place.
+    s.away.add(WORKER2);
+    // It holds the first for an hour before it is done with it.
+    const since = Date.now();
+    const at: number[] = [];
+    const turn: Turn = async (session) => {
+      for (const t of (await s.read(session)).tasks as any[]) {
+        if (t.id === ids.two && t.offer && !at.length) {
+          at.push(Date.now());
+          await s.call(session, "release_task", { offer: t.offer.id });
+        } else if (t.offer) {
+          const claim = await s.accept(t.id, session);
+          if (t.id !== ids.two) continue;
+          at.push(Date.now());
+          await s.complete(t.id, claim, session);
+        } else if (t.claim && !t.claim.proposal && Date.now() - since > 60 * MINUTE) await s.complete(t.id, t.claim.id, session);
+      }
+    };
+    for (let minutes = 0; minutes < 61; minutes++) {
+      await s.timers();
+      while (s.waiting.length) await s.turn(s.waiting[0]!.to, turn);
+      s.pass(MINUTE);
+    }
+    assert.deepEqual([acts(s, run), taskOf(s, run, "two").listed?.reason], [[], "offer-declined"], "its hands are full still");
+    await s.turn(WORKER, turn);
+    await night(s, { [WORKER]: turn, [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run), at.length, taskOf(s, run, "two").claim?.session], [["offer-again"], COMPLETED, 2, WORKER]);
+  }));
+
+test("Scenario 36: a worker that turns a task down every time is asked three times more, and then the task is the owner's", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    s.away.add(WORKER2);
+    const asked: string[] = [];
+    await night(s, { [WORKER]: declines(s, [ids.one!], 99, asked) }, 480);
+    assert.deepEqual([asked.length, acts(s, run), states(s, run)], [4, ["offer-again", "offer-again", "offer-again"], [["one", "open", "offer-declined"]]]);
+  }));
+
+test("Scenario 36: a task that was turned down goes to a session the owner allowed before it goes to the same one again, and without the owner's word to nobody", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    await night(s, { [WORKER]: declines(s, [ids.one!], 1) }, 60);
+    allow(s, run, { workers: [], standby: [OTHER], replaceStopped: false });
+    await night(s, { [WORKER]: works(s) }, 60);
+    assert.deepEqual([acts(s, run), states(s, run)], [[], [["one", "open", "offer-declined"]]]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    await night(s, { [WORKER]: works(s), [WORKER2]: works(s), [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run), taskOf(s, run).claim?.session], [["replace-worker"], COMPLETED, WORKER2]);
+  }));
+
+test("Scenario 17: a worker that reads its tasks before half an hour is over keeps an offer that may not have reached it, and a turn of it that goes on is no silence", () =>
+  within(async (s) => {
+    s.answers.set(WORKER, "uncertain");
+    const { run } = await s.planned([task("one")]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    await night(s, {}, 20);
+    assert.deepEqual([acts(s, run), taskOf(s, run).reservedFor], [[], WORKER], "its message may still be on the way");
+    // The owner isn't needed for it: the check says what happens if the session stays silent.
+    const line = (await s.overnight(run))!.lines.find((l) => l.id === "wake-uncertain");
+    assert.deepEqual([line?.when, line?.keys, /another session takes its part\.$/.test(line?.says ?? "")], ["if", ["one"], true], line?.says);
+    s.answers.delete(WORKER);
+    await s.turn(WORKER, works(s));
+    await night(s, { [WORKER]: works(s), [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run), taskOf(s, run).claim?.session], [[], COMPLETED, WORKER]);
+  }));
+
+test("Scenario 17: a session that is silent with a message that may have reached it is nobody's replacement", () =>
+  within(async (s) => {
+    s.answers.set(WORKER, "uncertain");
+    s.answers.set(WORKER2, "uncertain");
+    // Apart, so that both offers leave at once: in one folder the second waits for the first one's turn.
+    await s.moves(WORKER2, join(s.folder, "second"));
+    const { run } = await s.planned([task("one"), task("two", { agent: WORKER2 })]);
+    allow(s, run, { workers: [WORKER, WORKER2, OTHER], replaceStopped: true });
+    await night(s, { [OTHER]: works(s), [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run)], [["replace-worker", "replace-worker"], COMPLETED]);
+    assert.deepEqual([taskOf(s, run, "one").claim?.session, taskOf(s, run, "two").claim?.session], [OTHER, OTHER]);
+  }));
+
+test("Scenario 17: a silent session is left alone by a pass that can't tell whether it is there, and replaced once it is known to be", () =>
+  within(async (s) => {
+    s.answers.set(WORKER, "uncertain");
+    const { run } = await s.planned([task("one")]);
+    allow(s, run, { workers: [WORKER2], replaceStopped: true });
+    const deps = (s.teamAutonomy as unknown as { deps: { presence: (session: string) => Promise<string> } }).deps;
+    const presence = deps.presence;
+    deps.presence = async (session) => (session === WORKER ? "unknown" : presence(session));
+    await night(s, {}, 60);
+    assert.deepEqual([acts(s, run), taskOf(s, run).reservedFor], [[], WORKER]);
+    deps.presence = presence;
+    await night(s, { [WORKER2]: works(s), [REVIEWER]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run)], [["replace-worker"], COMPLETED]);
+  }));
+
+test("Scenario 06: under the owner's policy a leader that is there and silent with a message that may have reached it is replaced, and nothing is sent to the first one again", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    allow(s, run, { standby: [OTHER], replaceStopped: true });
+    const ran = await night(s, {
+      async [WORKER](session) {
+        const mine = (await s.read(session)).tasks as any[];
+        if (mine.some((t) => t.offer)) {
+          const claim = await s.accept(ids.one!, session);
+          s.answers.set(LEAD, "uncertain");
+          await s.call(session, "report_progress", { claim, progress: "blocked", blocker: "Which port?" });
+        } else await works(s)(session);
+      },
+      async [OTHER](session) {
+        const { tasks } = await s.read(session);
+        if (tasks.flatMap((t: any) => t.overseen?.needsAttention ?? []).some((x: any) => x.item === "blocker")) await s.say(session, WORKER, "Port 4000.");
+      },
+      [REVIEWER]: reviews(s),
+    });
+    const [passed] = s.teamAutonomy.view(run).acts;
+    assert.deepEqual([acts(s, run), ended(s, run), passed!.detail.to], [["failover"], COMPLETED, OTHER], ran.join());
+    assert.equal(s.teamWakes.list().filter((w) => w.recipient === LEAD && w.state === "uncertain").length, 1, "what may have arrived was never sent again");
+  }));
+
+test("Scenario 08: a reviewer that is there and silent with a request that may have reached it is replaced after the grace time, and the other one decides", () =>
+  within(async (s) => {
+    s.answers.set(REVIEWER, "uncertain");
+    const { run } = await s.planned([task("one")]);
+    allow(s, run, { reviewers: "any" });
+    const ran = await night(s, { [WORKER]: works(s), [REVIEWER2]: reviews(s) });
+    assert.deepEqual([acts(s, run), ended(s, run), sentTo(s, REVIEWER)], [["replace-reviewer"], COMPLETED, 1], ran.join());
+    assert.equal(s.teamAutonomy.view(run).acts[0]!.reason, "A request to review may or may not have reached the named reviewer, which has been silent since.");
   }));
 
 test("Scenario 04: a worker whose turn shows no sign of work for hours is the owner's to see while the other tasks are done, and its own goes on once that turn ends", () =>

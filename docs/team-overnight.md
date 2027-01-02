@@ -82,7 +82,9 @@ to the session.
 
 - `wake-uncertain`: one of this run's wake-ups is in that state. It stops the run now where the task it was sent for
   is still open, where another wake-up of the run waits behind it, or where it was for the run's leader and work is
-  open. Where none of these is so, the line is `unknown`.
+  open. Where the policy gives all of that to others once the session has been silent for half an hour
+  ([A session that has stopped](team-autonomy.md#a-session-that-has-stopped)), and somebody is there today who could
+  take each part, the line is `if`. Where none of these is so, it is `unknown`.
 - `wake-earlier-uncertain`: a wake-up of this run waits behind one of an earlier run. The line names the session and
   says nothing else of the other run.
 

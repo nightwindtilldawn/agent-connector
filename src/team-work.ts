@@ -63,7 +63,7 @@ import {
   standingHold,
   withoutProgress,
 } from "./team-review-rounds.ts";
-import { runTaskOf } from "./team-runs.ts";
+import { type Allowed, runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
 import { latestWords } from "./team-updates.ts";
 import { callsName } from "./turn-changes.ts";
@@ -1440,9 +1440,10 @@ export class TeamWork {
   /**
    * The owner offers a reserved task again: the engine's one offer was spent, and this makes it once more, by the same
    * rule. `held` names what the page showed (`listed.id`): the offer or claim that ended, and no later one, so the
-   * same request sent twice never makes a second offer the owner didn't ask for.
+   * same request sent twice never makes a second offer the owner didn't ask for. `allowed`: the engine does it, by the
+   * run's policy that says so (TeamAutonomy).
    */
-  offerAgain(task: unknown, held: unknown, at: number): { task: string; offer: string | null; phase: Phase } {
+  offerAgain(task: unknown, held: unknown, at: number, allowed?: Allowed): { task: string; offer: string | null; phase: Phase } {
     const t = typeof task === "string" ? teamTask(this.db, task) : null;
     if (!t) throw new ClaimError("unknown", "That task isn't one of a run's tasks now.");
     if (!t.agent) throw new ClaimError("not-reserved", "This task names no session. Name one for it first.");
@@ -1453,7 +1454,12 @@ export class TeamWork {
       throw new ClaimError("listing-changed", "What happened to this task changed since the page showed it. Look again.");
     this.unmark(t, ["unassignable"], at);
     this.keep({ ...this.work(t), phase: "waiting", offer: null, claim: null, listed: null, listed_at: null, last: "offer-again" }, at);
-    this.host.event(OWNER, { action: "team-offer-again", outcome: "waiting", task: t.task, revision: this.host.task(t.task)?.revision ?? null }, at);
+    const { revision } = this.host.task(t.task) ?? { revision: null };
+    this.host.event(
+      allowed ? ENGINE : OWNER,
+      { action: "team-offer-again", outcome: "waiting", task: t.task, revision, ...(allowed && { reason: allowed.reason }) },
+      at,
+    );
     this.advance(at);
     const w = this.work(t);
     return { task: t.task, offer: w.phase === "offered" ? w.offer : null, phase: w.phase };

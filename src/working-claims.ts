@@ -3893,6 +3893,12 @@ export class WorkClaims {
     });
   }
 
+  /** The engine offers it again by the run's policy, inside the transaction of that act (src/team-autonomy.ts), which had its session read before. */
+  offerAgainUnder(allowed: Allowed, task: string, held: unknown): void {
+    if (!this.db.isTransaction) throw new Error("offerAgainUnder is called inside the act's own transaction.");
+    this.team.offerAgain(task, held, this.clock(), allowed);
+  }
+
   // ---- review rounds a run's leader manages (src/team-review-rounds.ts): what its steps need, in its own transaction ----
 
   /**
@@ -5331,8 +5337,9 @@ export class WorkClaims {
   }
 
   /**
-   * One of a run's tasks as its leader sees it. With no live claim it says which run the task is in and, for a task
-   * completed in the run, the completion that was confirmed. With one: the holder, its progress and what it waits
+   * One of a run's tasks as its leader sees it. With no live claim it says which run the task is in, whom an open
+   * task is kept for (a leader that took the run over didn't name them) and, for a task completed in the run, the
+   * completion that was confirmed. With one: the holder, its progress and what it waits
    * on, the holder's own words under `agentReported`, and the holder's most recent turn. The words are bounded: a blocker and a report by
    * the limits they were stored under, a note by OVERSEE_LIMITS.
    *
@@ -5355,7 +5362,8 @@ export class WorkClaims {
       // Nobody holds it. A task completed in the run is still one of its tasks: the leader keeps the completion
       // report of the proposal that completed it.
       const confirmed = this.completedInRun(run, task);
-      return { run, ...(confirmed && { agentReported: { completion: completion(confirmed, "confirmed") } }) };
+      const kept = task.status === "open" && !hideHolder ? this.team.reservedFor(task.id) : null;
+      return { run, ...(kept && { reservedFor: kept }), ...(confirmed && { agentReported: { completion: completion(confirmed, "confirmed") } }) };
     }
     // The latest note and the latest structured report, each by itself: a plain note after a report doesn't hide the
     // report, and a report sent without a note doesn't hide the note before it.

@@ -461,8 +461,8 @@ const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = 
   ],
   [
     "a wake-up that may or may not have arrived, for a task that is open",
-    (w) => void (w.wakes = [wake({ state: "uncertain", sentAt: NOW, causes: [{ reason: "offer" as never, subject: "o", task: "t-a", at: NOW }] })]),
-    "now:wake-uncertain",
+    (w) => void (w.wakes = [wake({ state: "uncertain", sentAt: NOW, causes: [{ reason: "task-offered" as never, subject: "o", task: "t-a", at: NOW }] })]),
+    "if:wake-uncertain",
   ],
   [
     "a wake-up that may or may not have arrived, for nothing that is known to wait",
@@ -619,13 +619,12 @@ test("Unattended check: a wake-up that was taken, or one that is settled or dism
   }
 
   // This run's own and an earlier run's to one session: said once, as this run's. With only the earlier run's, the
-  // line names the session and nothing of that run: not its id, not what it was for.
+  // line names the session and nothing of that run: not its id, not what it was for. (The policy keeps who stopped.)
+  const keeps = (w: World) => void (w.view.policy = policy({ replaceStopped: false }));
   const both = await read(
     (w) =>
-      void (w.wakes = [
-        wake({ state: "uncertain", sentAt: NOW, causes: [cause] }),
-        wake({ id: "x", run: "earlier-run", state: "uncertain", sentAt: NOW - HOUR }),
-      ]),
+      void (keeps(w),
+      (w.wakes = [wake({ state: "uncertain", sentAt: NOW, causes: [cause] }), wake({ id: "x", run: "earlier-run", state: "uncertain", sentAt: NOW - HOUR })])),
   );
   assert.deepEqual(
     both.lines.filter((l) => l.id.startsWith("wake-")).map((l) => [l.id, l.when, l.session, l.keys]),
@@ -633,7 +632,8 @@ test("Unattended check: a wake-up that was taken, or one that is settled or dism
   );
   const earlier = await read(
     (w) =>
-      void (w.wakes = [
+      void (keeps(w),
+      (w.wakes = [
         wake({ hold: "outstanding", causes: [cause] }),
         wake({
           id: "wake-of-earlier",
@@ -642,14 +642,50 @@ test("Unattended check: a wake-up that was taken, or one that is settled or dism
           sentAt: NOW - HOUR,
           causes: [{ ...cause, subject: "its-offer", task: "its-task" }],
         }),
-      ]),
+      ])),
   );
   const line = lineOf(earlier, "wake-earlier-uncertain")!;
   assert.deepEqual([earlier.goesOn, line.when, line.session, line.keys], ["no", "now", WORK, undefined]);
   for (const word of ["earlier-run", "wake-of-earlier", "its-offer", "its-task"]) assert.ok(!JSON.stringify(earlier).includes(word), word);
   // A leader's own wake-up that may not have arrived, with work open, stops the run as well, and its leader isn't told of it: only the owner can dismiss it.
-  const leads = await read((w) => void (w.wakes = [wake({ recipient: LEAD, state: "uncertain", sentAt: NOW, causes: [{ ...cause, task: null }] })]));
+  const leads = await read(
+    (w) => void (keeps(w), (w.wakes = [wake({ recipient: LEAD, state: "uncertain", sentAt: NOW, causes: [{ ...cause, task: null }] })])),
+  );
   assert.deepEqual([lineOf(leads, "wake-uncertain")?.when, JSON.stringify(leadersPart(leads)).includes("wake-")], ["now", false]);
+});
+
+test("Unattended check: a wake-up that may not have arrived is no stop where the policy gives all its session was asked for to somebody who is there", async () => {
+  const sent = (reason: string, recipient = WORK, task: string | null = "t-a") =>
+    wake({ recipient, state: "uncertain", sentAt: NOW, causes: [{ reason: reason as never, subject: "o", task, at: NOW }] });
+  const when = async (wakes: TeamWake[], change: (w: World) => void = () => undefined) => {
+    const line = lineOf(await read((w) => void ((w.wakes = wakes), change(w))), "wake-uncertain")!;
+    assert.equal(/another session takes its part\.$/.test(line.says), line.when === "if", line.says);
+    return line.when;
+  };
+  const kept = (w: World) => void (w.view.policy = policy({ replaceStopped: false }));
+  const nobody = (w: World) => void (w.unattended!.tasks[0]!.replacements = []);
+  const offer = [sent("task-offered")];
+  assert.deepEqual([await when(offer), await when(offer, kept), await when(offer, nobody)], ["if", "now", "now"]);
+  assert.equal(await when(offer, (w) => void (w.unattended!.tasks[0]!.kept = true)), "now", "its claim isn't the engine's to end");
+  // A reviewer is replaced under the policy's word for reviewers.
+  const review = [sent("review-ready", SEES)];
+  assert.deepEqual([await when(review, kept), await when(review, (w) => void (w.unattended!.tasks[0]!.reviewers = []))], ["if", "now"]);
+  const leads = [sent("task-blocked", LEAD)];
+  assert.deepEqual(
+    [await when(leads), await when(leads, kept), await when(leads, (w) => void (w.unattended!.succession.candidates = []))],
+    ["if", "now", "now"],
+  );
+  // An arbiter and the project's coordinator have nobody in their place.
+  const ruling = wake({
+    id: "c",
+    recipient: WORK,
+    hold: "outstanding",
+    causes: [{ reason: "arbitration-asked" as never, subject: "p", task: "t-a", at: NOW }],
+  });
+  assert.equal(await when([...offer, ruling]), "now");
+  // All that waits for it counts: one part that nobody would take is enough.
+  const behind = wake({ id: "b", recipient: WORK, hold: "outstanding", causes: [{ reason: "review-ready" as never, subject: "p", task: "t-none", at: NOW }] });
+  assert.equal(await when([...offer, behind]), "now");
 });
 
 test("Unattended check: a usage limit that stopped a session, or is near, is said with when it passes and with what the policy makes of it", async () => {

@@ -563,10 +563,25 @@ export class WorkspaceSnapshots {
    * Of the files that differ between two snapshots of a workspace, those that went or came back with a branch it left and
    * weren't deleted or changed, and what was committed meanwhile that the folder doesn't show (src/branch-files.ts).
    * `marks`: where its HEAD stood right before the first, `tree`, and right after the second, `now`. `changed`: what
-   * differs between the two.
+   * differs between the two. `since`: when the work began that this is asked for: what a branch had by then, others
+   * did. `beside`: the files that were there at the first and that it left out. Each counts as held then with no id,
+   * since nothing tells what it said: one that is taken out later was not missing already.
    */
-  leftBehind(cwd: string, tree: string, marks: { from: string | null; to: string | null }, changed: readonly Changed[], now: string): Promise<LeftBehind> {
-    return leftBehind(cwd, marks, changed, (paths, look) => this.heldIds(cwd, look === "second" ? now : tree, paths));
+  leftBehind(
+    cwd: string,
+    tree: string,
+    marks: { from: string | null; to: string | null },
+    changed: readonly Changed[],
+    now: string,
+    { since, beside }: { since?: number; beside?: { has(path: string): boolean } } = {},
+  ): Promise<LeftBehind> {
+    const ids = async (paths: readonly string[], look?: "second") => {
+      if (look === "second") return this.heldIds(cwd, now, paths);
+      const held = new Map(await this.heldIds(cwd, tree, paths));
+      for (const path of paths) if (!held.has(path) && beside?.has(path)) held.set(path, []);
+      return held;
+    };
+    return leftBehind(cwd, marks, changed, ids, { since });
   }
 
   /** For each of these files a snapshot holds, the ids git would give it: as it is there, and with the line endings a repository may keep. None for a link. */

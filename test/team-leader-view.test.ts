@@ -849,6 +849,25 @@ test("a run is led only by a designation that grants proposing: a leader that on
   assert.equal(s.runs.run(run.id)?.leader, last);
 });
 
+test("the leader is told whom an open task is kept for, also one that took the run over, and not where it could review the task or somebody holds it", async () => {
+  const s = setup();
+  s.open({ acceptance: "owner-after-review" });
+  s.tasks("a", "b");
+  const run = s.run(await s.designate("lead", TEAM_LEADER), "a", "b");
+  s.runs.setAgent("a", "claude:w1");
+  const seen = (session: string, task = "a") => s.listed(s.caller(session), task).overseen;
+  assert.deepEqual([seen("lead"), seen("lead", "b")], [{ run: run.id, reservedFor: "claude:w1" }, { run: run.id }]);
+
+  await s.designate("next", TEAM_LEADER);
+  assert.deepEqual([seen("lead"), seen("next")?.reservedFor], [undefined, "claude:w1"]);
+  // One that could review it is told no name, as it is told no holder.
+  const reviewer = await s.designate("next", "reviewer");
+  assert.ok(!JSON.stringify(s.claims.view(s.caller("next"))).includes("claude:w"));
+  s.claims.removeDesignation(reviewer);
+  s.claim("w1", "a");
+  assert.deepEqual([seen("next")?.holder, seen("next")?.reservedFor], ["claude:w1", undefined]);
+});
+
 test("a leader that could also review a task isn't told who holds it", async () => {
   const s = setup();
   s.open({ acceptance: "owner-after-review" });

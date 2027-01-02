@@ -25,14 +25,15 @@ import {
   type TeamTaskView,
   type TeamWake,
   WAKE_LOOK_AFTER_MS,
+  type WakeCause,
 } from "./api-types.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
-import type { Presence, TeamAutonomy } from "./team-autonomy.ts";
+import { ASKED_OF_WORKER, type Presence, type TeamAutonomy } from "./team-autonomy.ts";
 import { PROVIDER_TRIES, type ProviderStop, type UsageWindow } from "./team-provider-stops.ts";
 import { heldWords, ownerReasons, ownerWaitWords, policyWords, waitsForOwner, whereWords } from "./team-report.ts";
 import type { Hold } from "./team-review-rounds.ts";
 import type { Wait } from "./team-waits.ts";
-import { readsTasks, STOPPED } from "./team-wakes.ts";
+import { LEADER_REASONS, readsTasks, STOPPED } from "./team-wakes.ts";
 import type { WorkerDelegation } from "./team-workers.ts";
 
 export interface OvernightDeps {
@@ -790,21 +791,42 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
   for (const w of unsettled.filter((x) => x.state === "uncertain" && x.run === run.id)) uncertain.set(w.recipient, w);
   for (const w of unsettled.filter((x) => x.state === "uncertain" && x.run !== run.id))
     if (!uncertain.has(w.recipient) && waiting.some((x) => x.recipient === w.recipient)) uncertain.set(w.recipient, w);
+  // Whether the policy gives all that is asked of a session here to others once it has been silent long enough
+  // (TeamAutonomy.silentSince), and for each part somebody is there who could take it today. Nobody takes the part of the
+  // project's coordinator or of an arbiter.
+  const passedOn = (causes: readonly WakeCause[]) =>
+    !!policy &&
+    !!unattended &&
+    causes.length > 0 &&
+    causes.every((c) => {
+      const t = unattended.tasks.find((x) => x.task === c.task);
+      if (c.reason === "review-ready") return !!t?.reviewers.length;
+      if (!policy.replaceStopped) return false;
+      if (ASKED_OF_WORKER.includes(c.reason)) return !!t && !t.kept && t.replacements.length > 0;
+      if (!LEADER_REASONS.includes(c.reason)) return false;
+      const s = unattended.succession;
+      return !s.off && !s.held && s.candidates.some((x) => x.presence === "here" && !x.lacks.length);
+    });
   for (const [session, w] of uncertain) {
     const own = w.run === run.id;
     // What it is needed for now: something of this run waits behind it, or what it was sent for is still open.
     const behind = waiting.some((x) => x.recipient === session);
     const keys = own ? [...new Set(w.causes.map((c) => (c.task ? openKey.get(c.task) : undefined)).filter((k): k is string => !!k))] : [];
     const needed = behind || keys.length > 0 || (own && session === run.leaderSession && open.length > 0);
+    const asks = [
+      ...(own ? w.causes.filter((c) => !c.task || openKey.has(c.task)) : []),
+      ...waiting.filter((x) => x.recipient === session).flatMap((x) => x.causes),
+    ];
+    const passes = needed && passedOn(asks);
     const what = own
       ? "A wake-up for this session may or may not have arrived"
       : "An earlier wake-up for this session, for another run, may or may not have arrived";
     line(
       "sessions",
-      needed ? "now" : "unknown",
+      passes ? "if" : needed ? "now" : "unknown",
       own ? "wake-uncertain" : "wake-earlier-uncertain",
       needed
-        ? `${what}. Nothing more is sent to the session until it reads its tasks or you dismiss that wake-up${behind ? ", and a wake-up of this run waits behind it" : ""}.`
+        ? `${what}. Nothing more is sent to the session until it reads its tasks or you dismiss that wake-up${behind ? ", and a wake-up of this run waits behind it" : ""}.${passes ? " If it stays silent for half an hour, and for the policy's grace time, another session takes its part." : ""}`
         : `${what}, and whether anything of this run still waits for it isn't known. Nothing more is sent to the session until it reads its tasks or you dismiss that wake-up.`,
       "Dismiss it on the Team page, where it is under what needs you, or open the session so that it reads its tasks.",
       { session, ...(keys.length && { keys }) },
