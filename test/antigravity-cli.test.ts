@@ -1,6 +1,7 @@
 import "./empty-homes.ts";
 import { plainMuse, museAccountTag, museClient, initMuse } from "../src/agents/muse-acp.ts";
 import { acpReleases } from "../src/installed-acp.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
 import { acpOnboarding } from "../src/agents/acp-onboarding.ts";
 import { setupRoot, artifactUrl } from "../src/agents/setup-downloads.ts";
 import assert from "node:assert/strict";
@@ -29,6 +30,7 @@ import { Projects } from "../src/messaging/projects.ts";
 import { SessionView } from "../src/messaging/session-view.ts";
 import { qualified, type NativeRelease } from "../src/native-policy.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
+import { catalogAt, catalogPath } from "../src/native-releases.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
@@ -309,6 +311,13 @@ test("an owner conversation needs a review, billing, trust and a start, then run
   await s.send("again");
   await eventually(async () => (await s.last()) === "you said again");
   await e.request(launch, { id: "antigravity-acp-owner", action: "close" });
+  assert.deepEqual(
+    new AuditLog(f.db)
+      .recent()
+      .filter((r) => r.action === "acp-session-end" && r.subject === s.id)
+      .map((r) => r.outcome),
+    ["launcher-stop"],
+  );
   assert.equal(e.integrations.get("antigravity-acp"), undefined);
   assert.deepEqual(f.log().slice(4), ["session/prompt", "session/prompt", "session/cancel", "session/prompt"]);
   assert.equal((await e.active()).profile.consented, false, "trust ends with the session");
@@ -493,6 +502,20 @@ for (const [mode, muse] of [
     await s.send("hello", 400);
   });
 
+test("withdrawing the active profile records loss of authority, not a routine close", windows, async (t) => {
+  const f = await setup(t);
+  const { id } = await f.review("owner");
+  const e = await f.engine();
+  const s = await e.open(id);
+  const current = await e.active();
+  await e.request(launch + "/profile", { id: current.id, decision: { revision: current.profile.revision, accept: false } });
+  const ends = new AuditLog(f.db).recent().filter((r) => r.action === "acp-session-end" && r.subject === s.id);
+  assert.deepEqual(
+    ends.map((r) => r.outcome),
+    ["authority-lost"],
+  );
+});
+
 test("a signed-out client starts no turn and says why", windows, async (t) => {
   const f = await setup(t);
   const { id } = await f.review("owner");
@@ -503,6 +526,13 @@ test("a signed-out client starts no turn and says why", windows, async (t) => {
   await e.trust();
   await e.start(409);
   assert.deepEqual(f.log(), ["initialize", "session/new"]);
+  assert.deepEqual(
+    new AuditLog(f.db)
+      .recent()
+      .filter((r) => r.action === "acp-session-end")
+      .map((r) => [r.outcome, r.reason]),
+    [["authentication-required", '{"phase":"startup"}']],
+  );
   assert.equal(e.integrations.get("antigravity-acp"), undefined);
 });
 
@@ -518,6 +548,11 @@ for (const [name, text] of [
     await s.send(text);
     await eventually(async () => (await e.active()).session === null || (await e.active()).profile.consented === false);
     await s.send("hello", 409);
+    const ends = new AuditLog(f.db).recent().filter((r) => r.action === "acp-session-end" && r.subject === s.id);
+    assert.equal(ends.length, 1);
+    // The OS can deliver the pipe event before the helper's exit.
+    if (text === "crash") assert.match(ends[0].outcome, /^(process-exit-nonzero|transport-(end|error|close))$/);
+    else assert.equal(ends[0].outcome, "authority-lost");
   });
 
 for (const [name, change] of [
@@ -719,6 +754,38 @@ for (const agent of ["muse", "antigravity"] as const)
     await assert.rejects(list.setup(list.revision(), async () => assert.fail()));
     controller.abort();
     await assert.rejects(onboarding.list(signal));
+  });
+
+for (const agent of ["muse", "antigravity"] as const)
+  test(agent + " Settings review lasts just under 30 days, which no later review extends", windows, async (t) => {
+    const f = await setup(t, agent === "muse", true);
+    const policy = agent === "muse" ? museClient.policy : antigravityPolicy;
+    const day = 86_400_000;
+    const flow = acpOnboarding(agent, { executable: f.installation, sha256: f.input.build, fileVersion: null }, f.workspace);
+    const signal = new AbortController().signal;
+    await flow.list(signal);
+    const review = async (mode: "team" | "collaboration") => {
+      const target = { account: f.input.account, tenant: f.input.tenant, model: f.input.model, mode };
+      await flow.test(signal, target, "reply");
+      await flow.test(signal, target, "tools");
+      await flow.review(f.db, f.dataDir, target, signal);
+      const releases = catalogAt(catalogPath(f.dataDir, policy), policy);
+      assert.equal(releases.length, 1);
+      return releases[0];
+    };
+    const release = await review("team");
+    const left = release.expires - Date.now();
+    assert.ok(left > 30 * day - 2 * 3_600_000 && left < 30 * day, String(left));
+    assert.equal((await review("collaboration")).expires, release.expires);
+    assert.equal((await review("team")).expires, release.expires);
+    await assert.rejects(prepareRelease({ ...f.input, expires: Date.now() + 30 * day + 10_000 }, "team", policy), "longer than a review may last");
+    const registry = new Registry(f.db, { now: () => Date.now() });
+    t.mock.timers.enable({ apis: ["Date"], now: release.expires - 1 });
+    assert.equal(qualified(policy, registry, release, "team"), true);
+    assert.equal(qualified(policy, registry, release, "owner"), false, "a session type nobody reviewed");
+    t.mock.timers.setTime(release.expires);
+    assert.equal(qualified(policy, registry, release, "team"), false);
+    t.mock.timers.reset();
   });
 
 test("Muse Personal requires a separate clean probe and refuses coding and unexpected activity", windows, async (t) => {

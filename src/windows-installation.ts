@@ -52,7 +52,8 @@ export function pinInstallation(select: () => string | null | undefined) {
       return false;
     }
   };
-  return { exe, file, current };
+  // `directory`: the identity of the folder it is in, which `current` holds it to as well.
+  return { exe, file, directory: parent.id, current };
 }
 
 export async function temporaryDirectory(prefix: string, signal?: AbortSignal) {

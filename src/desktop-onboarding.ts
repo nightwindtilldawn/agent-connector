@@ -106,7 +106,7 @@ export function desktopOnboarding(db: Db, dataDir: string, lists: Record<SetupAg
               (peer ? " Approved agents may initiate billable turns. Each outbound Connector tool needs approval." : "") +
               (coding ? " Approve each edit and command. Commands run as you, even outside this folder." : "") +
               (target.mode === "team" ? " This enables Team tools for leadership, work and review. Roles are separate." : "") +
-              "\nReview lasts up to seven days for new setups. Trust, billing settings and startup stay separate.",
+              "\nReview lasts up to 30 days for new setups. Trust, billing settings and startup stay separate.",
           );
           await session.review(db, dataDir, target, signal);
           return { reviewed: true };

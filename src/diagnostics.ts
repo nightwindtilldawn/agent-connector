@@ -2,6 +2,7 @@
 // No result here supplies consent, account facts or a dispatch capability.
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { constants } from "node:os";
 import { pathToFileURL } from "node:url";
 import { SCHEMA_VERSION, supportedVersion } from "./migrations.ts";
 import { join } from "node:path";
@@ -361,6 +362,44 @@ export class DiagnosticLifecycle {
   }
 }
 
+// The only reasons the log may give: what a watched check throws itself. Any
+// other error may carry a path, a command or its output. Add a new reason here.
+const publicReasons = new Set([
+  "Changed image.",
+  "Changed installation.",
+  "Changed native directory.",
+  "Changed temporary directory.",
+  "Check cleanup unconfirmed.",
+  "Check in progress.",
+  "Check superseded.",
+  "Check withdrawn before launch.",
+  "Diagnostic lease withdrawn.",
+  "Downgrade or changed release requires review.",
+  "Evidence changed.",
+  "Image verification unavailable.",
+  "Installation changed.",
+  "Invalid check scope.",
+  "Invalid installation.",
+  "Invalid operation scope.",
+  "Isolated check unavailable.",
+  "Malformed check lease.",
+  "Missing or redirected installation.",
+  "Native installation unavailable.",
+  "Unconfirmed check shutdown.",
+  "Unqualified native directory.",
+  "Unrecognized version.",
+  "Unsupported check argument.",
+  "Unsupported diagnostic.",
+  "Unverified installation.",
+  "Unverified inventory.",
+]);
+const publicCodes = new Set([...Object.keys(constants.errno), "ERR_SQLITE_ERROR"]);
+function failureReason(error: unknown) {
+  const { message = "", code = "" } = error instanceof Error ? (error as NodeJS.ErrnoException) : {};
+  if (publicReasons.has(message)) return message;
+  return publicCodes.has(code) ? `Unexpected failure (${code}).` : "Unexpected failure.";
+}
+
 // The inexpensive poll only hints at changes. Always verify the actual image before use.
 export function watchDiagnostics(
   db: Db,
@@ -368,6 +407,7 @@ export function watchDiagnostics(
   identity: (signal: AbortSignal) => string | undefined | Promise<string | undefined>,
   refresh: (signal: AbortSignal) => Promise<void>,
   mode: "enrolled" | "passive" = "enrolled",
+  name = slot.scope?.harness ?? "an unnamed client",
 ) {
   const registry = new Registry(db);
   const controller = new AbortController();
@@ -389,8 +429,11 @@ export function watchDiagnostics(
       next = Date.now() + 15 * 60000;
       await refresh(signal);
     })()
-      .catch(() => {
-        if (!signal.aborted) console.error("[diagnostics] Offline verification unavailable. Check the installation and review changed builds.");
+      .catch((error) => {
+        if (signal.aborted) return;
+        console.error(
+          `[diagnostics] Offline verification unavailable for ${name} (${mode} check): ${failureReason(error)} Check the installation and review changed builds.`,
+        );
       })
       .finally(() => {
         running = undefined;

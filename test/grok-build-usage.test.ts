@@ -256,7 +256,7 @@ test("only a current shared personal plan for the reviewed Cursor account can su
   put(slot, 1, account);
   assert.equal(read(), undefined);
   reading();
-  assert.deepEqual(read(), { observedAt: now - 1000, validUntil: choice.expires, resetAt: now + 86400000, usedPercent: 0 });
+  assert.deepEqual(read(), { observedAt: now - 1000, validUntil: choice.expires, historyUntil: choice.expires, resetAt: now + 86400000, usedPercent: 0 });
   const choices = [choice, { ...choice, id: "b", account: "other|example" }];
   assert.equal(read({ choices }), undefined);
   assert.ok(read({ choices, selected: "a" }));
@@ -271,7 +271,7 @@ test("only a current shared personal plan for the reviewed Cursor account can su
     { percentUsed: undefined },
     { percentUsed: "10" },
     { percentUsed: 101 },
-    { nextResetMs: now - 1 },
+    { nextResetMs: now - 2000 },
     { nextResetMs: now + 30 * 86400000 },
     { unifiedPlanName: undefined, grokPlanLabel: "Premium" },
     { unifiedPlanName: "Pro" },
@@ -283,12 +283,24 @@ test("only a current shared personal plan for the reviewed Cursor account can su
     reading(bad);
     assert.equal(read(), undefined);
   }
-  for (const extra of [{ selectedTeamId: "team" }, { kind: "missing" }, { expiresAtMs: now - 1 }]) {
+  for (const extra of [{ selectedTeamId: "team" }, { kind: "missing" }, { expiresAtMs: now - 2000 }]) {
     reading({}, extra);
     assert.equal(read(), undefined);
   }
-  for (const time of [now - 86400000, now + 60000]) {
+  for (const time of [0, now + 60000]) {
     reading({}, {}, time);
     assert.equal(read(), undefined);
+  }
+  for (const expiry of [now - 1, now + 3600000]) {
+    reading({ percentUsed: 1, nextResetMs: now - 60_000 }, { expiresAtMs: expiry }, now - 27 * 3600000);
+    const historical = read()!;
+    assert.equal(historical.usedPercent, 1);
+    assert.ok(historical.validUntil < now);
+    assert.equal(historical.historyUntil, choice.expires);
+    assert.equal(read({ choices: [{ ...choice, qualified: false }] }), undefined);
+    assert.equal(read({ choices: [{ ...choice, expires: now - 1 }] }), undefined);
+    put(slot, 1, "other|example");
+    assert.equal(read(), undefined);
+    put(slot, 1, account);
   }
 });

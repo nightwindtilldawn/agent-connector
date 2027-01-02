@@ -30,9 +30,15 @@
 // took it, is `unanswered`. A definite refusal, whenever it is learned, means it never arrived, so its causes wait
 // again, no sooner than a growing delay. An uncertain one stays outstanding, holding later ones, until the recipient
 // reads its tasks or the owner dismisses it, and then what still stands of it waits again.
+//
+// The project's coordinator takes part in no run. What a run has for it (COORDINATOR_WAKE_REASONS, raised in
+// src/team-coordinator-wakes.ts) is told on that run's turn, in that run's place, and only while the run's owner lets it
+// pay for that (docs/team-autonomy.md, "Waking the coordinator"). Everything above holds for it. Its text names the tool
+// it decides with, and what it is shown in a turn it has anyway settles there, whichever run it is of.
 import { randomBytes } from "node:crypto";
 import {
   type AgentWriteMode,
+  COORDINATOR_WAKE_REASONS,
   type SessionReadiness,
   TEAM_DEFAULTS,
   type TeamMode,
@@ -58,12 +64,17 @@ import type { LedgerPlace, ToldCause } from "./team-work.ts";
 import { sameFolder } from "./turn-changes.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn, type TurnEvidence } from "./turn-records.ts";
-import { checkoutHeld, executionMode, participantRuns, participationEpoch, settleStarted } from "./team-execution.ts";
+import { COORDINATE_TOOL, checkoutHeld, executionMode, participantRuns, participationEpoch, settleStarted } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The whole text of a wake-up. `{id}` is the wake-up's own id; nothing else is ever put in. */
 export const WAKE_TEXT = "Agent Connector team wake-up {id}: there is work waiting for this session. Call list_tasks.";
-export const wakeText = (id: string) => WAKE_TEXT.replace("{id}", id);
+/**
+ * The same for the project's coordinator, as fixed. It names the one tool whose answer is what the coordinator decides
+ * by, so a session that holds no task isn't sent through the project's whole task list first.
+ */
+export const COORDINATOR_WAKE_TEXT = `Agent Connector team wake-up {id}: a decision waits for this session as the project's coordinator. Call ${COORDINATE_TOOL}.`;
+export const wakeText = (id: string, coordinator = false) => (coordinator ? COORDINATOR_WAKE_TEXT : WAKE_TEXT).replace("{id}", id);
 
 /** A sent wake-up the recipient hasn't answered by reading its tasks is `unanswered` after this long. */
 export const UNANSWERED_MS = 30 * 60_000;
@@ -83,10 +94,21 @@ export const REFUSED_RETRY_MS = 60_000;
 export const REFUSED_RETRY_MAX_MS = 30 * 60_000;
 
 /** The leader's own reasons: they follow the run, not a session. */
-export const LEADER_REASONS: readonly WakeReason[] = ["plan-requested", "task-blocked", "task-stalled", "task-done", "plan-decided"];
-/** The ones gathered for a while (`leaderDigestMs`) before the leader is woken. */
-const GROUPED: readonly WakeReason[] = ["task-blocked", "task-stalled", "task-done", "plan-decided"];
+export const LEADER_REASONS: readonly WakeReason[] = ["plan-requested", "task-blocked", "task-stalled", "task-done", "plan-decided", "coordination-answered"];
+/** The ones gathered for a while (`leaderDigestMs`) before the leader, or the project's coordinator, is woken. */
+const GROUPED: readonly WakeReason[] = ["task-blocked", "task-stalled", "task-done", "plan-decided", "coordination-answered", ...COORDINATOR_WAKE_REASONS];
+/**
+ * What the project's coordinator is woken for (src/team-coordinator-wakes.ts). It takes part in no run: the run each
+ * cause is about pays, and only in that run's own place among the others (`queues`).
+ */
+const forCoordinator = (reason: string) => (COORDINATOR_WAKE_REASONS as readonly string[]).includes(reason);
+/** The same as an SQL list. */
+const COORDINATORS = COORDINATOR_WAKE_REASONS.map((r) => `'${r}'`).join(", ");
 const TOOL = "list_tasks";
+/** The tool a wake-up names, which its recipient has to have. */
+const toolOf = (coordinates: boolean) => (coordinates ? COORDINATE_TOOL : TOOL);
+/** Whether what a wake-up goes for is the coordinator's: one is never mixed, since the coordinator takes part in no run. */
+const coordinating = (causes: readonly { reason: string }[]) => causes.length > 0 && causes.every((c) => forCoordinator(c.reason));
 const NO_TURN = "team-wakes:no-turn";
 
 /**
@@ -383,13 +405,14 @@ export class TeamWakes {
    * is asked for. A cause dropped because it no longer stood told nobody: it waits again if it arises again.
    *
    * `notBefore`: a wake-up with nothing else in it isn't sent before this time. One that goes for something else
-   * takes it along.
+   * takes it along. A repeat leaves that time as it is, unless it says `sooner`: then a cause nobody was told of yet
+   * takes the earlier of the two. Whatever else gave a cause its time keeps it.
    */
   arise(
     cause: { reason: WakeReason; subject: string; task?: string | null },
     recipient: string | null,
     run: string,
-    opts: { attempt?: string; now?: number; notBefore?: number } = {},
+    opts: { attempt?: string; now?: number; notBefore?: number; sooner?: boolean } = {},
   ): Arisen {
     if (!isReason(cause?.reason)) throw new TypeError("Not a wake-up reason.");
     if (!text(cause.subject, 200)) throw new TypeError("A cause names the record it is about.");
@@ -398,7 +421,7 @@ export class TeamWakes {
     const leaders = LEADER_REASONS.includes(cause.reason);
     if (leaders ? recipient !== null : typeof recipient !== "string" || !endpointOf(recipient))
       throw new TypeError(leaders ? "A leader's cause names no session: it follows the run." : "A cause names its recipient as <agent>:<session id>.");
-    if (opts.attempt !== undefined && ((leaders && cause.reason !== "plan-requested") || !text(opts.attempt, 200)))
+    if (opts.attempt !== undefined && ((leaders && cause.reason !== "plan-requested") || forCoordinator(cause.reason) || !text(opts.attempt, 200)))
       throw new TypeError("An attempt is the recipient's own, by its id.");
     const now = opts.now ?? this.clock();
     const later = opts.notBefore ?? null;
@@ -429,7 +452,15 @@ export class TeamWakes {
           .run(this.nextArmed(), now, later, row.seq);
         return { arisen: true, renewed: true };
       }
-      if (opts.attempt === undefined) return { arisen: false, why: "repeat" };
+      if (opts.attempt === undefined) {
+        // The same event, which its caller says can be told sooner than was known when it arose (a wait whose result came
+        // before its time): only ever sooner, and only while it waits with the time it arose with. One that a turn of
+        // the recipient's own raised again has that turn's time, which nothing shortens. It is the one cause all the same.
+        const sooner = opts.sooner && row.state === "waiting" && later !== null && row.not_before !== null && later < Number(row.not_before);
+        if (sooner && !this.db.prepare("SELECT 1 FROM team_wake_attempts WHERE cause = ?").get(row.seq))
+          this.db.prepare("UPDATE team_wake_causes SET not_before = ? WHERE seq = ?").run(later, row.seq);
+        return { arisen: false, why: "repeat" };
+      }
       if (row.state === "waiting") return { arisen: false, why: "standing" };
       if (row.state === "sent" && row.wake && this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${OUTSTANDING}`).get(row.wake))
         return { arisen: false, why: "standing" };
@@ -643,8 +674,16 @@ export class TeamWakes {
    * A cause is settled only if this very answer showed it, by its reason's `shows` predicate. The answer is for one
    * project, so it shows nothing of a run elsewhere. A cause that arose after `mark` keeps waiting. A waiting wake-up
    * left with no cause is cancelled.
+   *
+   * The project's coordinator takes part in no run, so in workstreams mode its own causes, and only those, are looked
+   * for in every run of the project: one read settles what it was shown of all of them, and none of those runs pays
+   * for telling it again.
+   *
+   * `partial`: the answer of another tool, which shows some of what a session is woken for and not the rest of its
+   * work (`watching`). It settles what it showed in the same way, and answers a wake-up only when nothing of that
+   * wake-up is left unshown.
    */
-  seen(recipient: string, answer: Readonly<Record<string, unknown>>, mark: number, now = this.clock(), expectedEpoch?: number): void {
+  seen(recipient: string, answer: Readonly<Record<string, unknown>>, mark: number, now = this.clock(), expectedEpoch?: number, partial = false): void {
     const project = answer.project;
     if (mark <= 0 || typeof project !== "string" || !this.on(project)) return;
     const changed = this.tx(() => {
@@ -657,14 +696,16 @@ export class TeamWakes {
       const shown = new Set<string>();
       const open = this.db.prepare("SELECT id FROM team_runs WHERE project = ? AND state <> 'ended'").all(project) as Array<{ id: string }>;
       for (const { id } of open) {
-        if (scoped && (mine.length !== 1 || mine[0] !== id)) continue;
+        const outside = scoped && (mine.length !== 1 || mine[0] !== id);
         const run = this.deps.runs.run(id);
         if (!run) continue;
         const rows = this.db
           .prepare(
-            "SELECT * FROM team_wake_causes WHERE run = ? AND state IN ('waiting', 'sent') AND armed <= ? AND (recipient = ? OR (recipient IS NULL AND ?)) ORDER BY armed, seq",
+            `SELECT * FROM team_wake_causes WHERE run = ? AND state IN ('waiting', 'sent') AND armed <= ? AND (recipient = ? OR (recipient IS NULL AND ?))
+              ${outside ? `AND reason IN (${COORDINATORS})` : ""} ORDER BY armed, seq`,
           )
-          .all(id, mark, recipient, run.leaderSession === recipient ? 1 : 0) as unknown as CauseRow[];
+          .all(id, mark, recipient, !outside && run.leaderSession === recipient ? 1 : 0) as unknown as CauseRow[];
+        if (!rows.length) continue;
         const settle = this.db.prepare("UPDATE team_wake_causes SET state = 'seen', settled_at = ?, leader = ?, upto = ? WHERE seq = ?");
         const upto = JSON.stringify(this.ledgerPlace(id, recipient));
         for (const row of rows) {
@@ -685,6 +726,7 @@ export class TeamWakes {
         // Its handoff is over and its result was lost: what the journal says of it is recorded first.
         if (row.state === "sending" && !flight) n += this.record(row, this.journal(row), now, null) ? 1 : 0;
         if (row.recipient_epoch !== null && (!shown.has(row.id) || epoch !== Number(row.recipient_epoch))) continue;
+        if (partial && (!shown.has(row.id) || this.db.prepare("SELECT 1 FROM team_wake_causes WHERE wake = ? AND state = 'sent'").get(row.id))) continue;
         if (!this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${SINCE}`).get(row.id, mark)) continue;
         if (flight) flight.read = now;
         else
@@ -725,9 +767,13 @@ export class TeamWakes {
   /**
    * list_tasks, watched: the caller's own successful read of a project answers its wake-ups. The tool's answer is
    * untouched, and a failure to record the read never fails the call.
+   *
+   * `shownBy`: for another tool whose answer shows some of what its caller is woken for, in full: what of it an answer
+   * showed, in the words list_tasks says it in, or null for none. A session that read its decisions there isn't woken
+   * to read them again.
    */
-  watching(tool: AgentTool): AgentTool {
-    if (tool.name !== TOOL) throw new Error("Only list_tasks answers a wake-up.");
+  watching(tool: AgentTool, shownBy?: (out: Readonly<Record<string, unknown>>) => Record<string, unknown> | null): AgentTool {
+    if (tool.name !== TOOL && !shownBy) throw new Error("Only list_tasks answers a wake-up by itself.");
     return {
       ...tool,
       run: async (call) => {
@@ -735,9 +781,11 @@ export class TeamWakes {
         const recipient = `${call.principal.agent}:${call.principal.sessionId}`;
         const epoch = mark > 0 ? participationEpoch(this.db, recipient) : undefined;
         const out = await tool.run(call);
-        if (mark > 0 && typeof (out as { project?: unknown } | null)?.project === "string") {
+        const showed =
+          mark > 0 && shownBy && out && typeof out === "object" ? shownBy(out as Record<string, unknown>) : (out as Record<string, unknown> | null);
+        if (mark > 0 && typeof showed?.project === "string") {
           try {
-            this.seen(recipient, out as Record<string, unknown>, mark, this.clock(), epoch);
+            this.seen(recipient, showed, mark, this.clock(), epoch, !!shownBy);
           } catch (error) {
             console.error("team wake-ups: a read couldn't be recorded:", (error as Error).message);
           }
@@ -830,19 +878,27 @@ export class TeamWakes {
    */
   private queues(recipients: string[]) {
     const single: string[] = [];
-    const runs = new Map<string, { run: string; last: number; waiting: string[] }>();
-    if (!this.db.prepare("SELECT 1 FROM team_membership WHERE run IS NOT NULL LIMIT 1").get()) return { single: recipients, scoped: [] };
+    const runs = new Map<string, { run: string; last: number; waiting: Array<{ recipient: string; coordinates: boolean }> }>();
+    // Without a participant, and with nothing for a coordinator, every run is its project's only one.
+    const scoped = `SELECT 1 FROM team_membership WHERE run IS NOT NULL
+      UNION ALL SELECT 1 FROM team_wake_causes WHERE state = 'waiting' AND reason IN (${COORDINATORS}) LIMIT 1`;
+    if (!this.db.prepare(scoped).get()) return { single: recipients, scoped: [] };
     const last = this.db.prepare(`SELECT max(m.rowid) AS admission FROM team_wakes w
       JOIN agent_messages m ON m.id = w.message WHERE w.run = ? AND m.state <> 'failed'`);
+    // The project's coordinator takes part in no run. It waits in the queue of every run that has something for it, and
+    // in a run's place only that run's causes are looked at and only that run can pay. So a run that can't pay now, or
+    // may not, holds up no other's.
+    const paying = this.db.prepare(`SELECT c.run FROM team_wake_causes c JOIN team_runs r ON r.id = c.run AND r.state <> 'ended'
+      WHERE c.recipient = ? AND c.state = 'waiting' AND c.reason IN (${COORDINATORS}) GROUP BY c.run ORDER BY min(c.armed)`);
     for (const recipient of recipients) {
-      const [run] = participantRuns(this.db, recipient);
-      if (!run) {
-        single.push(recipient);
-        continue;
+      const [own] = participantRuns(this.db, recipient);
+      const its = own ? [own] : (paying.all(recipient) as Array<{ run: string }>).map((c) => c.run);
+      if (!its.length) single.push(recipient);
+      for (const run of its) {
+        const queue = runs.get(run) ?? { run, last: Number(last.get(run)?.admission ?? 0), waiting: [] };
+        queue.waiting.push({ recipient, coordinates: !own });
+        runs.set(run, queue);
       }
-      const queue = runs.get(run) ?? { run, last: Number(last.get(run)?.admission ?? 0), waiting: [] };
-      queue.waiting.push(recipient);
-      runs.set(run, queue);
     }
     return { single, scoped: this.preferred([...runs.values()].sort((a, b) => a.last - b.last)) };
   }
@@ -921,9 +977,9 @@ export class TeamWakes {
     if (!this.inFlight.size) for (const about of this.word.keys()) if (!maybe.some((u) => u.about === about)) this.word.delete(about);
     await this.ask(maybe);
     const sends: Array<Promise<boolean>> = [];
-    const start = (recipient: string, admitted?: () => void) => {
+    const start = (recipient: string, admitted?: () => void, payer?: string) => {
       this.deciding.add(recipient);
-      const result = this.consider(recipient, now, admitted)
+      const result = this.consider(recipient, now, admitted, payer)
         .catch((error) => {
           console.error("team wake-ups: a wake-up couldn't be decided:", (error as Error)?.message);
           return false;
@@ -939,10 +995,10 @@ export class TeamWakes {
     while (scoped.length) {
       const queue = scoped.shift()!;
       while (queue.waiting.length) {
-        const recipient = queue.waiting.shift()!;
+        const { recipient, coordinates } = queue.waiting.shift()!;
         if (this.deciding.has(recipient)) continue;
         const admission = Promise.withResolvers<boolean>();
-        void start(recipient, () => admission.resolve(true)).then(() => admission.resolve(false));
+        void start(recipient, () => admission.resolve(true), coordinates ? queue.run : undefined).then(() => admission.resolve(false));
         if (await admission.promise) break;
       }
       if (queue.waiting.length) scoped.push(queue);
@@ -967,6 +1023,7 @@ export class TeamWakes {
     const delivery = to ? this.deps.integrations.get(to.agent)?.delivery : undefined;
     const session = client?.session ?? null;
     const message = this.wakeRow(id)?.message ?? undefined;
+    const coordinates = coordinating(causes);
     const gathered = this.deps.limits?.().leaderDigestMs ?? TEAM_DEFAULTS.leaderDigestMs;
     const holds: Record<WakeHold, () => boolean> = {
       // Each cause has a time from which it can be sent. The first of them that comes takes the others along.
@@ -981,7 +1038,7 @@ export class TeamWakes {
       paused: () => this.deps.runs.pausedAll().paused || run.state === "paused",
       "turn-limit": () => run.turnsUsed - this.ownTurn(id, run.id) >= run.turnLimit,
       busy: () => client?.busy === true || this.inTurn(recipient, now, id),
-      closed: () => delivery !== undefined && (session === null || !this.reachable(delivery, to!.sessionId, id, message)),
+      closed: () => delivery !== undefined && (session === null || !this.reachable(delivery, to!.sessionId, id, message, coordinates)),
       "not-ready": () => client?.toolless === true,
       "sessions-working": () => this.resources(id, now) === "sessions-working",
       "low-memory": () => this.resources(id, now) === "low-memory",
@@ -990,7 +1047,7 @@ export class TeamWakes {
         !send.length ||
         !to ||
         !delivery ||
-        !this.permitted(to, folderNow ? folderNow() : (session?.workspace ?? null), run) ||
+        !this.permitted(to, folderNow ? folderNow() : (session?.workspace ?? null), run, toolOf(coordinates)) ||
         this.retrying(recipient, run.id, now),
       "folder-busy": () => this.folderHolds(id, recipient, now, session?.workspace ?? null, run),
     };
@@ -1405,15 +1462,15 @@ export class TeamWakes {
   /**
    * What the session may be sent for this run, from what stands now and nothing awaited: Team and agents on in the run's
    * project, its access, its place among the sessions that take part, its own project (`project`, undefined when it
-   * can't be told) being the run's, and an integration that offers list_tasks.
+   * can't be told) being the run's, and an integration that offers the tool its wake-up names.
    */
-  private permitted(to: { agent: string; sessionId: string }, folder: string | null | undefined, run: TeamRun): boolean {
+  private permitted(to: { agent: string; sessionId: string }, folder: string | null | undefined, run: TeamRun, tool: string): boolean {
     if (!this.on(run.project) || folder === undefined || this.deps.projectNow(folder) !== run.project) return false;
     const principal = { kind: "agent-session" as const, ...to, workspace: null, evidence: [], trust: "routing" as const };
     return (
       this.deps.access.check(principal, to.agent).ok &&
       this.deps.integrations.participation(to.agent, to.sessionId).ok &&
-      toolAllowed(this.deps.integrations.get(to.agent), TOOL)
+      toolAllowed(this.deps.integrations.get(to.agent), tool)
     );
   }
 
@@ -1434,16 +1491,16 @@ export class TeamWakes {
   }
 
   /**
-   * Whether this session's client is known not to have list_tasks: its relay started and never connected, it hasn't
-   * listed the tools, or its list doesn't have this one. Only a known no holds a wake-up. For many clients nothing can
-   * be known before their first call (docs/mcp-readiness.md), and "unknown" sends.
+   * Whether this session's client is known not to have the tool its wake-up names: its relay started and never
+   * connected, it hasn't listed the tools, or its list doesn't have this one. Only a known no holds a wake-up. For
+   * many clients nothing can be known before their first call (docs/mcp-readiness.md), and "unknown" sends.
    */
-  private async toolless(to: { agent: string; sessionId: string }, workspace: string | null): Promise<boolean> {
+  private async toolless(to: { agent: string; sessionId: string }, workspace: string | null, tool: string): Promise<boolean> {
     try {
       const known = await this.deps.readiness?.([{ ...to, workspace, listed: true }]);
       const now = known?.get(`${to.agent}:${to.sessionId}`);
       if (!now) return false;
-      return now.connected.state === false || now.advertised.state === false || (now.advertised.state === true && !now.advertised.tools?.includes(TOOL));
+      return now.connected.state === false || now.advertised.state === false || (now.advertised.state === true && !now.advertised.tools?.includes(tool));
     } catch {
       return false;
     }
@@ -1483,11 +1540,11 @@ export class TeamWakes {
   }
 
   /** Whether the session can be handed a message as it is: nothing here opens one. */
-  private reachable(delivery: Delivery, sessionId: string, id: string, message: string | undefined): boolean {
+  private reachable(delivery: Delivery, sessionId: string, id: string, message: string | undefined, coordinates = false): boolean {
     try {
       const available = delivery.availability(sessionId, {
         from: { kind: "system", component: "team-wakes" },
-        text: wakeText(id),
+        text: wakeText(id, coordinates),
         ...(message && { message }),
       });
       return available.ok && !available.needsWake;
@@ -1502,7 +1559,7 @@ export class TeamWakes {
    * in a turn comes last, since that changes soonest. `id`: the wake-up that is being
    * handed over, once it is.
    */
-  private async client(recipient: string, id = ""): Promise<ClientReading> {
+  private async client(recipient: string, id = "", coordinates = false): Promise<ClientReading> {
     const message = this.wakeRow(id)?.message ?? undefined;
     const to = endpointOf(recipient);
     const integration = to ? this.deps.integrations.get(to.agent) : undefined;
@@ -1514,7 +1571,7 @@ export class TeamWakes {
     } catch {
       session = null;
     }
-    const toolless = session !== null && (await this.toolless(to, session.workspace));
+    const toolless = session !== null && (await this.toolless(to, session.workspace, toolOf(coordinates)));
     const now = this.clock();
     await this.ask(
       this.unrecorded(now, id).filter((u) => u.session === recipient),
@@ -1533,19 +1590,25 @@ export class TeamWakes {
    * One recipient: the decision for each run it has causes in (decide), first by the ledger, and where nothing there
    * holds it, once more with its client's own word. Of the runs it can go for, the one that has waited longest is sent.
    * With none, its waiting wake-up stays with its run and says why. Returns whether anything was written.
+   *
+   * `payer`: this is the project's coordinator, looked at in the place of the run that would pay. Then that run is the
+   * only one it can go for now, whatever waits for it elsewhere, and a wake-up that waits for another keeps waiting
+   * there unless this one can go.
    */
-  private async consider(recipient: string, now: number, admitted?: () => void): Promise<boolean> {
+  private async consider(recipient: string, now: number, admitted?: () => void, payer?: string): Promise<boolean> {
     const look = (client: ClientReading | null) =>
       this.tx(() => {
         const before = this.writes();
         let wake = this.waitingWake(recipient);
         const found: Array<{ run: TeamRun; answer: Exclude<Decision, "gone"> }> = [];
         for (const run of this.runsFor(recipient)) {
+          if (payer !== undefined && run.id !== payer) continue;
           const answer = this.decide({ id: wake?.id ?? "", recipient, run, causes: this.waitingCauses(recipient, run), client, now });
           if (answer !== "gone") found.push({ run, answer });
         }
         const [oldest] = found;
         if (oldest) wake ??= this.waitFor(recipient, oldest.run.id, null, now);
+        else if (wake && payer !== undefined && this.runsFor(recipient).length) wake = undefined;
         else if (wake) {
           this.cancel(wake.id, now);
           wake = undefined;
@@ -1555,7 +1618,7 @@ export class TeamWakes {
     let client: ClientReading | null = null;
     let { found, wake, wrote } = look(null);
     if (found.some((c) => c.answer === "ask")) {
-      client = await this.client(recipient);
+      client = await this.client(recipient, "", payer !== undefined);
       const full = look(client);
       ({ found, wake } = full);
       wrote ||= full.wrote;
@@ -1563,10 +1626,12 @@ export class TeamWakes {
     if (!wake) return wrote;
     const { id, run: current } = wake;
     const next = found.find((c) => typeof c.answer === "object" && "send" in c.answer);
+    // Held here as well, and it waits for another run already: it stays there, with that run's reason.
+    if (!next && payer !== undefined && current !== payer && this.runsFor(recipient).some((r) => r.id === current)) return wrote;
     const shown = next ?? found.find((c) => c.run.id === current) ?? found[0]!;
     const moved = this.place(id, shown.run.id, typeof shown.answer === "object" && "hold" in shown.answer ? shown.answer.hold : null);
     if (!next || !client) return moved || wrote;
-    await this.send(id, recipient, client, next.run.id, now, admitted);
+    await this.send(id, recipient, client, next.run.id, now, admitted, payer !== undefined);
     return true;
   }
 
@@ -1604,9 +1669,18 @@ export class TeamWakes {
    * The send. The messenger decides in one transaction; inside it the wake-up is decided again (`before`), where one
    * allowed before it in this very pass counts, and once every guard and limiter allowed it and the journal holds the
    * message, it becomes `sending` with the causes it goes for (`accepted`). Then come the waits, the last of them for
-   * the session's client (`beforeLook`), the last look, the handoff, and what that gave is recorded.
+   * the session's client (`beforeLook`), the last look, the handoff, and what that gave is recorded. `coordinates`: it
+   * goes to the project's coordinator, and says so.
    */
-  private async send(id: string, recipient: string, client: ClientReading, runId: string, now: number, admitted?: () => void): Promise<void> {
+  private async send(
+    id: string,
+    recipient: string,
+    client: ClientReading,
+    runId: string,
+    now: number,
+    admitted?: () => void,
+    coordinates = false,
+  ): Promise<void> {
     const to = endpointOf(recipient)!;
     let going: CauseRow[] = [];
     let leader: string | null = null;
@@ -1618,7 +1692,7 @@ export class TeamWakes {
         {
           key: id,
           to,
-          text: wakeText(id),
+          text: wakeText(id, coordinates),
           before: () => {
             const row = this.wakeRow(id);
             if (!row || row.state !== "waiting" || row.run !== runId) return "team-wakes:settled";
@@ -1642,7 +1716,7 @@ export class TeamWakes {
               .prepare(
                 `UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?,
                    recipient_epoch = (SELECT b.recipient_epoch FROM team_delivery_bindings b
-                     WHERE b.message = ? AND b.run = team_wakes.run AND b.recipient = team_wakes.recipient),
+                     WHERE b.message = ? AND ${coordinates ? "b.attend_run" : "b.run"} = team_wakes.run AND b.recipient = team_wakes.recipient),
                    causes = ?, sending_at = ?, handed_at = ?, upto = ? WHERE id = ? AND state = 'waiting'`,
               )
               .run(messageId, messageId, JSON.stringify(going.map(causeOf)), now, now, JSON.stringify(this.ledgerPlace(runId, recipient)), id);
@@ -1657,7 +1731,7 @@ export class TeamWakes {
             return turn ? undefined : NO_TURN;
           },
           beforeLook: async () => {
-            client = await this.client(recipient, id);
+            client = await this.client(recipient, id, coordinates);
           },
           lastLook: ({ folderNow }) => {
             // The message hasn't left yet, whatever the session read so far: only a read from here on answers it.

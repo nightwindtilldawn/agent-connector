@@ -47,6 +47,8 @@ const NOT_A_PROJECT: Record<string, string> = {
   "team_coordination.project": "the project of the coordinator's designation, which work_designations names",
   "team_coordination_acts.project": "the project of the authority an act was recorded under, which work_designations names",
   "team_coordination_approvals.project": "the project of the authority a plan was approved under, which work_designations names",
+  // A leader's question to its coordinator: storage writes one only under an authority of that project.
+  "team_coordination_requests.project": "the project of the authority a leader asked its coordinator under, which work_designations names",
   // Kept after its designation is gone. Storage wrote it for a designation whose scope is a workstream of that
   // project, and a workstream is never removed.
   "team_coordination_parts.project": "the project of a workstream a session had a role for, which workstreams names",

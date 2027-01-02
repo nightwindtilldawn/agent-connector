@@ -30,8 +30,11 @@
 //         the made-up data out. --room feedback follows one message instead (feedback.cjs): sent, queued, and taken as
 //         the goal of a run. feedback-<what>-<theme>-<width>x<height>.png. --room threads goes between workstreams (threads.cjs), --room short into short and zoomed windows (short.cjs), and --room writing writes in those (writing.cjs). --room conversation shows a run's turns, background tasks and long messages (conversation.cjs), one part of it with --states turns, background or messages; --pictures takes its pictures of any build and checks nothing, and --message <file> writes that text as the long message. --themes light takes one theme, so two walks can go on side by side.
 //         --room workstreams checks concurrent runs, handover, scoped messages, worker consent and rollback (workstreams.cjs).
-//         --room coordinator follows the project coordinator (coordinator.cjs). --room large is a project of forty
+//         --room coordinator follows the project coordinator, and what workstream leaders ask it (coordinator.cjs). --room large is a project of forty
 //         workstreams and six hundred sessions: the column, its search, and one recipient among many (large.cjs).
+//         --room autonomy follows what a run may do without asking (autonomy.cjs): the policy form with review rounds, succession and
+//         the terms for handing on a workstream's run, set with the keyboard and the pointer, a refused save, a handoff that
+//         waits, and who can lead. With --pictures, coordinator and autonomy take their pictures of an earlier build and stop there.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -405,6 +408,145 @@ const steps = {
     const [a, , c] = streams.map((scope) => world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope).id);
     world.runs.moveTurns({ project: world.project, from: a, to: c, amount: 1, revision: world.runs.turnsRevision(world.project) });
     world.changed();
+  },
+  /**
+   * A workstream's leader asks the coordinator through its own tool (`team_run`), in its own words. It answers what
+   * the engine answered: the request's id, or the refusal with its code where nobody may be asked.
+   */
+  "coordinator-asks": async ({ by, stream, kind, words, request }) => {
+    const { run, designation } = world.runs.execution(world.project).targets.find((t) => t.scope === stream);
+    try {
+      return await world.call(by, "team_run", { action: "ask-coordinator", run, designation, kind, words, request });
+    } catch (error) {
+      // The world stops a script at a refusal, with what the tool answered after the caller's name.
+      const said = String(error?.message ?? error);
+      return JSON.parse(said.slice(said.indexOf("{")));
+    }
+  },
+  /** The leader takes one of its own requests back, through the same tool. */
+  "coordinator-takes-back": ({ by, stream, asked }) => {
+    const { run, designation } = world.runs.execution(world.project).targets.find((t) => t.scope === stream);
+    return world.call(by, "team_run", { action: "withdraw-request", run, designation, asked });
+  },
+  /** What the leader's own tool tells it of its requests: whether it can ask, and each with its state and answer. */
+  "coordinator-asked": async ({ by, stream }) => {
+    const { run, designation } = world.runs.execution(world.project).targets.find((t) => t.scope === stream);
+    return (await world.call(by, "team_run", { action: "status", run, designation })).asking;
+  },
+  /**
+   * The coordinator reads what it is asked, moves unused turns to the run that asked, and answers the request with its
+   * own words and the number of that act. The answer itself changes nothing.
+   */
+  "coordinator-answers": async ({ streams, asked, from, turns, words }) => {
+    const reading = await world.call("docs", "team_coordinate");
+    const listed = reading.requests.find((r) => r.asked === asked);
+    if (!listed) throw Error(`The coordinator isn't told of the request ${asked}.`);
+    const giving = world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === streams[from]).id;
+    const seen = { authority: reading.authority.revision };
+    const moved = await world.call("docs", "team_coordinate", {
+      act: "move-turns",
+      request: `walk-answer-${asked}-move`,
+      seen: { ...seen, turns: reading.turns.revision },
+      from: giving,
+      to: listed.run,
+      turns,
+      reason: "A leader asked for them, and the run they come from has turns it won't use.",
+    });
+    await world.call("docs", "team_coordinate", { act: "answer", request: `walk-answer-${asked}`, seen, asked, words, did: moved.act, reason: "The leader asked." });
+    world.changed();
+    return { act: moved.act };
+  },
+  /** What waking the coordinator came to by now, for the page's report of it: two runs that pay, and one wait. */
+  "coordinator-woken": ({ streams }) => {
+    const [a, b] = streams.map((scope) => world.runs.list(world.project).find((r) => world.runs.record(r.id).leaderScope === scope).id);
+    const at = Date.now();
+    world.wakeupsAre({
+      runs: [
+        { run: a, workstream: streams[0], allowed: 5, used: 2, waiting: 1, hold: "busy" },
+        { run: b, workstream: streams[1], allowed: 0, used: 1, waiting: 0, hold: null },
+      ],
+      hours: 24,
+      coordinator: 3,
+      leaders: 1,
+      tokens: { input: 5_230, cached: 148_000, output: 2_940 },
+      unmeasured: 1,
+      withoutWake: 2,
+      recent: [
+        { id: "w-3", run: a, answer: false, reasons: ["coordination-asked", "coordination-plan"], state: "sent", at: at - 60_000, tokens: null },
+        { id: "w-2", run: a, answer: true, reasons: ["coordination-answered"], state: "answered", at: at - 1_500_000, tokens: { input: 1_120, cached: 61_000, output: 840 } },
+        { id: "w-1", run: b, answer: false, reasons: ["coordination-turns"], state: "answered", at: at - 5_400_000, tokens: { input: 4_110, cached: 87_000, output: 2_100 } },
+      ],
+    });
+    world.changed();
+  },
+  // ---- what a run may do without asking (autonomy.cjs): the engine's side of what the page shows ----
+  /** What the engine holds for a run: the policy that stands, what was done under it, and a handoff that waits. */
+  "autonomy-view": ({ run }) => world.autonomy.view(run),
+  /** The sessions' keys, as the policy names them. */
+  "autonomy-keys": () => Object.fromEntries(["lead", "auth", "mobile", "docs"].map((p) => [p, world.keyOf(p)])),
+  /**
+   * The same write the form makes, with one thing changed, from somewhere else than the page: another window of the
+   * owner's. `change` is laid over the policy that stands. Answers the engine's refusal where it refuses.
+   */
+  "autonomy-writes": ({ run, change }) => {
+    const { policy } = world.autonomy.view(run);
+    try {
+      world.autonomy.owner({
+        action: "set",
+        run,
+        revision: policy.revision,
+        standing: true,
+        minutes: null,
+        workers: policy.workers,
+        reviewers: policy.reviewers,
+        standby: policy.standby,
+        succession: policy.succession,
+        workstreamHandoff: policy.workstreamHandoff && { role: policy.workstreamHandoff.role, endOpen: policy.workstreamHandoff.endOpen },
+        endGoneClaims: policy.endGoneClaims,
+        graceMinutes: Math.round(policy.graceMs / 60_000),
+        actsMax: policy.actsMax,
+        reviewRounds: policy.reviewRounds,
+        coordinatorWakes: policy.coordinatorWakes,
+        ...change,
+      });
+    } catch (error) {
+      return { refused: error.code ?? "error", says: error.message };
+    }
+    world.changed();
+    return { revision: world.autonomy.view(run).policy.revision };
+  },
+  /**
+   * Something was heard of these sessions just now, as of ones that are open and at work: a walk that takes longer than
+   * a quiet session is taken to be open (src/queries.ts, RECENT_MS) would otherwise show every one of them as closed.
+   */
+  "sessions-heard": ({ of }) => {
+    for (const p of of) world.open(p);
+  },
+  /** A session's client reports the tool list as it is now, and the session calls the engine once: its identity is observed. */
+  "autonomy-reports": async ({ by }) => {
+    world.reports(by);
+    await world.call(by, "list_tasks");
+    world.changed();
+  },
+  /** The session closes, the engine's wake-ups find it gone, and the engine passes over what the owner allowed. */
+  "autonomy-gone": async ({ by, run }) => {
+    world.close(by);
+    await world.wake();
+    await world.pass();
+    return { handoff: world.autonomy.view(run).handoff ?? null, wakes: world.wakes.list({ run }).map((w) => ({ state: w.state, hold: w.hold, reasons: w.causes.map((c) => c.reason) })) };
+  },
+  /** Time goes by for what the owner allowed, and the engine passes over it again. */
+  "autonomy-later": async ({ ms, run }) => {
+    world.later(ms);
+    const acts = await world.pass();
+    return { acts, handoff: world.autonomy.view(run).handoff ?? null };
+  },
+  /** The session is open again, and the engine passes over what the owner allowed. */
+  "autonomy-back": async ({ by, run }) => {
+    world.open(by);
+    await world.wake();
+    await world.pass();
+    return { handoff: world.autonomy.view(run).handoff ?? null };
   },
   // ---- one leader, and a conversation for each workstream (threads.cjs) ----
   /** Team on, a leader between two turns, and two workstreams nothing was said in. */

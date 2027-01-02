@@ -181,6 +181,8 @@ test("the registries: role templates are role/1 data, an action names the trust 
       // The coordinator that can be given authority (ADR 0012). A new id, so a designation of the reading role is
       // never widened by an upgrade: the owner appoints this one anew.
       ["role/1", "coordinator-2", ["coordinate", "direct"], true],
+      // The arbiter of a dispute about a review (docs/team-review-rounds.md): one action, and any number of holders.
+      ["role/1", "arbiter", ["arbitrate"], false],
     ],
   );
   assert.equal(ROLE_SCHEMA, "role/1");

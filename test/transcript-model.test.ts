@@ -44,6 +44,29 @@ test("an output with no call waiting for it stands on its own", () => {
   assert.deepEqual(kinds(nodesOf([user("go"), output("stray")], false, "default")), ["user", "output"]);
 });
 
+test("an action a managed session allowed shows as that action, and Connector's notes stay apart from it", () => {
+  // These sessions record an allowed action as a tool row without text (acp-session.ts, grok-acp.ts, muse-session.ts).
+  const allowed = (name: string, input: string): ConversationItem => ({ id: `m${++n}`, role: "tool", tool: { name, input } });
+  const read = allowed("Read", JSON.stringify({ path: "C:\\work\\package.json" }));
+  for (const mode of ["default", "raw"] as const) {
+    const nodes = nodesOf([user("go"), read, output("Declined. Only ordinary files can be read."), said("Done.")], false, mode);
+    assert.deepEqual(kinds(nodes), ["user", "activity", "output", "text"]);
+    const [step] = activity(nodes)[0].steps;
+    assert.deepEqual([step.view.label, step.view.target, step.result, step.failed], ["Read", "package.json", undefined, false]);
+  }
+  // A note after such a row doesn't join an earlier call's output either.
+  const before = call("Bash", { command: "npm test" });
+  const mixed = nodesOf([user("go"), before, output("tests pass"), read, output("Declined.")], false, "default");
+  assert.deepEqual(
+    activity(mixed)[0].steps.map((s) => s.result?.text),
+    ["tests pass", undefined],
+  );
+  assert.deepEqual(kinds(mixed), ["user", "activity", "output"]);
+  // Rows a card allowed carry a summary instead of arguments.
+  const cards = nodesOf([user("go"), allowed("Edit", "Edit notes.txt"), allowed("Command", "npm test")], false, "default");
+  assert.deepEqual(kinds(cards), ["user", "activity"]);
+});
+
 test("raw logs show each call as its own group", () => {
   const items = [user("go"), call("Bash", { command: "a" }), call("Bash", { command: "b" }), output("1"), output("2")];
   assert.deepEqual(

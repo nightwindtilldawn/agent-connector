@@ -2,6 +2,7 @@
 import type { Db } from "./db.ts";
 import type { DeliveryIntent, DeliveryRequest, LimitRefusal, RecipientPlace } from "./messaging/limiters.ts";
 import { sessionKey } from "./messaging/principal.ts";
+import { attendingWake, stillAttending } from "./team-coordinator-wakes-schema.ts";
 import { executionMode, participantRuns, participationEpoch } from "./team-execution.ts";
 import { readTransaction } from "./transaction.ts";
 
@@ -14,7 +15,10 @@ type Endpoints = {
   sender_epoch: number;
 };
 
-type Binding = Endpoints & { single_run: string | null };
+/** `attend_*`: only on a wake-up of the project's coordinator, which takes part in no run (src/team-coordinator-wakes-schema.ts). */
+type Binding = Endpoints & { single_run: string | null; attend_run: string | null; attend_wake: string | null; attend_revision: number | null };
+const ENDS = ["recipient", "run", "recipient_epoch", "sender", "sender_run", "sender_epoch", "single_run"] as const;
+const ATTENDED = ["attend_run", "attend_wake", "attend_revision"] as const;
 
 // If just one endpoint participates, the other may be charged by its project's single run. Keep that
 // context in either direction of the exchange. A run-less project must stay run-less through a hold.
@@ -26,7 +30,7 @@ function bind(db: Db, b: Endpoints, place: RecipientPlace, before?: SingleRun[])
   const other = mixed(b) ? (b.sender_run ? place.where() : place.whereFrom?.()) : null;
   const project = other?.projects.length === 1 && other.project === other.projects[0] ? other.project : null;
   const row = !project ? undefined : before ? before.find((r) => r.project === project) : db.prepare(singles + " AND project = ?").get(project);
-  return { ...b, single_run: typeof row?.id === "string" ? row.id : null };
+  return { ...b, single_run: typeof row?.id === "string" ? row.id : null, attend_run: null, attend_wake: null, attend_revision: null };
 }
 
 const changed = (): LimitRefusal => ({
@@ -68,7 +72,7 @@ function stored(db: Db, message: string): Binding | undefined {
 // No row is a positive observation of no participation on either side, at both sessions' original generation.
 // This also describes pre-upgrade messages. Normal messaging in a project that never opted in writes nothing extra.
 function initial(b: Binding): boolean {
-  return !b.run && !b.sender_run && !b.recipient_epoch && !b.sender_epoch;
+  return !b.run && !b.sender_run && !b.recipient_epoch && !b.sender_epoch && !b.attend_run;
 }
 
 function matches(b: Binding, old: Binding | undefined, reply = false): boolean {
@@ -114,18 +118,28 @@ export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string, pl
         .prepare(`SELECT w.run, r.project FROM team_wakes w JOIN team_runs r ON r.id = w.run
         WHERE w.id = ? AND w.recipient = ? AND w.state = 'waiting' AND r.state <> 'ended'`)
         .get(intent.noticeKey, b.recipient) as { run: string; project: string } | undefined;
-      if ((b.run || (wake && executionMode(db, wake.project) === "workstreams")) && wake?.run !== b.run) return changed();
+      const scoped = !!wake && executionMode(db, wake.project) === "workstreams";
+      // The one notice a run of its own workstream may send outside itself: to the project's coordinator, for what the
+      // coordinator alone decides, where the owner let that run pay for it. Everything else goes by membership.
+      const attends = scoped && !b.run ? attendingWake(db, intent.noticeKey, b.recipient, intent.now ?? Date.now()) : null;
+      if (attends) Object.assign(b, attends);
+      else if ((b.run || scoped) && wake?.run !== b.run) return changed();
     }
-    if (!initial(b))
-      db.prepare(`INSERT INTO team_delivery_bindings(message, recipient, run, recipient_epoch, sender, sender_run, sender_epoch, single_run)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(message, b.recipient, b.run, b.recipient_epoch, b.sender, b.sender_run, b.sender_epoch, b.single_run);
+    if (!initial(b)) {
+      // Only a coordinator's wake-up names what it attends. Every other binding is written as it always was.
+      const columns = [...ENDS, ...(b.attend_run ? ATTENDED : [])];
+      db.prepare(`INSERT INTO team_delivery_bindings(message, ${columns.join(", ")}) VALUES (?${", ?".repeat(columns.length)})`).run(
+        message,
+        ...columns.map((column) => b[column]),
+      );
+    }
     return null;
   };
 }
 
 export function boundDelivery(db: Db, message: string): boolean {
   const b = stored(db, message);
-  return !!(b?.run || b?.sender_run);
+  return !!(b?.run || b?.sender_run || b?.attend_run);
 }
 
 /** Re-read *both* endpoints, even after a run ended and even if no runs are left. */
@@ -133,7 +147,14 @@ export function deliveryBinding(db: Db, request: DeliveryRequest): Binding | Lim
   const current = live(db, request, request.messageId);
   if (!current) return changed();
   const b = bind(db, current, request);
-  return matches(b, stored(db, request.messageId)) ? b : changed();
+  const old = stored(db, request.messageId);
+  if (!matches(b, old)) return changed();
+  // A coordinator's wake-up names no membership to compare. What allowed it is proved again in full instead.
+  if (old?.attend_run && old.attend_wake && old.attend_revision !== null) {
+    const attends = { attend_run: old.attend_run, attend_wake: old.attend_wake, attend_revision: Number(old.attend_revision) };
+    return stillAttending(db, attends, request.messageId, b.recipient, request.now) ? { ...b, ...attends } : changed();
+  }
+  return b;
 }
 
 export function validateDelivery(db: Db, request: DeliveryRequest): LimitRefusal | null {
@@ -145,7 +166,9 @@ export function validateDelivery(db: Db, request: DeliveryRequest): LimitRefusal
 
 /** A live association is not a substitute for proving where its session works now. */
 export function placementRefusal(db: Db, b: Binding, request: DeliveryRequest): LimitRefusal | null {
-  for (const run of [b.run, b.sender_run]) {
+  // The run that pays for a coordinator's wake-up is in the recipient's project, as the recipient's own run would be.
+  const its = b.run ?? b.attend_run;
+  for (const run of [its, b.sender_run]) {
     if (!run) continue;
     const current = db.prepare("SELECT project FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as { project: string } | undefined;
     if (!current || executionMode(db, current.project) !== "workstreams") return changed();
@@ -155,7 +178,7 @@ export function placementRefusal(db: Db, b: Binding, request: DeliveryRequest): 
     where.projects.length === 1 &&
     where.project === where.projects[0] &&
     db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND project = ?").get(run, where.project);
-  if ((b.run && !placed(b.run, request.where())) || (b.sender_run && !placed(b.sender_run, request.whereFrom?.()))) {
+  if ((its && !placed(its, request.where())) || (b.sender_run && !placed(b.sender_run, request.whereFrom?.()))) {
     return { ok: false, forNow: true, reason: "Cannot confirm both sessions are in their original Team projects. Check their folders before retrying." };
   }
   return null;

@@ -4,6 +4,7 @@
 import "./homes.ts";
 import type { PlanProposal, WaitingLoop } from "../../src/api-types.ts";
 import type { LeaderRunView } from "../../src/team-plans.ts";
+import type { WaitKind } from "../../src/team-waits.ts";
 import type { AgentDesignation, AgentTask } from "../../src/working-claims.ts";
 import type { Script, TurnContext } from "./agents.ts";
 
@@ -61,6 +62,11 @@ export interface WorkerOptions {
    * its turn. A turn that comes while its view says the wait isn't due does nothing. Woken when it is due, it does them.
    */
   runsTests?: Readonly<Record<string, number>>;
+  /**
+   * The same for a wait of any kind, by id or key, with what it does to start the thing (push a commit and register its
+   * branch, say) before it reports the wait.
+   */
+  starts?: Readonly<Record<string, { kind: WaitKind; minutes: number; begin?: (turn: TurnContext, task: AgentTask, claim: string) => Promise<void> | void }>>;
 }
 
 /**
@@ -88,6 +94,14 @@ export function worker(options: WorkerOptions = {}): Script {
           note: "Started the tests.",
           waitingOn: { kind: "tests", minutes, note: "The task's test run." },
         });
+        if (answer.ok && answer.result?.ok === true) started.add(task.id);
+        return;
+      }
+      const begins = told(options.starts, task);
+      if (begins && !started.has(task.id)) {
+        await begins.begin?.(turn, task, claim);
+        const waitingOn = { kind: begins.kind, minutes: begins.minutes, note: "What the task started." };
+        const answer = await turn.call("report_progress", { claim, progress: "in_progress", note: "Started it.", waitingOn });
         if (answer.ok && answer.result?.ok === true) started.add(task.id);
         return;
       }

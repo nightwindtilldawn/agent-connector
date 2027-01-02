@@ -108,6 +108,25 @@ test("startup, replacement, package move and periodic refresh use the adapter wi
   assert.equal(f.counts.stage, 3);
 });
 
+test("the log names the client whose check failed by its public channel, and stays quiet about the others", async (t) => {
+  const f = sample(t);
+  const lines: string[] = [];
+  t.mock.method(console, "error", (line: string) => lines.push(line));
+  const renamed = { ...f.adapter, channel: "sample-renamed", ledgerChannel: "sample-old", publisher: "Someone else" };
+  const close = watchClients(
+    f.db,
+    [f.adapter, renamed],
+    (db, a, signal) => inspectClient(db, a, signal, undefined, f.checks),
+    () => f.machine.id,
+  );
+  await settle();
+  await close();
+  assert.equal(f.counts.stage, 1);
+  assert.deepEqual(lines, [
+    "[diagnostics] Offline verification unavailable for sample-renamed (passive check): Unverified installation. Check the installation and review changed builds.",
+  ]);
+});
+
 test("shutdown cancels discovery and revalidation before waiting for a slow package lookup", { timeout: 5000 }, async (t) => {
   for (const pauseAt of [1, 2, 3]) {
     const f = sample(t);

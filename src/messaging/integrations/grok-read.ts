@@ -3,11 +3,30 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
+/** A file or a folder that may be where a secret is kept. */
+const SECRET = /(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i;
+/** Tokens are colours and sizes in a style sheet's own name, and in the name of a folder for design tokens that it is in. */
+const STYLE = /\.(?:css|less|sass|scss)$/i;
+const DESIGN_TOKENS = /(?<=^|[._-])tokens?(?=[._-])/gi;
+const DESIGN_FOLDER = /^(?:design[_-])?tokens$/i;
+const PROGRAM = /\.(?:[cm]?[jt]sx?|cc?|cpp|cs|go|hpp|h|java|kt|php|py|rb|rs|svelte|swift|vue)$/i;
+/**
+ * In a program's own name, what the program does with secrets, or that it tests one. Add a word only if it can't say
+ * whose, which or where a secret is: "secrets_local.py", "token_api.py" and "api-key.ts" may hold one.
+ */
+const WORKS_ON =
+  /(?<=^|[._-])(?:(?:credentials?|secrets?|tokens?|key)[_-](?:algorithm|cache|chain|descriptor|file|identifier|management|manager|provider|ring|usage)s?|(?:tokens?|key)\.(?:spec|test))(?=[._-])/gi;
+
 function ordinaryName(path: string) {
   const parts = path.split(sep);
   if (parts.some((p) => !p || p.startsWith(".") || /[. ]$|[/:*?"<>|\p{Cc}\p{Cf}]/u.test(p) || /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(p)))
     return false;
-  return !/(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i.test(path);
+  const name = parts.pop()!;
+  const style = STYLE.test(name);
+  // Any other folder named for secrets keeps every file in it out, whatever the file is called.
+  const folders = style ? parts.filter((folder) => !DESIGN_FOLDER.test(folder)) : parts;
+  const harmless = style ? DESIGN_TOKENS : PROGRAM.test(name) ? WORKS_ON : undefined;
+  return !SECRET.test([...folders, harmless ? name.replace(harmless, "") : name].join(sep));
 }
 
 export function readIdentity(workspace: string, file: unknown): string | undefined {
@@ -98,13 +117,16 @@ export function nativeRead(call: Record<string, unknown>) {
 // The client repeats a short file several times in one message.
 export const LARGEST_READ = 1024 * 1024;
 
+/** Whether a path says by itself which file it means. The client may expand a home folder or resolve a drive on its own. */
+export const definitePath = (file: string) =>
+  file === file.trim() && !file.startsWith("~") && (/^[A-Za-z]:[\\/]/.test(file) || !(/^[\\/]/.test(file) || file.includes(":")));
+
 /**
  * Whether a read stays on an ordinary file inside the workspace. A path that does not exist yet is
  * allowed, so the client can report that itself. Links, hidden files and secret-looking names are not.
  */
 export function workspaceRead(workspace: string, file: string): boolean {
-  // The client may expand a home folder or resolve a drive on its own.
-  if (file !== file.trim() || file.startsWith("~") || (!/^[A-Za-z]:[\\/]/.test(file) && (/^[\\/]/.test(file) || file.includes(":")))) return false;
+  if (!definitePath(file)) return false;
   const root = workspace.endsWith(sep) ? workspace : workspace + sep;
   const path = resolve(workspace, file);
   if (path.slice(0, root.length).toLowerCase() !== root.toLowerCase()) return false;

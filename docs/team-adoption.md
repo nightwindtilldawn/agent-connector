@@ -1,6 +1,6 @@
 # Adopting existing work into a team run
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.** Built for tasks, with no control on
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.** Built for tasks, with no control on
 the Team page yet: see Limits.
 
 A team run's tasks have so far been only the ones its approved plan created. Work that was already under way stayed

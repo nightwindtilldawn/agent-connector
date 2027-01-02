@@ -145,6 +145,14 @@ export interface TeamRunsDeps {
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
    */
   acted?: (run: string) => void;
+  /** Inside the transaction that counted a turn on a run, after it. It is the messenger's own, so it only writes rows. */
+  counted?: (run: string) => void;
+  /**
+   * Inside the transaction in which a run of the project came to have other turns left than before, by anything but a
+   * turn counted on it: a limit was set, turns were moved, a run began, a turn was given back. Another run that is short
+   * may be helped now. `except`: the runs whoever did it has just decided about. It only writes rows.
+   */
+  turnsLeft?: (project: string, except: readonly string[]) => void;
   /** Inside the owner's approval of a task as it now stands, before `acted`: what stood on it unsaid is said. */
   approved?: (task: string) => void;
   /**
@@ -641,6 +649,8 @@ export class TeamRuns {
         )
         .run(id, project, leader.id, leader.scope, goal, turnLimit as number, at);
       this.event(id, "start", allowed ? "engine" : "owner", { leader: leader.id, turnLimit, ...allowed }, at);
+      // (One the coordinator starts is part of its move of turns, which tells it itself.)
+      if (!allowed) this.deps.turnsLeft?.(project, [id]);
       return this.must(id);
     });
   }
@@ -736,6 +746,7 @@ export class TeamRuns {
       if (turnLimit !== Number(r.turn_limit)) {
         this.db.prepare("UPDATE team_runs SET turn_limit = ? WHERE id = ?").run(turnLimit as number, r.id);
         this.event(r.id, "limit", "owner", { from: Number(r.turn_limit), to: turnLimit }, at);
+        this.deps.turnsLeft?.(r.project, []);
       }
       return this.must(r.id);
     });
@@ -809,6 +820,8 @@ export class TeamRuns {
         at,
       );
       this.event(to.id, "turns-received", by, { from: from.id, turns: moved, limit: Number(this.known(to.id).turn_limit), ...allowed }, at);
+      // What the coordinator's own move leaves these two with is no news to it.
+      this.deps.turnsLeft?.(project, allowed ? [from.id, to.id] : []);
       return { from: this.must(from.id), to: this.must(to.id), revision: this.turnsRevision(project) };
     });
   }
@@ -1526,14 +1539,17 @@ export class TeamRuns {
     if (open.some((r) => !placed.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
     const scoped = placed.some((r) => executionMode(this.db, r.project) === "workstreams");
     if (scoped && (where.projects.length !== 1 || where.project !== where.projects[0])) return refused(TEAM_REFUSALS.unplaced);
-    const its = scoped ? placed.filter((r) => r.id === binding.run) : placed;
+    // A wake-up of the project's coordinator is the one delivery a run pays for outside itself: every check below is
+    // that run's, as for a delivery to one of its own (src/team-delivery.ts).
+    const payer = binding.run ?? binding.attend_run;
+    const its = scoped ? placed.filter((r) => r.id === payer) : placed;
     if (binding.sender_run && open.some((r) => r.id === binding.sender_run && r.state === "paused"))
       return refused("The sender's Team run is paused. Wait for the owner to resume it.");
     // An approved project pair may include a single-mode recipient. A scoped sender still requires one
     // unambiguous budget there, and a delayed handoff cannot switch to a replacement run.
     if (binding.sender_run && !binding.run && (scoped || its.length !== 1 || its[0].id !== binding.single_run))
       return refused("A Team participant needs a recipient with a confirmed active run. Check the assignment before sending.");
-    if (binding.run && checkoutHeld(this.db, binding.run, binding.recipient, where.folder, this.deps.checkout))
+    if (payer && checkoutHeld(this.db, payer, binding.recipient, where.folder, this.deps.checkout))
       return refused("The recipient's checkout is in use. Wait for the other session to finish or choose a separate checkout.");
     // The guards allowed the message between two projects. Where they aren't asked again, it goes nowhere else.
     const moved = its.length ? request.moved?.() : undefined;
@@ -1549,6 +1565,8 @@ export class TeamRuns {
       this.db
         .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at, handed_at) VALUES (?, ?, ?, 'reserved', ?, ?)")
         .run(request.messageId, r.id, where.folder, request.now, this.clock());
+    // What follows from a run having fewer turns left is written with the turn, or not at all.
+    for (const r of owed) this.deps.counted?.(r.id);
     return { ok: true };
   }
 
@@ -1575,9 +1593,12 @@ export class TeamRuns {
    * replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {
-    if (outcome === "refused")
-      this.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = ? WHERE message = ? AND state IN ('reserved', 'used')").run(now, message);
-    else
+    if (outcome === "refused") {
+      const back = this.db
+        .prepare("UPDATE team_turns SET state = 'returned', settled_at = ? WHERE message = ? AND state IN ('reserved', 'used') RETURNING run")
+        .all(now, message) as Array<{ run: string }>;
+      for (const { run } of back) this.deps.turnsLeft?.(this.known(run).project, [run]);
+    } else
       this.db
         .prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND state = 'reserved'")
         .run(outcome === "queued" ? "used" : "uncertain", now, message);

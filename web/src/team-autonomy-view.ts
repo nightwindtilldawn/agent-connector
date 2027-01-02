@@ -1,7 +1,7 @@
 // What the Team page says of a run's autonomy (docs/team-autonomy.md): whether what the owner allowed stands, what it
 // allows, and what was done under it. Nothing of the browser is in here. It reads the engine's own view and decides
 // nothing: what a run may do is the engine's to check each time.
-import type { AutonomyAct, AutonomyPolicy, AutonomyView, ReviewerRule } from "../../src/api-types.ts";
+import type { AutonomyAct, AutonomyPolicy, AutonomyView, LeaderHandoff, LeadershipView, ReviewerRule } from "../../src/api-types.ts";
 
 /** The limits of the form, which are the engine's own (src/team-autonomy.ts, AUTONOMY_LIMITS). */
 export const AUTONOMY_FORM = {
@@ -12,6 +12,10 @@ export const AUTONOMY_FORM = {
   grace: { min: 1, max: 60, default: 10 },
   /** The most steps taken without asking under what the owner allowed once. */
   acts: { min: 1, max: 200, default: 40 },
+  /** Review rounds in a row without progress before a task is held for its leader, where the owner lets the leader manage rounds. */
+  rounds: { min: 2, max: 5, default: 2 },
+  /** Wake-ups of the project's coordinator a workstream's run pays for, where the owner lets it. */
+  wakes: { min: 1, max: 20, default: 5 },
 } as const;
 
 export const REVIEWER_RULE: Record<ReviewerRule, string> = {
@@ -41,15 +45,59 @@ export function autonomyStatus(view: AutonomyView, time: (at: number) => string)
   return { tone: why === "none" || why === "run-ended" ? "neutral" : "warning", text: WHY[why] };
 }
 
-/** What a policy allows, a line for each thing, in the owner's words. `name` writes a session as the page does. */
-export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) => string): string[] {
+/** A workstream's run as the engine's view has it: the role a handoff of it would give. */
+export type ScopedRun = NonNullable<AutonomyView["scoped"]>;
+
+/** Whether what a policy says of handing a workstream's run on is for the role its leader holds now. */
+const handoffStands = (policy: AutonomyPolicy, scoped: ScopedRun | undefined) =>
+  !!policy.workstreamHandoff &&
+  !!scoped &&
+  policy.workstreamHandoff.role === scoped.role &&
+  policy.workstreamHandoff.actions.length === scoped.actions.length &&
+  policy.workstreamHandoff.actions.every((a) => scoped.actions.includes(a));
+
+/**
+ * What a policy allows, a line for each thing, in the owner's words. `name` writes a session as the page does.
+ * `scoped` is given for a workstream's run: such a run is handed on only where the policy says so for it.
+ */
+export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) => string, scoped?: ScopedRun): string[] {
   const list = (sessions: string[]) => sessions.map(name).join(", ");
+  const passes = policy.standby.length > 0 || policy.succession === "familiar";
+  const handoff = policy.workstreamHandoff;
   return [
     policy.workers.length
       ? `A worker that is gone can be replaced by: ${list(policy.workers)}.${policy.endGoneClaims ? " Its claim is ended first." : " Not while it still holds the task."}`
       : "A worker that is gone isn't replaced.",
     `Reviewers appointed without asking: ${REVIEWER_RULE[policy.reviewers].toLowerCase()}.`,
-    policy.standby.length ? `If the leader is gone, leading passes to: ${list(policy.standby)}.` : "If the leader is gone, the run waits for you.",
+    scoped && passes && !handoff
+      ? "If the leader is gone, the run waits for you: you haven't allowed handing this workstream's run on."
+      : policy.standby.length
+        ? `If the leader is gone, leading passes to: ${list(policy.standby)}${policy.succession === "familiar" ? ", then to a session that knows the run's work" : ""}.`
+        : policy.succession === "familiar"
+          ? "If the leader is gone, leading passes to a session that knows the run's work."
+          : "If the leader is gone, the run waits for you.",
+    ...(scoped && passes && handoff
+      ? [
+          handoffStands(policy, scoped)
+            ? `Its successor leads this workstream as ${scoped.label}, and the gone leader's role for it ends. ${
+                handoff.endOpen
+                  ? "The offers and undecided reviews open under that leader end with it."
+                  : "While offers or undecided reviews are open under that leader, the run waits for you instead."
+              }`
+            : "The leader's role has changed since you allowed handing this run on, so it waits for you until you allow it again.",
+        ]
+      : []),
+    policy.reviewRounds
+      ? `The leader manages review rounds. After ${policy.reviewRounds} in a row without progress a task is held, and the leader may ask an arbiter.`
+      : "Two change requests in a row wait for you.",
+    // Only a workstream's run has a coordinator to wake.
+    ...(scoped
+      ? [
+          policy.coordinatorWakes
+            ? `The project's coordinator is woken for this run when something waits for its decision: at most ${policy.coordinatorWakes} ${policy.coordinatorWakes === 1 ? "time" : "times"}, each for one of this run's turns.`
+            : "The project's coordinator isn't woken for this run. What waits for its decision waits until it works next.",
+        ]
+      : []),
     `A session counts as gone after ${Math.round(policy.graceMs / 60_000)} minutes. At most ${policy.actsMax} steps are taken without asking.`,
   ];
 }
@@ -75,6 +123,58 @@ export function autonomyActs(acts: readonly AutonomyAct[]): ActLine[] {
   return [...acts].sort((a, b) => b.seq - a.seq).map((a) => ({ seq: a.seq, what: ACT[a.kind] ?? a.kind, at: a.at, reason: a.reason }));
 }
 
+/**
+ * A handoff that waits, in the owner's words: who is gone, whether the grace time still runs, and for each session
+ * that was passed over what it lacks, in the engine's own sentences. Nothing here is an agent's text.
+ */
+export function handoffLines(handoff: LeaderHandoff, name: (session: string) => string, time: (at: number) => string): { title: string; lines: string[] } {
+  if (handoff.state === "grace")
+    return {
+      title: `${name(handoff.leader)} leads and has been gone since ${time(handoff.since)}.`,
+      lines: ["Nobody is named in its place before the time you set has passed."],
+    };
+  // Held whoever would be named: nobody was considered, so there is nobody to list.
+  if (handoff.held)
+    return {
+      title: `${name(handoff.leader)} leads and has been gone since ${time(handoff.since)}. The run waits for you.`,
+      lines: [
+        handoff.held === "open-work"
+          ? "Offers or undecided reviews are open under it. Handing the run on would end them, and you didn't allow that."
+          : "Its role isn't the one you allowed handing this run on for. Allow it again, or name a leader yourself.",
+      ],
+    };
+  return {
+    title: `${name(handoff.leader)} leads and has been gone since ${time(handoff.since)}. Nobody could be named in its place: the run waits for you.`,
+    lines: [
+      ...handoff.passedOver.map(
+        (p) =>
+          `${name(p.session)}${p.listed ? "" : " (knows the work)"}: ${p.lacks.map((l) => l.says).join(" ") || "Naming it was refused, as it would be if you named it now."}`,
+      ),
+      "Agent Connector doesn't create a session to lead. Name a leader yourself, or wait for this one to return.",
+    ],
+  };
+}
+
+/**
+ * What to say of a session the owner is about to name to lead, or nothing where it meets everything leading asks.
+ * What is missing is a warning. What only can't be told is a note: the owner may name it, and it is checked then.
+ * With it, the sessions that could lead now, those that know the run's work marked. The sentences are the engine's.
+ */
+export function leadershipSays(view: LeadershipView, name: (session: string) => string): { tone: "warning" | "info"; text: string } | null {
+  const asked = view.asked;
+  if (!asked || asked.eligible) return null;
+  const lacks = asked.requirements.filter((r) => r.state === "missing");
+  const untold = asked.requirements.filter((r) => r.state === "unknown");
+  const others = view.alternatives.map((a) => `${name(a.session)}${a.familiar ? " (knows the work)" : ""}`);
+  const instead = others.length ? `Could lead now: ${others.join(", ")}.` : "No other session in this project could lead now.";
+  return lacks.length
+    ? { tone: "warning", text: `${name(asked.session)} couldn't lead this now. ${lacks.map((r) => r.says).join(" ")} ${instead}` }
+    : {
+        tone: "info",
+        text: `Agent Connector can't tell whether ${name(asked.session)} could lead this now. ${untold.map((r) => r.says).join(" ")} ${instead}`,
+      };
+}
+
 export interface AutonomyDraft {
   /**
    * For how many hours from the moment it is saved. Empty over a policy that stands: its end stays where it is, and
@@ -84,11 +184,23 @@ export interface AutonomyDraft {
   reviewers: ReviewerRule;
   workers: string[];
   standby: string[];
+  /** Whether a session that knows the run's work may lead after the listed ones (the policy's `succession`). */
+  familiar: boolean;
+  /** For a workstream's run: that it may be handed on at all (the policy's `workstreamHandoff`). Never on by default. */
+  handOn: boolean;
+  /** With it: that the handoff may end the offers and undecided reviews open under the leader it replaces. */
+  endOpen: boolean;
   endGoneClaims: boolean;
   /** Minutes a session must be gone before another is named in its place. */
   grace: string;
   /** The most steps taken without asking. */
   acts: string;
+  /** Whether the leader manages review rounds, and after how many in a row without progress a task is held for it. */
+  leaderRounds: boolean;
+  rounds: string;
+  /** For a workstream's run: whether it pays for waking the project's coordinator, and for how many wake-ups at most. */
+  wakeCoordinator: boolean;
+  wakes: string;
 }
 
 /** A form that allows nothing but the time, with the engine's own limits. */
@@ -97,30 +209,65 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
   reviewers: "off",
   workers: [],
   standby: [],
+  familiar: false,
+  handOn: false,
+  endOpen: false,
   endGoneClaims: false,
   grace: String(AUTONOMY_FORM.grace.default),
   acts: String(AUTONOMY_FORM.acts.default),
+  leaderRounds: false,
+  rounds: String(AUTONOMY_FORM.rounds.default),
+  wakeCoordinator: false,
+  wakes: String(AUTONOMY_FORM.wakes.default),
 };
 
 /** Whether the policy itself stands: written, not withdrawn, its time not passed. What a form was opened over. */
 export const policyStands = (policy: AutonomyPolicy | null, now: number) => !!policy && policy.withdrawnAt === null && policy.until > now;
 
+/** Whether the form showed the same role to hand a workstream's run on with, before and after. */
+const sameRole = (a: ScopedRun | undefined, b: ScopedRun | undefined) =>
+  a?.workstream === b?.workstream &&
+  a?.role === b?.role &&
+  a?.label === b?.label &&
+  a?.actions.length === b?.actions.length &&
+  (a?.actions.every((action) => b?.actions.includes(action)) ?? true);
+
+/**
+ * Whether what the owner chose and hasn't saved stays when the policy is read again. It does while the policy and its
+ * authority are as they were. It doesn't once the run's leader holds another role than the form showed: "may be handed
+ * on" was ticked for that role, and is never carried over to one the owner wasn't shown.
+ */
+export const draftStays = (before: AutonomyView | null | undefined, after: AutonomyView): boolean =>
+  after.policy?.revision === before?.policy?.revision && after.stands === before?.stands && after.why === before?.why && sameRole(before?.scoped, after.scoped);
+
 /**
  * The form as it opens. Over a policy that is in force by its own terms (not withdrawn, its time not passed) it shows
  * everything that policy says, its two limits included, so that changing one thing changes nothing else: the hours are
  * empty, which keeps the end it has. Over one the owner withdrew or whose time passed, and where there was none, it
- * allows nothing: what was withdrawn is never offered back as if it were still chosen.
+ * allows nothing: what was withdrawn is never offered back as if it were still chosen. Handing a workstream's run on
+ * is shown as allowed only for the role the run's leader holds now (`scoped`): allowed for another role, it opens
+ * unticked, so saving anything else never allows it for a role the owner wasn't shown.
  */
-export function draftOf(policy: AutonomyPolicy | null, now: number): AutonomyDraft {
+export function draftOf(policy: AutonomyPolicy | null, now: number, scoped?: ScopedRun): AutonomyDraft {
   if (!policyStands(policy, now) || !policy) return NOTHING_ALLOWED;
+  const handOn = handoffStands(policy, scoped);
   return {
     hours: "",
     reviewers: policy.reviewers,
     workers: policy.workers,
     standby: policy.standby,
+    familiar: policy.succession === "familiar",
+    handOn,
+    endOpen: handOn && !!policy.workstreamHandoff?.endOpen,
     endGoneClaims: policy.endGoneClaims,
     grace: String(Math.round(policy.graceMs / 60_000)),
     acts: String(policy.actsMax),
+    // An engine that says nothing of review rounds doesn't manage them: off.
+    leaderRounds: !!policy.reviewRounds,
+    rounds: String(policy.reviewRounds || AUTONOMY_FORM.rounds.default),
+    // Nor does one that says nothing of the coordinator wake it.
+    wakeCoordinator: !!policy.coordinatorWakes,
+    wakes: String(policy.coordinatorWakes || AUTONOMY_FORM.wakes.default),
   };
 }
 
@@ -134,6 +281,8 @@ export function writeOf(
   revision: number,
   /** Whether the policy the form was opened over stood. The engine refuses the write where that is no longer so. */
   standing = false,
+  /** For a workstream's run, the role the form showed. Without it nothing is said of handing a run on. */
+  scoped?: ScopedRun,
 ): { body: Record<string, unknown> } | { error: string } {
   const keep = standing && draft.hours.trim() === "";
   const hours = Number(draft.hours);
@@ -148,6 +297,13 @@ export function writeOf(
   const acts = Number(draft.acts);
   if (draft.acts.trim() === "" || !Number.isInteger(acts) || acts < AUTONOMY_FORM.acts.min || acts > AUTONOMY_FORM.acts.max)
     return { error: `Allow ${AUTONOMY_FORM.acts.min} to ${AUTONOMY_FORM.acts.max} steps without asking.` };
+  const rounds = Number(draft.rounds);
+  if (draft.leaderRounds && (draft.rounds.trim() === "" || !Number.isInteger(rounds) || rounds < AUTONOMY_FORM.rounds.min || rounds > AUTONOMY_FORM.rounds.max))
+    return { error: `Hold a task after ${AUTONOMY_FORM.rounds.min} to ${AUTONOMY_FORM.rounds.max} review rounds without progress.` };
+  const wakes = Number(draft.wakes);
+  const waking = draft.wakeCoordinator && !!scoped;
+  if (waking && (draft.wakes.trim() === "" || !Number.isInteger(wakes) || wakes < AUTONOMY_FORM.wakes.min || wakes > AUTONOMY_FORM.wakes.max))
+    return { error: `Allow ${AUTONOMY_FORM.wakes.min} to ${AUTONOMY_FORM.wakes.max} wake-ups of the coordinator.` };
   return {
     body: {
       action: "set",
@@ -158,9 +314,16 @@ export function writeOf(
       workers: draft.workers,
       reviewers: draft.reviewers,
       standby: draft.standby,
+      // Always sent as the form shows it: left out, it would be written as the listed sessions alone.
+      succession: draft.familiar ? "familiar" : "listed",
+      // Only what the owner ticked, for the role the form named: the engine refuses it where the leader's role is another.
+      workstreamHandoff: draft.handOn && scoped ? { role: scoped.role, endOpen: draft.endOpen } : null,
       endGoneClaims: draft.endGoneClaims && draft.workers.length > 0,
       graceMinutes: grace,
       actsMax: acts,
+      // Always sent: left out, the engine writes it off.
+      reviewRounds: draft.leaderRounds ? rounds : 0,
+      coordinatorWakes: waking ? wakes : 0,
     },
   };
 }

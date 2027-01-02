@@ -12,6 +12,7 @@
 .usage-account { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:var(--space-5);border-bottom:var(--border-width) solid var(--color-border-subtle);padding:var(--space-3) var(--agent-pad);font-size:var(--font-size-md);color:var(--color-fg-secondary) }
 .usage-account>div+div { border-left:var(--border-width) solid var(--color-border-subtle);padding-left:var(--space-5) }
 .usage-account strong { color:var(--color-fg-primary);font-size:var(--font-size-xl);display:inline-block;padding-block:var(--space-0-5) }
+.usage-account .usage-extra { margin-top:var(--space-3) }
 .usage-reading { display:flex;align-items:flex-start;gap:var(--space-3) }
 .usage-reading>div { flex:1;min-width:0;overflow-wrap:anywhere }
 .usage-reading .limit { margin-block:var(--space-3) }

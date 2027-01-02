@@ -13,8 +13,8 @@ import { coreCapabilities, optionalCapabilities } from "../src/execution-profile
 import { scriptedGrokSessionLauncher } from "../src/grok-native-session.ts";
 import { trialPrompt } from "../src/grok-native-policy.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
-import { Integrations } from "../src/messaging/integration.ts";
-import { trialUnused, type SubscriptionEvidence } from "../src/native-session.ts";
+import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
+import { nativeSessionLauncher, trialUnused, type SubscriptionEvidence } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -485,6 +485,79 @@ test("closing or failing a supervised session retires only that trust decision, 
   f.launcher.profile!.endSupervised(first);
   assert.equal(f.revision(), current);
   assert.equal(f.launcher.view(true).profile?.consented, true);
+});
+
+test("an installed launch tells its adapter what ended it, and nothing for an ordinary close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-installed-")));
+  const identity = { workspace, account: "example", tenant: "personal", signIn: "one", model: "example-1" };
+  const client = { installationIdentity: "example-file", build: "example-build", configuration: "text only", destination: "Example" };
+  const rows = [{ agent: "example", sessionId: "s", cwd: workspace, model: identity.model, reachable: true, state: "idle" }];
+  async function opened(reviewMs = 3_600_000) {
+    const db = openDb(":memory:");
+    const registry = new Registry(db),
+      billing = new Billing(db);
+    const integrations = new Integrations({ billing });
+    const expires = Date.now() + reviewMs;
+    const ended: unknown[] = [];
+    const { launcher, descriptor } = nativeSessionLauncher({
+      ...{ db, registry, integrations, slot: new LaunchSlot(), changed() {}, identity: { ...identity, ...client } },
+      ...{ funding: "provider", conversation: "owner", integration: "example", provider: "example" },
+      descriptor: {
+        id: "example",
+        provider: "Example",
+        executionEnvironment: "Trusted Local",
+        installation: "example.exe",
+        harness: "h",
+        harnessVersion: "1",
+        disclosure: "",
+        ...client,
+      },
+      adapter: {
+        transport: "installed",
+        read: () => ({ ...identity, ...client, at: Date.now(), expires, authentication: "native", alternateCredentials: false }),
+        async connect({ signal, stopReason }) {
+          signal.addEventListener("abort", () => ended.push(stopReason!()));
+          const replies = { send: () => Promise.reject(Error("private")) };
+          return { id: "example", replies, interrupt: {}, workbench: { list: () => rows, conversation: () => [] } } as unknown as AgentIntegration;
+        },
+        async stop() {},
+      },
+    });
+    t.after(async () => {
+      await launcher.shutdown();
+      db.close();
+    });
+    for (const capability of [...coreCapabilities, "billing" as const])
+      registry.observe({ ...profileQuery(descriptor, capability), value: true, source: { kind: "qualification", id: "test" } });
+    const targets = [{ id: launcher.info.id, billing: launcher.billing }];
+    const rule = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+    const { revision } = billing.view(targets);
+    assert.equal(billing.change({ kind: "user" }, { provider: "example", revision, rule, acceptProviderBilling: true }, targets), undefined);
+    const consent = (accept: boolean) => launcher.decide({ revision: launcher.view(true).profile!.revision!, accept, ...(accept && { options: optional }) });
+    await consent(true);
+    await launcher.open(workspace, launcher.view(true).profile!.revision!);
+    return { launcher, ended, withdraw: () => consent(false), send: () => integrations.get("example")!.replies!.send("s", "hello") };
+  }
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+
+  const time = await opened();
+  t.mock.timers.tick(59_999);
+  assert.deepEqual(time.ended, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(time.ended, ["session-limit"]);
+  const review = await opened(10_000);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(review.ended, ["review-expired"]);
+  const trust = await opened();
+  await trust.withdraw();
+  assert.deepEqual(trust.ended, ["authority-lost"]);
+  const message = await opened();
+  assert("error" in (await message.send()));
+  assert.deepEqual(message.ended, ["send-failed"]);
+  const closed = await opened();
+  await closed.launcher.close();
+  assert.deepEqual(closed.ended, [undefined]);
 });
 
 test("Provider Managed never clears a pending subscription operation or permits fallback to another route", async (t) => {

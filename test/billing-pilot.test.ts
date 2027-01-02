@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { openDb, type Db } from "../src/db.ts";
 import { reconcile } from "../src/deployment/reconcile.ts";
-import { MIGRATIONS } from "../src/migrations.ts";
+import { MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
 import { upgradeBillingPilot } from "../src/billing-pilot.ts";
 
 const base = MIGRATIONS.filter((m) => m.version <= 50);
@@ -70,7 +70,8 @@ test("the exact pre-coordination billing 53 gains Team coordination without recr
   old.close();
   const upgraded = openDb(file);
   try {
-    assert.equal(version(upgraded), 54);
+    // The conversion ends at 54, and the migrations after it follow as for any ledger.
+    assert.equal(version(upgraded), SCHEMA_VERSION);
     assert.equal(upgraded.prepare("SELECT provider FROM preview_owner").get()?.provider, "preview");
     assert.ok(upgraded.prepare("SELECT 1 FROM sqlite_schema WHERE name='team_coordination'").get());
   } finally {

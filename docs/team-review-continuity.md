@@ -1,6 +1,6 @@
 # Reviewer continuity
 
-**Status: in development on `claude/team-next-gen`. Not merged, not deployed.**
+**Status: on `main` since 28 December 2026 (PR #322), deployed on 29 December.**
 
 A task in a team run is often reviewed more than once: it is sent back, corrected and reviewed again, sometimes by
 another reviewer or after another worker took it over. Each of those sessions used to start from nothing. Now each
@@ -33,6 +33,9 @@ For a task whose work was reviewed before, `list_tasks` adds `history` to the ta
 - `onCurrent`: whether it was given on the proposal that waits now, or on one the holder has since replaced.
 - `answer`: for a round that sent the work back, what the same holder reported when it next proposed. Where another
   session took the task over, its proposal answers nothing: it is that session's own work and gets a round of its own.
+- `ruling`: only where an independent arbiter ruled on that verdict ([team-review-rounds.md](team-review-rounds.md)):
+  each of its blocking findings by position, `upheld` or `dismissed`, with the arbiter's evidence for a dismissal.
+  The verdict is shown as it was given. Who ruled is never said.
 - `changes`: what differs between the last reviewed proposal and the current one, by the holder's own account.
   `criteriaChanged` is null where the task was changed between the two, since criteria are compared by position.
 
@@ -41,7 +44,8 @@ that was in another project for a time brings nothing back from there.
 
 ## What a worker sees
 
-The verdicts on a worker's own pending proposal were already in its claim. A session that holds a task or is offered
+The verdicts on a worker's own pending proposal were already in its claim, each now with its `ruling` where an
+arbiter ruled on it. A session that holds a task or is offered
 it now also sees `earlierReviews` on the task: the rounds on earlier proposals, its own or those of a session that
 held the task before. So a worker that takes a task over starts from what the review found.
 
@@ -58,7 +62,9 @@ held the task before. So a worker that takes a task over starts from what the re
   criterion again and to report a regression as a finding of its own. The rehearsal has exactly that case.
 
 Team's existing rule still holds: two change requests in a row on one claim mark the task as a `disagreement`, and
-it waits for the owner. The owner then reads the same rounds on the Team page.
+it waits for the owner. The owner then reads the same rounds on the Team page. Where the owner's policy for the run
+lets its leader manage review rounds, that is the leader's instead, until rounds stop making progress
+([Review rounds](team-review-rounds.md)).
 
 ## Shared Memory
 
