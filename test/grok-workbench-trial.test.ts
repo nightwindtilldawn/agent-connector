@@ -633,7 +633,7 @@ test("coding reads ordinary workspace files without a card and declines every ot
     const added = items().slice(before);
     assert.deepEqual(
       added.map((i) => i.tool?.name ?? i.text?.split(".")[0]),
-      ["read|ask|" + path.split(".")[0], "looking", "Read", allowed ? "read done" : "Declined"],
+      ["read|ask|" + path.split(".")[0], "looking", ...(allowed ? ["Read", "read done"] : ["Declined"])],
       path,
     );
     assert.equal(new Set(items().map((i) => i.id)).size, items().length);

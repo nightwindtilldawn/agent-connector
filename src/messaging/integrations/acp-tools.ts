@@ -8,7 +8,7 @@ import { object } from "../../acp-pipe.ts";
 import type { NativeConversation } from "../../native-session.ts";
 import { managedTeamTools } from "./managed-tools.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
-import { LARGEST_READ, workspaceRead } from "./grok-read.ts";
+import { definitePath, LARGEST_READ, workspaceRead } from "./grok-read.ts";
 
 /** One tool as announced, updated and requested so far. */
 export interface AcpTool {
@@ -39,8 +39,9 @@ const SERVER_FIELDS = ["server", "servername", "mcpserver", "mcpservername"];
 const TOOL_FIELDS = ["tool", "toolname", "mcptool", "mcptoolname", "name"];
 const ARGUMENT_FIELDS = ["arguments", "args", "input", "parameters", "params", "toolinput", "toolargs", "toolarguments"];
 const COMMAND_FIELDS = ["command", "commandline", "cmd", "script"];
+const bare = (name: string) => name.toLowerCase().replace(/[_-]/g, "");
 const valuesOf = (input: Record<string, unknown>, names: readonly string[]) =>
-  Object.entries(input).flatMap(([key, value]) => (names.includes(key.toLowerCase().replace(/[_-]/g, "")) ? [value] : []));
+  Object.entries(input).flatMap(([key, value]) => (names.includes(bare(key)) ? [value] : []));
 
 /** The one command a request declares, or undefined when it declares none or several. A list is joined as its shell would read it. */
 export function declaredCommand({ title, rawInput }: AcpTool): string | undefined {
@@ -184,20 +185,25 @@ function plainPath(path: string) {
 }
 
 /**
+ * Whether a report on a read names one of the allowed files. The request was checked against the disk. The file may have
+ * grown or gone since, and that does not make this another read.
+ */
+const allowedFile = (files: readonly string[], path: string, key: Key) => definitePath(plainPath(path)) && among(files, plainPath(path), key);
+
+/**
  * Whether other arguments still describe the allowed read: a client may leave them out of its request or write them
  * another way once it has read. The report has to name an allowed file, in its arguments or as a location, and no other
  * path. Only the usual names for that file and a line range may differ. Anything else has to be in both, unchanged, or
  * the two can't be matched: the same file as `output_file` may mean another use of it.
  */
-function sameRead(tool: AcpTool, report: Record<string, unknown>, workspace: string, key: Key) {
+function sameRead(tool: AcpTool, report: Record<string, unknown>, key: Key) {
   const reported = object(report.rawInput),
     asked = tool.rawInput === undefined ? {} : object(tool.rawInput),
-    files = ordinaryRead(tool, workspace),
-    named = targets({ ...tool, rawInput: reported, locations: report.locations ?? undefined })?.map(plainPath);
-  if (!reported || !asked || !files || !named?.length) return false;
-  if (!named.every((path) => workspaceRead(workspace, path) && among(files, path, key))) return false;
+    files = targets(tool),
+    named = targets({ ...tool, rawInput: reported, locations: report.locations ?? undefined });
+  if (!reported || !asked || !files || !named?.length || !named.every((path) => allowedFile(files, path, key))) return false;
   const mayDiffer = (name: string, value: unknown) => {
-    const plain = name.toLowerCase().replace(/[_-]/g, "");
+    const plain = bare(name);
     // `targets` has to have seen the name too. Otherwise nothing checked its file.
     return typeof value === "string" ? FILE_FIELDS.includes(plain) && PATH_FIELD.test(name) : RANGE_FIELDS.includes(plain) && Number.isSafeInteger(value);
   };
@@ -207,8 +213,17 @@ function sameRead(tool: AcpTool, report: Record<string, unknown>, workspace: str
   );
 }
 
-/** A name that is safe to log. A client chooses its field names too, so one that could carry a value is left out. */
-const plainName = (name: string) => (/^[A-Za-z][A-Za-z_-]{0,31}$/.test(name) ? name : "(other)");
+/**
+ * Argument names that may be logged: those that decide something here and others that coding tools commonly use. A
+ * client chooses its names too, so one that is not listed could carry a value.
+ */
+const LOGGED = new Set([
+  ...[SERVER_FIELDS, TOOL_FIELDS, ARGUMENT_FIELDS, COMMAND_FIELDS, FILE_FIELDS, RANGE_FIELDS].flat(),
+  ..."paths files folder directory dirpath searchpath root cwd source destination target outputfile outputpath".split(" "),
+  ..."pattern query regex glob include exclude recursive depth encoding pages content text oldstring newstring replaceall overwrite".split(" "),
+  ..."description explanation instruction reason summary title toolaction toolsummary waitforprevioustools timeout id variant".split(" "),
+]);
+const plainName = (name: string) => (name.length <= 32 && LOGGED.has(bare(name)) ? name : "(other)");
 const KINDS = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
 export const plainKind = (kind: string) => (KINDS.includes(kind) ? kind : "other");
 
@@ -234,7 +249,7 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
   const read = tool.kind === "read" && !approved.length && !reported.length;
   // Without arguments on the card, a change stands for them.
   if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length)) {
-    if (!read || !sameRead(tool, update, workspace, key))
+    if (!read || !sameRead(tool, update, key))
       return [
         ...differing(tool.rawInput, rawInput),
         ...(locations === undefined || locations === null || canonical(locations) === canonical(tool.locations) ? [] : ["locations"]),
@@ -247,7 +262,8 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
   const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: locations ?? undefined }, [], key);
   if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
   // A read is of single files: a folder does not say which one. A change may also name the folder it was made in.
-  if (!files || !now || now.some((path) => (read ? !among(files, plainPath(path), key) : !covered(files, path, key))))
+  const named = tool.kind === "read" ? allowedFile : covered;
+  if (!files || !now || !now.every((path) => named(files, path, key)))
     return [...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]), ...(locations === undefined || locations === null ? [] : ["locations"])];
 }
 
@@ -362,8 +378,9 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   const kind = changes.length && !Object.hasOwn(NAMES, tool.kind) && !["read", "think", "switch_mode"].includes(tool.kind) ? "edit" : tool.kind;
   if (changes.length && !["edit", "delete", "move"].includes(kind)) return declined("The request mixed a text change with another action.");
   const key = fileKeys(workspace);
+  if ((kind === "read" || kind === "search") && (tool.commanded || carriesCommand(tool.rawInput)))
+    return declined(`The request was for a ${kind}, but it also carried a command.`);
   if (kind === "read") {
-    if (tool.commanded || carriesCommand(tool.rawInput)) return declined("The request was for a read, but it also carried a command.");
     const files = ordinaryRead(tool, workspace);
     return files
       ? { action: "allow", name: "Read", input: JSON.stringify({ path: files.join(", ") }) }
@@ -412,6 +429,6 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
 
 /** Whether a tool that reports success without having asked did something the owner had to approve. */
 export function ranUnasked(tool: AcpTool, workspace: string) {
-  if (tool.kind === "think") return false;
+  if (tool.kind === "think") return !!tool.commanded;
   return !((tool.kind === "read" || tool.kind === "search") && ordinaryRead(tool, workspace));
 }

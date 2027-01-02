@@ -117,13 +117,16 @@ export function nativeRead(call: Record<string, unknown>) {
 // The client repeats a short file several times in one message.
 export const LARGEST_READ = 1024 * 1024;
 
+/** Whether a path says by itself which file it means. The client may expand a home folder or resolve a drive on its own. */
+export const definitePath = (file: string) =>
+  file === file.trim() && !file.startsWith("~") && (/^[A-Za-z]:[\\/]/.test(file) || !(/^[\\/]/.test(file) || file.includes(":")));
+
 /**
  * Whether a read stays on an ordinary file inside the workspace. A path that does not exist yet is
  * allowed, so the client can report that itself. Links, hidden files and secret-looking names are not.
  */
 export function workspaceRead(workspace: string, file: string): boolean {
-  // The client may expand a home folder or resolve a drive on its own.
-  if (file !== file.trim() || file.startsWith("~") || (!/^[A-Za-z]:[\\/]/.test(file) && (/^[\\/]/.test(file) || file.includes(":")))) return false;
+  if (!definitePath(file)) return false;
   const root = workspace.endsWith(sep) ? workspace : workspace + sep;
   const path = resolve(workspace, file);
   if (path.slice(0, root.length).toLowerCase() !== root.toLowerCase()) return false;

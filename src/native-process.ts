@@ -25,6 +25,8 @@ export interface StagedClient {
   arguments(scratch: string): string[];
 }
 
+export type ProcessEnd = "process-error" | "process-exit-zero" | "process-exit-nonzero" | "process-signal";
+
 export function stagedPipes(client: StagedClient) {
   let child: ChildProcessWithoutNullStreams | undefined;
   let scratch: { path: string; current(): boolean } | undefined;
@@ -80,9 +82,17 @@ export function stagedPipes(client: StagedClient) {
         if (stopping) throw Error("Native startup cancelled.");
         if (!clean()) throw Error("Private workspace changed.");
         child = spawnGrokClient(helper, staged, args, { cwd, env });
-        child.once("error", disconnected);
-        child.once("exit", disconnected);
-        return { input: child.stdin, output: child.stdout, child, cwd };
+        // A disconnect can synchronously abort the session. Capture only a category before that happens.
+        let end: ProcessEnd | undefined;
+        child.once("error", () => {
+          end ??= "process-error";
+          disconnected();
+        });
+        child.once("exit", (code) => {
+          end ??= code === null ? "process-signal" : code === 0 ? "process-exit-zero" : "process-exit-nonzero";
+          disconnected();
+        });
+        return { input: child.stdin, output: child.stdout, child, cwd, processEnd: () => end };
       } finally {
         opening = undefined;
         ready.resolve();

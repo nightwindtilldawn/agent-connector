@@ -625,8 +625,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       const allowed = workspaceRead(workspace, asked.file);
       read.state = allowed ? "granted" : "denied";
       audit.record({ kind: "system", component: "grok-acp" }, "session-read", info.sessionId, allowed ? "allowed-once" : "declined");
-      append({ id: "read:" + randomUUID(), role: "tool", at: Date.now(), tool: { name: "Read", input: JSON.stringify({ path: asked.file }) } });
-      if (!allowed)
+      // A tool row represents an allowed action. Keep denied paths out of it.
+      if (allowed) append({ id: "read:" + randomUUID(), role: "tool", at: Date.now(), tool: { name: "Read", input: JSON.stringify({ path: asked.file }) } });
+      else
         append({
           id: "read:" + randomUUID(),
           role: "tool",
