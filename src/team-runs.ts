@@ -1565,10 +1565,10 @@ export class TeamRuns {
     if (open.some((r) => !placed.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
     const scoped = placed.some((r) => executionMode(this.db, r.project) === "workstreams");
     if (scoped && (where.projects.length !== 1 || where.project !== where.projects[0])) return refused(TEAM_REFUSALS.unplaced);
-    // A wake-up of the project's coordinator is the one delivery a run pays for outside itself: every check below is
-    // that run's, as for a delivery to one of its own (src/team-delivery.ts).
+    // A wake-up of the project's coordinator, or of an arbiter, is the one delivery a run pays for outside itself: every
+    // check below is that run's, as for a delivery to one of its own (src/team-delivery.ts).
     const payer = binding.run ?? binding.attend_run;
-    const its = scoped ? placed.filter((r) => r.id === payer) : placed;
+    const its = scoped || binding.attend_run ? placed.filter((r) => r.id === payer) : placed;
     if (binding.sender_run && open.some((r) => r.id === binding.sender_run && r.state === "paused"))
       return refused("The sender's Team run is paused. Wait for the owner to resume it.");
     // An approved project pair may include a single-mode recipient. A scoped sender still requires one

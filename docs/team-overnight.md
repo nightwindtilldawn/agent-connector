@@ -144,15 +144,19 @@ No agent is given the whole check, and nothing in it is an instruction.
 
 These are how the parts behave together when nobody is there. The check says each of them. None is changed by it.
 
-- **Nothing gives an arbiter a turn.** A held review that the leader hands to an arbiter is ruled on when the
-  arbiter next has a turn of its own ([review rounds](team-review-rounds.md), "Limits"). A leader can't write to an
-  arbiter that has no part in a run. With an arbiter that has nothing else to do that night, the task waits until
-  somebody gives the arbiter a turn. The check says so wherever an arbiter could be asked.
+- **An arbiter gets a turn only where the run's policy pays for it** ([Team autonomy](team-autonomy.md), "Waking an
+  arbiter"). Without that, a held review that the leader hands to an arbiter is ruled on when the arbiter next has a
+  turn of its own, and a leader can't write to one that has no part in a run. With an arbiter that has nothing else to
+  do that night, the task waits until somebody gives the arbiter a turn. Wherever an arbiter could be asked, the check
+  says which of these holds (`arbiter-own-turn`), that the allowed wake-ups are used (`arbiter-wakes-used`), or that
+  the run would wake it (`arbiter-woken`).
 - **Nothing gives a coordinator a turn** either ([coordinator](team-coordinator.md), "Limits"). What a leader asks
   it is recorded and stops nothing. It is answered when the coordinator next has a turn.
-- **A worker delegation is the leader's it was given to.** After another session took over as the leader, the new
-  leader can take no worker under it, and an offer the earlier leader made that the worker hasn't taken ends. The
-  owner gives the delegation again.
+- **A worker delegation is the leader's it was given to**, unless the owner let it go on in the delegation itself
+  ([Delegated workers](team-workers.md#when-the-leader-changes)). Then the session the run's policy names as the next
+  leader goes on with it (`delegation-goes-on`). Without that the new leader can take no worker under it
+  (`delegation-leaders`) and the owner gives one again. Either way an offer the earlier leader made that the worker
+  hasn't taken ends.
 - **A worker taken under a delegation claims its task by itself.** Where the project has every claim wait for the
   owner (Ask), that claim waits for the owner too, and the check says so. Where the project lets sessions claim
   (Allow), a session the engine can't tell apart from others still asks. The check can't say that beforehand: how far
@@ -179,7 +183,9 @@ These are how the parts behave together when nobody is there. The check says eac
 - `test/team/overnight.test.ts`, the third night: the check read before a night in which the engine restarts, a
   wait ends at its CI result, the leader takes a worker under a delegation and goes away, a session that knows the
   work takes over, a review is held and an arbiter rules, and a request waits for the coordinator. The night then
-  brings what the check said and nothing it didn't.
+  brings what the check said and nothing it didn't. The same night once more with an arbiter that has nothing else to
+  do: the run wakes it once, as its policy allows. And once with a leader that goes away before it took the worker: the
+  delegation goes on with the next leader, as the owner ticked.
 - `test/team-overnight-view.test.ts`: how the Team page groups the lines, what it says after a read that failed, and
   what makes it read the check again.
 

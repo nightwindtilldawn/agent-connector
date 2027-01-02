@@ -82,6 +82,7 @@ interface World {
   holds: Record<string, { rounds: number; state: "held" | "escalated" }>;
   arbitrations: Record<string, { lapsesAt: number }>;
   arbiters: string[];
+  arbiterWakesLeft: number;
   delegations: ReturnType<OvernightDeps["delegations"]>;
   claimsAsk: boolean;
   waits: ReturnType<OvernightDeps["waits"]>;
@@ -114,6 +115,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   actsMax: 40,
   reviewRounds: 2,
   coordinatorWakes: 0,
+  arbiterWakes: 0,
   adoption: false,
   withdrawnAt: null,
   ...more,
@@ -147,6 +149,7 @@ const world = (): World => ({
   holds: {},
   arbitrations: {},
   arbiters: [ARBITER],
+  arbiterWakesLeft: 0,
   delegations: null,
   claimsAsk: false,
   waits: [],
@@ -171,6 +174,7 @@ const depsOf = (w: World): OvernightDeps => ({
   hold: (t) => w.holds[t] ?? null,
   arbitration: (t) => w.arbitrations[t] ?? null,
   arbiters: () => w.arbiters,
+  arbiterWakesLeft: () => w.arbiterWakesLeft,
   delegations: () => w.delegations,
   claimsAsk: () => w.claimsAsk,
   waits: () => w.waits,
@@ -252,6 +256,7 @@ const delegation = (more: Partial<WorkerDelegation> = {}): WorkerDelegation => (
   choices: 1,
   reuse: 0,
   current: true,
+  continues: false,
   refused: [],
   ...more,
 });
@@ -269,9 +274,23 @@ test("Unattended check: a run that nothing stops says so, with the policy's end 
     "holds:succession-ready",
     "holds:ci-by-result",
   ]);
-  // Nothing gives an arbiter a turn: said wherever one could be asked, and not where there is none to ask.
+  // This policy lets the run wake no arbiter: said wherever one could be asked, and not where there is none to ask.
   assert.deepEqual(lineOf(check, "arbiter-own-turn")?.keys, ["a"]);
+  assert.match(lineOf(check, "arbiter-own-turn")!.says, /the policy doesn't let the run wake an arbiter/);
   assert.equal(lineOf(await read((w) => void (w.arbiters = [])), "arbiter-own-turn"), undefined);
+  // One that lets it says so with what is left, and the line is back, in other words, once every wake-up is used.
+  const wakes = (left: number) => (w: World) => void ((w.view.policy = policy({ arbiterWakes: 3 })), (w.arbiterWakesLeft = left));
+  const woken = await read(wakes(1));
+  assert.deepEqual(
+    ids(woken).filter((id) => id.includes("arbiter")),
+    ["holds:arbiter-woken"],
+  );
+  assert.match(lineOf(woken, "arbiter-woken")!.says, /1 of 3 such wake-ups is left/);
+  const used = await read(wakes(0));
+  assert.deepEqual(
+    ids(used).filter((id) => id.includes("arbiter")),
+    ["if:arbiter-wakes-used"],
+  );
   assert.deepEqual([check.goesOn, check.first?.id, check.window, check.open], ["yes", "policy-ends", NOW + 8 * HOUR, 1]);
   // Only what is known is said: the end, what is open and what is left. Nothing estimates how long the work takes.
   assert.deepEqual([lineOf(check, "policy-ends")?.at, lineOf(check, "policy-ends")?.keys], [NOW + 8 * HOUR, ["a"]]);
@@ -369,6 +388,19 @@ const CAUSES: Array<[name: string, change: (w: World) => void, line: string]> = 
     "if:delegation-choice-refused",
   ],
   ["a delegation, which is its leader's alone", (w) => void (w.delegations = [delegation()]), "if:delegation-leaders"],
+  [
+    "a delegation the owner let go on, under a policy that hands no workstream's run on",
+    (w) => void (w.delegations = [delegation({ continues: true })]),
+    "if:delegation-leaders",
+  ],
+  [
+    "a delegation the owner let go on with the leader the policy names",
+    (w) => {
+      w.view.policy = policy({ workstreamHandoff: { role: "r", actions: [], endOpen: true } });
+      w.delegations = [delegation({ continues: true })];
+    },
+    "holds:delegation-goes-on",
+  ],
   ["a delegation given to an earlier leader", (w) => void (w.delegations = [delegation({ current: false })]), "now:delegation-earlier-leader"],
   [
     "a delegation in a project whose claims wait for the owner",

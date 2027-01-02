@@ -1426,6 +1426,8 @@ const WAKE_REASON: Record<WakeReason, string> = {
   "coordination-plan": "about a plan the coordinator may approve",
   "coordination-turns": "about a run that is nearly out of turns",
   "coordination-answered": "about the coordinator's answer",
+  "arbitration-asked": "about a review an arbiter is asked to rule on",
+  "arbitration-answered": "about what an arbiter was asked, now ruled on or out of time",
 };
 const wakeReason = (reason: string): string => (WAKE_REASON as Record<string, string>)[reason] ?? "about something this page has no words for";
 

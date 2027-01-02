@@ -2662,3 +2662,277 @@ test("a resume its client refused before it was reached starts nothing and is as
   assert.equal(s.status.headless.resumes.length, before + 3);
   assert.deepEqual((await s.act({ action: "list" })).limits, { simultaneous: 1, total: 2, open: 0, started: 1 });
 });
+
+// ---- A delegation the owner let go on with the leader the run's own policy names (docs/team-workers.md, "When the leader changes") ----
+
+type Workers = Awaited<ReturnType<typeof setup>>;
+/** The owner's policy for the run, as far as storage reads it: what lets the engine name the leader's successor. */
+function allow(s: Workers) {
+  s.db
+    .prepare("INSERT INTO team_autonomy(run, revision, written_at, until, grace_ms, acts_max) VALUES (?, 1, ?, ?, 60000, 20)")
+    .run(s.scope.run, s.status.now, s.status.now + 10 * 3_600_000);
+}
+
+/**
+ * The run handed to another session as the engine's failover hands a workstream's run on (TeamAutonomy.failover, which
+ * test/team/delegation-succession.test.ts runs whole): the same steps in the same transaction. Answers the new designation.
+ */
+async function handOn(s: Workers, to = "next", workers = s.workers) {
+  const { run } = s.scope;
+  const { leader: led, leaderSession: from } = s.runs.run(run)!;
+  let next = "";
+  await s.claims.succeed(
+    { project, scope: "one", session: `sample:${to}`, role: "leader-2" },
+    { replaces: led!, endOpen: true },
+    { id: run },
+    {
+      policy: 1,
+      reason: "The leader is gone.",
+      still: () => workers.passing(run, 1),
+      made: (designation) => {
+        s.db.prepare("INSERT INTO team_autonomy_standbys(designation, run, made_at) VALUES (?, ?, ?)").run(designation, run, s.status.now);
+        const detail = JSON.stringify({ from, to: `sample:${to}`, fromDesignation: led, toDesignation: designation });
+        s.db
+          .prepare("INSERT INTO team_autonomy_acts(run, revision, kind, detail, reason, at) VALUES (?, 1, 'failover', ?, 'The leader is gone.', ?)")
+          .run(run, detail, s.status.now);
+        workers.passed(run, designation);
+        next = designation;
+      },
+    },
+  );
+  return next;
+}
+/** The calls of the session that leads the run now, to one engine. */
+const leading =
+  (s: Workers, designation: string, who = "next", workers = s.workers) =>
+  (input: Parameters<Workers["act"]>[0]) =>
+    s.acting(workers)({ designation, ...input }, s.caller(who));
+const kept = (s: Workers, grant: string) => ({ ...s.db.prepare("SELECT * FROM team_worker_grants WHERE id=?").get(grant) }) as Record<string, unknown>;
+const held = (s: Workers, id: string) => String(s.db.prepare("SELECT state FROM team_worker_requests WHERE id=?").get(id)?.state);
+
+test("a delegation the owner ticked goes on with the successor the run's own policy names: the same one, compared again at its first call, with its end, its counts and the worker that waits", async () => {
+  const s = await setup();
+  allow(s);
+  const grant = await s.grant({ continues: true, simultaneous: 2, total: 2 });
+  assert.equal((await s.view()).grants[0].continues, true);
+  const first = await s.start(grant);
+  assert.equal(first.state, "waiting");
+  const before = kept(s, grant);
+  const reads = s.status.reads;
+
+  const next = await handOn(s);
+  // Nothing of it changed but whose it is, and the scope it is bound to, which names the leader.
+  const after = kept(s, grant);
+  assert.deepEqual({ ...after, leader: before.leader, binding: before.binding }, before);
+  assert.deepEqual([after.leader, after.revoked, after.passing], [next, null, null]);
+  assert.notEqual(after.binding, before.binding);
+  assert.deepEqual(s.noted("worker-grant-passed"), [{ actor: "engine", grant, task: "write", from: s.scope.designation, to: next }]);
+  assert.equal(held(s, first.id), "waiting");
+  // Handing it on asked no client and started nothing: the engine holds nothing for it until its new leader asks.
+  assert.deepEqual([s.status.reads, s.status.launches, (await s.view()).grants[0].active], [reads, 1, false]);
+
+  const act = leading(s, next);
+  const list = await act({ action: "list" });
+  assert.deepEqual(
+    [list.grant, list.expires, list.limits, list.workers, list.choices],
+    [grant, before.expires, { simultaneous: 2, total: 2, open: 1, started: 1 }, ["sample:existing", "sample:fresh"], [{ ...PERMITTED, available: true }]],
+  );
+  assert.deepEqual([s.status.reads, s.noted("worker-grant-resumed").length], [reads + 1, 1], "compared with what the owner reviewed, once");
+
+  // The former leader is back: refused under its own designation, and under the one that leads now.
+  for (const designation of [s.scope.designation, next]) {
+    assert.equal((await leading(s, designation, "leader")({ action: "list" })).ok, false);
+    assert.equal((await leading(s, designation, "leader")({ action: "create", grant, provider: "sample", model: "permitted" })).ok, false);
+  }
+  assert.equal(s.status.launches, 1);
+
+  // The successor starts what was left to start: one, and no third. And it takes the worker the former leader started.
+  s.status.open = async () => "second";
+  assert.equal((await act({ action: "create", grant, provider: "sample", model: "permitted" })).state, "waiting");
+  assert.equal((await act({ action: "create", grant, provider: "sample", model: "permitted" })).code, "worker-limit");
+  assert.equal(s.status.launches, 2);
+  assert.equal((await act({ action: "assign", grant, worker: "sample:fresh" })).state, "assigned");
+  assert.equal(s.db.prepare("SELECT session FROM work_offers WHERE task='write' AND state IN ('held','pending')").get()?.session, "sample:fresh");
+});
+
+test("the delegation ends with its leader, as before, where the owner didn't tick it, and where anybody but the run's own policy names the next one", async () => {
+  const byCoordinator = async (s: Workers) => {
+    await s.claims.grantUnder(
+      { project, scope: "one", session: "sample:next", role: "leader-2", epoch: s.runs.execution(project).targets.find((t) => t.scope === "one")!.epoch },
+      { identity: s.status.identity, ends: [s.scope.designation], endOpen: true },
+      { policy: 1, reason: "The coordinator named it.", coordination: "request", still: () => {}, made: () => {} },
+    );
+  };
+  const cases: Array<[string, boolean, (s: Workers) => Promise<unknown>]> = [
+    ["the policy, and no tick", false, (s) => handOn(s)],
+    ["the owner", true, (s) => s.apply({ kind: "grant", session: "sample:next", role: "leader-2" })],
+    ["the coordinator", true, byCoordinator],
+    ["the owner removed the leader", true, (s) => s.apply({ kind: "remove", designation: s.scope.designation })],
+  ];
+  for (const [what, ticked, change] of cases) {
+    const s = await setup();
+    allow(s);
+    const grant = await s.grant(ticked ? { continues: true } : {});
+    const first = await s.start(grant);
+    await change(s);
+    assert.deepEqual([kept(s, grant).revoked !== null, kept(s, grant).passing, kept(s, grant).leader], [true, null, s.scope.designation], what);
+    assert.equal(held(s, first.id), "quarantined", what);
+    assert.deepEqual([(await s.view()).grants, s.noted("worker-grant-passed")], [[], []], what);
+    const now = s.runs.run(s.scope.run)!.leader;
+    if (now) assert.equal((await leading(s, now)({ action: "list" })).mode, "owner", what);
+  }
+});
+
+test("a delegation that couldn't be used at the moment the run is handed on ends there: it ran out, the run has no turn left, or a worker it started is to lead", async () => {
+  const cases: Array<[string, string, (s: Workers) => unknown]> = [
+    ["it ran out", "next", (s) => void (s.status.now += 11 * 60_000)],
+    ["no turn left", "next", (s) => void s.db.prepare("UPDATE team_runs SET turns_used=turn_limit WHERE id=?").run(s.scope.run)],
+    ["its own worker", "fresh", () => {}],
+  ];
+  for (const [what, to, change] of cases) {
+    const s = await setup();
+    allow(s);
+    const grant = await s.grant({ continues: true });
+    const first = await s.start(grant);
+    await change(s);
+    const next = await handOn(s, to);
+    const row = kept(s, grant);
+    assert.deepEqual([row.revoked !== null, row.passing], [true, null], what);
+    assert.equal(held(s, first.id), "quarantined", what);
+    s.db.prepare("UPDATE team_runs SET turn_limit=turn_limit+10 WHERE id=?").run(s.scope.run);
+    const list = await leading(s, next, to)({ action: "list" });
+    assert.ok(!list.grant, `${what}: ${JSON.stringify(list)}`);
+    assert.equal((await leading(s, next, to)({ action: "create", grant, provider: "sample", model: "permitted" })).ok, false, what);
+    assert.equal(s.status.launches, 1, what);
+  }
+});
+
+test("storage hands no delegation on but as the engine's own failover does, and nobody changes the owner's tick", async () => {
+  const s = await setup();
+  allow(s);
+  const [grant] = [await s.grant({ continues: true })];
+  const set = (sql: string) => () => s.db.prepare(`UPDATE team_worker_grants SET ${sql} WHERE id=?`).run(grant);
+  assert.throws(set("continues=0"), /delegation/);
+  assert.throws(set("leader='another'"), /delegation/);
+  assert.throws(set("binding='another'"), /delegation/);
+  assert.throws(set("passing=2"), /delegation/, "no such policy");
+  assert.throws(
+    () =>
+      s.db
+        .prepare(`INSERT INTO team_worker_grants(id,run,task,revision,leader,binding,reuse,choices,simultaneous,total,created,expires,continues,passing)
+        VALUES ('made','r','t',1,'d','b','[]','[]',1,1,1,2,1,1)`)
+        .run(),
+    /delegation/,
+  );
+  // Marked as the policy that stands allows: still nobody's but its leader's without the act that names the next one.
+  set("passing=1")();
+  assert.throws(set("leader='another', binding='another', passing=NULL"), /delegation/);
+  // The mark is taken back, or the delegation ends: neither needs an act.
+  set("passing=NULL")();
+  s.db.prepare("UPDATE team_autonomy SET withdrawn_at=? WHERE run=?").run(s.status.now, s.scope.run);
+  assert.throws(set("passing=1"), /delegation/, "the policy was withdrawn");
+
+  // Without the tick it can't be marked at all.
+  const other = await setup();
+  allow(other);
+  const plain = await other.grant();
+  assert.throws(() => other.db.prepare("UPDATE team_worker_grants SET passing=1 WHERE id=?").run(plain), /constraint|delegation/i);
+  assert.throws(() => other.db.prepare("UPDATE team_worker_grants SET continues=1 WHERE id=?").run(plain), /delegation/);
+});
+
+test("a handing on that is refused in its last step leaves the delegation with the leader it was given to, as usable as it was", async () => {
+  const s = await setup();
+  allow(s);
+  const grant = await s.grant({ continues: true });
+  const before = kept(s, grant);
+  const real = s.workers.passed.bind(s.workers);
+  s.workers.passed = (run, designation) => {
+    real(run, designation);
+    throw new Error("the last step");
+  };
+  await assert.rejects(handOn(s), /the last step/);
+  assert.deepEqual([kept(s, grant), s.runs.run(s.scope.run)!.leader, s.noted("worker-grant-passed")], [before, s.scope.designation, []]);
+  assert.equal((await s.start(grant)).state, "waiting");
+});
+
+test("a start the former leader had on its way when the run was handed on is held for the owner and keeps its place against the successor", async () => {
+  const s = await setup();
+  allow(s);
+  const grant = await s.grant({ continues: true, total: 2 });
+  let next = "";
+  s.status.open = async () => {
+    next = await handOn(s);
+    return "fresh";
+  };
+  const answer = await s.start(grant);
+  assert.deepEqual([answer.state, held(s, answer.id)], ["quarantined", "quarantined"]);
+  const act = leading(s, next);
+  assert.deepEqual((await act({ action: "list" })).limits, { simultaneous: 1, total: 2, open: 1, started: 1 });
+  assert.equal((await act({ action: "create", grant, provider: "sample", model: "permitted" })).code, "worker-limit");
+  assert.equal(s.status.launches, 1);
+});
+
+test("a restart between the handing on and the successor's first call changes nothing of it: its choices are compared then, and one that changed meanwhile is retired", async () => {
+  for (const changed of [false, true]) {
+    const s = await setup();
+    allow(s);
+    const grant = await s.grant({ continues: true });
+    const next = await handOn(s);
+    const again = s.make();
+    if (changed) s.status.installation = "build-2";
+    const act = leading(s, next, "next", again);
+    const list = await act({ action: "list" });
+    assert.deepEqual([list.grant, list.choices?.[0].available], [grant, !changed]);
+    const made = await act({ action: "create", grant, provider: "sample", model: "permitted" });
+    assert.deepEqual([made.state, made.code, s.status.launches], changed ? [undefined, "choice-unavailable", 0] : ["waiting", undefined, 1]);
+    assert.equal((await leading(s, s.scope.designation, "leader", again)({ action: "list" })).ok, false);
+  }
+});
+
+test("a comparison the former leader's call began holds nothing for the successor: its own first call has the choices compared again", async () => {
+  const s = await setup();
+  allow(s);
+  const grant = await s.grant({ continues: true });
+  const again = s.make();
+  let next = "";
+  s.status.during.models = async () => {
+    s.status.during.models = undefined;
+    next = await handOn(s, "next", again);
+  };
+  assert.equal((await s.acting(again)({ action: "list" })).ok, false, "it leads no more by the time its client answers");
+  const reads = s.status.reads;
+  assert.equal(s.noted("worker-grant-resumed").length, 0);
+  const list = await leading(s, next, "next", again)({ action: "list" });
+  assert.deepEqual([list.grant, s.status.reads, s.noted("worker-grant-resumed").length], [grant, reads + 1, 1]);
+});
+
+test("going back to before the delegation was handed on, or to after it, leaves it live for nobody", async (t) => {
+  for (const taken of ["before", "after"] as const) {
+    const dir = tempDir(t, "ac-worker-passed-");
+    const ledger = join(dir, LEDGER);
+    const s = await setup(false, [], ledger);
+    allow(s);
+    const grant = await s.grant({ continues: true, total: 2 });
+    const checkpoint = join(dir, "checkpoint.db");
+    if (taken === "before") await copyLedger(ledger, checkpoint);
+    const next = await handOn(s);
+    if (taken === "after") await copyLedger(ledger, checkpoint);
+    const first = await leading(s, next)({ action: "create", grant, provider: "sample", model: "permitted" });
+    assert.equal(first.state, "waiting");
+    s.db.close();
+
+    const r = await goBack(dir, checkpoint);
+    const row = kept(r, grant);
+    assert.deepEqual([row.revoked !== null, row.passing, row.continues], [true, null, 1], taken);
+    assert.equal(held(r, first.id), "quarantined", taken);
+    for (const [designation, who] of [
+      [s.scope.designation, "leader"],
+      [next, "next"],
+    ]) {
+      const asked = await leading(r, designation, who)({ action: "create", grant, provider: "sample", model: "permitted" });
+      assert.equal(asked.ok, false, `${taken}, ${who}`);
+    }
+    assert.equal(r.status.launches, 0, taken);
+    r.db.close();
+  }
+});

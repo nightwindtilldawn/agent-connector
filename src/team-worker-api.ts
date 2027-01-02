@@ -20,6 +20,8 @@ const policy = z.strictObject({
   minutes: z.number().int().min(1).max(WORKER_MINUTES.window),
   simultaneous: z.number().int().min(1).max(4),
   total: z.number().int().min(1).max(12),
+  // The owner's word that whoever the run's own policy makes its leader may go on with it (docs/team-workers.md, "When the leader changes").
+  continues: z.literal(true).optional(),
 });
 const owner = z.discriminatedUnion("action", [
   policy,
@@ -61,6 +63,15 @@ export type SessionAction = WorkerAction & { headless?: true; resumes?: string }
  * longer so, and nothing was done. `not-resumed`: one fixed word for why, as the run's history has it.
  */
 export type ReviewerRound = { outcome: "off" | "changed" | "resumed" } | { outcome: "not-resumed"; reason: string };
+/**
+ * What a handoff of a run under its own policy asks of its worker delegations (TeamAutonomy.failover), both inside the
+ * transaction that hands the run on. TeamWorkers is it. `passing`: before the leader changes, under that revision of
+ * the policy. `passed`: once the run is led under `designation` and the act that says so is written.
+ */
+export interface PassingDelegations {
+  passing(run: string, revision: number): void;
+  passed(run: string, designation: string): void;
+}
 export type WorkerPolicy = z.infer<typeof policy>;
 export type WorkerOwner = z.infer<typeof owner>;
 export function ownerCommand(input: unknown): WorkerOwner | undefined {
@@ -86,6 +97,8 @@ export interface WorkerView {
     retired: { id: string; model: string; reason: string }[];
     /** Choices of this grant the owner ticked an unconfirmed model for. That stands and ends with this grant, whatever is accepted for the run. */
     ticked: { id: string; model: string }[];
+    /** Whether the owner let it go on with the leader the run's own policy names. */
+    continues: boolean;
   }[];
   /** What each created worker's records named as its model, for choices whose model is confirmed after a first turn. */
   models: { creation: string; id: string; model: string; ran: string; same: boolean }[];

@@ -101,7 +101,7 @@ test("Unattended check: it names what stops a run as the run stands, each line o
     assert.equal(lineOf(c, "turns-run-out")?.says, `${40 - used} of 40 turns are left. When they are used the run stops: nobody but you raises its limit.`);
 
     // The owner gives a third session a reviewer's role and the arbiter's: both lines are gone. In their place is what
-    // is true of any arbiter: nothing gives it a turn. Nothing else moved.
+    // is true of any arbiter under a policy that lets the run wake none: it gets no turn. Nothing else moved.
     await another(h, team, THIRD, "Third", ["reviewer", ARBITER]);
     c = await check(h, run.id);
     assert.deepEqual(ids(c, "if"), ["turns-run-out", "policy-steps", "claims-kept", "arbiter-own-turn", "stopped-kept"]);

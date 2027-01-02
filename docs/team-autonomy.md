@@ -39,6 +39,7 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
 | `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
 | `coordinatorWakes` | For a workstream's run: the most times it pays a turn to wake the project's coordinator ([Waking the coordinator](#waking-the-coordinator)) | 0 (off), or up to 20 |
+| `arbiterWakes` | The most times the run pays a turn to wake an arbiter its leader asked. Does nothing without `reviewRounds` ([Waking an arbiter](#waking-an-arbiter)) | 0 (off), or up to 20 |
 | `adoption` | The leader may bring a task that is already under way into the run, as it is, one at a time. A disputed task stays where it is and waits for the owner ([Adoption by the run's leader](team-adoption.md#by-the-runs-leader)) | Off unless set |
 
 Every field is off when it is left out. A policy with only `minutes` allows no act. It changes one thing about who is
@@ -75,6 +76,10 @@ stands, and extends none: nothing is done under it until each of its choices was
 reviewed, and nothing is started again on a guess ([After a restart](team-workers.md#after-a-restart)). A choice
 that reads differently needs the owner again. Going back to a checkpoint is something else: it ends every delegation,
 and what was started under one still counts ([After going back to a checkpoint](team-workers.md#after-going-back-to-a-checkpoint)).
+
+It ends with its leader. Only where the owner ticked it in the delegation does it go on, with the same limits and
+end, and only with the session this policy makes the leader
+([When the leader changes](team-workers.md#when-the-leader-changes)).
 
 ## What is done under it
 
@@ -354,6 +359,33 @@ counts them. A turn whose tokens aren't known is counted as not measured, never 
 over: when its log says so, or, where a client's log has no end for a turn, as soon as that client is seen idle. What is
 counted at the moment the session's next turn begins is that turn's.
 
+## Waking an arbiter
+
+Off unless the owner sets `arbiterWakes` for a run, next to the coordinator's term in the form. An
+[arbiter](team-review-rounds.md#arbitration) has no part in the run that asks it, so without this it reads what it is
+asked when it next has a turn of its own. With it the run may start that turn and pays for it, by the rules of the
+coordinator's wake-ups: one of the run's own turns for each, within its turn limit, at most the number over the whole
+run. One that definitely never arrived gives its turn and its place back. One nobody can tell of keeps both, and is
+never sent again. It works in both modes, for a whole project's run and for a workstream's.
+
+| Reason | Arises when | Gone when |
+| --- | --- | --- |
+| `arbitration-asked` | The leader asked this session to rule. Once for each request. A policy that allows it asks again for the requests that are open then | It was ruled on, its time passed, its hold ended or went to the owner, or the session could no longer rule. It waits while the run is paused, and while the session has a part in another run |
+| `arbitration-answered` | For the run's leader: the arbiter ruled, or its time passed. An ordinary wake-up of the leader, which doesn't count against `arbiterWakes` | The leader read it, or, after a time that passed, the task is no longer held or somebody else was asked |
+
+- **The arbiter gets nothing by being woken.** It isn't added to the run, leads nothing and may do what it could do
+  before: read the request and rule on it. The wake-up is a fixed sentence that names `team_run`. A session whose
+  client doesn't offer that tool isn't woken: the wake-up waits as `not-ready`.
+- **What is asked is asked again** when the wake-up is decided, when the turn is reserved and right before the
+  handoff: the request, the policy, the count, and that the session still holds the role and had no part in the work.
+  Storage proves at the charge that the turn belongs to the run that asked. Where one of these doesn't hold, nothing is
+  sent and the turn comes back.
+- **A session at work isn't sent a second prompt.** `list_tasks` says what waits under `arbitration`, in the turn it has.
+- **The leader is told at once what to expect.** The answer to `arbitrate` says in `wakesArbiter` whether the arbiter
+  is woken and how many wake-ups are left, or why it isn't.
+- **A time that passes is written by the engine's own pass**, for every run, whatever its policy says of wake-ups, and
+  also after a restart.
+
 ## What it never does
 
 - It never spends anything and never changes billing. A turn limit counts deliveries. Whether a delivery may cost
@@ -385,8 +417,9 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
 ## Limits
 
 - No session is created to lead a run. Where nobody that exists can lead, the run waits for the owner.
-- A successor isn't given the [worker delegation](team-workers.md) the earlier leader asked for. That grant is bound
-  to the designation that asked, so the successor asks the owner again.
+- A successor isn't given the [worker delegation](team-workers.md) the earlier leader had, unless the owner ticked
+  that in the delegation itself ([When the leader changes](team-workers.md#when-the-leader-changes)). Otherwise it
+  asks the owner again.
 - A session's identity is the one last observed for it, within the time those records are kept. One that hasn't
   called within it isn't known, and the engine doesn't choose it by itself.
 - A run is handed only to a session whose client is connected and has reported the current tool list. A session

@@ -97,6 +97,19 @@ A worker that was created before the restart and still waits is offered work onl
 
 What is written down to compare with (`team_worker_grants.pins`) is given to no agent and no page. It approves nothing: only a choice the grant itself names is compared.
 
+### When the leader changes
+
+A delegation is the leader's it was given to. It ends in the statement that changes the run's leader: a start that waits is held for the owner, and the next leader asks for a delegation of its own.
+
+The owner can tick one exception in the delegation itself, off by default: **Whoever this run's own policy makes its leader may go on with this delegation.** It applies only when the engine hands the run on under a [Team autonomy](team-autonomy.md#when-the-leader-is-gone) policy that stands, because the leader is gone.
+
+- **The same delegation goes on**, in the transaction that hands the run on: its id, task, choices, listed sessions, bounds, starts used and end are as they were. Nothing is added, and no client is asked. The run's history says so once (`worker-grant-passed`).
+- **Nothing is held for the successor.** At its first `team_workers` call each choice is compared with what the owner reviewed, as after a restart. One that reads differently is retired.
+- **Anybody else gets nothing.** With the tick or without, the delegation ends where the owner or the project's coordinator names the next leader, where the owner removes the leader or ends its access, and where the run ends. The ledger itself refuses to change a delegation's leader without the engine's own act for that change, under the policy that stood.
+- **It ends there where it couldn't be used at that moment**: it ran out, the run has no turn left, its task changed or left the workstream, or the successor is a worker a delegation started.
+- **The former leader is refused** when it returns, under the designation it had and under the new one. The run goes back to it with the delegation only by another handoff of the engine's.
+- A worker that waits can be offered the task by the successor. An offer the former leader made that nobody took ends with its role, and the worker keeps its place until the successor retires it or the owner releases it. A start that was on its way to its client is held for the owner.
+
 ### After going back to a checkpoint
 
 Putting an earlier ledger back ([development coordination](development-coordination.md)) is no restart. A delegation was given for the ledger as it was, and that ledger isn't there any more.

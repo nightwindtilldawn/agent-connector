@@ -4,7 +4,7 @@ import type { Db } from "./db.ts";
  * Whether a session had a part in a task's work or in its run, as storage reads it: it holds or held a claim on the
  * task, took a review of it, is named on it as worker or reviewer, or leads or led the run. `a` is an arbitration's row.
  */
-const TOOK_PART = (a: string) => `
+export const TOOK_PART = (a: string) => `
   EXISTS (SELECT 1 FROM work_claims c WHERE c.task = ${a}.task AND c.session = ${a}.session)
   OR EXISTS (SELECT 1 FROM work_reviews v WHERE v.task = ${a}.task AND v.session = ${a}.session)
   OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.task = ${a}.task AND ${a}.session IN (t.agent, t.reviewer))
@@ -15,7 +15,7 @@ const TOOK_PART = (a: string) => `
      WHERE e.run = ${a}.run AND e.action IN ('start', 'set-leader') AND d.session = ${a}.session)`;
 
 /** Whether the designation an arbitration names is the arbiter's own, live, in the run's project, and grants arbitrating. */
-const MAY_ARBITRATE = (a: string) => `
+export const MAY_ARBITRATE = (a: string) => `
   EXISTS (
     SELECT 1 FROM work_designations d JOIN team_runs r ON r.id = ${a}.run AND r.project = d.project
      WHERE d.id = ${a}.designation AND d.session = ${a}.session AND d.state = 'live'

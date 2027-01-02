@@ -64,6 +64,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   actsMax: 40,
   reviewRounds: 0,
   coordinatorWakes: 0,
+  arbiterWakes: 0,
   adoption: false,
   withdrawnAt: null,
   ...more,
@@ -464,6 +465,28 @@ test("under a choice of who leads, what the session lacks and who could instead 
   assert.match(panel, /return said && <FieldMessage tone=\{said\.tone\}>\{said\.text\}<\/FieldMessage>;/);
 });
 
+test("waking an arbiter is off until the owner ticks it, only with review rounds the leader manages, within the engine's own limits", () => {
+  const sent = (draft: ReturnType<typeof draftOf>) => {
+    const write = writeOf(draft, { id: "r1" }, 2, true);
+    return "body" in write ? write.body.arbiterWakes : write.error;
+  };
+  assert.deepEqual({ ...AUTONOMY_FORM.arbiterWakes }, { ...AUTONOMY_LIMITS.arbiterWakes });
+  assert.deepEqual([draftOf(null, 0).wakeArbiter, draftOf(policy(), 0).wakeArbiter, sent(draftOf(policy(), 0))], [false, false, 0]);
+  // What stands is shown and sent back as it is. Without the leader's rounds nobody asks an arbiter, and off is sent.
+  const on = draftOf(policy({ reviewRounds: 2, arbiterWakes: 4 }), 0);
+  assert.deepEqual([on.wakeArbiter, on.arbiterWakes, sent({ ...on, acts: "12" })], [true, "4", 4]);
+  assert.deepEqual([sent({ ...on, wakeArbiter: false }), sent({ ...on, leaderRounds: false })], [0, 0]);
+  for (const arbiterWakes of ["", "0", "21", "1.5"]) assert.match(String(sent({ ...on, arbiterWakes })), /1 to 20 wake-ups of an arbiter/);
+  assert.equal(draftOf(policy({ reviewRounds: 2, arbiterWakes: 4, withdrawnAt: 5 }), 0).wakeArbiter, false);
+  const says = (more: Partial<AutonomyPolicy>) => autonomyAllows(policy(more), name).join(" ");
+  assert.match(says({ reviewRounds: 2, arbiterWakes: 4 }), /arbiter the leader asks is woken for it: at most 4 times, each for one of this run's turns/);
+  assert.match(says({ reviewRounds: 2 }), /isn't woken for it/);
+  assert.doesNotMatch(says({ arbiterWakes: 4 }), /arbiter/);
+  // The tick is the panel's own, shown with the leader's rounds and in no other case.
+  assert.match(panel, /\{form\.leaderRounds && \(\s*<Checkbox\s+label="Wake an arbiter the leader asks"/);
+  assert.match(panel, /\{form\.leaderRounds && form\.wakeArbiter && \(\s*<NumberField\s+label="Wake arbiters, at most"/);
+});
+
 test("waking the coordinator is off until the owner ticks it, for a workstream's run alone, within the engine's own limits", () => {
   const scoped = { workstream: "w1", role: "team-leader", label: "Team leader", actions: ["offer", "propose"] };
   const sent = (draft: ReturnType<typeof draftOf>) => {
@@ -503,6 +526,8 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     acts: "40",
     leaderRounds: false,
     rounds: "2",
+    wakeArbiter: false,
+    arbiterWakes: "3",
     wakeCoordinator: false,
     wakes: "5",
     adoption: false,
@@ -523,6 +548,8 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     acts: "40",
     leaderRounds: false,
     rounds: "2",
+    wakeArbiter: false,
+    arbiterWakes: "3",
     wakeCoordinator: false,
     wakes: "5",
     adoption: false,
@@ -573,6 +600,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       actsMax: 40,
       reviewRounds: 0,
       coordinatorWakes: 0,
+      arbiterWakes: 0,
       adoption: false,
     },
   });
@@ -633,6 +661,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       actsMax: 40,
       reviewRounds: 0,
       coordinatorWakes: 0,
+      arbiterWakes: 0,
       adoption: false,
     },
   });
@@ -670,6 +699,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "actsMax",
     "reviewRounds",
     "coordinatorWakes",
+    "arbiterWakes",
     "adoption",
   ]);
   // A run that doesn't exist yet has no leader whose role could be named: nothing of handing it on goes with a start.

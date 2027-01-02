@@ -107,6 +107,9 @@ function Panel({ run, disabled, onChange }: Props) {
                 <CardHelp>
                   Up to {g.simultaneous} temporary workers at once and {g.total} total in the run. Current offers and claims follow their own rules.
                 </CardHelp>
+                <CardHelp>
+                  {g.continues ? "Goes on with whoever this run’s own policy makes its leader." : "Ends if another session takes over as the run’s leader."}
+                </CardHelp>
                 <Actions>
                   <Button disabled={busy} subject={g.id} onClick={() => send({ action: "revoke", grant: g.id, run })}>
                     Revoke delegation
@@ -143,6 +146,7 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
   const [simultaneous, cap] = useState("1");
   const [total, limit] = useState("1");
   const [replacement, allowReplacement] = useState<string | null>(null);
+  const [continues, goOn] = useState(false);
   const approved = reuse.filter((s) => task.candidates.some((c) => c.session === s));
   const command: Owner = {
     action: "grant",
@@ -157,6 +161,7 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
     simultaneous: Number(simultaneous),
     total: Number(total),
     replace: replacement,
+    ...(continues && { continues: true as const }),
   };
   return (
     <CardSection>
@@ -214,6 +219,13 @@ function Grant({ view, task, disabled, send }: { view: State; task: Task; disabl
         unit="minutes"
         value={minutes}
         onChange={(e) => duration(e.target.value)}
+      />
+      <Checkbox
+        label="Whoever this run’s own policy makes its leader may go on with this delegation"
+        help="Only a session that takes over under the run’s “Without asking” allowance, with the same limits and end. Without this, and for a leader you or a coordinator name, the delegation ends with the leader it is given to."
+        checked={continues}
+        onChange={(e) => goOn(e.target.checked)}
+        consent
       />
       <Actions>
         <Button

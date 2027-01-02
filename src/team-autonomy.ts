@@ -53,11 +53,13 @@ import {
 import type { Db } from "./db.ts";
 import { logOnce } from "./log-once.ts";
 import { meetsTrust, sessionKey } from "./messaging/principal.ts";
+import { ARBITER_WAKES_MAX } from "./team-arbiter-wakes-schema.ts";
 import { COORDINATOR_WAKES_MAX } from "./team-coordinator-wakes-schema.ts";
 import { adoptionsOf } from "./team-adoption.ts";
 import { handoffsUsed } from "./team-handoffs.ts";
 import { HANDOFF_LIMITS } from "./team-handoffs-schema.ts";
 import type { HeadlessSessions } from "./team-headless.ts";
+import type { PassingDelegations } from "./team-worker-api.ts";
 import { bars, type LeadTarget, type TeamLeadership } from "./team-leadership.ts";
 import { type ProviderStop, usageSpent } from "./team-provider-stops.ts";
 import type { TeamRuns } from "./team-runs.ts";
@@ -81,6 +83,8 @@ export const AUTONOMY_LIMITS = {
   reviewRounds: { min: 2, max: 5, default: 2 },
   /** Wake-ups of the project's coordinator a run may pay for, over the whole run (0 is off): the default is for the page's own switch. */
   coordinatorWakes: { min: 1, max: COORDINATOR_WAKES_MAX, default: 5 },
+  /** Wake-ups of arbiters the run's leader asked, over the whole run (0 is off): the default is for the page's own switch. */
+  arbiterWakes: { min: 1, max: ARBITER_WAKES_MAX, default: 3 },
   /** Handoffs a run's leader may make under one revision, where this engine carries them at all (src/team-handoffs.ts). 0 is off. */
   reassignments: { max: HANDOFF_LIMITS.max },
 } as const;
@@ -136,6 +140,12 @@ const written = z.strictObject({
    * unless the owner says a number, for every run by itself: a policy written without it wakes nobody.
    */
   coordinatorWakes: z.number().int().min(0).max(AUTONOMY_LIMITS.coordinatorWakes.max).default(0),
+  /**
+   * How many times the run may wake an arbiter its leader asked, on its own turns (src/team-arbiter-wakes.ts). Off
+   * unless the owner says a number: a policy written without it wakes nobody. It lets no leader ask by itself: that
+   * is `reviewRounds`.
+   */
+  arbiterWakes: z.number().int().min(0).max(AUTONOMY_LIMITS.arbiterWakes.max).default(0),
   /** Off unless the owner says so: a policy written without it lets no leader adopt a task (src/team-adoption.ts). */
   adoption: z.boolean().default(false),
   /**
@@ -169,6 +179,7 @@ interface PolicyRow {
   acts_max: number;
   review_rounds: number;
   coordinator_wakes: number;
+  arbiter_wakes: number;
   adopts: number;
   /** Not there in a ledger from before the version that added it: such a policy says nothing of handoffs. */
   reassignments?: number;
@@ -191,6 +202,7 @@ const policyOf = (r: PolicyRow): AutonomyPolicy => ({
   actsMax: Number(r.acts_max),
   reviewRounds: Number(r.review_rounds),
   coordinatorWakes: Number(r.coordinator_wakes),
+  arbiterWakes: Number(r.arbiter_wakes),
   adoption: Number(r.adopts) === 1,
   ...(Number(r.reassignments ?? 0) > 0 && { reassignments: Number(r.reassignments) }),
   withdrawnAt: r.withdrawn_at === null ? null : Number(r.withdrawn_at),
@@ -413,6 +425,12 @@ export class TeamAutonomy {
    * reviewer that is gone is replaced under the policy, or waits for the owner, as before.
    */
   headless?: HeadlessSessions;
+  /**
+   * The run's worker delegations, set beside `headless`. A handoff of a workstream's run asks it about those the owner
+   * let go on with a leader named here (docs/team-workers.md, "When the leader changes"). Without it each ends with
+   * its leader, as it does with any other change of leader.
+   */
+  delegations?: PassingDelegations;
 
   constructor(db: Db, deps: TeamAutonomyDeps) {
     this.db = db;
@@ -640,8 +658,8 @@ export class TeamAutonomy {
     const more = command.reassignments > 0 ? { column: ", reassignments", mark: ", ?", value: [command.reassignments] } : { column: "", mark: "", value: [] };
     this.db
       .prepare(
-        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, replaces_stopped, grace_ms, acts_max, review_rounds, coordinator_wakes, adopts${more.column})
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${more.mark})`,
+        `INSERT INTO team_autonomy(run, revision, written_at, until, workers, reviewers, standby, succession, scoped_handoff, end_claims, replaces_stopped, grace_ms, acts_max, review_rounds, coordinator_wakes, arbiter_wakes, adopts${more.column})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${more.mark})`,
       )
       .run(
         run.id,
@@ -659,6 +677,7 @@ export class TeamAutonomy {
         command.actsMax,
         command.reviewRounds,
         command.coordinatorWakes,
+        command.arbiterWakes,
         command.adoption ? 1 : 0,
         ...more.value,
       );
@@ -695,6 +714,8 @@ export class TeamAutonomy {
             reviewRounds: policy.reviewRounds,
             // How many times this run may wake the project's coordinator, each on one of its own turns. 0: it can't.
             coordinatorWakes: policy.coordinatorWakes,
+            // How many times this run may wake an arbiter its leader asks, each on one of its own turns. 0: it can't.
+            arbiterWakes: policy.arbiterWakes,
             // Whether this leader may adopt a task that is already under way in the run's part of the project.
             adoption: policy.adoption,
             // Only where the owner allowed handoffs and this engine carries them: how many, and how many are left.
@@ -1495,6 +1516,8 @@ export class TeamAutonomy {
           passedOver.push({ session: to, listed, lacks: [lacks] });
           throw new ClaimError(NOT_ELIGIBLE, lacks.says);
         }
+        // Nothing has ended yet: what the owner let go on with this leader's successor is told from what ends with it.
+        this.delegations?.passing(run.id, policy.revision);
       };
       try {
         const allowed = {
@@ -1529,6 +1552,7 @@ export class TeamAutonomy {
             // `chosen` says by which of the owner's two permissions it was named.
             const detail = { from: was, to, fromDesignation: led, toDesignation, chosen: listed ? "listed" : "familiar", ...(scope && { scope }) };
             this.record(run.id, policy.revision, "failover", null, detail, reason, at);
+            this.delegations?.passed(run.id, toDesignation);
           },
         };
         // A workstream's run is led under a scoped grant: its successor is given that grant, for that workstream.

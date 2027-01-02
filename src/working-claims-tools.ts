@@ -312,6 +312,8 @@ export function workingStateTools(
   development?: Pick<Development, "asks">,
   /** What waits for this caller between a run and the project's coordinator (src/team-coordinator-wakes.ts), or null. */
   coordination?: (caller: AgentCaller, project: string, leads: { id: string; designation: string } | null) => object | null,
+  /** The same between a run and an arbiter its leader asked (src/team-arbiter-wakes.ts). */
+  arbitration?: (caller: AgentCaller, project: string, leads: { id: string; designation: string } | null) => object | null,
 ): AgentTool[] {
   /**
    * What a tool says where an approved plan of a team run can decide what is otherwise the owner's alone. A tool list
@@ -353,6 +355,7 @@ export function workingStateTools(
         const branches = view.project ? development?.asks(callerOf(call)) : null;
         const decisions = view.project ? coordination?.(callerOf(call), view.project, view.run ?? null) : null;
         const attention = view.tasks.flatMap((t) => t.overseen?.needsAttention ?? []);
+        const rulings = view.project ? arbitration?.(callerOf(call), view.project, view.run ?? null) : null;
         return {
           project: view.project,
           agentClaims: view.mode,
@@ -395,6 +398,8 @@ export function workingStateTools(
           ...(branches && { development: branches }),
           // For the project's coordinator and a run's leader, and only while a decision or an answer waits for it.
           ...(decisions && { coordination: decisions }),
+          // For an arbiter and the leader that asked it, where the run pays for waking them, and only while something waits.
+          ...(rulings && { arbitration: rulings }),
         };
       },
     },

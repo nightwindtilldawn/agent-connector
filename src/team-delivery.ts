@@ -2,6 +2,7 @@
 import type { Db } from "./db.ts";
 import type { DeliveryIntent, DeliveryRequest, LimitRefusal, RecipientPlace } from "./messaging/limiters.ts";
 import { sessionKey } from "./messaging/principal.ts";
+import { arbitratingWake, stillArbitrating } from "./team-arbiter-wakes-schema.ts";
 import { attendingWake, stillAttending } from "./team-coordinator-wakes-schema.ts";
 import { executionMode, participantRuns, participationEpoch } from "./team-execution.ts";
 import { readTransaction } from "./transaction.ts";
@@ -15,10 +16,21 @@ type Endpoints = {
   sender_epoch: number;
 };
 
-/** `attend_*`: only on a wake-up of the project's coordinator, which takes part in no run (src/team-coordinator-wakes-schema.ts). */
-type Binding = Endpoints & { single_run: string | null; attend_run: string | null; attend_wake: string | null; attend_revision: number | null };
+/**
+ * `attend_*`: only on a wake-up of a session that takes part in no run: the project's coordinator
+ * (src/team-coordinator-wakes-schema.ts), or with `attend_arbitration` an arbiter that was asked to rule
+ * (src/team-arbiter-wakes-schema.ts).
+ */
+type Binding = Endpoints & {
+  single_run: string | null;
+  attend_run: string | null;
+  attend_wake: string | null;
+  attend_revision: number | null;
+  attend_arbitration: string | null;
+};
 const ENDS = ["recipient", "run", "recipient_epoch", "sender", "sender_run", "sender_epoch", "single_run"] as const;
 const ATTENDED = ["attend_run", "attend_wake", "attend_revision"] as const;
+const NOBODY = { attend_run: null, attend_wake: null, attend_revision: null, attend_arbitration: null };
 
 // If just one endpoint participates, the other may be charged by its project's single run. Keep that
 // context in either direction of the exchange. A run-less project must stay run-less through a hold.
@@ -30,7 +42,7 @@ function bind(db: Db, b: Endpoints, place: RecipientPlace, before?: SingleRun[])
   const other = mixed(b) ? (b.sender_run ? place.where() : place.whereFrom?.()) : null;
   const project = other?.projects.length === 1 && other.project === other.projects[0] ? other.project : null;
   const row = !project ? undefined : before ? before.find((r) => r.project === project) : db.prepare(singles + " AND project = ?").get(project);
-  return { ...b, single_run: typeof row?.id === "string" ? row.id : null, attend_run: null, attend_wake: null, attend_revision: null };
+  return { ...b, single_run: typeof row?.id === "string" ? row.id : null, ...NOBODY };
 }
 
 const changed = (): LimitRefusal => ({
@@ -119,15 +131,21 @@ export function captureDelivery(db: Db, intent: DeliveryIntent): (id: string, pl
         WHERE w.id = ? AND w.recipient = ? AND w.state = 'waiting' AND r.state <> 'ended'`)
         .get(intent.noticeKey, b.recipient) as { run: string; project: string } | undefined;
       const scoped = !!wake && executionMode(db, wake.project) === "workstreams";
-      // The one notice a run of its own workstream may send outside itself: to the project's coordinator, for what the
-      // coordinator alone decides, where the owner let that run pay for it. Everything else goes by membership.
-      const attends = scoped && !b.run ? attendingWake(db, intent.noticeKey, b.recipient, intent.now ?? Date.now()) : null;
+      // The two notices a run of its own workstream may send outside itself, where the owner let that run pay for them:
+      // to the project's coordinator, for what the coordinator alone decides, and to an arbiter its leader asked to
+      // rule. Everything else goes by membership. Without independent workstreams there is no membership to go by, and
+      // an arbiter's is proved in the same way: whoever pays for it is never taken from where its session works.
+      const at = intent.now ?? Date.now();
+      const attends =
+        wake && !b.run
+          ? ((scoped ? attendingWake(db, intent.noticeKey, b.recipient, at) : null) ?? arbitratingWake(db, intent.noticeKey, b.recipient, at))
+          : null;
       if (attends) Object.assign(b, attends);
       else if ((b.run || scoped) && wake?.run !== b.run) return changed();
     }
     if (!initial(b)) {
-      // Only a coordinator's wake-up names what it attends. Every other binding is written as it always was.
-      const columns = [...ENDS, ...(b.attend_run ? ATTENDED : [])];
+      // Only a coordinator's or an arbiter's wake-up names what it attends. Every other binding is written as it always was.
+      const columns = [...ENDS, ...(b.attend_run ? ATTENDED : []), ...(b.attend_arbitration ? (["attend_arbitration"] as const) : [])];
       db.prepare(`INSERT INTO team_delivery_bindings(message, ${columns.join(", ")}) VALUES (?${", ?".repeat(columns.length)})`).run(
         message,
         ...columns.map((column) => b[column]),
@@ -149,10 +167,14 @@ export function deliveryBinding(db: Db, request: DeliveryRequest): Binding | Lim
   const b = bind(db, current, request);
   const old = stored(db, request.messageId);
   if (!matches(b, old)) return changed();
-  // A coordinator's wake-up names no membership to compare. What allowed it is proved again in full instead.
+  // A coordinator's or an arbiter's wake-up names no membership to compare. What allowed it is proved again in full instead.
   if (old?.attend_run && old.attend_wake && old.attend_revision !== null) {
     const attends = { attend_run: old.attend_run, attend_wake: old.attend_wake, attend_revision: Number(old.attend_revision) };
-    return stillAttending(db, attends, request.messageId, b.recipient, request.now) ? { ...b, ...attends } : changed();
+    const ruling = old.attend_arbitration ? { ...attends, attend_arbitration: old.attend_arbitration } : null;
+    const still = ruling
+      ? stillArbitrating(db, ruling, request.messageId, b.recipient, request.now)
+      : stillAttending(db, attends, request.messageId, b.recipient, request.now);
+    return still ? { ...b, ...(ruling ?? attends) } : changed();
   }
   return b;
 }
@@ -166,12 +188,13 @@ export function validateDelivery(db: Db, request: DeliveryRequest): LimitRefusal
 
 /** A live association is not a substitute for proving where its session works now. */
 export function placementRefusal(db: Db, b: Binding, request: DeliveryRequest): LimitRefusal | null {
-  // The run that pays for a coordinator's wake-up is in the recipient's project, as the recipient's own run would be.
+  // The run that pays for a coordinator's or an arbiter's wake-up is in the recipient's project, as the recipient's own
+  // run would be. Only an arbiter's may be the project's single run: every other of these names a membership.
   const its = b.run ?? b.attend_run;
   for (const run of [its, b.sender_run]) {
     if (!run) continue;
     const current = db.prepare("SELECT project FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as { project: string } | undefined;
-    if (!current || executionMode(db, current.project) !== "workstreams") return changed();
+    if (!current || (!b.attend_arbitration && executionMode(db, current.project) !== "workstreams")) return changed();
   }
   const placed = (run: string, where: ReturnType<DeliveryRequest["where"]> | undefined) =>
     where &&

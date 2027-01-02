@@ -46,6 +46,7 @@ import { usedUpUntil, type UsageWindow } from "./team-provider-stops.ts";
 import { workerDelegations } from "./team-workers.ts";
 import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
+import { ArbiterWakes } from "./team-arbiter-wakes.ts";
 import { CoordinatorWakes } from "./team-coordinator-wakes.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
 import { agentsLeftBehind, freeDiskMb as freeDisk, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
@@ -311,6 +312,13 @@ export function composeEngine({
     },
     wakes: teamWakes,
   });
+  // Waking an arbiter a run's leader asked, in the same way and off in the same way. The review rounds and the policies
+  // are made further down and only asked when something happens.
+  const arbiterWakes = new ArbiterWakes(db, {
+    rounds: { waits: (id, at) => reviewRounds.waits(id, at) },
+    autonomy: { leaderRounds: (run, at) => teamAutonomy.leaderRounds(run, at) },
+    wakes: teamWakes,
+  });
   // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a
   // list_tasks answer showed it.
   const [stands, shows] = [
@@ -321,8 +329,9 @@ export function composeEngine({
         (run, task) => workClaims.leaderBlind(run, task),
       ),
       ...coordinatorWakes.stands,
+      ...arbiterWakes.stands,
     },
-    { ...teamShows(db), ...coordinatorWakes.shows },
+    { ...teamShows(db), ...coordinatorWakes.shows, ...arbiterWakes.shows },
   ];
   for (const reason of WAKE_REASONS) {
     teamWakes.stands.register(reason, stands[reason]);
@@ -426,6 +435,7 @@ export function composeEngine({
         coordinates: workClaims.directs(caller)?.project === project,
         leads: leads && { id: leads.id, leader: leads.designation },
       }),
+    (caller, project, leads) => arbiterWakes.waits(project, sessionKey(caller.principal), leads && { id: leads.id, leader: leads.designation }),
   ))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
@@ -532,7 +542,10 @@ export function composeEngine({
     reviews: (agent) => !!offered(agent, "review_task"),
     stop: (session) => teamWakes.providerStop(session),
     inTurn: (session) => teamWakes.inTurn(session, Date.now()),
-    wrote: (run, at) => coordinatorWakes.raise(run, at),
+    wrote: (run, at) => {
+      coordinatorWakes.raise(run, at);
+      arbiterWakes.raise(run, at);
+    },
     qualified: { reassignment: qualified?.proactiveReassignment === true },
     reassigned: (run) => teamHandoffs.of(run),
     onChange: () => engine.emit("change"),
@@ -563,7 +576,13 @@ export function composeEngine({
   });
   // Review rounds a run's leader manages, and arbitration (docs/team-review-rounds.md): off for every run whose policy
   // doesn't say a number for them, and then two change requests in a row wait for the owner as before.
-  const reviewRounds = new ReviewRounds(db, { claims: workClaims, autonomy: teamAutonomy, runs: teamRuns, onChange: () => engine.emit("change") });
+  const reviewRounds = new ReviewRounds(db, {
+    claims: workClaims,
+    autonomy: teamAutonomy,
+    runs: teamRuns,
+    wakes: arbiterWakes,
+    onChange: () => engine.emit("change"),
+  });
   // What a run's leader finds under way outside its run, and adopts where the run's policy says so
   // (docs/team-adoption.md). What it reads of branches is set where development coordination is composed, below.
   const branchesSeen: { by?: DevelopmentSeen } = {};
@@ -588,7 +607,8 @@ export function composeEngine({
           return check && leadersPart(check);
         },
       }),
-      (out) => coordinatorWakes.readByLeader(out),
+      // One action's answer: a leader's status, or what an arbiter is asked to rule on.
+      (out) => coordinatorWakes.readByLeader(out) ?? arbiterWakes.readByArbiter(out),
     ),
   );
   // Development coordination (docs/adr/0010-development-coordination.md): which branches meet, CI, integrations. It reads
@@ -692,6 +712,7 @@ export function composeEngine({
         hold: (task) => standingHold(db, task),
         arbitration: (task) => openArbitration(db, task),
         arbiters: (id, task) => reviewRounds.arbiters(id, task),
+        arbiterWakesLeft: (id, now) => arbiterWakes.room(id, now).left,
         delegations: (id, now) => workerDelegations(db, id, now),
         claimsAsk: (project) => workClaims.claimsAsk(project),
         waits: (id, now) => runWaits(db, id, now),
@@ -724,6 +745,8 @@ export function composeEngine({
     workGuidelines.sweep();
     // What a leader asked the coordinator under an authority whose time has passed is over (src/team-attention.ts).
     teamAttention.sweep();
+    // And a request to an arbiter whose time has passed, whether or not anybody calls (src/team-review-rounds.ts).
+    reviewRounds.sweep();
     try {
       organizer.tick();
     } catch (error) {
@@ -857,6 +880,7 @@ export function composeEngine({
     teamRecipients,
     teamCoordination,
     coordinatorWakes,
+    arbiterWakes,
     turnLogs,
     snapshots,
     teamBaselines,
