@@ -64,6 +64,10 @@
   --radius-pill: 999px; /* badges, switches */
   --border-width: 1px;
 
+  /* A field without a frame (`ui-soft-fields`): its fill, and the line under it. A state changes them on the field. */
+  --field-fill: color-mix(in srgb, var(--color-fg-primary) 8%, transparent);
+  --field-line: var(--color-border-control);
+
   /* Keyboard focus: always an outline in --color-focus-ring, never only a background. */
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px; /* outside a control with its own fill */

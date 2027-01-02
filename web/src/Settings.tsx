@@ -520,7 +520,7 @@ export function SettingsDialog({
             {nav(true)}
           </Dialog>
           <div className="settings-panel" id="settings-panel" ref={panel}>
-            <div className="management-page">
+            <div className="management-page ui-soft-fields">
               {sub || last || (section === "usage" && (usageEntry || source)) ? (
                 <Button variant="quiet" className="manage-back" icon={<ChevronLeftIcon />} onClick={() => backAction.current()}>
                   {section === "usage" && source && last?.id !== "agents"
@@ -585,10 +585,10 @@ export function SettingsDialog({
                       </div>
                     )}
                     {section === "capabilities" && (
-                      <>
+                      <div className="manage-stack ui-soft-actions">
                         <RegistrySettings changes={changes} />
                         <BillingPreview />
-                      </>
+                      </div>
                     )}
                     {section === "knowledge" && <KnowledgeSettings changes={changes} guard={guard} />}
                     {section === "agents" && route && (

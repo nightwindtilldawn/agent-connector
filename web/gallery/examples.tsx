@@ -235,6 +235,7 @@ function Controls() {
 function Fields() {
   const [dir, pick] = useState("folder-0");
   const [count, setCount] = useState(3);
+  const [turns, setTurns] = useState("12");
   const [note, setNote] = useState("");
   const [sent, setSent] = useState(false);
   const [toNote, setToNote] = useState("");
@@ -274,6 +275,23 @@ function Fields() {
       <UI.Checkbox label="Include evidence" help="Attach the local report." />
       <UI.Checkbox multiline consent label="I understand that this is a local example." />
       <UI.Field label="Reference">{({ id }) => <output id={id}>DEMO-042</output>}</UI.Field>
+      <div className="ui-soft-fields ui-soft-actions ui-stack">
+        <h3>Soft fields, as Settings uses them</h3>
+        <UI.SearchField aria-label="Search example records" placeholder="Search records" />
+        <UI.Select label="Match">
+          <option>Exact phrase</option>
+          <option>All words</option>
+        </UI.Select>
+        <UI.NumberField label="Turn limit" unit="turns" min={1} max={30} value={turns} onChange={(e) => setTurns(e.target.value)} />
+        <UI.NumberField label="Turn limit, locked" unit="turns" min={1} max={30} value="12" readOnly disabled />
+        <UI.TextField label="Session code" className="ui-field--code" placeholder="xxxx-xxxx-xxxx" />
+        <UI.TextField label="Session code, refused" className="ui-field--code" defaultValue="0000-0000-0000" error="Enter a current code." />
+        <UI.Actions>
+          <UI.Button>Share</UI.Button>
+          <UI.Button disabled>Share selected</UI.Button>
+          <UI.Button variant="danger-quiet">Delete</UI.Button>
+        </UI.Actions>
+      </div>
       <UI.Composer
         subject="example"
         value={note}
@@ -456,6 +474,14 @@ function Anatomy() {
       <UI.Dialog open={requirements} title="API requirements" onClose={() => showRequirements(false)}>
         Live requests are off.
       </UI.Dialog>
+      <UI.SettingsGroup id="opens" title="Rows that open" about="A longer explanation, for someone who asks." framed>
+        <UI.DisclosureRow label="History" meta="2">
+          <UI.Footnote>Two local entries.</UI.Footnote>
+        </UI.DisclosureRow>
+        <UI.DisclosureRow label="Checks" help="Local example" meta="Needs a new read" tone="warning" open>
+          <p>One check is older than seven days.</p>
+        </UI.DisclosureRow>
+      </UI.SettingsGroup>
       <UI.SettingsGroup id="alert" title="Attention" tone="warning">
         <UI.FieldMessage tone="warning">Verify the target before removing it.</UI.FieldMessage>
       </UI.SettingsGroup>

@@ -3,7 +3,10 @@ import type { EvidencePage } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { evidenceTerms, foldEvidence, MAX_EVIDENCE_TERMS, type EvidenceMatch } from "../../src/evidence-terms.ts";
-import { Actions, Button, Disclosure, FieldMessage, Notice } from "./ui/index.ts";
+import { Actions, Button, Disclosure, FieldMessage, Notice, SearchField, Select, SettingsGroup } from "./ui/index.ts";
+
+/** How long after the last key a search starts. Enter starts it at once. */
+const PAUSE_MS = 250;
 
 // Keep the complete, unchanged quote available below a match-centered preview.
 export function EvidencePreview({ quote, terms }: { quote: string; terms: string[] }) {
@@ -66,11 +69,19 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
   const tooMany = terms.length > MAX_EVIDENCE_TERMS;
   const [page, setPage] = useState<EvidencePage | null>(null);
   const [error, setError] = useState("");
-  function search(query: string, before: string | null = null) {
+  function search(query: string, before: string | null = null, mode = match) {
     setPage(null);
     setError("");
-    setRequest(query ? { query, before, match } : null);
+    setRequest(query && evidenceTerms(query, mode).length <= MAX_EVIDENCE_TERMS ? { query, before, match: mode } : null);
   }
+  const query = input.trim();
+  const waiting = !!query && !tooMany && request?.query !== query;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new query is the cue; the match mode searches by itself
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => search(query), PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [query, waiting]);
   useEffect(() => {
     if (!request) return;
     return watchQuery(
@@ -82,25 +93,23 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
       },
       () => {
         setPage(null);
-        setError("Results are unavailable. Search again to refresh.");
+        setError("Results are unavailable.");
       },
     );
   }, [changes, enrollment, request]);
   return (
-    <section className="ui-group evidence-search" aria-label="Find project evidence">
-      <h4 className="ui-group-title">Find project evidence</h4>
-      <form
-        className="ui-form-row evidence-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!tooMany) search(input.trim());
-        }}
-      >
-        <label className="ui-field evidence-query">
-          Search current excerpts
-          <input
-            className="ui-input"
-            type="search"
+    <SettingsGroup id="project-evidence" className="evidence-search" title="Find evidence">
+      <div className="ui-row ui-row--stack">
+        <form
+          className="ui-form-row evidence-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!tooMany) search(query);
+          }}
+        >
+          <SearchField
+            aria-label="Search current excerpts"
+            placeholder="Search current excerpts"
             maxLength={200}
             value={input}
             onChange={(event) => {
@@ -108,80 +117,81 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
               search("");
             }}
           />
-        </label>
-        <label className="ui-field">
-          Match
-          <select
-            className="ui-input"
+          <Select
+            className="evidence-match"
+            aria-label="Match"
             value={match}
             onChange={(event) => {
-              setMatch(event.target.value === "all" ? "all" : "phrase");
-              search("");
+              const mode = event.target.value === "all" ? "all" : "phrase";
+              setMatch(mode);
+              search(query, null, mode);
             }}
           >
-            <option value="phrase">Phrase</option>
-            <option value="all">All terms</option>
-          </select>
-        </label>
-        <Button type="submit" disabled={!input.trim() || tooMany}>
-          Search
-        </Button>
-      </form>
-      {match === "all" &&
-        (tooMany ? (
-          <FieldMessage urgent>Use at most {MAX_EVIDENCE_TERMS} distinct terms.</FieldMessage>
-        ) : (
-          <p className="ui-field-help">Separate terms with spaces. Each must appear somewhere in the same excerpt.</p>
-        ))}
-      {request && !page && !error && (
-        <p className="ui-field-help" role="status">
-          Searching…
-        </p>
-      )}
-      {error && <Notice tone="danger">{error}</Notice>}
-      {page && request && (
-        <>
-          <p className="ui-group-help" role="status">
-            {page.rows.length ? "Results" : "No current excerpts found"} for “{request.query}”
+            <option value="phrase">Exact phrase</option>
+            <option value="all">All words</option>
+          </Select>
+        </form>
+        {match === "all" && tooMany && <FieldMessage urgent>Use at most {MAX_EVIDENCE_TERMS} different words.</FieldMessage>}
+        {(waiting || (request && !page && !error)) && (
+          <p className="ui-field-help" role="status">
+            Searching…
           </p>
-          {!!page.rows.length && <p className="ui-field-help">Expand a result to check the full excerpt, the first match for each term and the source.</p>}
-          {page.rows.map((row) => (
-            <Disclosure key={row.revision} summary={<EvidencePreview quote={row.quote} terms={terms} />}>
-              <EvidenceQuote quote={row.quote} terms={terms} />
-              <dl>
-                <dt>Source</dt>
-                <dd>
-                  <code>{row.source}</code>
-                </dd>
-                <dt>Revision</dt>
-                <dd>
-                  <code>{row.revision}</code>
-                </dd>
-                <dt>SHA-256</dt>
-                <dd>
-                  <code>{row.digest}</code>
-                </dd>
-                <dt>Owner submission observed</dt>
-                <dd>{new Date(row.observedAt).toLocaleString()}</dd>
-              </dl>
-            </Disclosure>
-          ))}
-          {(request.before || page.next) && (
-            <Actions>
-              {request.before && (
-                <Button type="button" onClick={() => search(request.query)}>
-                  First results
-                </Button>
-              )}
-              {page.next && (
-                <Button type="button" onClick={() => search(request.query, page.next)}>
-                  Older results
-                </Button>
-              )}
-            </Actions>
-          )}
-        </>
-      )}
-    </section>
+        )}
+        {error && (
+          <Notice
+            tone="danger"
+            actions={
+              <Button type="button" onClick={() => search(query)}>
+                Try again
+              </Button>
+            }
+          >
+            {error}
+          </Notice>
+        )}
+        {page && request && (
+          <>
+            <p className="ui-field-help" role="status">
+              {page.rows.length ? "Results" : "No current excerpts found"} for “{request.query}”
+            </p>
+            {page.rows.map((row) => (
+              <Disclosure key={row.revision} summary={<EvidencePreview quote={row.quote} terms={terms} />}>
+                <EvidenceQuote quote={row.quote} terms={terms} />
+                <dl>
+                  <dt>Source</dt>
+                  <dd>
+                    <code>{row.source}</code>
+                  </dd>
+                  <dt>Revision</dt>
+                  <dd>
+                    <code>{row.revision}</code>
+                  </dd>
+                  <dt>SHA-256</dt>
+                  <dd>
+                    <code>{row.digest}</code>
+                  </dd>
+                  <dt>Owner submission observed</dt>
+                  <dd>{new Date(row.observedAt).toLocaleString()}</dd>
+                </dl>
+              </Disclosure>
+            ))}
+            {(request.before || page.next) && (
+              <Actions>
+                {request.before && (
+                  <Button type="button" onClick={() => search(request.query)}>
+                    First results
+                  </Button>
+                )}
+                {page.next && (
+                  <Button type="button" onClick={() => search(request.query, page.next)}>
+                    Older results
+                  </Button>
+                )}
+              </Actions>
+            )}
+          </>
+        )}
+      </div>
+    </SettingsGroup>
   );
 }

@@ -9,7 +9,7 @@ import {
   NavRow,
   Button,
   CardHelp,
-  Disclosure,
+  DisclosureRow,
   FieldMessage,
   Notice,
   ProgressBar,
@@ -201,30 +201,22 @@ export function BillingPreview() {
   }
   return (
     <SettingsGroup id="api-routes" title="Offline billing simulator" help="Fictional amounts only. This preview cannot send requests or change real budgets.">
-      <Disclosure
-        section
-        className="billing-provider"
-        summary={
-          <span className="billing-name">
-            <AgentLogo agent="claude" size={16} />
-            {claudeAgent.name}
-          </span>
-        }
-        meta="Simulation"
-      >
+      <DisclosureRow icon={<AgentLogo agent="claude" size={21} />} label={claudeAgent.name} meta="Simulation">
         {state === "ready" ? (
           <BudgetExample />
         ) : state === "off" ? (
           <p className="ui-row-help">Open the desktop app to try a sample budget.</p>
         ) : (
           <>
-            <Button busy={state === "reading"} onClick={check}>
-              Open offline example
-            </Button>
+            <Actions>
+              <Button busy={state === "reading"} onClick={check}>
+                Open offline example
+              </Button>
+            </Actions>
             {state === "failed" && <FieldMessage tone="danger">Couldn’t check desktop access. Try again.</FieldMessage>}
           </>
         )}
-      </Disclosure>
+      </DisclosureRow>
     </SettingsGroup>
   );
 }

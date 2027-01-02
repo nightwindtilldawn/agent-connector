@@ -139,6 +139,8 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--radius-2xl` | 12px | Dialogs |
 | `--radius-pill` | 999px | Badges, switches |
 | `--border-width` | 1px | All borders |
+| `--field-fill` | 8% of the text colour | The fill of a field without a frame (`ui-soft-fields`) |
+| `--field-line` | `--color-border-control` | The line under that field |
 | `--focus-ring-width` | 2px | The focus outline |
 | `--focus-ring-offset` | 2px | Outside a control with its own fill |
 | `--focus-ring-inset` | -2px | Inside a full-width row |
@@ -238,9 +240,10 @@ adds information the name lacks; it then becomes the trigger's description.
 
 | Component | Use |
 | --- | --- |
-| `TextField` | Short text |
+| `TextField` | Short text. Where its description stands beside it, as in a settings row, pass that element's id as `aria-describedby`: it is added to the field's own error and help. |
 | `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. `onStep` adds a button on each side, for a number that is often changed by a little: it is told +1 or -1, and the page decides what that makes. |
+| `SearchField` | What to look for, with a magnifier. Search as the person types, after a short pause, and on Enter, so it needs no button. Use `aria-label` where the group's title already says what is searched. |
 | `TextArea` | Longer text |
 | `Composer` | A message to send: a field that grows with its text, tools under it and Send. Enter sends, Shift+Enter starts a new line, and Enter while a word is being composed (an input method) sends nothing. `label` is its accessible name; `to` is a row over the field that names who the message goes to, with the control that changes it at its end (leave it out where the recipient never changes), and `dense` makes the surface two rows for a short window: that row shares its line with the tools, the send button stands beside the field, and the hint isn't drawn; `tools` go at the left of its foot (a `Menu` of prompts); `action` puts a name on the send button, for a page where something else can be done with the text, and `beside` is the button for that, before it: Enter never does it; `status` is the line under it for how the last message stands or why nothing can be sent; `disabled` and `busy` close it; `held` keeps the field open for typing and sends nothing, for a page that can't send just now and will again (say why in `status`). A key that is held down, repeating, never sends (`enterSends` in `web/src/ui/press-state.ts`): only a new press of Enter does. `subject` says who the message goes to now: the send button is an `IconButton` that follows its press, so a press that began for one recipient sends nothing once the page shows another. The page owns the text (`value`, `onChange`), so a draft can be kept. |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
@@ -248,17 +251,23 @@ adds information the name lacks; it then becomes the trigger's description.
 
 A field with no component of its own (in a page not yet moved over) still takes `className="ui-input"`.
 
+Settings draws its fields without a frame. Everything inside `ui-soft-fields`, which the Settings page sets, has a soft
+fill and one line under it. The line alone has 3:1 contrast with the page, so an empty field can still be found. Don't
+remove it. A number field belongs on a surface: on `--color-bg-canvas` its line falls just below 3:1 with its fill. A `NumberField` has a stronger fill and value, with its
+unit inside. Windows high contrast draws the whole edge. Focus, an error and a disabled field keep their own look.
+
 ### Layout
 
 | Component | Use |
 | --- | --- |
-| `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. |
+| `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. `about` puts a longer explanation behind a mark after the title. Keep a cost, a risk or a blocker visible in the section instead. |
 | `SettingRow` | One setting: label and help on the left, its control on the right. `stack` puts the control below. |
 | `NavRow` | A row that opens a subpage or dialog, with a one-line summary. Set `opensDialog` for dialogs. |
 | `Card` | A provider or launched session with `mark`, `title` and `status`. [Agent settings](agent-settings.md) uses a shared profile and keeps existing control groups under Integration details. |
 | `Picker` | A compact choice with icons, optional descriptions and automatic search above four options. Supply a unique stable ID per option, an accessible label, a visible label and the selected ID. Arrow keys, Home and End navigate. Enter chooses and Escape returns focus. |
 | `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |
 | `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. `chevron="end"` puts the arrow after the title, for a line that reads as a sentence and opens to its details (a message's delivery, a background task). |
+| `DisclosureRow` | A row among a group's rows that opens in place, with the size and chevron of a `NavRow`. `meta` is its short current value (a count, a state), with `tone="warning"` when there is something to look at. Use `Disclosure` inside a card or a form. |
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
 | `Dialog` | A form or details the page opens over itself, for something done now and then (start a run, a leader's details). A native modal dialog: focus stays inside, Escape, the Close button and a press outside close it, and focus returns to what opened it. `title` is its heading; `wide` for a table or a long form; `side` or `side="right"` opens a right drawer, `side="left"` a left drawer. Use `footer` for actions. Use `initialFocus` and `returnFocus` when the natural first control and opener are unsuitable. `panel` provides the complete contents including an accessible close action. A responsive pane may stay mounted using `docked` while inline and `suspended` while Settings takes focus. An ordinary closed dialog unmounts. A second native dialog opened from inside one is drawn over it by the browser. |
@@ -274,6 +283,9 @@ for what has no component of its own:
 | `ui-form-row` | Fields side by side that wrap on a narrow window, the action aligned with their inputs |
 | `ui-form-grid` | Several short fields (numbers) in as many columns as fit |
 | `ui-field` | A `<label>` around a native field, when no field component fits: the label text above the field |
+| `ui-field--code` | On a `TextField` that takes a short code: monospace, and as wide as the code |
+| `ui-soft-fields` | Around fields: no frame (see [Fields](#fields)) |
+| `ui-soft-actions` | Around buttons: ordinary and destructive ones are a fill instead of an outline. Primary and quiet buttons are unchanged |
 | `ui-fieldset`, `ui-legend` | A group of related controls under a small heading |
 | `ui-group-help` | A section's explanatory line, also for a paragraph inside a section |
 
@@ -338,11 +350,11 @@ Its styles are in `web/src/rich/rich.css`. A view sets the size of the text arou
   owner moves it to `IconButton` when it is next redesigned.
 - **The Settings section list** is a tablist that Settings draws itself (`role="tab"`). It is the only button a
   Settings page draws without `./ui`.
-- **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group inside a
-  `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices. Provider questions that must start unanswered keep their native radio groups and use the shared `ui-checkbox` label. Multiple answers use `Checkbox`.
+- **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group, drawn by
+  `RadioChoices`. Provider questions that must start unanswered keep their native radio groups and use the shared `ui-checkbox` label. Multiple answers use `Checkbox`.
 - **Markdown task lists.** Their native checkboxes are disabled and read-only. They display the author's words.
 - **Component dimensions.** A control's own size stays in its rule: the switch track (38×22) and knob (16), the
-  badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96),
+  badge height (18) and icon (12), the status dot (7), a number field's width (88, or 176 without a frame), a code field's width (168), a copy field's label (96),
   the tooltip's widest line (280), a dialog's widths (520, 760 wide, 560 as a drawer) and tallest (86vh), a menu's
   widths (220 to 360) and tallest list (60vh), a composer's tallest field (240), an avatar (24, 32, 36) with its
   presence dot (9), a list row's least height (36), a progress bar's height (6) and a progress ring (20). Spacing,

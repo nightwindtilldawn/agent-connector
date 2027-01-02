@@ -51,6 +51,11 @@ export interface KnowledgePage {
   next: string | null;
 }
 
+/** One record's revisions, a page at a time. `hasEarlierShare` is about the whole record, whichever page this is. */
+export interface KnowledgeHistory extends KnowledgePage {
+  hasEarlierShare: boolean;
+}
+
 export interface ProjectEvidence {
   version: 1;
   kind: "project-evidence";

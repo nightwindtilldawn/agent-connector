@@ -821,8 +821,12 @@ export function startServer({
           }
           if (path === "/api/v1/knowledge/records") {
             try {
-              if (method === "GET")
-                return json(res, 200, curation.read(url.searchParams.get("enrollment") ?? "", url.searchParams.get("item"), url.searchParams.get("before")));
+              if (method === "GET") {
+                const enrollment = url.searchParams.get("enrollment") ?? "";
+                const item = url.searchParams.get("item");
+                const before = url.searchParams.get("before");
+                return json(res, 200, item === null ? curation.read(enrollment, null, before) : curation.history(enrollment, item, before));
+              }
               if (method === "POST") {
                 const { sharedSourceChanged } = curation.change(await readBody(req));
                 if (sharedSourceChanged) claudeReadPilot?.close();

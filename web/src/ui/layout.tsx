@@ -2,6 +2,7 @@
 // that open a subpage, disclosures (more on request), cards (one agent or provider each), footnotes and empty
 // states. A page composes these; it adds layout of its own only for what none of them covers.
 import type { ReactNode } from "react";
+import { InfoHelp } from "./Choices.tsx";
 import { ChevronRightIcon } from "./icons.tsx";
 import type { Tone } from "./status.tsx";
 
@@ -26,11 +27,16 @@ export function SettingRow({ id, label, help, children, stack }: { id: string; l
   );
 }
 
-/** A titled group of rows, with a short description under its title and optional actions beside it. */
+/**
+ * A titled group of rows, with a short description under its title and optional actions beside it. `about` is a longer
+ * explanation behind a mark after the title. A cost, a risk or a blocker stays visible in the group instead.
+ */
 export function SettingsGroup({
   id,
   title,
   help,
+  about,
+  className,
   actions,
   framed,
   tone,
@@ -39,18 +45,23 @@ export function SettingsGroup({
   id: string;
   title: string;
   help?: ReactNode;
+  about?: ReactNode;
+  className?: string;
   actions?: ReactNode;
   framed?: boolean;
   tone?: Extract<Tone, "warning">;
   children?: ReactNode;
 }) {
   return (
-    <section className={cls("ui-group", framed && "ui-group--framed", tone && `ui-group--${tone}`)} aria-labelledby={id}>
+    <section className={cls("ui-group", framed && "ui-group--framed", tone && `ui-group--${tone}`, className)} aria-labelledby={id}>
       <div className="ui-group-head">
         <div>
-          <h4 id={id} className="ui-group-title">
-            {title}
-          </h4>
+          <div className={about ? "ui-topic" : undefined}>
+            <h4 id={id} className="ui-group-title">
+              {title}
+            </h4>
+            {about && <InfoHelp label={`About ${title}`}>{about}</InfoHelp>}
+          </div>
           {help && <p className="ui-group-help">{help}</p>}
         </div>
         {actions}
@@ -126,6 +137,45 @@ export function Disclosure({
         {chevron === "end" && <ChevronRightIcon className="ui-disclosure-icon ui-disclosure-icon--end" />}
       </summary>
       <div className="ui-disclosure-body">{children}</div>
+    </details>
+  );
+}
+
+/**
+ * A row that opens in place, among the rows of a group: the same size, hover and chevron as `NavRow`. `meta` is its
+ * short current value, in the warning colour when there is something to look at.
+ */
+export function DisclosureRow({
+  icon,
+  label,
+  help,
+  meta,
+  tone,
+  open,
+  className,
+  children,
+}: {
+  icon?: ReactNode;
+  label: ReactNode;
+  help?: ReactNode;
+  meta?: ReactNode;
+  tone?: Extract<Tone, "warning">;
+  open?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className={cls("ui-disclosure-row", className)} open={open}>
+      <summary>
+        {icon}
+        <span className="ui-nav-text">
+          <span className="ui-row-label">{label}</span>
+          {help && <span className="ui-row-help">{help}</span>}
+        </span>
+        {meta !== undefined && <span className={cls("ui-disclosure-row-meta", tone && `ui-disclosure-row-meta--${tone}`)}>{meta}</span>}
+        <ChevronRightIcon className="ui-chevron" />
+      </summary>
+      <div className="ui-disclosure-row-body">{children}</div>
     </details>
   );
 }

@@ -106,6 +106,40 @@ test("owner-approved pins stay unchanged across private corrections and expire o
   assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_session_records WHERE digest IS NOT NULL").get()?.n, 0);
 });
 
+test("a record's history says an earlier revision is shared on every page, until that share is removed", windows, (t) => {
+  const { id, store, submit, owner } = setup(t);
+  const item = submit("revision 1"),
+    share = randomUUID();
+  store.share(id, item, sha("revision 1"), share);
+  // Its own share is the record's current state, not an earlier one.
+  assert.equal(owner.history(id, item).hasEarlierShare, false);
+  let latest = item;
+  for (let n = 2; n <= 51; n++) {
+    const next = randomUUID();
+    owner.change({ action: "correct", id: next, item, enrollment: id, predecessor: latest, body: `revision ${n}`, grounds: "synthetic" });
+    latest = next;
+  }
+  const recent = owner.history(id, item);
+  assert.equal(recent.rows.length, 50);
+  assert.ok(!recent.rows.some((r) => r.sharedWithSessions), "the shared revision is not on the first page");
+  assert.equal(recent.hasEarlierShare, true);
+  const older = owner.history(id, item, recent.next);
+  assert.deepEqual(
+    older.rows.map((r) => [r.id, r.sharedWithSessions]),
+    [[item, true]],
+  );
+  assert.equal(older.hasEarlierShare, true);
+  assert.throws(() => store.share(id, latest, sha("revision 51"), randomUUID()), EnrollmentError);
+  store.hide(id, item, sha("revision 1"), share);
+  assert.equal(owner.history(id, item).hasEarlierShare, false);
+  assert.equal(owner.history(id, item, recent.next).hasEarlierShare, false);
+  store.share(id, latest, sha("revision 51"), randomUUID());
+  assert.equal(owner.history(id, item).hasEarlierShare, false);
+  // Another record's share says nothing about this one.
+  assert.equal(owner.history(id, submit("unrelated")).hasEarlierShare, false);
+  assert.throws(() => owner.history(randomUUID(), item), EnrollmentError);
+});
+
 test("stale approval and dismissal cannot revive or revoke a replacement pin", windows, (t) => {
   const { id, store, submit, owner } = setup(t);
   const revision = submit("pin"),

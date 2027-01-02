@@ -6,7 +6,7 @@ export { ChoiceList, Segmented, Switch } from "./choice.tsx";
 export { Composer } from "./Composer.tsx";
 export { Confirm } from "./Confirm.tsx";
 export { CopyField } from "./CopyField.tsx";
-export { Checkbox, Field, FieldMessage, FolderField, NumberField, Select, TextArea, TextField } from "./fields.tsx";
+export { Checkbox, Field, FieldMessage, FolderField, NumberField, SearchField, Select, TextArea, TextField } from "./fields.tsx";
 export {
   PinIcon,
   BranchIcon,
@@ -39,7 +39,7 @@ export {
   TeamIcon,
   WarningIcon,
 } from "./icons.tsx";
-export { Card, CardHelp, CardSection, Disclosure, EmptyState, Footnote, NavRow, SettingRow, SettingsGroup } from "./layout.tsx";
+export { Card, CardHelp, CardSection, Disclosure, DisclosureRow, EmptyState, Footnote, NavRow, SettingRow, SettingsGroup } from "./layout.tsx";
 export { Avatar, ListRow, ProgressBar, ProgressRing } from "./list.tsx";
 export { Dialog, Menu, type MenuItem } from "./overlay.tsx";
 export { Badge, Identity, Notice, StatusDot, StatusItem, StatusList, type DotTone, type Tone } from "./status.tsx";

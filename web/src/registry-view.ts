@@ -35,10 +35,13 @@ export function nextRecheck(view: RegistryView, now: number) {
   return next;
 }
 
+/** A check nobody has made. */
+export const UNCHECKED = "Not checked.";
+
 type Line = { tone: "success" | "warning" | "off"; value: string };
 export function checkLine(check: RegistryCheckView, now: number): Line {
   const state = check.recheckAt !== undefined && now >= check.recheckAt ? "stale" : check.state;
-  const text = { confirmed: "Confirmed.", denied: "No.", unknown: "Not checked.", stale: "Needs a new read.", disputed: "Sources disagree." };
+  const text = { confirmed: "Confirmed.", denied: "No.", unknown: UNCHECKED, stale: "Needs a new read.", disputed: "Sources disagree." };
   const from = check.at === undefined ? "" : ` Read ${readAgo(check.at, now)}${check.source ? ` from ${check.source}` : ""}.`;
   return { tone: state === "confirmed" ? "success" : state === "disputed" || state === "stale" ? "warning" : "off", value: text[state] + from };
 }

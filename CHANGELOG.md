@@ -1101,11 +1101,18 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Settings fields.** Text fields, menus, folder fields and number fields in Settings have a soft fill and one line under them instead of a frame. A number shows its unit inside the field, in stronger type.
+
+- **Knowledge.** The page has one section for each job: enrollment, Shared Memory, sessions, shared records, your records, finding evidence and the Claude memory task. A session code is grouped and looked up as soon as it is complete, and a refused one stays in the field with the reason under it. If a request expires while you are reading it, the keyboard goes back to the code field. Evidence search finds matches as you type. The consent sentences, permissions and the order of approval are unchanged. The explanations around them are shorter, with the longer ones behind the mark beside each title. An open record shows on separate lines whether Claude tasks and sessions can read it.
+
+- **Diagnostics.** Each integration is one row with its state, and opens in place to its facts and checks. Installation identities and the offline check history are rows of the same kind.
+
 - **Team: a coordinator is appointed together with what it may decide.** One window asks for the session, its objective, its workstreams, each thing it may do, for how many hours and how many acts. Nothing is ticked at first. Both are saved as one decision: if either is refused, nobody is appointed. A coordinator that only reads and reports can still be appointed, also in a browser, where an authority can't be written.
 - Team: the overview always has a Coordinator section. In a project that runs one run at a time it says why nobody can coordinate yet and has **Enable independent workstreams**, which was at the bottom of the panel. In a workstream it names who coordinates.
 - **A Settings review of Antigravity or Muse lasts just under 30 days instead of seven,** like one made with the command-line setup tools. A current review keeps its end date. A changed client, account, folder or setting still ends any review at once.
 - Team: while a session waits on tests, a build or something else in its own folder, the engine offers it no further task of the plan until that wait is due.
 - Team autonomy: a listed standby is passed over when it misses a requirement of leading or when its client hasn't reported the current tool list, and the policy view says so (in development, off without a policy).
+
 - The toolbar and notification dock show Cursor (Grok Build) in place of inactive Grok CLI and Grok Bot readings. Open Usage → Allowances → Other Grok accounts for those readings. Imported conversations and usage keep their original source.
 
 - **Settings search.** Ctrl K finds controls, integration setup, spending rules and reports by public labels. Arrow keys move between results and Enter opens the first match from the search field. Plan limits distinguishes reported allowance from the waiting strip preference.

@@ -191,7 +191,7 @@ What the owner sees in Settings:
 
 | State | Where | Shown |
 |---|---|---|
-| Missing, never found | Capabilities, Local compatibility | No Muse entry. The card says "No installation in recent history" only when no client of any provider was found. |
+| Missing, never found | Diagnostics, Local compatibility | No Muse entry. Installation identities says "No installation in recent history" only when no client of any provider was found. |
 | Missing after it was found, moved, renamed or no longer verifiable | Local compatibility, Installation identities | `muse native · image`, "Unverified. Check path and signature." The fingerprint and build are withdrawn. |
 | Present | Installation identities | "Recorded on disk", the file version or "Version unknown", the installation slot, fingerprint and build SHA-256. |
 | Present | Offline check history | "Windows image format" and "Staged copy integrity", each Passed, Failed or, after seven days, Expired. A replaced image gets its own check records. |

@@ -3,7 +3,7 @@
 // its own: a refresh of the data around it keeps the draft (the page owns the draft's state).
 import { useId, type InputHTMLAttributes, type ReactNode, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { IconButton } from "./Button.tsx";
-import { FolderIcon, InfoIcon, MinusIcon, PlusIcon, WarningIcon, ErrorIcon } from "./icons.tsx";
+import { FolderIcon, InfoIcon, MinusIcon, PlusIcon, SearchIcon, WarningIcon, ErrorIcon } from "./icons.tsx";
 
 export type MessageTone = "danger" | "warning" | "info";
 
@@ -65,12 +65,21 @@ export function Field({
   );
 }
 
-type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id">;
+type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id"> & { ref?: Ref<HTMLInputElement> };
 
-export function TextField({ label, help, error, className, ...input }: FieldFrame & InputProps) {
+/** An `aria-describedby` of yours, for a description that stands elsewhere, is added to the field's own error and help. */
+export function TextField({ label, help, error, className, "aria-describedby": elsewhere, ...input }: FieldFrame & InputProps) {
   return (
     <Field label={label} help={help} error={error} className={className}>
-      {({ id, describedBy, invalid }) => <input id={id} className="ui-input" aria-describedby={describedBy} aria-invalid={invalid || undefined} {...input} />}
+      {({ id, describedBy, invalid }) => (
+        <input
+          id={id}
+          className="ui-input"
+          aria-describedby={[describedBy, elsewhere].filter(Boolean).join(" ") || undefined}
+          aria-invalid={invalid || undefined}
+          {...input}
+        />
+      )}
     </Field>
   );
 }
@@ -97,6 +106,20 @@ export function FolderField({ label, help, error, className, ...input }: FieldFr
   );
 }
 
+/** What to look for; the magnifier says what it does. Name it with `label`, or `aria-label` where the group's title already says it. */
+export function SearchField({ label, help, error, className, ...input }: FieldFrame & Omit<InputProps, "type">) {
+  return (
+    <Field label={label} help={help} error={error} className={className}>
+      {({ id, describedBy, invalid }) => (
+        <span className="ui-input-group">
+          <SearchIcon />
+          <input id={id} className="ui-input" type="search" autoComplete="off" aria-describedby={describedBy} aria-invalid={invalid || undefined} {...input} />
+        </span>
+      )}
+    </Field>
+  );
+}
+
 /**
  * A whole number with its unit and the range it allows. `onStep` puts a button on each side that takes one off or adds
  * one: the page changes the number it holds. At an end of the range that button does nothing, and keeps the focus.
@@ -111,8 +134,7 @@ export function NumberField({
   onStep,
   className,
   ...input
-}: FieldFrame &
-  Omit<InputProps, "type" | "min" | "max"> & { unit?: string; min: number; max: number; onStep?: (by: 1 | -1) => void; ref?: Ref<HTMLInputElement> }) {
+}: FieldFrame & Omit<InputProps, "type" | "min" | "max"> & { unit?: string; min: number; max: number; onStep?: (by: 1 | -1) => void }) {
   const typed = input.value === "" ? Number.NaN : Number(input.value);
   const step = (by: 1 | -1, name: string, icon: ReactNode, ends: boolean) =>
     onStep && <IconButton label={name} icon={icon} disabled={input.disabled} aria-disabled={ends || undefined} onClick={() => !ends && onStep(by)} />;

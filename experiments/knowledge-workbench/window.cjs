@@ -58,11 +58,33 @@ app
       const code = readFileSync(join(memory,"display-code"),"utf8").replaceAll("-","").toUpperCase();
       const field = ".session-code input[type=text]";
       await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
-      await input(field, "ab", "HTMLInputElement");
-      await wait(button("Check session") + ".disabled");
+      // A whole code is looked up by itself. Part of one asks nothing, and a wrong one stays to be corrected.
+      await run(`(() => {
+        const send = window.fetch.bind(window);
+        window.lookups = 0;
+        window.fetch = (url, options) => {
+          if (String(url)==='/api/v1/knowledge/session-memory' && JSON.parse(options.body).action==='inspect') {
+            window.lookups++;
+            window.ownerHeaders = options.headers;
+          }
+          return send(url, options);
+        };
+      })()`);
+      const lookups = async count => {
+        const seen = await run("window.lookups");
+        if (seen !== count) throw Error("Expected " + count + " code lookups, saw " + seen);
+      };
+      for (const part of ["ab", "0000-0000-000"]) await input(field, part, "HTMLInputElement");
+      await wait("!document.querySelector('.session-pair') && !document.querySelector('.session-code input').hasAttribute('aria-invalid')");
+      await lookups(0);
+      await input(field, "0000-0000-0000", "HTMLInputElement");
+      await wait("document.querySelector('.session-code input[aria-invalid=true]')?.value==='0000-0000-0000' && document.querySelector('.session-code .ui-field-message')");
+      await input(field, "zzzz-zzzz-zzzz", "HTMLInputElement");
+      await wait("document.querySelector('.session-code .ui-field-message')?.textContent.includes('0–9 and a–f')");
+      await lookups(1);
       await input(field, code.slice(0,4)+"-"+code.slice(4,8)+" "+code.slice(8), "HTMLInputElement");
-      await click(button("Check session"));
       await wait("document.querySelector('.session-pair')?.textContent.includes('synthetic-project')");
+      await lookups(2);
       await wait("document.querySelector('.session-pair')?.textContent.includes('client routing')");
       await wait("document.querySelector('.session-memory').scrollWidth<=document.querySelector('.session-memory').clientWidth+1");
       const options = "document.querySelectorAll('.session-pair input[type=checkbox]')";
@@ -72,6 +94,34 @@ app
       await click(options+"[1]");
       await wait(allow+".disabled");
       await wait("document.querySelector('.session-pair')?.textContent.includes('Request expires by')");
+      // The request runs out while the owner reads it. Its timer is caught and fired here, not waited for.
+      // The focus goes back to the code field only if the review had it. The field is described with and without an error.
+      const described = text => "(document.querySelector('"+field+"').getAttribute('aria-describedby')??'').split(' ').map(id=>document.getElementById(id)?.textContent??'missing').join(' | ')"+(text ? ".includes("+JSON.stringify(text)+")" : "");
+      await run(`(() => {
+        const wait = window.setTimeout.bind(window);
+        window.setTimeout = (call, ms, ...rest) => {
+          if (ms > 120000 && ms <= 300000) window.expireNow = call;
+          return wait(call, ms, ...rest);
+        };
+      })()`);
+      for (const inside of [true, false]) {
+        await click(button("Cancel"));
+        await wait("document.activeElement===document.querySelector('"+field+"') && !document.querySelector('"+field+"').hasAttribute('aria-invalid')");
+        const plain = await run(described());
+        if (!plain.includes("project_memory_request") || !plain.includes("five minutes") || plain.includes("missing")) throw Error("The code field's instructions are not linked: " + plain);
+        await run("window.expireNow=undefined;void 0");
+        await input(field, code, "HTMLInputElement");
+        await wait("document.activeElement===document.querySelector('.session-pair') && window.expireNow");
+        const elsewhere = button("Edit policy");
+        await run(inside ? "document.querySelector('.session-pair input').focus()" : "("+elsewhere+").focus()");
+        await run("window.expireNow();void 0");
+        await wait("!document.querySelector('.session-pair') && document.querySelector('"+field+"[aria-invalid=true]')");
+        await wait("document.activeElement===" + (inside ? "document.querySelector('"+field+"')" : elsewhere));
+        await wait(described("The request expired") + " && " + described("project_memory_request") + " && !" + described("missing"));
+        await input(field, code, "HTMLInputElement");
+        await wait("document.querySelector('.session-pair')");
+      }
+      await click("document.querySelectorAll('.session-pair input[type=checkbox]')[1]");
       // Simulate a transient enrollment outage during consent. A restored
       // enrollment must not reuse a partially confirmed request.
       await run(`const uiFetch = window.fetch.bind(window);
@@ -89,8 +139,10 @@ app
       await run("window.outage=false;window.fetch=uiFetch;void 0;");
       await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
       await input(field, code, "HTMLInputElement");
-      await click(button("Check session"));
+      await wait("document.querySelector('.session-pair')");
+      await wait("document.activeElement===document.querySelector('.session-pair')");
       await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
+      await wait("document.querySelector('.session-pair').innerText.includes('stays with this project when the shell changes folders')");
       await click(options+"[1]");
       await click(options+"[2]");
       // Retain the actual grant result, but simulate a failed records page
@@ -136,6 +188,8 @@ app
       const consent=policy('input[type=checkbox]:not([aria-label])');
       await click(codexRead);
       await wait(save+".disabled");
+      // What saving leads to is in the form itself, not only behind the mark beside the title.
+      await wait("['through reconnects and restarts','visible to current and future project readers'].every(text=>document.querySelector('.memory-policy').innerText.includes(text))");
       await wait("document.querySelector('.memory-policy').textContent.includes('future eligible local session')");
       await click(consent);
       await click(claudeWrite);
@@ -153,7 +207,7 @@ app
       writeFileSync(join(memory,"restored"),"",{flag:"wx"});
       await wait("document.querySelector('.session-grant')?.textContent.includes('Read only · Inherited from project')");
       await click(button("Revoke access"));
-      await wait("document.querySelector('.memory-exclusions summary')?.textContent.includes('(1)') && !document.querySelector('.session-grant')");
+      await wait("document.querySelector('.memory-exclusions .ui-disclosure-row-meta')?.textContent==='1' && !document.querySelector('.session-grant')");
       writeFileSync(join(memory,"excluded"),"",{flag:"wx"});
       await waitFile("finished");
       await click("document.querySelector('.memory-history summary')");
@@ -168,7 +222,7 @@ app
       await input(".memory-exclusions select","claude","HTMLSelectElement");
       await input(".memory-exclusions input",offline,"HTMLInputElement");
       await click(button("Exclude session"));
-      await wait("document.querySelector('.memory-exclusions summary')?.textContent.includes('(2)') && document.querySelector('.memory-exclusions').textContent.includes("+JSON.stringify(offline)+")");
+      await wait("document.querySelector('.memory-exclusions .ui-disclosure-row-meta')?.textContent==='2' && document.querySelector('.memory-exclusions').textContent.includes("+JSON.stringify(offline)+")");
       // An exclusion revision invalidates prior unsaved policy consent.
       await wait("!document.querySelector('.memory-policy') && Array.from(document.querySelectorAll('button')).filter(e=>e.textContent.trim()==='Edit policy').length===1");
       await click(button("Edit policy"));
@@ -196,7 +250,7 @@ app
       await click(button("Switch to Manual"));
       await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Policy saved.' && document.querySelector('.session-memory').textContent.includes('No sessions have access')");
       writeFileSync(join(memory,"disabled"),"",{flag:"wx"});
-      await wait("document.querySelector('.session-code') && document.querySelector('.memory-exclusions summary')?.textContent.includes('(2)')");
+      await wait("document.querySelector('.session-code') && document.querySelector('.memory-exclusions .ui-disclosure-row-meta')?.textContent==='2'");
       console.log("Project Trusted passed draft, manual save, provider choices, consent reset, offline exclusion, inheritance, revocation, history and offline switch to Manual.");
     }
     // Inspect the new control in each theme using the product's actual CSS and native color resolution.
@@ -208,9 +262,10 @@ app
           if (theme==='system') root.removeAttribute('data-theme'); else root.setAttribute('data-theme',theme);
           const css = getComputedStyle(input);
           const probe = document.createElement('span');
-          probe.style.cssText = 'color:var(--color-fg-primary);background:var(--color-bg-surface)';
+          probe.style.cssText = 'color:var(--color-fg-primary);background:color-mix(in srgb, var(--color-fg-primary) 8%, transparent);transition:none';
           input.parentElement.append(probe);
           const expected = getComputedStyle(probe);
+          // A field's fill is a share of the text colour over the surface it is on (ui-soft-fields).
           const mismatch = css.color !== expected.color || css.backgroundColor !== expected.backgroundColor;
           const diagnostic = mismatch ? [theme,css.color,css.backgroundColor,expected.color,expected.backgroundColor] : null;
           probe.remove();
@@ -227,19 +282,17 @@ app
     await click(button("Save submission"));
     await wait("document.querySelector('.owner-records select')?.options.length===2");
     await input(".evidence-search input", "CONTROL", "HTMLInputElement");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary mark')?.textContent==='control'");
     const search = (query) => input(".evidence-search input", query, "HTMLInputElement");
     await search("轮询 cache_id");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search [role=status]')?.textContent.includes('No current excerpts found')");
     const match = (mode) => input(".evidence-search select", mode, "HTMLSelectElement");
     await match("all");
-    await wait("!document.querySelector('.evidence-search [role=status]')");
+    // The mode searches again by itself: every word is somewhere in the excerpt.
+    await wait("document.querySelector('.evidence-search summary mark')?.textContent==='轮询'");
     await search("a b c d e f g h i");
-    await wait("document.querySelector('.evidence-search [role=alert]') && document.querySelector('.evidence-search button').disabled");
+    await wait("document.querySelector('.evidence-search [role=alert]') && !document.querySelector('.evidence-search :is(details, [role=status])')");
     await search("轮询 cache_id");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary mark')?.textContent==='轮询'");
     await click("document.querySelector('.evidence-search summary')");
     await wait("document.querySelector('.evidence-search details[open] code')?.textContent.length===36");
@@ -248,7 +301,6 @@ app
     await match("phrase");
     await wait("!document.querySelector('.evidence-search details')");
     await search("CONTROL");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary mark')?.textContent==='control'");
     await run(
       "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
@@ -286,7 +338,6 @@ app
     await click(button("Apply correction"));
     await wait("document.querySelector('.evidence-search [role=status]')?.textContent.includes('No current excerpts found')");
     await input(".evidence-search input", "Revised", "HTMLInputElement");
-    await click(button("Search"));
     await wait("document.querySelector('.evidence-search summary')?.textContent==='Revised synthetic observation'");
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
     await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
@@ -301,6 +352,54 @@ app
       await click(button("Share this revision"));
       await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==='Revised synthetic observation'");
       if (await run("document.querySelector('.session-memory').textContent.includes('Synthetic criterion changed')")) throw Error("Private correction reason appeared in shared records.");
+      // The shared revision falls off the first page of a long history. The record still says it is shared, on every page.
+      await run(`(async () => {
+        const headers = window.ownerHeaders;
+        const read = async url => (await fetch(url, {headers})).json();
+        const enrollment = (await read('/api/v1/knowledge/enrollment')).active.id;
+        const [row] = (await read('/api/v1/knowledge/records?enrollment='+enrollment)).rows;
+        for (let n = 1, predecessor = row.id; n <= 50; n++) {
+          const id = crypto.randomUUID();
+          const body = n===50 ? row.body : 'Synthetic revision '+n;
+          const answer = await fetch('/api/v1/knowledge/records', {method:'POST', headers, body: JSON.stringify({action:'correct',enrollment,item:row.item,id,predecessor,body,grounds:'Synthetic'})});
+          if (!answer.ok) throw Error('Correction '+n+' failed: '+answer.status);
+          predecessor = id;
+        }
+      })()`);
+      const pick = index => run("(()=>{const records=document.querySelector('.owner-records select');records.selectedIndex="+index+";records.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      const sessions = text => "document.querySelector('.owner-records .record-sessions')?.innerText.includes("+JSON.stringify(text)+")";
+      const shown = count => "document.querySelector('.owner-records .ui-disclosure-row-meta')?.textContent==='"+count+" shown'";
+      const offered = "Boolean("+button("Share with sessions")+")";
+      // The record is still open as it was before those corrections. Its status stays in view, and it can't be shared as it is.
+      await wait(shown(50)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await pick(0);
+      await pick(1);
+      await wait(shown(50)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await click(button("Older revisions"));
+      await wait(shown(2)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await click(button("Latest revisions"));
+      await wait(shown(50)+" && "+sessions("An earlier revision is still shared")+" && !"+offered);
+      await click(button("Stop sharing"));
+      await click(button("Remove from Shared Memory"));
+      await wait(shown(50)+" && "+sessions("Not shared with sessions")+" && "+offered);
+      await click(button("Older revisions"));
+      await wait(shown(2)+" && "+sessions("Not shared with sessions")+" && "+offered);
+      // The open record is corrected elsewhere and that revision is shared: the line names the newer one.
+      await run(`(async () => {
+        const headers = window.ownerHeaders;
+        const read = async url => (await fetch(url, {headers})).json();
+        const post = async (url, body) => { const answer = await fetch(url, {method:'POST', headers, body: JSON.stringify(body)}); if (!answer.ok) throw Error(url+' '+answer.status); };
+        const enrollment = (await read('/api/v1/knowledge/enrollment')).active.id;
+        const latest = async () => (await read('/api/v1/knowledge/records?enrollment='+enrollment)).rows[0];
+        const row = await latest();
+        await post('/api/v1/knowledge/records', {action:'correct',enrollment,item:row.item,id:crypto.randomUUID(),predecessor:row.id,body:'Corrected elsewhere',grounds:'Synthetic'});
+        const next = await latest();
+        await post('/api/v1/knowledge/session-memory', {enrollment,action:'share',revision:next.id,digest:next.digest,actionId:crypto.randomUUID()});
+      })()`);
+      await wait(sessions("A newer revision is shared with sessions")+" && !"+sessions("this saved revision")+" && !"+offered);
+      await pick(0);
+      await pick(1);
+      await wait(sessions("Authorized sessions can read this saved revision")+" && !"+offered);
       console.log("Paired Workbench passed session code, consent, contribute-only access, revocation, contribution deletion, exact share and private correction checks.");
     }
     if (process.env.KNOWLEDGE_BILLING_BLOCKED === "true") {
@@ -321,17 +420,31 @@ app
       await click(button("Trust this Claude configuration"));
       await click(button("Create Task evidence collection"));
       const check = "document.querySelector('.claude-task input[type=checkbox]')";
+      // The open record follows both permissions, each on its own line, without being selected again.
+      const says = (row, text) => "document.querySelector('.owner-records ." + row + "')?.innerText.includes(" + JSON.stringify(text) + ")";
+      const listed = (text) => "document.querySelector('.claude-task fieldset')?.textContent.includes('· " + text + "')";
+      const sharedNote = "document.querySelector('.owner-records')?.innerText.includes('Authorized Claude tasks can read the corrected text')";
+      await wait(says("record-claude", "Not shared with Claude tasks") + " && " + says("record-sessions", "Not shared with sessions") + " && !(" + sharedNote + ")");
       await click(check);
       await click(button("Share selected"));
-      await wait("document.querySelector('.claude-task fieldset')?.textContent.includes('· Shared')");
-      // Selecting a record copies the listed row. Reselect until the list has refreshed after sharing.
-      const sharedNote = "document.querySelector('.owner-records')?.textContent.includes('Authorized tasks can read the corrected text')";
-      for (let attempt = 0; !(await run("Boolean(" + sharedNote + ")")); attempt++) {
-        if (attempt === 40) throw Error("UI check timed out: " + sharedNote);
-        await run("(()=>{const editorRecord=document.querySelector('.owner-records select'); editorRecord.selectedIndex=0; editorRecord.dispatchEvent(new Event('change',{bubbles:true}));})()");
-        await run("(()=>{const picker=Array.from(document.querySelectorAll('.owner-records select')).find(s=>s.options[0].text==='New submission'); picker.selectedIndex=1; picker.dispatchEvent(new Event('change',{bubbles:true}));})()");
-        await new Promise((r) => setTimeout(r, 250));
-      }
+      await wait(listed("Shared with Claude"));
+      await wait(says("record-claude", "Authorized tasks can read this record") + " && " + says("record-sessions", "Not shared with sessions") + " && " + sharedNote);
+      if (await run("/\\bprivate\\b/i.test(document.querySelector('.owner-records').innerText)")) throw Error("A record Claude can read is called private.");
+      // A correction still names the audience the record was opened with, so this one is refused.
+      const opened = await run("document.querySelector('.owner-records textarea').value");
+      await input(".owner-records textarea", "Correction for the earlier audience");
+      await input(".owner-records input", "Synthetic reason", "HTMLInputElement");
+      await click(button("Apply correction"));
+      await wait("document.querySelector('.owner-records [role=alert]')?.textContent.includes('audience changed')");
+      await input(".owner-records textarea", opened);
+      await input(".owner-records input", "", "HTMLInputElement");
+      await click(check);
+      await click(button("Stop sharing selected"));
+      await wait(listed("Not shared with Claude"));
+      await wait(says("record-claude", "Not shared with Claude tasks") + " && " + says("record-sessions", "Not shared with sessions") + " && !(" + sharedNote + ")");
+      await click(check);
+      await click(button("Share selected"));
+      await wait(listed("Shared with Claude") + " && " + sharedNote);
       await input(".claude-task textarea", "Synthetic memory task");
       await input(".owner-records textarea", "Unsent excerpt");
       await click("document.querySelector('#settings-tab-agents')");
