@@ -54,6 +54,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   succession: "listed",
   workstreamHandoff: null,
   endGoneClaims: true,
+  replaceStopped: false,
   graceMs: 600_000,
   actsMax: 40,
   reviewRounds: 0,
@@ -86,12 +87,13 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
     "Reviewers appointed without asking: a reviewer from another provider where there is one.",
     "If the leader is gone, the run waits for you.",
     "Two change requests in a row wait for you.",
+    "A session that is there but has stopped keeps its place: after a usage limit or its provider's errors it is asked again by itself.",
     "The leader adopts no task: work under way outside the run stays outside it.",
     "A session counts as gone after 10 minutes. At most 40 steps are taken without asking.",
   ]);
   // Adoption by the leader is said with what stays the owner's: the completion, and whatever is disputed.
   assert.equal(
-    autonomyAllows(policy({ adoption: true }), name)[4],
+    autonomyAllows(policy({ adoption: true }), name)[5],
     "The leader can bring a task that is already under way into the run, as it is. You confirm its completion, and a disputed task waits for you.",
   );
   // Review rounds the leader manages are said with the owner's number, and with what follows it.
@@ -106,10 +108,12 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
       "Reviewers appointed without asking: nobody: a task without a reviewer waits for you.",
       "If the leader is gone, leading passes to: CLAUDE:B.",
       "Two change requests in a row wait for you.",
+      "A session that is there but has stopped keeps its place: after a usage limit or its provider's errors it is asked again by itself.",
       "The leader adopts no task: work under way outside the run stays outside it.",
       "A session counts as gone after 60 minutes. At most 1 steps are taken without asking.",
     ],
   );
+  assert.match(autonomyAllows(policy({ replaceStopped: true }), name)[4]!, /^A worker or leader that is there but has stopped counts as gone: a usage limit/);
   assert.match(autonomyAllows(policy({ endGoneClaims: false }), name)[0], /Not while it still holds the task\.$/);
   // Whether a session the owner didn't list may lead is said in so many words, after the listed ones or by itself.
   assert.equal(
@@ -122,7 +126,7 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
   const scoped = { workstream: "ws1", role: "lead-role", label: "Workstream leader", actions: ["propose", "offer"] };
   const listed = policy({ standby: ["claude:b"] });
   assert.equal(autonomyAllows(listed, name, scoped)[2], "If the leader is gone, the run waits for you: you haven't allowed handing this workstream's run on.");
-  assert.equal(autonomyAllows(listed, name, scoped).length, 7, "nothing more of the handoff: the other lines are as for any run, and one on the coordinator");
+  assert.equal(autonomyAllows(listed, name, scoped).length, 8, "nothing more of the handoff: the other lines are as for any run, and one on the coordinator");
   const terms = (endOpen: boolean, actions = ["offer", "propose"]) =>
     policy({ standby: ["claude:b"], workstreamHandoff: { role: "lead-role", actions, endOpen } });
   assert.deepEqual(autonomyAllows(terms(false), name, scoped).slice(2, 4), [
@@ -469,6 +473,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     handOn: false,
     endOpen: false,
     endGoneClaims: false,
+    replaceStopped: false,
     grace: "10",
     acts: "40",
     leaderRounds: false,
@@ -488,6 +493,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     handOn: false,
     endOpen: false,
     endGoneClaims: true,
+    replaceStopped: false,
     grace: "10",
     acts: "40",
     leaderRounds: false,
@@ -496,6 +502,8 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     wakes: "5",
     adoption: false,
   });
+  // Replacing a session that is there is never ticked by default, and opens as it stands.
+  assert.equal(draftOf(policy({ replaceStopped: true }), 0).replaceStopped, true);
   // Adoption by the leader is never ticked by default, opens as it stands, and is always sent: left out, it is off.
   assert.equal(draftOf(policy({ adoption: true }), 0).adoption, true);
   const adopting = writeOf({ ...draftOf(policy(), 0), adoption: true }, { id: "r1" }, 2, true);
@@ -535,6 +543,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       succession: "listed",
       workstreamHandoff: null,
       endGoneClaims: true,
+      replaceStopped: false,
       graceMinutes: 10,
       actsMax: 40,
       reviewRounds: 0,
@@ -594,6 +603,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
       succession: "listed",
       workstreamHandoff: null,
       endGoneClaims: false,
+      replaceStopped: false,
       graceMinutes: 10,
       actsMax: 40,
       reviewRounds: 0,
@@ -630,6 +640,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
     "succession",
     "workstreamHandoff",
     "endGoneClaims",
+    "replaceStopped",
     "graceMinutes",
     "actsMax",
     "reviewRounds",

@@ -112,6 +112,15 @@ export class Quotas extends EventEmitter {
       .map((r) => this.balances.decorate(r));
   }
 
+  /**
+   * When an agent may be used again, where a window of its account is used up and its reset is known, or null. With more
+   * than one, the first: which of them stopped a session isn't known, and asking early costs one turn, not a night.
+   */
+  usedUpUntil(agent: string, now = Date.now()): number | null {
+    const resets = (this.readings.get(agent)?.windows ?? []).flatMap((w) => (w.usedPercent >= 100 && w.resetAt !== null && w.resetAt > now ? [w.resetAt] : []));
+    return resets.length ? Math.min(...resets) : null;
+  }
+
   /** Reads every agent whose pace allows it; `force` reads any not read in the last minute. */
   async refresh(force = false) {
     const now = Date.now();

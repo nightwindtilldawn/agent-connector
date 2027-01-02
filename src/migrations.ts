@@ -11,6 +11,7 @@ import { teamAdoptionSchema, teamAutonomySchema, teamSuccessionSchema } from "./
 import { teamCoordinationRequestsSchema, teamCoordinationSchema } from "./team-coordination-schema.ts";
 import { teamCoordinatorWakesSchema } from "./team-coordinator-wakes-schema.ts";
 import { teamHandoffsSchema } from "./team-handoffs-schema.ts";
+import { teamProviderStopsSchema } from "./team-provider-stops-schema.ts";
 import { teamReviewRoundsSchema } from "./team-review-rounds-schema.ts";
 import { teamWaitChecksSchema, teamWaitsSchema } from "./team-waits.ts";
 import { sessionAccessSchema } from "./session-access.ts";
@@ -3570,6 +3571,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description: "Team: how many tasks a run's leader may hand to another session where the owner's policy says so, and each handoff made",
     makes: ["team_handoffs"],
     up: teamHandoffsSchema,
+  },
+  {
+    version: 64,
+    description:
+      "Team: a wake-up that waits because its session's provider stopped it or the disk is nearly full, and a policy that may replace such a session",
+    up: (db) => teamProviderStopsSchema(db, redefine),
   },
 ];
 

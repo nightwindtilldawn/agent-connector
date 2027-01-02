@@ -291,6 +291,8 @@ export interface ClaimDeps {
      * (TeamAutonomy.leaderRounds). Without it no leader manages any: two change requests in a row wait for the owner.
      */
     leaderRounds?: (run: string, now: number) => LeaderRounds;
+    /** Whether a policy of the owner's stands for a run now (TeamAutonomy.standing). Without it none does. */
+    unattended?: (run: string, now: number) => boolean;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
     reply?: (agent: string, session: string, id: string) => string | undefined;
     /**
@@ -906,6 +908,7 @@ export class WorkClaims {
       },
       offered: deps.teamWork?.offered,
       leaderRounds: deps.teamWork?.leaderRounds,
+      unattended: deps.teamWork?.unattended,
       sessionNow: deps.sessionNow,
       foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
       folderBlocker: deps.teamWork?.folders?.blockerOf && ((folder) => deps.teamWork?.folders?.blockerOf?.(folder)),
@@ -3987,6 +3990,11 @@ export class WorkClaims {
   /** For the owner's page: the leader's session when it was asked for the run's plan twice and ended its turns without one. */
   planStalled(run: string): { session: string; at: number } | null {
     return this.owed.planStalled(run);
+  }
+
+  /** Since when the run's leader has left a plan it was asked for twice, or a blocked worker it was told of twice, or null. */
+  leaderStalled(run: string): { at: number } | null {
+    return this.owed.leaderStalled(run);
   }
 
   // ---- inside a write transaction ----

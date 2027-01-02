@@ -137,6 +137,9 @@ export function autonomyAllows(policy: AutonomyPolicy, name: (session: string) =
             : "The project's coordinator isn't woken for this run. What waits for its decision waits until it works next.",
         ]
       : []),
+    policy.replaceStopped
+      ? "A worker or leader that is there but has stopped counts as gone: a usage limit or its provider's errors keep it from working, or it left the same work twice."
+      : "A session that is there but has stopped keeps its place: after a usage limit or its provider's errors it is asked again by itself.",
     policy.adoption
       ? "The leader can bring a task that is already under way into the run, as it is. You confirm its completion, and a disputed task waits for you."
       : "The leader adopts no task: work under way outside the run stays outside it.",
@@ -227,15 +230,16 @@ export function leaderAdoptions(
  * that was passed over what it lacks, in the engine's own sentences. Nothing here is an agent's text.
  */
 export function handoffLines(handoff: LeaderHandoff, name: (session: string) => string, time: (at: number) => string): { title: string; lines: string[] } {
+  const since = `${name(handoff.leader)} leads and ${handoff.stopped ? "has stopped" : "has been gone"} since ${time(handoff.since)}.`;
   if (handoff.state === "grace")
     return {
-      title: `${name(handoff.leader)} leads and has been gone since ${time(handoff.since)}.`,
+      title: since,
       lines: ["Nobody is named in its place before the time you set has passed."],
     };
   // Held whoever would be named: nobody was considered, so there is nobody to list.
   if (handoff.held)
     return {
-      title: `${name(handoff.leader)} leads and has been gone since ${time(handoff.since)}. The run waits for you.`,
+      title: `${since} The run waits for you.`,
       lines: [
         handoff.held === "open-work"
           ? "Offers or undecided reviews are open under it. Handing the run on would end them, and you didn't allow that."
@@ -243,7 +247,7 @@ export function handoffLines(handoff: LeaderHandoff, name: (session: string) => 
       ],
     };
   return {
-    title: `${name(handoff.leader)} leads and has been gone since ${time(handoff.since)}. Nobody could be named in its place: the run waits for you.`,
+    title: `${since} Nobody could be named in its place: the run waits for you.`,
     lines: [
       ...handoff.passedOver.map(
         (p) =>
@@ -290,6 +294,8 @@ export interface AutonomyDraft {
   /** With it: that the handoff may end the offers and undecided reviews open under the leader it replaces. */
   endOpen: boolean;
   endGoneClaims: boolean;
+  /** Whether a session that is there but has stopped is replaced as one that is gone is. Never on by default. */
+  replaceStopped: boolean;
   /** Minutes a session must be gone before another is named in its place. */
   grace: string;
   /** The most steps taken without asking. */
@@ -314,6 +320,7 @@ export const NOTHING_ALLOWED: AutonomyDraft = {
   handOn: false,
   endOpen: false,
   endGoneClaims: false,
+  replaceStopped: false,
   grace: String(AUTONOMY_FORM.grace.default),
   acts: String(AUTONOMY_FORM.acts.default),
   leaderRounds: false,
@@ -362,6 +369,8 @@ export function draftOf(policy: AutonomyPolicy | null, now: number, scoped?: Sco
     handOn,
     endOpen: handOn && !!policy.workstreamHandoff?.endOpen,
     endGoneClaims: policy.endGoneClaims,
+    // An engine that says nothing of it replaces no session that is there: off.
+    replaceStopped: !!policy.replaceStopped,
     grace: String(Math.round(policy.graceMs / 60_000)),
     acts: String(policy.actsMax),
     // An engine that says nothing of review rounds doesn't manage them: off.
@@ -423,6 +432,8 @@ export function writeOf(
       // Only what the owner ticked, for the role the form named: the engine refuses it where the leader's role is another.
       workstreamHandoff: draft.handOn && scoped ? { role: scoped.role, endOpen: draft.endOpen } : null,
       endGoneClaims: draft.endGoneClaims && draft.workers.length > 0,
+      // Always sent: left out, the engine writes it off.
+      replaceStopped: draft.replaceStopped,
       graceMinutes: grace,
       actsMax: acts,
       // Always sent: left out, the engine writes it off.

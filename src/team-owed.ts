@@ -17,8 +17,20 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
+import { PROVIDER_TRIES } from "./team-provider-stops.ts";
 import { noteResults } from "./team-waits.ts";
-import { type LedgerPlace, openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
+import {
+  type LedgerPlace,
+  openStalls,
+  silentSince,
+  type Stall,
+  stallStands,
+  type TeamWorkHost,
+  teamTasks,
+  tellsOf,
+  type ToldCause,
+  troublesOf,
+} from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
 
@@ -105,6 +117,7 @@ export class TeamOwed {
       for (const o of owed) this.raise(run, o, of(o), at);
       // Whoever leads the run by now, and whatever kept it from the leader when it was listed.
       for (const s of openStalls(this.host.db, { run: run.id })) this.tell(run, s, at);
+      this.remind(run, at);
     }
   }
 
@@ -141,8 +154,18 @@ export class TeamOwed {
     if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall, at);
     if (!turns) return;
-    if (told === null || told.turn === null || this.worked(run.id, o.session, told.after)) arise(turns);
+    if (told === null || told.turn === null || this.worked(run.id, o.session, told.after) || this.stoppedByProvider(o.session, turns.last, at)) arise(turns);
     else if (!stall) this.stop(run, o, turns.last, at);
+  }
+
+  /**
+   * Whether that turn of the session ended because its provider stopped it: at a usage limit, or at an error. It was
+   * asked and couldn't answer, so the item is raised again, and the wake-up waits until it is time to ask once more
+   * (src/team-provider-stops.ts). After PROVIDER_TRIES such turns in a row it counts as any other turn that did nothing.
+   */
+  private stoppedByProvider(session: string, turn: number, at: number): boolean {
+    const stop = this.host.causes?.providerStop?.(session, at) ?? null;
+    return stop !== null && stop.turn === turn && stop.turns < PROVIDER_TRIES;
   }
 
   /**
@@ -240,6 +263,59 @@ export class TeamOwed {
   private tell(run: Led, s: Pick<Stall, "session" | "held" | "task">, at: number) {
     if (s.held !== null && run.leader !== s.session)
       this.host.causes?.arise({ reason: "task-stalled", subject: `held:${Number(s.held)}`, task: s.task }, null, run.id, { now: at });
+  }
+
+  /**
+   * What is wrong in a run that stays as it was after its leader was told of it and ended its turns is told once more,
+   * as what a session owes is. Only while the owner left the run to a policy (TeamWorkHost.unattended): with the owner
+   * there, one telling is enough, and what the leader leaves is the owner's to see. A leader that went away meanwhile
+   * is found by it too: the wake-up that waits for it is what the policy goes by. A telling whose turn the leader's
+   * provider stopped is no telling: that is given again in every run, later, as anything else is.
+   */
+  private remind(run: Led, at: number) {
+    if (!run.leader) return;
+    const unattended = this.host.unattended?.(run.id, at) ?? false;
+    for (const { trouble, told } of this.leftByLeader(run.id, run.leader)) {
+      const turns = this.turnsSince(run.leader, told, trouble.at, undefined, at);
+      if (!turns || !((unattended && told.turn === null) || this.stoppedByProvider(run.leader, turns.last, at))) continue;
+      this.host.causes?.arise({ reason: trouble.cause, subject: trouble.subject, task: trouble.task }, null, run.id, {
+        now: at,
+        notBefore: turns.ended + TEAM_DEFAULTS.askAgainMs,
+        attempt: turnAct(run.leader, turns.last),
+      });
+    }
+  }
+
+  /** What is wrong with a run's tasks now that this session, its leader, was told of, each with that telling. */
+  private leftByLeader(run: string, leader: string) {
+    return teamTasks(this.host.db)
+      .filter((t) => t.run === run && t.approved && tellsOf(t))
+      .flatMap((t) => troublesOf(this.host.db, this.host.owes, t).map((trouble) => ({ ...trouble, task: t.task })))
+      .flatMap((trouble) => {
+        const told = this.host.causes?.told?.({ reason: trouble.cause, record: trouble.subject }, leader, run);
+        return told?.state === "told" ? [{ trouble, told }] : [];
+      });
+  }
+
+  /**
+   * Since when a run's leader has left what only it can do, or null: the plan it was asked for twice, or a worker that
+   * waits for its answer and that it was told of twice. A stalled task is no such thing: there may be nothing a leader
+   * can do about one, so leaving it says nothing of the leader.
+   */
+  leaderStalled(run: string): { at: number } | null {
+    const plan = this.planStalled(run);
+    if (plan) return { at: plan.at };
+    const leader = this.row<{ session: string }>(
+      "SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = ? AND r.state <> 'ended'",
+      run,
+    )?.session;
+    if (!leader || !this.host.causes?.told) return null;
+    const now = this.host.clock();
+    const left = this.leftByLeader(run, leader).flatMap(({ trouble, told }) => {
+      const turns = trouble.cause === "task-blocked" && told.turn !== null ? this.turnsSince(leader, told, trouble.at, undefined, now) : null;
+      return turns && !this.stoppedByProvider(leader, turns.last, now) ? [turns.ended] : [];
+    });
+    return left.length ? { at: Math.min(...left) } : null;
   }
 
   private over(stall: Stall, at: number) {

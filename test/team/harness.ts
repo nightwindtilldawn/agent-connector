@@ -368,8 +368,9 @@ export class Harness {
         for (const integration of this.agents.integrations()) integrations.register(integration);
         return integrations;
       },
-      // A wake-up waits while this computer is short of memory: a rehearsal's never is.
+      // A wake-up waits while this computer is short of memory or disk space: a rehearsal's never is.
       freeMemoryMb: () => 64_000,
+      freeDiskMb: () => 64_000,
       ...(this.options.development && { development: this.options.development }),
       ...(this.options.qualified && { qualified: this.options.qualified }),
     });

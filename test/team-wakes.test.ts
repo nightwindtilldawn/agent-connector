@@ -246,7 +246,11 @@ function setup(
   /** Records a list_tasks answer wouldn't show its caller, by id. */
   const hidden = new Set<string>();
   /** Sessions working is what a test says, or with null the engine's own count of those at work. */
-  const readings: { workingSessions: number | null; freeMemoryMb: number } = { workingSessions: 0, freeMemoryMb: 100_000 };
+  const readings: { workingSessions: number | null; freeMemoryMb: number; freeDiskMb: number | undefined } = {
+    workingSessions: 0,
+    freeMemoryMb: 100_000,
+    freeDiskMb: 100_000,
+  };
   let changes = 0;
   const wakes: TeamWakes = new TeamWakes(db, {
     runs,
@@ -258,6 +262,7 @@ function setup(
     settings: (project) => claims.settings(project),
     workingSessions: () => readings.workingSessions,
     freeMemoryMb: () => readings.freeMemoryMb,
+    freeDiskMb: () => readings.freeDiskMb,
     ...(opts.readiness && { readiness: opts.readiness }),
     ...(opts.limits && { limits: opts.limits }),
     clock,
@@ -767,13 +772,16 @@ test("storage: one waiting and one outstanding wake-up per recipient, a settled 
     "closed",
     "folder-busy",
     "grouping",
+    "low-disk",
     "low-memory",
     "not-permitted",
     "not-ready",
     "outstanding",
     "paused",
+    "provider-error",
     "sessions-working",
     "turn-limit",
+    "usage-limit",
   ]);
 });
 
@@ -1350,14 +1358,24 @@ test("the owner's settings are read from the environment: whole numbers in range
     const said: string[] = [];
     return { limits: teamLimits(env, (line) => said.push(line)), said };
   };
-  const [SESSIONS, MEMORY, DIGEST] = ["AGENT_CONNECTOR_TEAM_WORKING_SESSIONS", "AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB", "AGENT_CONNECTOR_TEAM_DIGEST_SECONDS"];
-  const usual = { workingSessions: 4, freeMemoryMb: 2048, leaderDigestMs: 60_000 };
+  const [SESSIONS, MEMORY, DISK, DIGEST] = [
+    "AGENT_CONNECTOR_TEAM_WORKING_SESSIONS",
+    "AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB",
+    "AGENT_CONNECTOR_TEAM_FREE_DISK_MB",
+    "AGENT_CONNECTOR_TEAM_DIGEST_SECONDS",
+  ];
+  const usual = { workingSessions: 4, freeMemoryMb: 2048, freeDiskMb: 2048, leaderDigestMs: 60_000 };
   assert.deepEqual(read({}), { limits: usual, said: [] });
-  assert.deepEqual(read({ [SESSIONS]: "8", [MEMORY]: " 512 ", [DIGEST]: "0" }), {
-    limits: { workingSessions: 8, freeMemoryMb: 512, leaderDigestMs: 0 },
+  assert.deepEqual(read({ [SESSIONS]: "8", [MEMORY]: " 512 ", [DISK]: "4096", [DIGEST]: "0" }), {
+    limits: { workingSessions: 8, freeMemoryMb: 512, freeDiskMb: 4096, leaderDigestMs: 0 },
     said: [],
   });
-  assert.deepEqual(read({ [SESSIONS]: "1", [MEMORY]: "0", [DIGEST]: "3600" }).limits, { workingSessions: 1, freeMemoryMb: 0, leaderDigestMs: 3_600_000 });
+  assert.deepEqual(read({ [SESSIONS]: "1", [MEMORY]: "0", [DISK]: "0", [DIGEST]: "3600" }).limits, {
+    workingSessions: 1,
+    freeMemoryMb: 0,
+    freeDiskMb: 0,
+    leaderDigestMs: 3_600_000,
+  });
   for (const [name, bad] of [
     ...["0", "101", "four", "", " ", "4.5", "-1", "1e1", "0x4", "Infinity"].map((v) => [SESSIONS, v]),
     ...["-1", "1048577", "2GB", "NaN"].map((v) => [MEMORY, v]),
@@ -2114,7 +2132,10 @@ const HOLDS: Record<WakeHold, Record<string, (r: Ready) => void>> = {
   },
   "not-ready": { "its client listed the tools without this one": ({ known }) => (known.listed = false) },
   "sessions-working": { "as many as may": ({ s }) => (s.readings.workingSessions = TEAM_DEFAULTS.workingSessions) },
+  "usage-limit": { "its last turn ended at one": ({ s }) => stoppedTurn(s, "alpha:a2", "usage-limit") },
+  "provider-error": { "its last turn ended at one": ({ s }) => stoppedTurn(s, "alpha:a2", "error") },
   "low-memory": { "little is free": ({ s }) => (s.readings.freeMemoryMb = 100) },
+  "low-disk": { "little is free": ({ s }) => (s.readings.freeDiskMb = 100) },
   billing: { "nothing is left to use": ({ s }) => (s.alpha.state.blocked = "Nothing left to use.") },
   "not-permitted": {
     "its access is revoked": ({ s }) => s.access.revoke({ kind: "session", agent: "alpha", sessionId: "a2" }),
@@ -3123,6 +3144,12 @@ const turnOf = (s: ReturnType<typeof setup>, session: string) => {
     .prepare("INSERT INTO turn_records(session, started_at, folder) VALUES (?, ?, (SELECT cwd FROM sessions WHERE key = ?))")
     .run(session, s.time.now, session);
   return () => s.db.prepare("UPDATE turn_records SET ended_at = ?, ended = 'finished', closed_by = 'log' WHERE id = ?").run(s.time.now, lastInsertRowid);
+};
+/** A turn of a session's that is over already, and how its provider ended it. */
+const stoppedTurn = (s: ReturnType<typeof setup>, session: string, ended: "usage-limit" | "error" | "finished") => {
+  s.db
+    .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by) VALUES (?, ?, ?, ?, 'log')")
+    .run(session, s.time.now - 1000, s.time.now - 500, ended);
 };
 
 test("a wake-up waits while another session has its turn in the recipient's folder, says which, and goes when that turn ends", async () => {

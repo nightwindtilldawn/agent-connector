@@ -2,6 +2,7 @@
 // ones with test agents. What differs between the two is given in the options; everything else is here. It starts no
 // server, timer or process of its own.
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import type { Agent } from "./agents/types.ts";
 import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
@@ -46,7 +47,7 @@ import { TeamRecipients } from "./team-recipient.ts";
 import { TeamCoordination, teamCoordinateTool } from "./team-coordination.ts";
 import { CoordinatorWakes } from "./team-coordinator-wakes.ts";
 import { TEAM_SKILLS_TOOL, teamSkillsTool } from "./team-skills-tools.ts";
-import { agentsLeftBehind, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
+import { agentsLeftBehind, freeDiskMb as freeDisk, rememberDesktopOnly, sessionInLedger, TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
 import { type ChecksSource, runWaits } from "./team-waits.ts";
 import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
@@ -86,6 +87,10 @@ export interface ComposeOptions {
   reads?: () => ReturnType<typeof createWorkbenchClaudeReads> | undefined;
   /** Free memory now, in megabytes: under the limit, a team wake-up waits. Default: the operating system's own reading. */
   freeMemoryMb?: () => number;
+  /** The least that is free on the drives of these folders now, in megabytes: under the limit, a team wake-up waits. Default: the operating system's own reading. */
+  freeDiskMb?: (folders: readonly string[]) => number | undefined;
+  /** When an agent's account may be used again, where its provider says so (src/team-provider-stops.ts). A hint for when to ask, never an allowance. */
+  usageResets?: (agent: string) => number | null;
   /** The owner's limits for team wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
   teamLimits?: TeamLimits;
   /** Where development coordination reads checks from, and how it runs the owner's. Default: GitHub Actions, and a shell. */
@@ -110,6 +115,8 @@ export function composeEngine({
   integrations: register,
   reads,
   freeMemoryMb,
+  freeDiskMb = freeDisk,
+  usageResets,
   teamLimits,
   development: outside,
   qualified,
@@ -286,6 +293,9 @@ export function composeEngine({
     settings: (project) => workClaims.settings(project),
     readiness: (sessions) => readinessOf(readinessDeps, sessions),
     freeMemoryMb,
+    // What a turn writes to: the ledger, the temporary folder and its project.
+    freeDiskMb: (project) => freeDiskMb([dataDir, tmpdir(), ...(project ? [project] : [])]),
+    resets: usageResets,
     ...(teamLimits && { limits: () => teamLimits }),
     onChange: () => engine.emit("change"),
   });
@@ -371,6 +381,7 @@ export function composeEngine({
       offered,
       // Review rounds a run's leader manages: read from the run's policy as it actually stands when a verdict is given.
       leaderRounds: (run, now) => teamAutonomy.leaderRounds(run, now),
+      unattended: (run, now) => teamAutonomy.standing(run, now) !== null,
       // Where a channel can tell "can't be read now" from "not known", that read: the first is asked again, the second didn't arrive.
       reply: (agent, session, id) => {
         const replies = integrations.get(agent)?.replies;
@@ -517,6 +528,8 @@ export function composeEngine({
     },
     provider: (agent) => integrations.get(agent)?.billing?.provider ?? agent,
     reviews: (agent) => !!offered(agent, "review_task"),
+    stop: (session) => teamWakes.providerStop(session),
+    inTurn: (session) => teamWakes.inTurn(session, Date.now()),
     wrote: (run, at) => coordinatorWakes.raise(run, at),
     qualified: { reassignment: qualified?.proactiveReassignment === true },
     reassigned: (run) => teamHandoffs.of(run),

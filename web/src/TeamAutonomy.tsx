@@ -345,6 +345,12 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
                   </>
                 )}
                 <Checkbox
+                  label="Also replace a worker or leader that has stopped"
+                  help="It is there, but a usage limit or its provider's errors keep it from working, or it left the same work twice. Only sessions you allowed above take its place, after the time below. Off, it is asked again by itself and the work waits for it."
+                  checked={form.replaceStopped}
+                  onChange={(e) => change({ replaceStopped: e.target.checked })}
+                />
+                <Checkbox
                   label="Let the leader manage review rounds"
                   help="Off, two change requests in a row wait for you. On, they don't: a task is held for the leader once its rounds stop making progress, and the leader may ask a session you made an arbiter to rule. A ruling approves nothing."
                   checked={form.leaderRounds}

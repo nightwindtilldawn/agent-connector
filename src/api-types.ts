@@ -1663,6 +1663,8 @@ export const TEAM_DEFAULTS = {
   workingSessions: 4,
   /** A wake-up waits while less memory than this is free, in megabytes. */
   freeMemoryMb: 2048,
+  /** A wake-up waits while a drive it needs (the ledger's, the temporary folder's or the project's) has less free than this, in megabytes. */
+  freeDiskMb: 2048,
   /** The leader's events are gathered for this long into one wake-up. */
   leaderDigestMs: 60_000,
   /**
@@ -2297,8 +2299,9 @@ export type WakeState = (typeof WAKE_STATES)[number];
 /**
  * Why a waiting wake-up hasn't been sent, in the order they are looked at. `grouping`: everything in it is gathered for
  * a minute first, the leader's events, or what the session's last turn left unfinished. `outstanding`: an earlier one to the same
- * recipient hasn't settled. `folder-busy`: nothing else holds it, and another session has its turn in the recipient's
- * folder (TeamWake.heldBy).
+ * recipient hasn't settled. `usage-limit` and `provider-error`: that is how the session's last turn ended, and it isn't
+ * time to ask it again (TeamWake.askAgainAt). `folder-busy`: nothing else holds it, and another session has its turn in
+ * the recipient's folder (TeamWake.heldBy).
  */
 export const WAKE_HOLDS = [
   "grouping",
@@ -2308,8 +2311,11 @@ export const WAKE_HOLDS = [
   "busy",
   "closed",
   "not-ready",
+  "usage-limit",
+  "provider-error",
   "sessions-working",
   "low-memory",
+  "low-disk",
   "billing",
   "not-permitted",
   "folder-busy",
@@ -2331,6 +2337,8 @@ export interface TeamWake {
   hold: WakeHold | null;
   /** With `folder-busy`: the session whose turn it waits for, as "<agent>:<session id>". Null otherwise, and once that turn is over. */
   heldBy: string | null;
+  /** With `usage-limit` or `provider-error`, and only then: when its session is asked again at the earliest. */
+  askAgainAt?: number;
   /** The messaging journal's id for it, once a send was allowed. */
   messageId: string | null;
   createdAt: number;
@@ -2450,9 +2458,11 @@ export interface LeadershipView {
  * the engine's own pass and kept in memory, so it is absent until a pass has looked and after the engine starts again.
  */
 export interface LeaderHandoff {
-  /** The session that leads and is gone. */
+  /** The session that leads and is gone, or has stopped. */
   leader: string;
-  /** Since when a pass has found it gone without a pass between that found it there or couldn't tell. */
+  /** It is there, and has stopped: the policy says such a leader is replaced (AutonomyPolicy.replaceStopped). Left out for one that is gone. */
+  stopped?: true;
+  /** Since when a pass has found it gone without a pass between that found it there or couldn't tell; or since when it stopped. */
   since: number;
   /** When the pass that says all of this looked. What it says of each session is of that moment. */
   readAt: number;
@@ -2505,6 +2515,12 @@ export interface AutonomyPolicy {
    * gone worker holds waits for the owner or until the claim lapses by the project's own rule.
    */
   endGoneClaims: boolean;
+  /**
+   * Whether a session that is there but has stopped is replaced as one that is gone is (docs/team-autonomy.md, "A
+   * session that stopped"): its provider stopped its last turns, or it was asked twice and did nothing. Off, only a
+   * session that is gone is replaced, and one that stopped is waited for.
+   */
+  replaceStopped: boolean;
   graceMs: number;
   actsMax: number;
   /**

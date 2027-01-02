@@ -64,6 +64,7 @@ import type { LedgerPlace, ToldCause } from "./team-work.ts";
 import { sameFolder } from "./turn-changes.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn, type TurnEvidence } from "./turn-records.ts";
+import { providerStop, type ProviderStop, type UsageResets } from "./team-provider-stops.ts";
 import { COORDINATE_TOOL, checkoutHeld, executionMode, participantRuns, participationEpoch, settleStarted } from "./team-execution.ts";
 import { ClaimError } from "./working-errors.ts";
 
@@ -95,6 +96,8 @@ export const REFUSED_RETRY_MAX_MS = 30 * 60_000;
 
 /** The leader's own reasons: they follow the run, not a session. */
 export const LEADER_REASONS: readonly WakeReason[] = ["plan-requested", "task-blocked", "task-stalled", "task-done", "plan-decided", "coordination-answered"];
+/** Those of them that leave something for the leader to do, so a turn of its own that left it raises it again (src/team-owed.ts). The others are news. */
+const LEADERS_TO_DO: readonly WakeReason[] = ["plan-requested", "task-blocked", "task-stalled"];
 /** The ones gathered for a while (`leaderDigestMs`) before the leader, or the project's coordinator, is woken. */
 const GROUPED: readonly WakeReason[] = ["task-blocked", "task-stalled", "task-done", "plan-decided", "coordination-answered", ...COORDINATOR_WAKE_REASONS];
 /**
@@ -167,6 +170,10 @@ export interface TeamWakesDeps {
   workingSessions?: () => number | null;
   /** Free memory now, in megabytes. Default: the operating system's own reading (src/team-runs.ts). */
   freeMemoryMb?: () => number;
+  /** The least that is free on a drive a turn needs, in this project where one is named, in megabytes (src/team-runs.ts). Without it nothing waits for that. */
+  freeDiskMb?: (project: string | null) => number | undefined;
+  /** When an agent's account may be used again, where its provider says so. Only a hint for when to ask (src/team-provider-stops.ts). */
+  resets?: UsageResets;
   /**
    * What is known now about sessions' tools (readinessOf, src/messaging/readiness.ts). A session known not to have
    * list_tasks isn't woken. Without this, or where it says "unknown", the wake-up goes.
@@ -300,8 +307,11 @@ export const STOPPED: Record<WakeHold, string> = {
   busy: "the session began a turn",
   closed: "the session can't be reached without opening it",
   "not-ready": "the session's client doesn't have list_tasks",
+  "usage-limit": "the session's last turn ended at a usage limit",
+  "provider-error": "the session's last turn ended at an error of its provider",
   "sessions-working": "as many sessions are working as may",
   "low-memory": "little memory is free",
+  "low-disk": "little disk space is free",
   billing: "its provider has nothing left that may be used",
   "not-permitted": "what it needs can't be done, isn't allowed or can't be read at this moment",
   "folder-busy": "another session began its turn in the same folder",
@@ -440,7 +450,7 @@ export class TeamWakes {
     const leaders = LEADER_REASONS.includes(cause.reason);
     if (leaders ? recipient !== null : typeof recipient !== "string" || !endpointOf(recipient))
       throw new TypeError(leaders ? "A leader's cause names no session: it follows the run." : "A cause names its recipient as <agent>:<session id>.");
-    if (opts.attempt !== undefined && ((leaders && cause.reason !== "plan-requested") || forCoordinator(cause.reason) || !text(opts.attempt, 200)))
+    if (opts.attempt !== undefined && ((leaders && !LEADERS_TO_DO.includes(cause.reason)) || forCoordinator(cause.reason) || !text(opts.attempt, 200)))
       throw new TypeError("An attempt is the recipient's own, by its id.");
     const now = opts.now ?? this.clock();
     const later = opts.notBefore ?? null;
@@ -593,6 +603,7 @@ export class TeamWakes {
       state: row.state,
       hold: row.hold,
       heldBy: row.hold === "folder-busy" ? this.folderTaken(row.recipient, this.clock(), this.listed.get(row.recipient) ?? null) : null,
+      ...((row.hold === "usage-limit" || row.hold === "provider-error") && this.askAgainAt(row.recipient)),
       messageId: row.message,
       createdAt: Number(row.created_at),
       sentAt: row.sent_at === null ? null : Number(row.sent_at),
@@ -1059,8 +1070,11 @@ export class TeamWakes {
       busy: () => client?.busy === true || this.inTurn(recipient, now, id),
       closed: () => delivery !== undefined && (session === null || !this.reachable(delivery, to!.sessionId, id, message, coordinates)),
       "not-ready": () => client?.toolless === true,
-      "sessions-working": () => this.resources(id, now) === "sessions-working",
-      "low-memory": () => this.resources(id, now) === "low-memory",
+      "usage-limit": () => this.stoppedBy(recipient, now) === "usage-limit",
+      "provider-error": () => this.stoppedBy(recipient, now) === "provider-error",
+      "sessions-working": () => this.resources(id, now, run.project) === "sessions-working",
+      "low-memory": () => this.resources(id, now, run.project) === "low-memory",
+      "low-disk": () => this.resources(id, now, run.project) === "low-disk",
       billing: () => Boolean(delivery?.nativeBlocked),
       "not-permitted": () =>
         !send.length ||
@@ -1467,15 +1481,33 @@ export class TeamWakes {
    */
   /** A blank launch can consume memory alongside pending handoffs. Reuse the same machine limits. */
   workerCapacity(opening: number) {
-    return this.resources("", this.clock(), opening) === null;
+    return this.resources("", this.clock(), null, opening) === null;
   }
-  private resources(id: string, now: number, opening = openingWorkers(this.db)): WakeHold | null {
+  private resources(id: string, now: number, project: string | null, opening = openingWorkers(this.db)): WakeHold | null {
     const working = this.deps.workingSessions?.() ?? this.atWork(now).length;
     const readings: WakeReadings = {
       workingSessions: working + this.awaited(now, id).length + opening,
       freeMemoryMb: (this.deps.freeMemoryMb ?? freeMemoryMb)(),
+      freeDiskMb: this.deps.freeDiskMb?.(project),
     };
     return wakeHold(readings, this.deps.limits?.());
+  }
+
+  /**
+   * What the session's provider stopped it at, its last turns in a row, or null (src/team-provider-stops.ts). One
+   * answer for the hold, for what is asked again (src/team-owed.ts) and for who may be named in its place (src/team-autonomy.ts).
+   */
+  providerStop(session: string, now = this.clock()): ProviderStop | null {
+    return providerStop(this.db, session, now, this.deps.resets);
+  }
+  /** Why the session isn't asked yet: its provider stopped its last turn, and the time to ask again hasn't come. */
+  private stoppedBy(session: string, now: number): ProviderStop["why"] | null {
+    const stop = this.providerStop(session, now);
+    return stop && this.recent(stop.last, now, stop.wait) ? stop.why : null;
+  }
+  private askAgainAt(session: string): { askAgainAt?: number } {
+    const stop = this.providerStop(session);
+    return stop ? { askAgainAt: stop.last + stop.wait } : {};
   }
 
   /**

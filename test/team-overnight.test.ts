@@ -103,6 +103,7 @@ const policy = (more: Partial<AutonomyPolicy> = {}): AutonomyPolicy => ({
   succession: "listed",
   workstreamHandoff: null,
   endGoneClaims: true,
+  replaceStopped: true,
   graceMs: 600_000,
   actsMax: 40,
   reviewRounds: 2,

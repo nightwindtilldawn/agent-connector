@@ -12,6 +12,7 @@
 // where Team and agent claims are on and under a live designation, an ended run that stays ended, a turn counted
 // only for a running run while nothing is paused and never past the limit.
 import { randomUUID } from "node:crypto";
+import { statfsSync } from "node:fs";
 import { freemem } from "node:os";
 import {
   type AgentWriteMode,
@@ -1719,15 +1720,35 @@ export interface WakeReadings {
   /** Sessions in the middle of a turn now. */
   workingSessions: number;
   freeMemoryMb: number;
+  /** The least that is free on a drive a turn needs. Left out where no drive was read. */
+  freeDiskMb?: number;
 }
 
 export interface WakeLimits {
   workingSessions: number;
   freeMemoryMb: number;
+  /** Left out, TEAM_DEFAULTS. */
+  freeDiskMb?: number;
 }
 
 /** Free memory now, in megabytes, as the operating system reports it. */
 export const freeMemoryMb = () => Math.floor(freemem() / (1024 * 1024));
+
+/**
+ * The least that is free on the drives of these folders now, in megabytes, or undefined where none can be read: a drive
+ * that is away says nothing of space, and what needs the folder finds that out by itself.
+ */
+export function freeDiskMb(folders: readonly string[]): number | undefined {
+  const free = folders.flatMap((folder) => {
+    try {
+      const drive = statfsSync(folder);
+      return [Math.floor((drive.bavail * drive.bsize) / (1024 * 1024))];
+    } catch {
+      return [];
+    }
+  });
+  return free.length ? Math.min(...free) : undefined;
+}
 
 /** Whose sessions a reader isn't told of, and how one is known for a session where a look alone can't tell. */
 export interface SessionsUntold {
@@ -1950,15 +1971,16 @@ export const sessionInLedger = (db: Db) => (key: string) =>
     .get(key) !== undefined;
 
 /**
- * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory is below
- * the limit. Too many sessions is said first. A reading that isn't a number holds the wake-up: the engine doesn't
- * start a turn on a guess.
+ * Whether a wake-up should wait: while as many sessions are working as the limit allows, or free memory or free disk
+ * space is below its limit. Too many sessions is said first. A reading that isn't a number holds the wake-up: the
+ * engine doesn't start a turn on a guess. Disk space that wasn't read at all holds nothing (freeDiskMb).
  */
 export function wakeHold(
   readings: WakeReadings,
   limits: WakeLimits = { workingSessions: TEAM_DEFAULTS.workingSessions, freeMemoryMb: TEAM_DEFAULTS.freeMemoryMb },
-): "sessions-working" | "low-memory" | null {
+): "sessions-working" | "low-memory" | "low-disk" | null {
   if (!Number.isFinite(readings.workingSessions) || readings.workingSessions >= limits.workingSessions) return "sessions-working";
   if (!Number.isFinite(readings.freeMemoryMb) || readings.freeMemoryMb < limits.freeMemoryMb) return "low-memory";
+  if (readings.freeDiskMb !== undefined && !(readings.freeDiskMb >= (limits.freeDiskMb ?? TEAM_DEFAULTS.freeDiskMb))) return "low-disk";
   return null;
 }

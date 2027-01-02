@@ -132,6 +132,7 @@ export async function organizeWorld(root: string) {
     dataDir,
     agents,
     freeMemoryMb: () => 100_000,
+    freeDiskMb: () => 100_000,
     integrations: (db) => {
       const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, agents) });
       for (const [id, { name, tools }] of Object.entries(PROVIDERS)) {

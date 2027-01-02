@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
-import type { Agent, Sink } from "../src/agents/types.ts";
+import type { Agent, Sink, TurnMark } from "../src/agents/types.ts";
 import { type PlanTask, PLAN_SCHEMA, type TEAM_DEFAULTS, type WakeReason } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
 import { composeEngine, watchTurns } from "../src/compose.ts";
@@ -41,6 +41,10 @@ export type Turn = (session: string) => Promise<unknown>;
 
 export interface EngineOptions {
   freeMemoryMb?: () => number;
+  /** Default: much. Never the computer's own, which a test must not depend on. */
+  freeDiskMb?: () => number | undefined;
+  /** When an agent's account may be used again. Default: nobody knows. */
+  usageResets?: (agent: string) => number | null;
   /** The one workstream the leader leads the run for, by its name. Default: the whole project. */
   scope?: string;
   /** The tools of another agent's client, which has one session in the project (PEER). */
@@ -88,7 +92,7 @@ export async function engine(opts: EngineOptions = {}) {
     name: "Test",
     discover: () => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : []),
     parseLine(value: any, line, sink: Sink) {
-      if (value.phase) sink.turn?.({ sessionId: value.session, phase: value.phase, at: value.at });
+      if (value.phase) sink.turn?.({ sessionId: value.session, phase: value.phase, at: value.at, ...(value.ended && { ended: value.ended }) });
       else sink.session({ sessionId: value.session, file: line.path, cwd: value.cwd ?? folder, at: value.at, parent: "none" });
     },
     items: () => [],
@@ -124,12 +128,17 @@ export async function engine(opts: EngineOptions = {}) {
   /** What a session's client answers a delivery with, where it doesn't queue it, and what it shows of a message later. */
   const answers = new Map<string, "uncertain">();
   const shows = new Map<string, "unknown" | { failed: string }>();
+  const endings = new Map<string, TurnMark["ended"]>();
+  /** Sessions their client no longer has: they are gone, whatever becomes of their process. */
+  const away = new Set<string>();
   const compose = () => {
     const parts = composeEngine({
       ledger: join(dataDir, "ledger.db"),
       dataDir,
       agents: [agent],
       freeMemoryMb: opts.freeMemoryMb ?? (() => 100_000),
+      freeDiskMb: opts.freeDiskMb ?? (() => 100_000),
+      ...(opts.usageResets && { usageResets: opts.usageResets }),
       ...(opts.limits && { teamLimits: opts.limits }),
       integrations: (db) => {
         const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, [agent]) });
@@ -169,9 +178,11 @@ export async function engine(opts: EngineOptions = {}) {
                 },
               },
           sessions: {
-            eligibility: async (id: string) => ({ ok: true as const, session: info(id) }),
+            eligibility: async (id: string) =>
+              away.has(`test:${id}`) ? { ok: false as const, reason: "Its client has no such session." } : { ok: true as const, session: info(id) },
             folderNow: at,
-            list: () => SESSIONS.map((s) => info(idOf(s))),
+            openNow: (id: string) => (away.has(`test:${id}`) ? (false as const) : { workspace: at(id) }),
+            list: () => SESSIONS.filter((s) => !away.has(s)).map((s) => info(idOf(s))),
           },
           turnEvidence: (id: string) => says.get(`test:${id}`) ?? (closed.has(`test:${id}`) ? "gone" : inTurn.has(`test:${id}`) ? "busy" : "idle"),
           delivery: {
@@ -424,8 +435,8 @@ export async function engine(opts: EngineOptions = {}) {
       line(session, { phase: "start" });
       if (running) await s.readLogs();
     },
-    /** It ends, by its own log's word; or its process is gone, and its log doesn't say so. `more`: what else its end mark has. */
-    async end(session: string, how: "ended" | "gone" = "ended", more: { at?: number } = {}) {
+    /** It ends, by its own log's word; or its process is gone, and its log doesn't say so. `more`: what else its end mark has, as how it ended. */
+    async end(session: string, how: "ended" | "gone" = "ended", more: { at?: number; ended?: TurnMark["ended"] } = {}) {
       mock.timers.tick(1000);
       inTurn.delete(session);
       if (how === "gone") closed.add(session);
@@ -438,8 +449,11 @@ export async function engine(opts: EngineOptions = {}) {
       await s.begin(session);
       await does(session);
       if (s.unended.has(session)) s.leaves(session);
-      else await s.end(session);
+      else await s.end(session, "ended", endings.has(session) ? { ended: endings.get(session) } : {});
     },
+    /** How the turns of a session end from now on, by its log's word, where that says more than that they ended: at a usage limit, or an error. */
+    endings,
+    away,
     reopen: (session: string) => closed.delete(session),
     says,
     /** Its client is in no turn any more, and its log never says that the turn ended. */

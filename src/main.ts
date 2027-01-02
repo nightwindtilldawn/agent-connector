@@ -116,6 +116,8 @@ const parts = composeEngine({
   ledger,
   dataDir: config.dataDir,
   teamLimits: config.team,
+  // Read by a wake-up that waits for a session its provider stopped, long after the readers below are there.
+  usageResets: (agent) => quotas.usedUpUntil(agent),
   agents: TRANSCRIPT_AGENTS,
   integrations: (db) =>
     workbenchIntegrations(db, {

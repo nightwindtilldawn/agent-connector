@@ -46,6 +46,7 @@ import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import { lateWrites } from "./team-handoffs.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
+import type { ProviderStop } from "./team-provider-stops.ts";
 import { BACKGROUND_WAIT, type ChecksSeen, openWait, type Wait, waitsInFolder } from "./team-waits.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { REVIEWER_ROUND } from "./team-review-history.ts";
@@ -97,6 +98,8 @@ export interface TeamCauses {
   left?(session: string, now?: number): { turn: number; at: number } | null;
   /** Whether a session is in a turn, or may be in one that no record tells of. */
   inTurn?(session: string, now: number): boolean;
+  /** What the session's provider stopped its last turns at, or null (`TeamWakes.providerStop`). Without it no turn counts as stopped by one. */
+  providerStop?(session: string, now: number): ProviderStop | null;
 }
 
 /** A session that is in no turn has this long, from when it was told of something, to show any sign of a turn. */
@@ -293,6 +296,8 @@ export interface TeamWorkHost {
    * (TeamAutonomy.leaderRounds). Without it no leader manages any.
    */
   leaderRounds?: (run: string, now: number) => LeaderRounds;
+  /** Whether a policy of the owner's stands for a run now, so that nobody need be there (TeamAutonomy.standing). Without it none does. */
+  unattended?: (run: string, now: number) => boolean;
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
@@ -400,7 +405,7 @@ export const ownersStep = (t: Pick<TeamTask, "needsOwner">): boolean => t.needsO
  * again before it is sent. After two counting change requests in a row the engine sends nothing more of the task, but
  * that it is done.
  */
-const tellsOf = (t: TeamTask): boolean => t.approved && !t.needsOwner.includes("disagreement");
+export const tellsOf = (t: TeamTask): boolean => t.approved && !t.needsOwner.includes("disagreement");
 
 /** Something a session left undone turn after turn, as src/team-owed.ts recorded it. */
 export interface Stall {
@@ -448,7 +453,7 @@ interface Trouble extends Pick<LeaderItem, "item" | "reason"> {
  * it stands while it is here (teamStands), and list_tasks names it to the leader by the same subject (needsAttention),
  * which is how a read settles it (teamShows).
  */
-function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] {
+export function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] {
   const found: Trouble[] = [];
   // What the worker waits for now, as long as that is the leader's to act on.
   const blocker = blockerOf(db, t);
