@@ -36,7 +36,7 @@ export function UsageSummary({
       <div className="summary-stats">
         {build ? (
           <>
-            <BuildAllowance reading={weeklyAllowance} />
+            <BuildAllowance reading={quotaFailed ? undefined : weeklyAllowance} />
             {(!snapshot || total) && (
               <>
                 <div className="manage-stat">

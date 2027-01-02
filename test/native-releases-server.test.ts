@@ -205,6 +205,28 @@ test("an account allowance is desktop-only and never sticks to the release catal
   assert.deepEqual(await quota(), []);
   f.state.choices[0].qualified = true;
   assert.deepEqual(await quota(), expected);
+  // A legitimate cache entry outlives the usage period. Its numeric evidence
+  // is historical only, never returned in a current quota window.
+  const observedAt = now - 27 * 3600_000;
+  put("sand.client.slice.account." + component(account) + ".weekly-usage.cache", 3, {
+    kind: "present",
+    selectedTeamId: null,
+    expiresAtMs: now - 3600_000,
+    reading: {
+      readAtMs: observedAt,
+      usage: { unifiedPlanName: "Premium", isTeamSeat: false, isSandTrial: false, hasNonZeroIncludedLimit: true, percentUsed: 0, nextResetMs: now - 1 },
+    },
+  });
+  for (const refresh of [false, true]) {
+    const [history] = await quota(undefined, refresh);
+    assert.deepEqual(history.windows, []);
+    assert.equal(history.lastUsedPercent, 0);
+    assert.equal(history.observedAt, observedAt);
+    assert.deepEqual(await quota(f.browser, refresh), []);
+  }
+  f.state.choices[0].qualified = false;
+  assert.deepEqual(await quota(), []);
+  f.state.choices[0].qualified = true;
   put(slot, 1, "other|fixture");
   assert.deepEqual(await quota(), []);
   assert.deepEqual((await read()).releases, before);
