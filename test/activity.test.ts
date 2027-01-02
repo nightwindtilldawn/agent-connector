@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { sessionTokenSummary, type QuotaReading, type Session } from "../web/src/api.ts";
-import { activityHeight, dashboardReadings, limitItems, quotaName, workingRows } from "../web/src/activity.ts";
+import { activityHeight, dashboardReadings, limitItems, otherGrokStatus, quotaName, workingRows } from "../web/src/activity.ts";
 import { ringReadings } from "../web/src/ring.ts";
 import { fitRows, stripView } from "../web/src/waiting.ts";
 
@@ -53,6 +53,17 @@ test("limits: each agent's fullest window, in the top bar's order; balances and 
 test("a quota has its agent's name, except where it covers more or less than one program", () => {
   const names = ["claude", "codex", "deepseek", "grok", "grok-bot", "antigravity", "grok-acp", "zeta"].map(quotaName);
   assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "Grok CLI", "SuperGrok · Bot", "Antigravity", "Cursor (Grok Build)", "zeta"]);
+});
+
+test("the separate Grok sources distinguish failed reads from dated Bot usage, including zero", () => {
+  const bot = { agent: "grok-bot", source: "cache", windows: [], observedAt: 123 };
+  const cli = { ...bot, agent: "grok", error: "private diagnostic" };
+  assert.equal(otherGrokStatus([bot]), "");
+  assert.equal(otherGrokStatus([{ ...bot, lastUsedPercent: 0 }]), "Bot stale");
+  assert.equal(otherGrokStatus([cli, { ...bot, lastUsedPercent: 0 }]), "CLI refresh failed · Bot stale");
+  assert.equal(otherGrokStatus([cli, bot]), "CLI refresh failed");
+  assert.equal(otherGrokStatus([{ ...cli, renewalPending: true }, bot]), "CLI renewal pending");
+  assert.equal(otherGrokStatus([{ ...bot, error: "read failed" }]), "Bot refresh failed");
 });
 
 test("closed Grok sources leave a single Cursor shortcut with no borrowed allowance or account", () => {

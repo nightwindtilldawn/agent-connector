@@ -6,6 +6,20 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
   const q=s=>"document.querySelector("+JSON.stringify(s)+")";
   const ring=q('.topbar [data-agent="grok-acp"] .ring-hit');
   const hud=q('.hud-agent[data-provider="grok-acp"]');
+  if(process.env.UI_PREVIEW_CURSOR==="legacy"){
+    await w.loadURL(process.env.UI_PREVIEW_ORIGIN+"/");
+    const value=ring+"?.querySelector('.ring-value span:last-child')?.textContent";
+    await wait(value+"==='1%'");
+    await run(ring+".click()");
+    const pop=q(".ring-popover");
+    await wait(pop+"?.innerText.includes('1% remaining')");
+    await shot(label+"-legacy-live");
+    // No reload, change event, manual refresh or replacement reading.
+    await wait(value+"==='—' && "+pop+"?.innerText.includes('Stale · 99% used')");
+    await shot(label+"-legacy-expired");
+    console.log("Legacy Cursor expiry passed");
+    return;
+  }
   for(const [theme,width,zoom] of [["light",1280,1],["dark",1280,1],["dark",610,1],["light",940,1.5]]){
     const name=label+"-"+theme+"-"+width;
     w.setSize(width,760);
@@ -35,6 +49,30 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       await shot(name+"-updated");
       process.send("cursor-old");
       await wait(panel+"?.innerText.includes('Stale · 0% used') && !"+panel+".innerText.includes('100% remaining')");
+    }
+    if(stale){
+      await run(q(".manage-back")+".click()");
+      const allowance="Array.from(document.querySelectorAll('.usage-workspace button, .usage-workspace label')).find(b=>b.textContent.trim()==='Allowances')";
+      await wait("!!"+allowance);
+      await run(allowance+".click()");
+      const summary=q(".usage-workspace .limits summary");
+      await wait(summary+"?.innerText.includes('Other Grok accounts')");
+      if(label!=="baseline")await wait(summary+"?.innerText.includes('CLI renewal pending · Bot stale')");
+      await run(summary+".scrollIntoView({block:'center'})");
+      await shot(name+"-allowances");
+      await run(summary+".click()");
+      await run(summary+".scrollIntoView({block:'start'})");
+      if(await run("document.documentElement.scrollWidth>window.innerWidth+1"))throw Error("Allowance overflow");
+      await shot(name+"-expanded");
+      if(label!=="baseline" && width===610){
+        const rows="Array.from(document.querySelectorAll('.usage-workspace .limits-agent')).filter(e=>/Cursor|SuperGrok/.test(e.querySelector('strong')?.textContent))";
+        await wait(rows+".length===2 && "+rows+".every(e=>e.innerText.includes('Stale · 0% used') && !e.querySelector('[role=progressbar],progress'))");
+        process.send("cursor-updated");
+        await wait(rows+".every(e=>e.innerText.includes('99% remaining')) && "+summary+".innerText.includes('CLI renewal pending') && !"+summary+".innerText.includes('Bot stale')");
+        await shot(name+"-refreshed");
+        process.send("cursor-old");
+        await wait(summary+".innerText.includes('Bot stale')");
+      }
     }
     await w.loadURL(process.env.UI_PREVIEW_ORIGIN+"/strip.html");
     await wait(hud+"?.title.includes('"+(before||stale?"allowance unavailable":"75% left")+"')");

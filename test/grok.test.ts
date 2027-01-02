@@ -212,6 +212,7 @@ test("Grok CLI's credits: its own sign-in, the billing period and on-demand use"
   auth(jwt(-1));
   const old = (await grokQuota(fake).read())!;
   assert.match(old.error!, /next time it runs/);
+  assert.equal(old.renewalPending, true);
   assert.equal(sent.length, 0);
 
   assert.equal(grokCreditWindows({ config: {} }), null);
