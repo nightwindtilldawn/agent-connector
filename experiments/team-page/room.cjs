@@ -330,8 +330,9 @@ app
       await require("./standing.cjs")({ ask, open, load, room, run, wait, check, shot, size, fits, click, says, sleep, THEMES });
       return done();
     }
-    // Adoption by the leader (adoption.cjs), a task's review rounds (rounds.cjs) and the unattended check (overnight.cjs).
-    if (["adoption", "rounds", "overnight"].includes(process.env.TEAM_PREVIEW_ROOM)) {
+    // Adoption by the leader (adoption.cjs), a task's review rounds (rounds.cjs), the unattended check (overnight.cjs) and
+    // what a run left alone may do and says (unattended.cjs).
+    if (["adoption", "rounds", "overnight", "unattended"].includes(process.env.TEAM_PREVIEW_ROOM)) {
       const pictures = Boolean(process.env.TEAM_PREVIEW_PICTURES);
       await require(`./${process.env.TEAM_PREVIEW_ROOM}.cjs`)({ ask, open, room, run, wait, focused, check, shot, size, zoom, at, tap, insert, mouse, fits, fitsDialog, seeInDialog, pressable, click, type, button, labelled, field, says, row, radio, sleep, THEMES, pictures });
       return done();

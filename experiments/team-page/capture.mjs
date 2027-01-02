@@ -40,7 +40,8 @@
 //         row (rounds.cjs): rounds with and without progress, the hold, the arbiter asked, the ruling, and a reviewer session taken
 //         up again or replaced. --room overnight follows "Before you leave" (overnight.cjs): each answer of the check, a check that
 //         fails, one still being read, and one never read. --room standing shows how a run stands in each of its states, and
-//         a Workbench whose tasks couldn't be read again, at 1440x900 and 480x800 (standing.cjs). The other three's pictures are <room>-<state>-<theme>-<width>x<height>.png, at
+//         a Workbench whose tasks couldn't be read again, at 1440x900 and 480x800 (standing.cjs). --room unattended shows what the owner allows a run left alone and what it
+//         says back (unattended.cjs). The other three's pictures are <room>-<state>-<theme>-<width>x<height>.png, at
 //         1440x900, 390x800 and the usual window at 150% and 200% (pictured.cjs). With --pictures they take them of an earlier build.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -819,6 +820,8 @@ const steps = {
     world.does("lead", "running", at);
   },
   "team-on": () => world.claims.setSettings(world.project, { team: "ask" }),
+  /** The leader's offers go to the sessions it names, which a worker delegation needs (unattended.cjs). */
+  "offers-designated": () => world.claims.setSettings(world.project, { offers: "designated" }),
   /** Another task on the board, as from another window (standing.cjs). */
   "task-added": ({ key, title }) => void world.task(key, title),
   // ---- setting Team up from the Team destination (setup.cjs) ----
