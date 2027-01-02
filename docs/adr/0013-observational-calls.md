@@ -94,6 +94,8 @@ So it is a choice for one session, and not a default.
   on its way, and for the eleventh call of a turn. Evidence for one client, session type or operation never counts for another.
 - Tests that everything else still refuses: a call other than the one announced, a repeated one, a revoked session, an ended
   grant, a lost role.
+- Tests of a call's whole way: authorization, dispatch, what it writes and its audit entry. The measurement above runs the
+  tools themselves, without the dispatcher. It shows what they write, and not that only an allowed call reaches them.
 - An independent review of the change, and then the owner's decision.
 
 ## Not part of this

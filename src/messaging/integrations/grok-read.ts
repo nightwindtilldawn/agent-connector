@@ -5,8 +5,10 @@ import { join, resolve, sep } from "node:path";
 
 /** A file or a folder that may be where a secret is kept. */
 const SECRET = /(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i;
-/** The tokens of a style sheet are colours and sizes. */
+/** Tokens are colours and sizes in a style sheet's own name, and in the name of a folder for design tokens that it is in. */
 const STYLE = /\.(?:css|less|sass|scss)$/i;
+const DESIGN_TOKENS = /(?<=^|[._-])tokens?(?=[._-])/gi;
+const DESIGN_FOLDER = /^(?:design[_-])?tokens$/i;
 const PROGRAM = /\.(?:[cm]?[jt]sx?|cc?|cpp|cs|go|hpp|h|java|kt|php|py|rb|rs|svelte|swift|vue)$/i;
 /**
  * In a program's own name, what the program does with secrets, or that it tests one. Add a word only if it can't say
@@ -19,9 +21,12 @@ function ordinaryName(path: string) {
   const parts = path.split(sep);
   if (parts.some((p) => !p || p.startsWith(".") || /[. ]$|[/:*?"<>|\p{Cc}\p{Cf}]/u.test(p) || /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(p)))
     return false;
-  if (STYLE.test(path)) return true;
   const name = parts.pop()!;
-  return !SECRET.test([...parts, PROGRAM.test(name) ? name.replace(WORKS_ON, "") : name].join(sep));
+  const style = STYLE.test(name);
+  // Any other folder named for secrets keeps every file in it out, whatever the file is called.
+  const folders = style ? parts.filter((folder) => !DESIGN_FOLDER.test(folder)) : parts;
+  const harmless = style ? DESIGN_TOKENS : PROGRAM.test(name) ? WORKS_ON : undefined;
+  return !SECRET.test([...folders, harmless ? name.replace(harmless, "") : name].join(sep));
 }
 
 export function readIdentity(workspace: string, file: unknown): string | undefined {

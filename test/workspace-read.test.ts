@@ -43,6 +43,32 @@ test("style sheets and program files that only work on secrets are ordinary", wi
   assert.deepEqual(names(found, false), []);
 });
 
+test("a style sheet may be in a folder for design tokens, and in no folder for secrets", windows, (t) => {
+  const styles = ["colors.css", "tokens.css", "dark.scss", "size.less", "theme.sass"];
+  const inside = (folders: string[]) => folders.flatMap((folder) => styles.map((style) => folder + "\\" + style));
+  const design = inside(["tokens", "web\\design-tokens", "ui\\Design_Tokens\\dark"]);
+  assert.deepEqual(names(judged(t, design), false), []);
+  const secret = inside([
+    "credentials",
+    "secrets",
+    "config\\secrets\\web",
+    "aws-credentials",
+    "access-tokens",
+    "token",
+    "key",
+    "secrets\\tokens",
+    "tokens\\secrets",
+  ]);
+  assert.deepEqual(names(judged(t, secret), true), []);
+  // A folder for tokens is for design tokens only where its style sheets are concerned.
+  assert.deepEqual(names(judged(t, ["tokens\\index.ts", "tokens\\colors.json", "design-tokens\\token-cache.ts", "tokens\\github"]), true), []);
+  // And tokens are all that a style sheet's own name may mention.
+  assert.deepEqual(names(judged(t, ["color-tokens.css", "tokens.dark.css", "credentials.css", "api-key.scss", "tokens.key.css"]), true), [
+    "color-tokens.css",
+    "tokens.dark.css",
+  ]);
+});
+
 test("names that can be where a secret is kept stay out", windows, (t) => {
   const found = judged(t, [
     // Files of their own.

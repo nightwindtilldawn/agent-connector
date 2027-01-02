@@ -153,8 +153,10 @@ type Key = ReturnType<typeof fileKeys>;
 
 /** The kinds that act on the files they name. */
 const ON_FILES = ["read", "edit", "delete", "move"];
+/** Whether `path` is one of these files. */
+const among = (files: readonly string[], path: string, key: Key) => files.some((file) => key(file) === key(path));
 /** Whether `path` is one of these files or a folder that holds one of them. */
-const covered = (files: readonly string[], path: string, key: Key) => files.some((file) => key(file) === key(path) || key(file).startsWith(key(path) + sep));
+const covered = (files: readonly string[], path: string, key: Key) => among(files, path, key) || files.some((file) => key(file).startsWith(key(path) + sep));
 
 /**
  * The files a request acts on: what the owner is shown, what is checked and what later reports may name. Undefined when
@@ -193,10 +195,11 @@ function sameRead(tool: AcpTool, report: Record<string, unknown>, workspace: str
     files = ordinaryRead(tool, workspace),
     named = targets({ ...tool, rawInput: reported, locations: report.locations ?? undefined })?.map(plainPath);
   if (!reported || !asked || !files || !named?.length) return false;
-  if (!named.every((path) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path)))) return false;
+  if (!named.every((path) => workspaceRead(workspace, path) && among(files, path, key))) return false;
   const mayDiffer = (name: string, value: unknown) => {
     const plain = name.toLowerCase().replace(/[_-]/g, "");
-    return typeof value === "string" ? FILE_FIELDS.includes(plain) : RANGE_FIELDS.includes(plain) && Number.isSafeInteger(value);
+    // `targets` has to have seen the name too. Otherwise nothing checked its file.
+    return typeof value === "string" ? FILE_FIELDS.includes(plain) && PATH_FIELD.test(name) : RANGE_FIELDS.includes(plain) && Number.isSafeInteger(value);
   };
   return [...Object.entries(asked), ...Object.entries(reported)].every(
     ([name, value]) =>
@@ -243,7 +246,8 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
   const files = affected(tool, approved, key);
   const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: locations ?? undefined }, [], key);
   if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
-  if (!files || !now || now.some((path) => !covered(files, read ? plainPath(path) : path, key)))
+  // A read is of single files: a folder does not say which one. A change may also name the folder it was made in.
+  if (!files || !now || now.some((path) => (read ? !among(files, plainPath(path), key) : !covered(files, path, key))))
     return [...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]), ...(locations === undefined || locations === null ? [] : ["locations"])];
 }
 

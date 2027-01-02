@@ -833,6 +833,9 @@ for (const [name, report, fields] of [
     (file, w) => ({ rawInput: { file_path: file }, ...located(w) }),
     "rawInput.Path, rawInput.file_path, locations",
   ],
+  ["the same arguments and its folder as the location", (file, w) => ({ rawInput: { Path: file }, ...located(w) }), "rawInput, locations"],
+  ["the file and its folder as locations", (file, w) => ({ locations: [{ path: file }, { path: w }] }), "locations"],
+  ["another file under a misspelled name", (file, w) => ({ rawInput: { Path: file, fi_le: join(w, "other.txt") } }), "rawInput.fi_le"],
   ["a hidden file", () => ({ rawInput: { Path: ".env" } }), "rawInput.Path"],
   ["a file outside", () => ({ rawInput: { Path: "C:\\Windows\\win.ini" } }), "rawInput.Path"],
   ["the folder alone", (_, w) => ({ rawInput: { Path: w } }), "rawInput.Path"],
@@ -890,6 +893,26 @@ test("a name that may mean another use of the same file closes the session", asy
       assert.equal(state.disconnected, 1, name);
       assert.equal(lines[0].split(" differs in ")[1], (beside ? "" : "rawInput.Path, ") + "rawInput." + name);
     }
+});
+
+test("a folder in a report does not stand for the file that was allowed, however the request named it", async (t) => {
+  for (const asked of [located, withPath, (file: string) => ({ rawInput: { Path: file } })]) {
+    const { state, lines } = await afterRead(t, asked, (_, w) => located(w));
+    assert.deepEqual([state.disconnected, lines[0]?.split(" differs in ")[1]], [1, "locations"]);
+  }
+});
+
+test("a report on an allowed change may still name the folder of its file", async (t) => {
+  const f = await setup(t, "coding");
+  await f.send("go");
+  await f.agent.prompt(1);
+  const change = edit(join(f.workspace, "notes.txt"), "one\n", "two\n");
+  const answer = f.agent.ask(change);
+  f.requests.decide((await f.card()).id, { kind: "allow" });
+  assert.equal(await answer, "once");
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: change.toolCallId, status: "completed", ...located(f.workspace) });
+  await settle();
+  assert.equal(f.state.disconnected, 0);
 });
 
 test("what a read's request said besides its file may not go missing from a report", async (t) => {

@@ -32,13 +32,14 @@ Use [Settings → Integrations](agent-settings.md) for the guided workflow. The 
   is declined as well.
   In a collaboration session a peer's message can lead to such a read.
 - **A name suggests a secret** when it or a folder above it has a word such as `token`, `key` or `credentials`.
-  Style sheets such as `tokens.css` are ordinary files. So are programs whose name says what they do with secrets,
-  such as `token-cache.ts` or `session-key.test.ts`. `api-key.ts` and `secrets.py` stay out, because they may hold one.
-- **A later report may word an allowed read differently.** It has to name the same file and no other, as a location or
-  under a usual name such as `path` or `AbsolutePath`, also as a `file:` address, and may add a line range. Any other
-  difference closes the session, also when it may be harmless, because Connector then can't tell what was done: the
-  same file as `output_file` may mean another use of it. `engine.log` names the fields that differed, without their
-  contents. A different path, a command or a change points to another action.
+  Two kinds of file are excused: style sheets of design tokens, such as `tokens.css` or `tokens/colors.css`, and programs
+  whose own name says what they do with secrets, such as `token-cache.ts` or `session-key.test.ts`. `api-key.ts` and
+  `secrets.py` stay out, because they may hold one. So does every file in a folder such as `credentials` or `secrets`.
+- **A later report may word an allowed read differently.** It has to name the same file and no other path, not even its
+  folder: as a location or under a usual name such as `path` or `AbsolutePath`, also as a `file:` address. It may add a
+  line range. Any other difference closes the session, also when it may be harmless, because Connector then can't tell
+  what was done: the same file as `output_file` may mean another use of it. `engine.log` names the fields that differed,
+  without their contents. A different path, a command or a change points to another action.
 - **A tool that ran without asking** closes the session.
 
 ## What a review covers
