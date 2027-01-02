@@ -823,7 +823,16 @@ for (const [name, asked, report] of [
 for (const [name, report, fields] of [
   ["another file", (_, w) => ({ rawInput: { Path: join(w, "other.txt") } }), "rawInput.Path"],
   ["a second file", (file, w) => ({ rawInput: { Path: file, other_file: join(w, "other.txt") } }), "rawInput.other_file"],
-  ["another location", (file, w) => ({ rawInput: { file_path: file }, locations: [{ path: join(w, "other.txt") }] }), "rawInput, locations"],
+  [
+    "another location",
+    (file, w) => ({ rawInput: { file_path: file }, locations: [{ path: join(w, "other.txt") }] }),
+    "rawInput.Path, rawInput.file_path, locations",
+  ],
+  [
+    "other arguments and its folder as the location",
+    (file, w) => ({ rawInput: { file_path: file }, ...located(w) }),
+    "rawInput.Path, rawInput.file_path, locations",
+  ],
   ["a hidden file", () => ({ rawInput: { Path: ".env" } }), "rawInput.Path"],
   ["a file outside", () => ({ rawInput: { Path: "C:\\Windows\\win.ini" } }), "rawInput.Path"],
   ["the folder alone", (_, w) => ({ rawInput: { Path: w } }), "rawInput.Path"],
@@ -836,14 +845,14 @@ for (const [name, report, fields] of [
   ["a list of files", (file) => ({ rawInput: { Path: [file] } }), "rawInput.Path"],
   ["a range that is no number", (file) => ({ rawInput: { Path: file, limit: "5; del x" } }), "rawInput.limit"],
   ["arguments that are text", () => ({ rawInput: "notes.txt" }), "rawInput"],
-  ["a line range for another file", (_, w) => ({ rawInput: { offset: 1 }, ...located(join(w, "other.txt")) }), "rawInput.Path, rawInput.offset"],
-  ["a line range and only the folder", (_, w) => ({ rawInput: { offset: 1 }, ...located(w) }), "rawInput.Path, rawInput.offset"],
+  ["a line range for another file", (_, w) => ({ rawInput: { offset: 1 }, ...located(join(w, "other.txt")) }), "rawInput.Path, rawInput.offset, locations"],
+  ["a line range and only the folder", (_, w) => ({ rawInput: { offset: 1 }, ...located(w) }), "rawInput.Path, rawInput.offset, locations"],
   [
     "empty arguments and a second location",
     (file, w) => ({ rawInput: {}, locations: [{ path: file }, { path: join(w, "other.txt") }] }),
-    "rawInput, locations",
+    "rawInput.Path, locations",
   ],
-  ["empty arguments and a location without a path", (file) => ({ rawInput: {}, locations: [{ path: file }, {}] }), "rawInput.Path"],
+  ["empty arguments and a location without a path", (file) => ({ rawInput: {}, locations: [{ path: file }, {}] }), "rawInput.Path, locations"],
   ["another file's address", (_, w) => located(address(join(w, "other.txt"))), "locations"],
   ["another file's address as its path", (_, w) => ({ rawInput: { uri: address(join(w, "other.txt")) } }), "rawInput.Path, rawInput.uri"],
   ["the address of a file elsewhere", () => located("file://server/share/notes.txt"), "locations"],
@@ -866,6 +875,22 @@ for (const [name, report, fields] of [
     assert.match(lines[0], /^\[acp\] example-acp:[0-9a-f]{8} closed: a report on an allowed read differs in /);
     assert.equal(lines[0].split(" differs in ")[1], fields);
   });
+
+test("a report may name the file of an allowed read by any usual name for it", async (t) => {
+  for (const name of ["path", "file", "fileName", "file_path", "absolute_path", "AbsoluteFilePath", "relativePath", "TargetFile", "file_uri"]) {
+    const { state, lines } = await afterRead(t, withPath, (file) => ({ rawInput: { [name]: file } }));
+    assert.deepEqual([state.disconnected, lines], [0, []], name);
+  }
+});
+
+test("a name that may mean another use of the same file closes the session", async (t) => {
+  for (const name of ["output_file", "destinationPath", "backup_path", "profile", "root"])
+    for (const beside of [true, false]) {
+      const { state, lines } = await afterRead(t, withPath, (file) => ({ rawInput: { ...(beside && { Path: file }), [name]: file } }));
+      assert.equal(state.disconnected, 1, name);
+      assert.equal(lines[0].split(" differs in ")[1], (beside ? "" : "rawInput.Path, ") + "rawInput." + name);
+    }
+});
 
 test("what a read's request said besides its file may not go missing from a report", async (t) => {
   const asked = (file: string) => ({ rawInput: { Path: file, note: "look" } });

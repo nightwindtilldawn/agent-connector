@@ -168,7 +168,8 @@ function affected(tool: AcpTool, changes: readonly Diff[], key: Key): string[] |
   return named.every((path) => covered(changed, path, key)) ? changed : undefined;
 }
 
-/** The arguments that say which part of a file is read. They are compared without case and separators. */
+/** The arguments that say which file is read, and which part of it. They are compared without case and separators. */
+const FILE_FIELDS = ["path", "file", "filename", "filepath", "absolutepath", "absolutefilepath", "relativepath", "targetfile", "uri", "fileuri"];
 const RANGE_FIELDS = ["offset", "limit", "line", "startline", "endline", "linestart", "lineend"];
 
 /** A report may give a file's path as a `file:` address. One that can't be turned into a path names no file. */
@@ -182,26 +183,24 @@ function plainPath(path: string) {
 
 /**
  * Whether other arguments still describe the allowed read: a client may leave them out of its request or write them
- * another way once it has read. The report has to name an allowed file, in its arguments or as a location, and its
- * arguments no other path. Besides those only a line range may differ. Anything else has to be in both, unchanged, or
- * the two can't be matched.
+ * another way once it has read. The report has to name an allowed file, in its arguments or as a location, and no other
+ * path. Only the usual names for that file and a line range may differ. Anything else has to be in both, unchanged, or
+ * the two can't be matched: the same file as `output_file` may mean another use of it.
  */
 function sameRead(tool: AcpTool, report: Record<string, unknown>, workspace: string, key: Key) {
   const reported = object(report.rawInput),
     asked = tool.rawInput === undefined ? {} : object(tool.rawInput),
     files = ordinaryRead(tool, workspace),
-    located = targets({ ...tool, rawInput: undefined, locations: report.locations ?? undefined });
-  if (!reported || !asked || !files || !located) return false;
-  const isPath = (name: string, value: unknown): value is string => typeof value === "string" && PATH_FIELD.test(name);
-  const isRange = (name: string, value: unknown) => RANGE_FIELDS.includes(name.toLowerCase().replace(/[_-]/g, "")) && Number.isSafeInteger(value);
-  const isAllowed = (path: string) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path));
-  const paths = Object.entries(reported).flatMap(([name, value]) => (isPath(name, value) ? [plainPath(value)] : []));
-  if (!paths.every(isAllowed) || ![...paths, ...located.map(plainPath)].some(isAllowed)) return false;
+    named = targets({ ...tool, rawInput: reported, locations: report.locations ?? undefined })?.map(plainPath);
+  if (!reported || !asked || !files || !named?.length) return false;
+  if (!named.every((path) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path)))) return false;
+  const mayDiffer = (name: string, value: unknown) => {
+    const plain = name.toLowerCase().replace(/[_-]/g, "");
+    return typeof value === "string" ? FILE_FIELDS.includes(plain) : RANGE_FIELDS.includes(plain) && Number.isSafeInteger(value);
+  };
   return [...Object.entries(asked), ...Object.entries(reported)].every(
     ([name, value]) =>
-      isPath(name, value) ||
-      isRange(name, value) ||
-      (Object.hasOwn(asked, name) && Object.hasOwn(reported, name) && canonical(asked[name]) === canonical(reported[name])),
+      mayDiffer(name, value) || (Object.hasOwn(asked, name) && Object.hasOwn(reported, name) && canonical(asked[name]) === canonical(reported[name])),
   );
 }
 
@@ -224,7 +223,7 @@ function differing(before: unknown, after: unknown): string[] {
  * added. Only the names of fields are given, never what is in them.
  */
 export function contradiction(tool: AcpTool, update: Record<string, unknown>, workspace: string): string[] | undefined {
-  const { rawInput, content } = update;
+  const { rawInput, content, locations } = update;
   const approved = diffsIn(tool.content),
     reported = diffsIn(content);
   if (!approved || !reported) return ["content"];
@@ -232,19 +231,20 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
   const read = tool.kind === "read" && !approved.length && !reported.length;
   // Without arguments on the card, a change stands for them.
   if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length)) {
-    if (!read || !sameRead(tool, update, workspace, key)) return differing(tool.rawInput, rawInput);
+    if (!read || !sameRead(tool, update, workspace, key))
+      return [
+        ...differing(tool.rawInput, rawInput),
+        ...(locations === undefined || locations === null || canonical(locations) === canonical(tool.locations) ? [] : ["locations"]),
+      ];
   }
   if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return ["content"];
   // A command or a search may name files it came across.
   if (!approved.length && !ON_FILES.includes(tool.kind)) return;
   const files = affected(tool, approved, key);
-  const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined }, [], key);
+  const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: locations ?? undefined }, [], key);
   if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
   if (!files || !now || now.some((path) => !covered(files, read ? plainPath(path) : path, key)))
-    return [
-      ...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]),
-      ...(update.locations === undefined || update.locations === null ? [] : ["locations"]),
-    ];
+    return [...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]), ...(locations === undefined || locations === null ? [] : ["locations"])];
 }
 
 /** An argument that is named like a path. */
