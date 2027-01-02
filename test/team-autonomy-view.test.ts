@@ -120,6 +120,10 @@ test("what a policy allows is said a line for each thing, and what it doesn't al
     ],
   );
   assert.match(autonomyAllows(policy({ replaceStopped: true }), name)[4]!, /^A worker or leader that is there but has stopped counts as gone: a usage limit/);
+  // Where nobody may take a place, that it counts as gone would promise what can't happen.
+  const nobody = { replaceStopped: true, workers: [], standby: [], succession: "listed" as const };
+  assert.match(autonomyAllows(policy(nobody), name)[4]!, /has stopped would count as gone, but you allowed no session to take its place, so none does\.$/);
+  assert.match(autonomyAllows(policy({ ...nobody, standby: ["claude:b"] }), name)[4]!, /counts as gone: a usage limit/);
   assert.match(autonomyAllows(policy({ endGoneClaims: false }), name)[0], /Not while it still holds the task\.$/);
   // Whether a session the owner didn't list may lead is said in so many words, after the listed ones or by itself.
   assert.equal(
@@ -569,6 +573,7 @@ test("the form opens on what stands, and asks for one write the engine's own lim
   assert.equal("body" in unmanaged && unmanaged.body.reviewRounds, 0);
   const tooMany = writeOf({ ...draftOf(policy(), 0), leaderRounds: true, rounds: "6" }, { id: "r1" }, 2, true);
   assert.match("error" in tooMany ? tooMany.error : "", /2 to 5 review rounds/);
+  assert.equal("error" in tooMany ? tooMany.field : "", "rounds", "said at its own field");
   assert.deepEqual({ ...AUTONOMY_FORM.rounds }, { ...AUTONOMY_LIMITS.reviewRounds });
   // One the owner withdrew, or whose time passed, is offered back as nothing: none of what it allowed is chosen again.
   assert.deepEqual(draftOf(policy({ withdrawnAt: 5 }), 0), nothing);

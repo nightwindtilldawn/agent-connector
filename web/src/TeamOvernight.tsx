@@ -139,6 +139,7 @@ export function TeamOvernight({
           {[error, told.kept].filter(Boolean).join(" ")}
         </Notice>
       )}
+      {!open && told.at && <CardHelp>{told.at}</CardHelp>}
       {rows && rows.critical.length > 0 && list(rows.critical)}
     </div>
   );

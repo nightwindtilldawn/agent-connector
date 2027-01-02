@@ -102,7 +102,7 @@ function Panel({ run, disabled, onChange }: Props) {
             {view.grants.map((g) => (
               <CardSection key={g.id}>
                 <strong>
-                  {g.task} · Until {new Date(g.expires).toLocaleTimeString()}
+                  {view.tasks.find((t) => t.task === g.task)?.title ?? g.task} · Until {new Date(g.expires).toLocaleTimeString()}
                 </strong>
                 <CardHelp>
                   Up to {g.simultaneous} temporary workers at once and {g.total} total in the run. Current offers and claims follow their own rules.

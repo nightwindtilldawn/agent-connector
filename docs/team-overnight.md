@@ -124,8 +124,8 @@ Three places, and no other:
 
 - **The owner's Team page**, for a run that hasn't ended: "Before you leave", between "Without asking" and the
   report. What stops the run now, what comes by the clock and what couldn't be told are always shown. What would
-  stop it if it happened, and what was looked at, open on request. The title says when it was read ("Nothing stops it
-  now · read at 21:04"), since it is all that shows while the section is closed. It is read again when something the
+  stop it if it happened, and what was looked at, open on request. While the section is closed, the
+  title says how it stands and a line under it when that was read ("Read at 21:04."). It is read again when something the
   check goes by changes on the page (the run's state, its policy, its leader, a session that opened or closed, a
   task, a wake-up, a prompt), every 30 seconds while the section is open and the run goes on, and with "Check
   again". Time alone changes some lines, such as a wait that becomes overdue: a closed section may be behind on those,

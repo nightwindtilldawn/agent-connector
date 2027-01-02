@@ -100,16 +100,18 @@ export const overnightFailure = (error: unknown): string =>
 export function overnightShown(
   panel: Pick<OvernightPanel, "check" | "reading" | "stale">,
   time: (at: number) => string,
-): { meta: string; badge: { tone: OvernightTone; text: string } | null; kept: string | null } {
+): { meta: string; badge: { tone: OvernightTone; text: string } | null; at: string | null; kept: string | null } {
   const { check } = panel;
-  if (!check) return { meta: panel.reading ? "Checking" : "Not checked", badge: null, kept: null };
+  if (!check) return { meta: panel.reading ? "Checking" : "Not checked", badge: null, at: null, kept: null };
   const verdict = overnightVerdict(check);
   const at = time(check.at);
-  // The title is all that is in view while the section is closed: a state without its time would be read as of now.
-  if (!panel.stale) return { meta: `${verdict.text} · read at ${at}`, badge: { tone: verdict.tone, text: `${verdict.text} at ${at}` }, kept: null };
+  // A state without its time would be read as of now. While the section is closed its badge isn't in view, and the
+  // title has no room for both: then `at` stands under the title.
+  if (!panel.stale) return { meta: verdict.text, badge: { tone: verdict.tone, text: `${verdict.text} at ${at}` }, at: `Read at ${at}.`, kept: null };
   return {
     meta: panel.reading ? "Checking" : "Couldn't be read",
     badge: { tone: "neutral", text: `Read at ${at}: ${verdict.text}` },
+    at: null,
     kept: `What is listed here was read at ${at} and may no longer be so.`,
   };
 }

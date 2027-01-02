@@ -5,6 +5,7 @@ import { counted } from "./taskForms.ts";
 import { needAs } from "./team-activity.ts";
 import type { TeamPageData, TeamTask } from "./team-contract.ts";
 import {
+  askedFirst,
   atUsageLimit,
   backgroundLabel,
   ENDED,
@@ -121,6 +122,13 @@ function waitsForAgent(data: TeamPageData): string | null {
   const wake = data.wakes?.find((w) => w.state === "sending" || w.state === "sent" || w.state === "waiting");
   return (
     firstOf(
+      open.filter((t) => askedFirst(data, t)),
+      (t) => {
+        const asked = askedFirst(data, t) === "with-arbiter" ? workOf(data, t)?.arbitration?.arbiter : data.leader?.session;
+        return `“${t.title}” is ${t.column === "blocked" ? "blocked" : "held"}, and ${asked ? sessionName(data, asked) : "its leader"} is asked first.`;
+      },
+    ) ??
+    firstOf(
       open.filter((t) => t.proposal && !t.proposal.verdict && t.reviewer),
       (t) => `${sessionName(data, t.reviewer ?? "")} has “${t.title}” to review${closed(t.reviewer)}.`,
     ) ??
@@ -197,9 +205,13 @@ export function standing(data: TeamPageData): Standing {
   const place = passing(data);
   // What an earlier run left is under "Needs you" too, and this run doesn't wait for it. Nor is a closed session the
   // owner's to settle while another is taking its place.
-  const yours = needs(data, null).filter((n) => !("earlier" in n && n.earlier) && !(place && n.kind === "session" && needSession(data, n) === place.from));
+  const listed = needs(data, null).filter((n) => !("earlier" in n && n.earlier) && !(place && n.kind === "session" && needSession(data, n) === place.from));
+  // A blocked or held task that its leader or an arbiter is asked about first is there because the owner may answer it
+  // too: the run waits for them until nobody else will act on it.
+  const theirs = new Set(data.tasks.filter((t) => askedFirst(data, t)).map((t) => t.id));
+  const yours = listed.find((n) => !((n.kind === "blocker" || n.kind === "stopped") && theirs.has(n.task)));
   const owner = (why: string): Standing => ({ state: "owner", label: "Waits for you", tone: "warning", why });
-  if (yours.length) return owner(`${needAs(data, yours[0])}.${yours.length > 1 ? ` ${yours.length - 1} more under Needs you.` : ""}`);
+  if (yours) return owner(`${needAs(data, yours)}.${listed.length > 1 ? ` ${listed.length - 1} more under Needs you.` : ""}`);
   if (run.handoff === "no-successor" && !sessionOf(data, data.leader?.session ?? null)?.open)
     return owner("Its leader is gone, and no session could take its place. Choose who leads it.");
   if (place) return { state: "recovering", label: "Recovering", tone: "info", why: place.why };
