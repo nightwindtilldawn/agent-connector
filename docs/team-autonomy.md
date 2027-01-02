@@ -34,7 +34,8 @@ One policy per run. The owner writes it with the goal, or later. It has:
 | `succession` | `listed`: only the standbys may take over. `familiar`: after them, a session that knows the run's work may | `listed` unless set |
 | `workstreamHandoff` | For a workstream's run only: that it may be handed on at all, to a successor given the role its leader holds (`role`), and whether that may end the offers and undecided reviews open under that leader (`endOpen`) | `null` unless set. Refused for a whole project's run, and for any role but the leader's |
 | `endGoneClaims` | The claim of a worker that is gone may be ended, so that a stand-in from `workers` can be named | Off unless set |
-| `graceMinutes` | How long a session must have been gone before another is named | 1 to 60, default 10 |
+| `replaceStopped` | A worker or leader that is there but has stopped is replaced as one that is gone is ([A session that has stopped](#a-session-that-has-stopped)) | Off unless set |
+| `graceMinutes` | How long a session must have been gone, or have stopped, before another is named | 1 to 60, default 10 |
 | `actsMax` | The most acts under this revision | 1 to 200, default 40 |
 | `reviewRounds` | The leader manages review rounds, and a task is held after this many in a row without measurable progress ([Review rounds](team-review-rounds.md)) | 0 (off), or 2 to 5 |
 | `coordinatorWakes` | For a workstream's run: the most times it pays a turn to wake the project's coordinator ([Waking the coordinator](#waking-the-coordinator)) | 0 (off), or up to 20 |
@@ -81,7 +82,7 @@ and what was started under one still counts ([After going back to a checkpoint](
 | `replace-worker` | The engine | The named worker is gone for the grace period, holds no live claim, and the task waits for it as its worker | `TeamRuns.setAgent` |
 | `appoint-reviewer` | The engine | A proposal waits and the task names no reviewer | `TeamRuns.setReviewer` |
 | `replace-reviewer` | The engine | The proposal still waits for the named reviewer's verdict, and for the grace period it could never review, ended its turns without a verdict, or was gone | `TeamRuns.setReviewer` |
-| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader. For a workstream's run, only with `workstreamHandoff` | `WorkClaims.designate`, or `WorkClaims.succeed` for a workstream's run |
+| `failover` | The engine | The leader still leads and is gone for the grace period while something waits for it as the run's leader. With `replaceStopped`, also one that has stopped. For a workstream's run, only with `workstreamHandoff` | `WorkClaims.designate`, or `WorkClaims.succeed` for a workstream's run |
 
 Each act goes through the code path the owner's own button uses, so every check that path makes still holds:
 
@@ -161,6 +162,28 @@ and again in the transaction that names it.
 
 Cross-provider means the reviewer's agent bills to a different provider than the worker's
 (the integration's billing declaration, or the agent's id where it declares none).
+
+### A session that has stopped
+
+A session can be there and still do nothing more. Without `replaceStopped` its work waits for it, or for the owner.
+With it, a worker or a leader has stopped when one of these is so, and has been for the grace time:
+
+- Its provider stopped its last turns, and what the run waits for is held for that
+  ([When a provider stops a session](team.md#when-a-provider-stops-a-session)). The time runs from the first of them.
+- It was asked twice and left the work, so the task is listed as `stalled`.
+- It went away with a wake-up that may or may not have arrived. That one is never sent again, so nothing else would
+  reach it. This needs no `replaceStopped`: the session is gone.
+
+What is then done is what is done for a session that is gone, by the same acts, with the same checks, limits and
+record. A live claim is ended only with `endGoneClaims`, and only if a listed session can take the task at that
+moment. A session in a turn is never taken to have stopped.
+
+Nobody is named who can't help. A session whose own provider stopped it is passed over while it waits. So is every
+session of an agent whose last known turn ended at a usage limit: it is likely the same account. To keep a run going
+over a limit, list sessions of another provider. Which account a session uses, and what it may spend, stays as it is.
+
+A session that was replaced keeps its access and its role. Its claim ended and the task names another, so a late
+report or proposal of its own is refused.
 
 ## Who can lead
 
@@ -372,7 +395,9 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   client's behaviour was measured for this.
 - A workstream's run can't be allowed to be handed on with the goal. The owner allows it once the run exists.
 - The grace time and the handoff view are kept in memory. A restart starts the count again and shows no handoff
-  until a pass has looked.
+  until a pass has looked. So with restarts less than a grace time apart, nobody is ever replaced for being gone. The
+  time a session has stopped for is read from its turn records, and goes on over a restart.
+- Which account a session is signed in to isn't known. Two sessions of one agent count as one account.
 - A succession order of the owner's own for every run ("personal succession lists") isn't built. The standby list is
   per run.
 - Who arbitrates a run's work (ADR 0011, decision 4) is read through one seam, `LeadershipDeps.arbitrates`. Until
@@ -407,6 +432,8 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   unticked.
 - **The coordinator.** For a workstream's run the form has "Wake the project's coordinator for this run", off unless
   ticked, and with it the most times.
+- **A session that has stopped.** The form has "Also replace a worker or leader that has stopped", off unless ticked,
+  and what is allowed reads back as a line of its own.
 - **A handoff that waits.** While the leader is gone and nobody leads in its place, the section says who is gone,
   since when, and for each session passed over what it lacks.
 - **Adoption by the leader.** The form has one more box, "Let the leader adopt work that is already under way", off

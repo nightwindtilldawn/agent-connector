@@ -271,7 +271,7 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 
 ### Before a wake-up
 
-`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Wake-ups call it before each send.
+`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory or of disk space is free (the defaults). Wake-ups call it before each send.
 
 The owner can change these limits, and how long the leader's events gather, with environment variables. The engine reads them when it starts. A value that isn't a whole number in the range is logged, and the default is used.
 
@@ -279,7 +279,10 @@ The owner can change these limits, and how long the leader's events gather, with
 |---|---|---|
 | `AGENT_CONNECTOR_TEAM_WORKING_SESSIONS` | 4 sessions | 1 to 100 |
 | `AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB` | 2048 MB | 0 to 1048576; 0 never waits for memory |
+| `AGENT_CONNECTOR_TEAM_FREE_DISK_MB` | 2048 MB | 0 to 1048576; 0 never waits for disk space |
 | `AGENT_CONNECTOR_TEAM_DIGEST_SECONDS` | 60 seconds | 0 to 3600; 0 gathers nothing |
+
+The disk limit is for the drives a turn writes to: the ledger's, the temporary folder's and the project's. The least free of them counts. A drive that can't be read holds nothing.
 
 The working-session limit is a brake on this computer's load, so it counts sessions at work, in any project. An open turn record isn't work by itself: where a log never says that its turn ended, the record stays open until the session's next turn, which may never come. A session with an open record counts like this (`TeamWakes.openTurns`):
 
@@ -440,6 +443,10 @@ When a session's turn has ended, however it ended, each item it owes is looked a
 
 A stall ends when the session works on the run again, and then the item is raised again, or when the item is no longer the session's to do.
 
+**A turn its provider stopped** isn't counted here at all: see "When a provider stops a session" below.
+
+**The leader is told once more.** `task-stalled` and `task-blocked` are news to the leader, told once. In a run the owner left unattended, a leader that read the news and did nothing would leave the task where it is all night. So both are raised once more after the leader's turn, where a policy of the run stands or the leader's provider stopped that turn. After that the task stays listed for the owner.
+
 - **One minute.** An item raised after a turn goes one minute after that turn ended (`TEAM_DEFAULTS.askAgainMs`), so a session that had used up its 10 task writes a minute isn't refused again. A new event goes at its usual time and takes the item with it.
 - **What is left out.** Nothing is raised or listed here for a task that isn't at its approved revision or is marked `disagreement` or `unassignable` (`ownersStep`, `src/team-work.ts`), or while the run or everything is paused. An item that can't be done at this moment is neither raised nor listed as stalled until it can be. The pass keeps no place of its own in time, so it decides the same way when that is over, or after a restart.
 - **A task the owner will complete is not left out.** With any other mark its worker still owes the work and its reviewer the verdict. After that it waits for the owner, and nobody is asked.
@@ -454,6 +461,22 @@ What a clock that was set can still do:
 - **Set forward:** what waits for a time is over sooner, as if the computer had been asleep. An offer nobody took, a claim nobody worked on and a review without a verdict lapse once their time has passed by that clock.
 - **Still read by times, and only shown:** the plan's card can show an earlier identity of a session. A run's record can leave out a turn or a session nobody named, or end a leader's time too early, which hides some of its words.
 - **Also by times:** a turn after a completion can be shown as a late change. In a folder that changed project and can't be read, a delivery can go by the project before.
+
+### When a provider stops a session
+
+A turn that ends at a usage limit, or at a provider's error, says nothing of its session's work. The session was asked and couldn't answer. So its work isn't listed as stalled, and the session isn't asked again at once: it is asked later, by itself (`src/team-provider-stops.ts`).
+
+| The turn ended at | First wait | Each further one in a row |
+|---|---|---|
+| A usage limit, its reset not known | 5 minutes | Twice as long, up to 1 hour |
+| A usage limit, and the account's reset is known | Until a minute after the reset, 6 hours at the most | The same |
+| A provider's error | 1 minute | Twice as long, up to 1 hour |
+
+- **What it goes by.** How the session's last turns ended, by their records. No provider is named in this rule, and nothing else is kept, so a restart changes nothing. A turn that ends by itself ends it.
+- **The reset is a hint for when to ask.** It comes from the usage the agent's account shows. It allows no turn, and it changes no limit, account or payment. The session may be signed in to another account, so the wait has an end.
+- **After 12 such turns in a row** the session isn't asked again by itself, and its work is listed as stalled. Each of them was a turn of its run.
+- **Meanwhile** its wake-up shows `usage-limit` or `provider-error`, and when it is asked at the earliest. Other sessions of the run go on.
+- **Replacing it** takes the owner's word in the run's policy ([Team autonomy](team-autonomy.md), "A session that has stopped").
 
 ### States and holds
 
@@ -517,7 +540,8 @@ The holds are checked in this order, and the first that applies is recorded. The
 | `busy` | The session is in a turn. Its client says so, or it counts as at work, by its last turn record or without one (see "Before a wake-up"). |
 | `closed` | The session isn't there or isn't open. Agent Connector never opens or starts one. |
 | `not-ready` | The session's client is known not to have `list_tasks` (see below) |
-| `sessions-working`, `low-memory` | See "Before a wake-up" |
+| `usage-limit`, `provider-error` | The session's last turn ended so, and the time it waits for that isn't over. See "When a provider stops a session" |
+| `sessions-working`, `low-memory`, `low-disk` | See "Before a wake-up" |
 | `billing` | Billing would refuse the provider's deliveries now |
 | `not-permitted` | The session's access is revoked, the folder it is in now isn't the run's project, or can't be told to be that one and no other (`Projects.onlyProject`), its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or nothing in it can be done or told at this moment (`stop.how` is `later` or `unknown`) |
 | `folder-busy` | Nothing else holds it, and another session is at work in the recipient's folder, by a turn record or without one (see "Before a wake-up"). `heldBy` names that session. |

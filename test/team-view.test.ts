@@ -10,6 +10,7 @@ import type { PlanSessionFacts, TeamEntry, TeamPageData, UpdateReport } from "..
 import { SAMPLE_STATES, isSampleState, teamSample } from "../web/src/team-sample.ts";
 import { SAMPLE_ONLY, act, loadTeam, sampleState } from "../web/src/team-source.ts";
 import {
+  clock,
   NEEDS_OWNER,
   WAKE_HOLD,
   absentParts,
@@ -746,6 +747,12 @@ test("every wake-up that waits has its reason in words, also one a later engine 
   assert.deepEqual(rows({ hold: "folder-busy" }, { hold: "folder-busy", heldBy: held.recipient }), [
     ["Another session is in a turn in the same folder", "neutral"],
     ["Claude Code · Docs and reviews is in a turn in the same folder", "neutral"],
+  ]);
+  // One whose provider stopped its session says when it is asked again, where the engine says so.
+  const askAgainAt = Date.now() + 20 * 60_000;
+  assert.deepEqual(rows({ hold: "usage-limit", askAgainAt }, { hold: "usage-limit" }), [
+    [`Its session reached a usage limit. Asked again after ${clock(askAgainAt)}`, "neutral"],
+    ["Its session reached a usage limit", "neutral"],
   ]);
   assert.equal(wakeHold("a-later-hold"), "Waits, for a reason this page has no words for");
   // One word of the engine's stands for several things, some of which pass by themselves: none of them is claimed.

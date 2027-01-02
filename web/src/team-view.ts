@@ -1394,8 +1394,8 @@ export const WAKE_HOLD: Record<WakeHold, string> = {
   "folder-busy": "Another session is in a turn in the same folder",
   closed: "Its session is closed",
   "not-ready": "Its session hasn't loaded the task tools yet",
-  "usage-limit": "Its session reached a usage limit, and is asked again later",
-  "provider-error": "Its provider had an error, and it is asked again later",
+  "usage-limit": "Its session reached a usage limit",
+  "provider-error": "Its session's provider had an error",
   "sessions-working": "Too many sessions are working",
   "low-memory": "Free memory is low",
   "low-disk": "Free disk space is low",
@@ -1447,6 +1447,8 @@ export function heldAs(data: TeamPageData, w: TeamWake): string {
   if (untold(data, w)) return "Its leader can't be told now";
   if (!w.hold) return "Goes out next";
   if (w.hold === "not-permitted" && messagingOff(data)) return "Agent messaging is off";
+  // Its provider stopped it: when it is asked again is the one thing the owner can go by here.
+  if (w.askAgainAt) return `${wakeHold(w.hold)}. Asked again after ${clock(w.askAgainAt)}`;
   return w.hold === "folder-busy" && w.heldBy ? `${sessionName(data, w.heldBy)} is in a turn in the same folder` : wakeHold(w.hold);
 }
 /** The engine has one word for several things here, and doesn't say which: all of them are named, and none is claimed. */

@@ -148,7 +148,8 @@ These are how the parts behave together when nobody is there. The check says eac
   wake-up of its own run waits behind it. Where something of this run waits for a session and no wake-up of this run
   stands for it yet, the check doesn't look at what holds that session's wake-ups in other runs.
 - The check reads a moment. It doesn't follow the run, and it isn't read again by itself.
-- It doesn't know what the agents' own clients will do: a sign-in that ends in the night, or a provider's limit.
+- It doesn't know what the agents' own clients will do, such as a sign-in that ends in the night. Of a usage limit it
+  says what the account last showed, from 80% on. A limit that shows nothing beforehand is no line until it stops a turn.
 
 ## Tests
 
