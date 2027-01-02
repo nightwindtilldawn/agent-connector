@@ -108,7 +108,9 @@ What counts, and what doesn't:
   ended: a check that had passed before the wait began, and is first read afterwards, doesn't count. Both must be
   later than the wait's beginning: when the service says the last check ended, and when the engine read it. An earlier
   attempt's result doesn't count either, and where the service gives no end time nothing counts.
-- While one check of the commit still runs, or runs again, nothing is known yet.
+- While one check of the commit still runs, or runs again, nothing is known yet. Each run counts by itself, by its own
+  last attempt. Where the same check was started twice for the branch and commit, as for a push and for its pull
+  request, both must end, and `checks` counts both. The one that began later doesn't stand for the other.
 - Whatever can't be told this exactly (no `follows`, two branches, a moved branch, a run of unknown branch, an old
   result) leaves the wait at the time its holder gave. It is never reported as a result.
 - **A failed check that is the branch's to correct doesn't end the wait.** Development coordination tells the
@@ -223,6 +225,8 @@ that came while the engine was down is read at its next pass and told once, howe
 - Where another branch at the same commit ran the same check later, development coordination's summary of the commit
   goes by that later run. If this branch's own run failed, development coordination may then tell nobody of it. The
   wait isn't ended early by a failure either way: the holder is asked at its time and sees the failure in `checks`.
+  The same holds for two runs of one check for this branch: where the one that began earlier fails and the later one
+  passes, the wait shows the failure and, unless development coordination excused it, lasts until its time.
 - What the wait is on is two columns that ledger version 59 adds to `team_waits`, and the branch a run was for is one
   column that version 60 adds to `development_runs`. A ledger restored to an earlier version keeps its waits and its
   runs and loses those values: such a wait is the time its holder gave.

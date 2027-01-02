@@ -306,11 +306,11 @@ export class CiMonitor {
     return this.latestOf(this.db.prepare("SELECT * FROM development_runs WHERE project = ? AND commit_id = ?").all(project, commit) as unknown as RunRow[]);
   }
 
-  /** The same among the runs given. */
-  private latestOf(rows: readonly RunRow[]): Map<string, RunRow> {
+  /** The same among the runs given. `each`: of every run by itself, so that only a run's own later attempt takes an earlier one's place. */
+  private latestOf(rows: readonly RunRow[], each = false): Map<string, RunRow> {
     const by = new Map<string, RunRow>();
     for (const r of rows) {
-      const name = `${r.source}\0${r.name}`;
+      const name = `${r.source}\0${r.name}${each ? `\0${r.run}` : ""}`;
       const before = by.get(name);
       // A run that was cancelled or skipped doesn't take back what an earlier one said.
       if (!before || (r.state !== "skipped" && (before.state === "skipped" || later(r, before) > 0))) by.set(name, r);
@@ -608,6 +608,8 @@ export class CiMonitor {
    * - `checks`: what the runs for this very branch say together, or null with none. `at`: when the last of them was
    *   found as it is, by the engine's clock: that is when it was looked at, which can be long after it happened.
    *   `endedAt`: when the last of them ended, by its service's own word, null while one runs or where one doesn't say.
+   *   Each run counts by itself, by its own last attempt: two runs of one check can go at once (one for a push and one
+   *   for its pull request), and the one begun later says nothing of the other. The commit's summary goes by the later.
    *
    * The owner's own checks (`local`) are of a commit and of no branch, and aren't a service's: they are left out.
    */
@@ -620,7 +622,10 @@ export class CiMonitor {
     const rows = all as unknown as RunRow[];
     const sources = this.deps.sources.map((s) => s.id);
     const read = this.deps.projects.asksGithub(project) && sources.length > 0 && rows.every((r) => sources.includes(r.source));
-    const latest = this.latestOf(rows.filter((r) => r.branch === branch));
+    const latest = this.latestOf(
+      rows.filter((r) => r.branch === branch),
+      true,
+    );
     const summary = this.summed(project, commit, latest);
     const runs = [...latest.values()];
     const ended = runs.some((r) => r.state === "pending" || r.ended_at === null) ? null : Math.max(...runs.map((r) => Number(r.ended_at)));

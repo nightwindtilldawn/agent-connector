@@ -504,6 +504,29 @@ test("Team background: a run of the same commit for another branch ends no wait,
     assert.deepEqual([due.checks?.branch, due.checks?.state, due.checks?.passed], [BRANCH, "passed", 1], "one check passed: its own");
   }));
 
+test("Team background: a second run of the same check that passes first wakes nobody while the first run goes, and the holder is woken once when both have passed", () =>
+  rehearsed(async (h, github) => {
+    const w = await world(h, github, { minutes: 180 });
+    const { team } = w;
+    await begin(h, team);
+    await w.pass();
+    const before = turnsOf(h, team.worker);
+    const second = github.run(w.first().commit, [{ name: "tests" }], BRANCH);
+    await w.pass();
+    w.ends(second, [passes()]);
+    for (let i = 0; i < 3; i++) await w.pass();
+    assert.deepEqual(
+      [sentForWaits(h), noted(h), turnsOf(h, team.worker), (await shown(h, team)).work("a").waits],
+      [[], [], before, "background"],
+      "one of the two still goes: no turn is used",
+    );
+    w.ends(w.first(), [passes()]);
+    await w.pass();
+    assert.deepEqual([sentForWaits(h), noted(h)], [[team.worker], ["passed"]]);
+    const due = w.seen.find((s) => s.due)!;
+    assert.deepEqual([due.checks?.state, due.checks?.passed, due.checks?.failed], ["passed", 2, 0]);
+  }));
+
 test("Team background: with the CI service turned off during a wait, the holder is asked at its time and told why it is shown no result", () =>
   rehearsed(async (h, github) => {
     const w = await world(h, github, { minutes: 15 });

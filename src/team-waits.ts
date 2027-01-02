@@ -281,8 +281,9 @@ export function followed(source: ChecksSource, claim: { session: string; project
  * - The branch is still the one branch the claim's session has registered for the task, and still at that commit. One
  *   that moved has other checks: its holder says so with a new wait.
  * - A service's checks are read in the project now, and every run of the commit on record says which branch it was for.
- * - Runs **for that branch** are on record, and none of them runs. What was run for another branch at the same commit
- *   is another branch's, and neither ends this wait nor holds it up. The owner's own checks name no branch and are left out.
+ * - Runs **for that branch** are on record, and none of them runs, also where two are of the same check. What was run
+ *   for another branch at the same commit is another branch's, and neither ends this wait nor holds it up. The owner's
+ *   own checks name no branch and are left out.
  * - The result is new to the wait: the last check ended after the wait began, by its service's own word, and was found
  *   so after it began. When a result was looked at says nothing of when it happened: one from before the wait, or an
  *   earlier attempt's, isn't what the wait is on, however late it is first read.
