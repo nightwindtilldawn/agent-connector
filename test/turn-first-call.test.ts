@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { TOGETHER_NOTE } from "../src/turn-changes.ts";
+import { LONG_BEFORE_NOTE, TOGETHER_NOTE } from "../src/turn-changes.ts";
 import { folder, found, LEAD, setup, wait, WORKER } from "./team-baselines-setup.ts";
 
 const measured = (s: Awaited<ReturnType<typeof setup>>) =>
@@ -128,14 +128,14 @@ test("a turn measured with the one before it tells also what it undid of that on
     s.write("src/made.js", MADE);
     s.log(WORKER, undefined, { used: true });
     await wait(2);
-    s.log(WORKER, "end");
+    const ended = Date.now();
+    s.log(WORKER, "end", { at: ended });
     await s.poll();
     await s.settled();
-    await wait(2);
-    s.log(WORKER, "start");
+    // (By the times in the log, however long a busy computer took to read the folder.)
+    s.log(WORKER, "start", { at: ended + 2 });
     does(s);
-    await wait(2);
-    s.log(WORKER, "end");
+    s.log(WORKER, "end", { at: ended + 4 });
     await s.poll();
     await s.settled();
     const row = s.parts.db.prepare("SELECT note, files FROM turn_changes WHERE session = ? ORDER BY id DESC LIMIT 1").get(WORKER) as {
@@ -173,6 +173,50 @@ test("a turn right after another that somebody worked beside, or that wasn't mea
     await s.settled();
     const { changes } = s.parts.db.prepare("SELECT changes FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(WORKER) as { changes: string };
     assert.equal(changes, "none", how);
+    await s.stop();
+  }
+});
+
+// Seen in the night of real sessions: a command that a worker had left running ended twenty minutes later, and its client
+// gave it a turn of three seconds for that. No message came before it, so nobody had looked at the folder since.
+test("a turn that its client began by itself long after the last look, and was over at once, is measured from that look", async (t) => {
+  for (const [name, does, files, held, why] of [
+    ["nothing", () => {}, [], "done", []],
+    ["a result", (s: Ready) => s.write("docs/result.json", "{}\n"), ["before A docs/result.json"], "done", []],
+    ["billing", (s: Ready) => s.write("src/billing.ts", "paid\n"), ["before A src/billing.ts"], "open", [["sensitive-change", "files", null]]],
+    ["a file gone", (s: Ready) => s.delete("old-3.txt"), ["before D old-3.txt"], "open", [["sensitive-change", "files", null]]],
+    // Whatever changed since may be that one's.
+    ["another session", (s: Ready) => s.log(LEAD, undefined, { used: true, at: Date.now() - 30_000 }), null, "open", [["unassessed", "not-measured", WORKER]]],
+    // That was before the look.
+    ["another before", (s: Ready) => s.log(LEAD, undefined, { used: true, at: Date.now() - 90_000 }), [], "done", []],
+  ] as const) {
+    const s = await setup(folder(t, "ac-long-before-"));
+    const claim = await s.claim();
+    await s.baseline();
+    await s.settled();
+    const { looks } = s.parts.teamBaselines as unknown as { looks: Map<string, Array<{ finished: number }>> };
+    for (const its of looks.values()) for (const look of its) look.finished -= 60_000;
+    does(s);
+    s.log(WORKER, "start");
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    await s.settled();
+    const turn = s.parts.db
+      .prepare("SELECT t.changes, c.status, c.note, c.files FROM turn_records t LEFT JOIN turn_changes c ON c.id = t.changes_id WHERE t.session = ?")
+      .all(WORKER)
+      .map((r) => [
+        r.changes,
+        r.status,
+        r.note,
+        r.files &&
+          (JSON.parse(String(r.files)) as Array<{ status: string; path: string; before?: true }>).map(
+            (f) => `${f.before ? "before " : ""}${f.status} ${f.path}`,
+          ),
+      ]);
+    assert.deepEqual(turn, [files ? ["recorded", "complete", LONG_BEFORE_NOTE, files] : ["none", null, null, null]], name);
+    assert.equal(await s.finish(claim), held, `${name}: ${JSON.stringify(s.view().found)}`);
+    assert.deepEqual(s.view().found?.map((f) => [f.reason, f.why, f.session ?? null]) ?? [], why, name);
     await s.stop();
   }
 });

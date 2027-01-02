@@ -106,7 +106,7 @@ export interface FileChange {
   old?: string;
   /** Added, Modified, Deleted, Renamed (git's letters). */
   status: "A" | "M" | "D" | "R";
-  /** On a file that is gone: it wasn't deleted. The checkout moved to another branch, and the one it was on still has it. */
+  /** It wasn't deleted or changed: the checkout moved to another branch, and the one it was on still has it as it was. */
   branch?: true;
   /** Exact line counts; undefined for a binary file. */
   added?: number;
@@ -560,26 +560,29 @@ export class WorkspaceSnapshots {
   }
 
   /**
-   * Of the files that are gone from a workspace since a snapshot, those that went with a branch it left and weren't
-   * deleted, and what was committed meanwhile that the folder doesn't show (src/branch-files.ts). `marks`: where its
-   * HEAD stood right after that snapshot, and after the later one. `changed`: what differs between the two.
+   * Of the files that differ between two snapshots of a workspace, those that went or came back with a branch it left and
+   * weren't deleted or changed, and what was committed meanwhile that the folder doesn't show (src/branch-files.ts).
+   * `marks`: where its HEAD stood right before the first, `tree`, and right after the second, `now`. `changed`: what
+   * differs between the two.
    */
-  leftBehind(cwd: string, tree: string, marks: { from: string | null; to: string | null }, changed: readonly Changed[]): Promise<LeftBehind> {
-    return leftBehind(cwd, marks, changed, (paths) => this.heldIds(cwd, tree, paths));
+  leftBehind(cwd: string, tree: string, marks: { from: string | null; to: string | null }, changed: readonly Changed[], now: string): Promise<LeftBehind> {
+    return leftBehind(cwd, marks, changed, (paths, look) => this.heldIds(cwd, look === "second" ? now : tree, paths));
   }
 
-  /** For each of these files a snapshot holds, the ids git would give it: as it is there, and with the line endings a repository may keep. */
+  /** For each of these files a snapshot holds, the ids git would give it: as it is there, and with the line endings a repository may keep. None for a link. */
   private heldIds(cwd: string, tree: string, paths: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
     return this.serial(cwd, async () => {
       const { env } = this.store(cwd);
       const wanted = new Set(paths);
       const ids = new Map<string, string>();
+      const held = new Map<string, readonly string[]>();
       for (const entry of (await run(["ls-tree", "-r", "-z", tree], env)).split("\0")) {
         const at = entry.indexOf("\t");
         const [mode, , id] = entry.slice(0, at).split(" ");
-        if (mode?.startsWith("100") && wanted.has(entry.slice(at + 1))) ids.set(entry.slice(at + 1), id);
+        if (!wanted.has(entry.slice(at + 1))) continue;
+        if (mode.startsWith("100")) ids.set(entry.slice(at + 1), id);
+        else held.set(entry.slice(at + 1), []);
       }
-      const held = new Map<string, readonly string[]>();
       for (const [path, id] of ids) {
         // A repository can keep a text with other line endings than its checkout has.
         const text = await run(["cat-file", "blob", id], env).catch(() => null);

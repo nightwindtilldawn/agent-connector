@@ -2331,7 +2331,9 @@ export class TeamWork {
         : (this.db
             .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
             .get(turn.changesId, turn.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
-    const all = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean }> | null>(measured.files, null);
+    const all =
+      measured &&
+      parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean; branch?: boolean; before?: boolean }> | null>(measured.files, null);
     // (A file that left the folder with its branch is as it was: no change of anybody's.)
     const list = Array.isArray(all) ? all.filter((f) => !f.branch) : all;
     const others = this.besides(turn, when, judged);
@@ -2370,9 +2372,14 @@ export class TeamWork {
     }
     // Its paths are from the folder the turn ran in. Where nothing says which that was, it is each its session worked in.
     // With another session at work elsewhere in the checkout too, only what this turn's own calls named is its own.
+    // (One that stood so before the turn began, as far as anybody can tell, isn't shown to be the turn's.)
     for (const f of its)
       for (const file of (typeof check?.place === "string" ? [check.place] : places()).map((place) => changedFile(f, place)))
-        if (file.concern) (others.may(file.path) && !named(f) ? anyones : sensitive).set(`${file.status} ${file.path}`, file);
+        if (file.concern)
+          ((others.may(file.path) && !named(f)) || (f.before && anyones.has(`${file.status} ${file.path}`)) ? anyones : sensitive).set(
+            `${file.status} ${file.path}`,
+            file,
+          );
     return decided();
   }
 

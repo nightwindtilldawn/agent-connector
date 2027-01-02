@@ -83,9 +83,9 @@ function overAt(o: Other, by: BesideKnows, when: BesideWhen): number {
  * found at work. `known`: what was said of some of them before, by their records. One that was at work isn't said
  * again. One that was over stays over, whatever its session does next, unless its own log shows that it went on: by
  * its end, or by a model call of it in the turn's time. Without `known` it is what was found right when the turn
- * ended (`left_turns`).
+ * ended (`left_turns`). `from`: asked of a longer time, from then to the turn's end. Nothing was said of that before.
  */
-function heldAgainst(db: Db, turn: number, by: BesideKnows, when: BesideWhen, known?: ReadonlyMap<number, boolean>) {
+function heldAgainst(db: Db, turn: number, by: BesideKnows, when: BesideWhen, known?: ReadonlyMap<number, boolean>, from?: number) {
   const found = new Map<string, Set<string> | null>();
   const its = db
     .prepare(
@@ -94,6 +94,7 @@ function heldAgainst(db: Db, turn: number, by: BesideKnows, when: BesideWhen, kn
     )
     .get(turn) as { session: string; began: number; ended: number; left: string | null } | undefined;
   if (!its) return { others: [], found };
+  if (from !== undefined) [its.began, its.left] = [Math.min(from, its.began), null];
   const before = known ?? new Map((JSON.parse(its.left ?? "[]") as number[]).map((id) => [id, true]));
   const went = db.prepare("SELECT 1 FROM events WHERE session = ?1 AND at BETWEEN max(?2, ?3) AND min(?4, coalesce(?5, 9e15)) LIMIT 1");
   const wasOver = (o: Other) =>
@@ -134,9 +135,9 @@ function heldAgainst(db: Db, turn: number, by: BesideKnows, when: BesideWhen, kn
   return { others, found };
 }
 
-/** Every other session that was at work during a turn, by its turn records and by its model calls. */
-export function workedBeside(db: Db, turn: number, by: BesideKnows = {}, when: BesideWhen = "decision"): Beside[] {
-  return [...heldAgainst(db, turn, by, when).found].map(([session, folders]) => ({ session, folders: folders && [...folders] }));
+/** Every other session that was at work during a turn, or since `from` before it, by its turn records and by its model calls. */
+export function workedBeside(db: Db, turn: number, by: BesideKnows = {}, when: BesideWhen = "decision", from?: number): Beside[] {
+  return [...heldAgainst(db, turn, by, when, undefined, from).found].map(([session, folders]) => ({ session, folders: folders && [...folders] }));
 }
 
 /**

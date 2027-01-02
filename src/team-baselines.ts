@@ -54,6 +54,7 @@ import { canonicalPath, type FolderPlace } from "./messaging/projects.ts";
 import { changedFile, sensitiveConcern } from "./team-sensitive.ts";
 import { judgedBeside, workedBeside } from "./team-beside.ts";
 import { type FoldersLooked, loggedFolder, noteFolders, type TeamFolders } from "./team-work.ts";
+import type { Earlier } from "./turn-changes.ts";
 import type { MarkTaken, TurnMeasurer } from "./turn-records.ts";
 import { SKIPPED_FOLDERS, SNAPSHOT_MS, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
 
@@ -1080,14 +1081,21 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   }
 
   /**
-   * The state of a folder right before a turn that is going on, from the look its check begins at: for the turn's own
-   * measurement, where that began too late (TurnChanges.earlier). Not one from longer before, and none where another
-   * session was at work around the turn: what had changed since might be anybody's. Nor for a turn in a folder inside
-   * its checkout, whose snapshots are kept apart.
+   * The state of a folder before a turn that is going on, from the look its check begins at: for the turn's own
+   * measurement, where that began too late (TurnChanges.earlier). None where another session was at work around the
+   * turn: what had changed since might be anybody's. One from longer before says so by `alone`, which is asked when the
+   * turn is over: whether no other session was at work there since. None for a turn in a folder inside its checkout, whose
+   * snapshots are kept apart.
    */
-  rightBefore(record: number, folder: string): { tree: string; head: string | null } | undefined {
+  stateBefore(record: number, folder: string): Earlier | undefined {
     const turn = this.open.get(record);
-    return turn?.early === "soon" && folderKey(folder) === turn.key ? turn.before : undefined;
+    const look = turn?.before;
+    if (!look || folderKey(folder) !== turn.key) return undefined;
+    const { tree, head, finished } = look;
+    if (turn.early === "soon") return { tree, head };
+    const by = { left: this.deps.left, foldersOf: (session: string) => this.foldersOf(session) };
+    const here = (folders: string[] | null) => folders?.some((other) => touch(this.keyOf(other), turn.key)) ?? true;
+    return { tree, head, alone: () => !turn.beside.has(turn.key) && !workedBeside(this.db, record, by, "end", finished).some((o) => here(o.folders)) };
   }
 
   /**
@@ -1394,14 +1402,20 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     }
   }
 
-  private async take(folder: string, key: string): Promise<Look> {
+  /** `again`: HEAD moved while this look was made the first time. */
+  private async take(folder: string, key: string, again = false): Promise<Look> {
     const n = ++this.begun;
     // What had ended by now changed nothing after this look.
     const ended = this.holds().filter((h) => h.key === key && h.ended);
     const finished = [...this.closing].filter((t) => t.at.has(key));
-    return this.reach(folder, key, async (tree, left) => {
+    const began = headMark(folder);
+    const made = await this.reach(folder, key, async (tree, left) => {
+      const head = headMark(folder);
+      // The files may be those of the branch that was left meanwhile, and would read as deleted at the next look. So it
+      // is made anew, once: nobody has seen this one.
+      if (head !== began && !again) return null;
       // The logs after the clock: what is beyond these lengths was written after both.
-      const look: Look = { n, end: this.begun, tree, left, head: headMark(folder), finished: this.clock(), since: null };
+      const look: Look = { n, end: this.begun, tree, left, head, finished: this.clock(), since: null };
       const logs = this.logsOf(key);
       const last = this.looks.get(key)?.at(-1);
       if (last)
@@ -1413,6 +1427,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       for (const turn of finished) turn.over.add(key);
       return look;
     });
+    return made ?? this.take(folder, key, true);
   }
 
   /** The watched files in a checkout that a snapshot of it may have left out, among them all that git tracks there and that snapshot doesn't hold. */
@@ -1578,14 +1593,17 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   /**
    * What differs between two looks at a folder that always needs the owner: any file that is gone, and any with a
    * sensitive path. Named, as it is judged, by its path from the repository's root. A file that left the folder with
-   * its branch, when the session went on to another, isn't gone. What was committed meanwhile, on that branch or on
-   * the one it is on now, counts though the folder doesn't show it (src/branch-files.ts).
+   * its branch, when the session went on to another, isn't gone, and one that came back so didn't change. What was
+   * committed meanwhile, on that branch, on the one it is on now or on any other, counts though the folder doesn't show
+   * it (src/branch-files.ts).
    */
   private async between(folder: string, from: Look, to: Look): Promise<File[]> {
     const place = this.placeIn(folderKey(folder));
     const files: File[] = [];
     const changed = await this.deps.snapshots.changed(folder, from.tree, to.tree);
-    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, changed);
+    // (One the first snapshot only left out was there before. So it isn't one that came back.)
+    const asked = changed.filter((f) => !(f.status === "A" && from.left.has(f.path)));
+    const { went, committed } = await this.deps.snapshots.leftBehind(folder, from.tree, { from: from.head, to: to.head }, asked, to.tree);
     for (const f of [...changed.map((f) => ({ ...f, branch: went.has(f.path) })), ...committed]) {
       const file = changedFile(f, place);
       if (file.concern && !files.some((other) => other.path === file.path && other.status === file.status)) files.push(file);

@@ -12,8 +12,9 @@
 // - partial: the baseline came late (the engine reads logs every 2 s; a turn
 //   whose first call finished before it may have changed files already), so
 //   files may be missing and per-file counts may be short. Where the folder was
-//   looked at right before the turn began (`earlier`), the turn is measured
-//   from there instead and nothing is missing;
+//   looked at before the turn began and no other session was at work in it
+//   since (`earlier`), the turn is measured from there instead and nothing is
+//   missing;
 // - shared: another session in the same folder was active during the turn.
 //   Files this turn's own tool calls named are attributed to it; the rest
 //   are listed as changed during the turn, not attributed.
@@ -84,6 +85,15 @@ export const RESTARTED_NOTE =
 /** What is said of a turn that is measured together with the one right before it. */
 export const TOGETHER_NOTE =
   "This turn was over before its folder could be read at its start. It began right after the session's turn before it, and is measured from before that one, so files that turn changed are listed too.";
+/** What is said of a turn that is measured from an older look at its folder. */
+export const LONG_BEFORE_NOTE =
+  "This turn had started working, or was over, before its folder could be read at its start. It is measured from the last look at the folder before it, so files that changed there in between are listed too.";
+/** The state of a folder before a turn. `alone`: it is from longer before, and whether no other session was at work there since. */
+export interface Earlier {
+  tree: string;
+  head: string | null;
+  alone?: () => boolean;
+}
 /** The next turn of a session began right after the last where no more than this lies between them: nobody looked at the folder since. */
 const RIGHT_AFTER_MS = 10_000;
 /** Where the records don't say which turn a mark is of: a start this soon after another is the same turn's prompt in several parts. */
@@ -124,10 +134,10 @@ export class TurnChanges {
   private now: () => number;
   private ticks: () => number;
   /**
-   * A snapshot of the folder from right before a recorded turn began, with no other session at work there since, where
+   * A snapshot of the folder from before a recorded turn began, with no other session at work there since, where
    * something took one (src/team-baselines.ts). It is only the baseline of a turn whose own came late.
    */
-  earlier?: (record: number, folder: string) => { tree: string; head: string | null } | undefined;
+  earlier?: (record: number, folder: string) => Earlier | undefined;
   /**
    * For a recorded turn that began before this engine ran: its folder as an earlier engine last saw it before the turn,
    * where one did and nobody else was at work there (src/team-baselines.ts).
@@ -236,13 +246,14 @@ export class TurnChanges {
   private measure(key: string, e: TurnEvent, turnAt: number, record?: number, loose?: Open["loose"]): boolean {
     const cwd = e.cwd === undefined ? (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as { cwd?: string } | undefined)?.cwd : e.cwd;
     if (!cwd || this.shots.skipReason(cwd)) return false;
+    // Before the snapshot: a branch that is left while that is taken may be the one whose files it holds.
+    const head = headMark(cwd);
     const base = this.shots.snapshot(cwd);
     base.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: no baseline (${(error as Error).message})`));
     const began = { at: this.now(), ticks: this.ticks() };
-    const turn: Open = { cwd, turnAt, name: e.turn, baselineAt: began.at, base, record, cut: e.cut === true, loose };
+    const turn: Open = { cwd, turnAt, name: e.turn, baselineAt: began.at, base, head, record, cut: e.cut === true, loose };
     base.then(
       () => {
-        turn.head = headMark(cwd);
         const ticks = this.ticks();
         turn.took = { at: Math.max(this.now(), began.at + ticks - began.ticks), ticks };
       },
@@ -290,7 +301,7 @@ export class TurnChanges {
   }
 
   /** Finishes a turn's measurement in the background, and keeps what it saw for the session's next turn. */
-  private complete(key: string, turn: Open, endAt: number, how: { its: boolean; ran: boolean; earlier?: { tree: string; head: string | null } }) {
+  private complete(key: string, turn: Open, endAt: number, how: { its: boolean; ran: boolean; earlier?: Earlier }) {
     const last = this.last.get(key);
     const after = last && sameFolder(last.cwd, turn.cwd) && turn.turnAt >= last.endAt && turn.turnAt - last.endAt <= RIGHT_AFTER_MS ? last : undefined;
     const work = this.finish(key, turn, endAt, { ...how, after });
@@ -388,15 +399,15 @@ export class TurnChanges {
 
   /**
    * `its`: the end is the one its record has, so what comes of it can be the measurement of that record. It is where the
-   * turn was still running once its baseline had been taken (`ran`), or is measured from `earlier`, or from before the
-   * turn right before it (`after`). What it saw is for the next one: null unless it is a whole measurement of a turn
+   * turn was still running once its baseline had been taken (`ran`), or is measured from right before it (`earlier`), from
+   * before the turn right before it (`after`), or from a look from longer before. What it saw is for the next one: null unless it is a whole measurement of a turn
    * that had the folder to itself.
    */
   private async finish(
     key: string,
     turn: Open,
     endAt: number,
-    { its, ran, earlier, after }: { its: boolean; ran: boolean; earlier?: { tree: string; head: string | null }; after?: Ended },
+    { its, ran, earlier, after }: { its: boolean; ran: boolean; earlier?: Earlier; after?: Ended },
   ): Promise<Awaited<Ended["saw"]>> {
     let from = { tree: await turn.base, head: turn.head ?? null };
     const to = await this.shots.snapshot(turn.cwd);
@@ -410,21 +421,27 @@ export class TurnChanges {
     };
     // Its own baseline came too late, or nobody knows that it didn't: then it is measured from right before the turn
     // began, if something was seen there, and nothing of it is missing.
-    let before = earlier && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier.tree, to).catch(() => null) : null;
+    let before = earlier && !earlier.alone && (early.n > 0 || !ran) ? await this.shots.diff(turn.cwd, earlier.tree, to).catch(() => null) : null;
     if (before) from = earlier!;
+    // Otherwise it is measured from longer before. What isn't known to be its own is marked then (`stood`).
+    let stood: ReadonlySet<string> | undefined;
+    let longer: string | undefined;
+    const measure = async (start: { tree: string; head: string | null }, own: string, note: string) => {
+      const [both, since] = await Promise.all([this.shots.diff(turn.cwd, start.tree, to), this.shots.diff(turn.cwd, own, to)]).catch(() => [null, null]);
+      if (!both || !since) return;
+      [before, from, longer] = [together(both, since), start, note];
+      const its = new Set(since.map((f) => f.path));
+      stood = new Set(before.flatMap((f) => (its.has(f.path) ? [] : [f.path])));
+    };
     // Nothing was seen right before it, because the turn before it had only just ended: a message that had waited for
     // that one's end began this. Then the two are measured together. What this one changed before the folder was read
-    // at the other's end stands in that one's record, and is marked here (`stood`).
-    let stood: ReadonlySet<string> | undefined;
+    // at the other's end stands in that one's record.
     const saw = !before && (early.n > 0 || !ran) && after ? await after.saw : null;
-    if (saw && !this.beside(key, turn.cwd, after!.turnAt, endAt).length) {
-      const [both, since] = await Promise.all([this.shots.diff(turn.cwd, saw.tree, to), this.shots.diff(turn.cwd, saw.to, to)]).catch(() => [null, null]);
-      if (both && since) {
-        [before, from] = [together(both, since), saw];
-        const own = new Set(since.map((f) => f.path));
-        stood = new Set(before.flatMap((f) => (own.has(f.path) ? [] : [f.path])));
-      }
-    }
+    if (saw && !this.beside(key, turn.cwd, after!.turnAt, endAt).length) await measure(saw, saw.to, TOGETHER_NOTE);
+    // Nor because nobody had a reason to look: its client began it by itself, such as when a command that it had left
+    // running ended. Nobody else was at work in the folder since the last look, so what changed since is at least all
+    // that this turn did.
+    if (!before && (early.n > 0 || !ran) && earlier?.alone?.()) await measure(earlier, from.tree, LONG_BEFORE_NOTE);
     const changed = before ?? (await this.shots.diff(turn.cwd, from.tree, to));
     const late = early.n > 0 && !before;
     const measured = its && (ran || before !== null);
@@ -436,9 +453,7 @@ export class TurnChanges {
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
     const named = shared ? ownCalls(this.db, this.engine, key, turn.turnAt, endAt) : "";
-    const left = changed.some((f) => f.status === "D")
-      ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, changed).catch(() => null)
-      : null;
+    const left = changed.length ? await this.shots.leftBehind(turn.cwd, from.tree, { from: from.head, to: head }, changed, to).catch(() => null) : null;
     const files: StoredFile[] = changed.map((f) => ({
       ...f,
       ...(left?.went.has(f.path) && { branch: true }),
@@ -452,9 +467,7 @@ export class TurnChanges {
         ? "The workspace was first read after this turn had already started working; files changed before that may be missing."
         : status === "shared"
           ? `Another session in this folder was active during this turn (${[...new Set([...others, ...othersOpen])].length}); only files this turn's own tool calls named are attributed to it.`
-          : stood
-            ? TOGETHER_NOTE
-            : turn.restarted && RESTARTED_NOTE;
+          : (longer ?? (turn.restarted && RESTARTED_NOTE));
     const insert = () =>
       this.db
         .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, note, files) VALUES (?, ?, ?, ?, ?, ?)")
@@ -493,7 +506,7 @@ export class TurnChanges {
     this.engine.emit("change");
     // Older snapshot data can go once no turn in this folder still needs it.
     if (![...this.open.values()].some((t) => sameFolder(t.cwd, turn.cwd))) this.shots.tidy(turn.cwd);
-    return measured && status === "complete" ? { ...from, to } : null;
+    return measured && status === "complete" ? { tree: from.tree, head: from.head, to } : null;
   }
 
   /** The other sessions of a folder that did something between two times, by their logs. */

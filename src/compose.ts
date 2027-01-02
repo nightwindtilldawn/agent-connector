@@ -941,7 +941,7 @@ export function watchTurns({
   });
   const turnChanges = new TurnChanges(db, engine, snapshots);
   // The turn's own measurement is over first, so Team still has the turn when it is asked.
-  turnChanges.earlier = (record, folder) => teamBaselines.rightBefore(record, folder);
+  turnChanges.earlier = (record, folder) => teamBaselines.stateBefore(record, folder);
   turnChanges.overRestart = (...turn) => teamBaselines.overRestart(...turn);
   // Each turn is told to both. The second never throws, so a mark is given again only for the first.
   const both: TurnMeasurer = {
