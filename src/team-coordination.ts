@@ -247,7 +247,7 @@ interface Standing {
 }
 
 export interface CoordinationDeps {
-  claims: Pick<WorkClaims, "directs" | "grantUnder" | "grantedAnywhere" | "teamAnywhere" | "settings" | "openIn" | "openNowIn">;
+  claims: Pick<WorkClaims, "designate" | "directs" | "grantUnder" | "grantedAnywhere" | "teamAnywhere" | "settings" | "openIn" | "openNowIn">;
   runs: Pick<TeamRuns, "start" | "moveTurns" | "setLimit" | "approveTask" | "turnsRevision" | "turnsAuthorized" | "pausedAll">;
   plans: Pick<TeamPlans, "approve" | "approvable">;
   state: Pick<WorkingState, "task" | "updateWithin">;
@@ -349,6 +349,35 @@ function powersOf(raw: unknown, coordinator: string): CoordinationPowers {
   return out;
 }
 
+/** An authority as the owner's form sent it, checked for shape before anything is read. Its powers are checked with the coordinator known. */
+interface AuthorityTerms {
+  project: string;
+  /** The coordinator it is for, or "" where it is appointed in the same decision. */
+  designation: string;
+  objective: string;
+  workstreams: string[];
+  minutes: number;
+  actsMax: number;
+  /** The version the owner was shown. */
+  expected: number;
+  powers: unknown;
+}
+
+function termsOf(project: unknown, input: unknown): AuthorityTerms {
+  if (typeof project !== "string" || !project) throw invalid("A project is required.");
+  if (!isObject(input)) throw invalid("An authority names its coordinator, objective, scope, powers, time and cap.");
+  const objective = text(input.objective, "the objective", COORDINATION_LIMITS.objective);
+  const workstreams = idents(input.scope, "The scope", COORDINATION_LIMITS.scope);
+  const minutes = input.minutes as number;
+  if (!Number.isSafeInteger(minutes) || minutes < COORDINATION_LIMITS.minutes.min || minutes > COORDINATION_LIMITS.minutes.max)
+    throw invalid(`An authority lasts ${COORDINATION_LIMITS.minutes.min} minutes to ${COORDINATION_LIMITS.minutes.max / 60} hours.`);
+  const actsMax = (input.actsMax ?? COORDINATION_LIMITS.acts.default) as number;
+  if (!Number.isSafeInteger(actsMax) || actsMax < 1 || actsMax > COORDINATION_LIMITS.acts.max)
+    throw invalid(`The cap on acts is a whole number from 1 to ${COORDINATION_LIMITS.acts.max}.`);
+  const designation = typeof input.designation === "string" ? input.designation : "";
+  return { project, designation, objective, workstreams, minutes, actsMax, expected: whole(input.expected, "expected"), powers: input.powers };
+}
+
 const actOf = (r: ActRow): CoordinationAct => ({
   seq: Number(r.seq),
   revision: Number(r.revision),
@@ -401,65 +430,77 @@ export class TeamCoordination {
    * live coordinator that may direct, over active workstreams of the project, whose folder is verified now.
    */
   grant(project: unknown, input: unknown): CoordinationView {
-    if (typeof project !== "string" || !project) throw invalid("A project is required.");
-    if (!isObject(input)) throw invalid("An authority names its coordinator, objective, scope, powers, time and cap.");
-    const objective = text(input.objective, "the objective", COORDINATION_LIMITS.objective);
-    const workstreams = idents(input.scope, "The scope", COORDINATION_LIMITS.scope);
-    const minutes = input.minutes;
-    if (!Number.isSafeInteger(minutes) || (minutes as number) < COORDINATION_LIMITS.minutes.min || (minutes as number) > COORDINATION_LIMITS.minutes.max)
-      throw invalid(`An authority lasts ${COORDINATION_LIMITS.minutes.min} minutes to ${COORDINATION_LIMITS.minutes.max / 60} hours.`);
-    const actsMax = input.actsMax ?? COORDINATION_LIMITS.acts.default;
-    if (!Number.isSafeInteger(actsMax) || (actsMax as number) < 1 || (actsMax as number) > COORDINATION_LIMITS.acts.max)
-      throw invalid(`The cap on acts is a whole number from 1 to ${COORDINATION_LIMITS.acts.max}.`);
-    const expected = whole(input.expected, "expected");
+    const terms = termsOf(project, input);
     return this.write((at) => {
-      const d = this.db
-        .prepare("SELECT * FROM work_designations WHERE id = ? AND project = ? AND state = 'live' AND scope = ''")
-        .get(typeof input.designation === "string" ? input.designation : "", project) as
-        | { id: string; session: string; schema: string; actions: string }
-        | undefined;
-      if (!d || !grantedActions(d)?.includes("direct"))
-        throw new ClaimError("not-coordinator", "Appoint a coordinator with authority for this project first. Nothing changed.");
-      const settings = this.deps.claims.settings(project);
-      if (settings.mode === "off" || settings.team === "off")
-        throw new ClaimError("team-off", "Team is off in this project. Turn it on first. Nothing changed.");
-      if (executionMode(this.db, project) !== "workstreams")
-        throw new ClaimError("single-run", "This project doesn't run its workstreams independently, so there is nothing to coordinate. Nothing changed.");
-      const before = this.newest(project);
-      if (expected !== versionOf(before))
-        throw new ClaimError("stale", "The coordinator's authority changed since you opened this. Nothing changed. Review it again.");
-      const identity = this.deps.identity(project);
-      if (!identity)
-        throw new ClaimError(
-          "scope-unavailable",
-          "Agent Connector couldn't verify this project's folder now. Nothing changed. Check the folder, then try again.",
-        );
-      for (const id of workstreams)
-        if (!this.db.prepare("SELECT 1 FROM workstreams WHERE id = ? AND project = ? AND state = 'active'").get(id, project))
-          throw invalid("Each workstream in scope is an active workstream of this project.");
-      const powers = powersOf(input.powers, d.session);
-      const revision = Number(before?.revision ?? 0) + 1;
-      this.db
-        .prepare(
-          `INSERT INTO team_coordination(project, revision, designation, objective, identity, scope, powers, written_at, until, acts_max)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          project,
-          revision,
-          d.id,
-          objective,
-          identity,
-          JSON.stringify(workstreams.map((workstream) => ({ workstream }))),
-          JSON.stringify(powers),
-          at,
-          at + (minutes as number) * 60_000,
-          actsMax as number,
-        );
-      this.audit.record({ kind: "user" }, "team-coordination-grant", project, `revision ${revision}`, Object.keys(powers).join(","), at);
-      this.deps.granted?.(project, at);
-      return this.view(project, at);
+      this.grantWithin(terms, terms.designation, at);
+      return this.view(terms.project, at);
     });
+  }
+
+  /**
+   * The owner appoints a coordinator and writes its authority as one decision. The session is designated as any other
+   * is, with every check of that, and the authority is written for that new designation inside the same transaction:
+   * where either is refused, nobody is appointed and nothing is allowed. It is for a project that nobody coordinates,
+   * as the owner's form showed it: a coordinator appointed meanwhile is never replaced by it.
+   */
+  async appoint(project: unknown, session: unknown, role: unknown, input: unknown): Promise<CoordinationView> {
+    const terms = termsOf(project, input);
+    if (!roleTemplate(role)?.actions.includes("direct")) throw invalid("Choose the role of a coordinator with authority.");
+    await this.deps.claims.designate(terms.project, session, role, undefined, undefined, undefined, ({ designation, replaced }, at) => {
+      if (replaced.length) throw new ClaimError("stale", "This project got a coordinator after you opened this. Nothing changed. Review it again.");
+      try {
+        this.grantWithin(terms, designation, at);
+      } catch (error) {
+        throw this.refusal(error);
+      }
+    });
+    return this.view(terms.project);
+  }
+
+  /** The next revision, for one live designation, inside a write: everything that is read for it is read there. */
+  private grantWithin({ project, objective, workstreams, minutes, actsMax, expected, powers: asked }: AuthorityTerms, designation: string, at: number): void {
+    const d = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND project = ? AND state = 'live' AND scope = ''").get(designation, project) as
+      | { id: string; session: string; schema: string; actions: string }
+      | undefined;
+    if (!d || !grantedActions(d)?.includes("direct"))
+      throw new ClaimError("not-coordinator", "Appoint a coordinator with authority for this project first. Nothing changed.");
+    const settings = this.deps.claims.settings(project);
+    if (settings.mode === "off" || settings.team === "off") throw new ClaimError("team-off", "Team is off in this project. Turn it on first. Nothing changed.");
+    if (executionMode(this.db, project) !== "workstreams")
+      throw new ClaimError("single-run", "This project doesn't run its workstreams independently, so there is nothing to coordinate. Nothing changed.");
+    const before = this.newest(project);
+    if (expected !== versionOf(before))
+      throw new ClaimError("stale", "The coordinator's authority changed since you opened this. Nothing changed. Review it again.");
+    const identity = this.deps.identity(project);
+    if (!identity)
+      throw new ClaimError(
+        "scope-unavailable",
+        "Agent Connector couldn't verify this project's folder now. Nothing changed. Check the folder, then try again.",
+      );
+    for (const id of workstreams)
+      if (!this.db.prepare("SELECT 1 FROM workstreams WHERE id = ? AND project = ? AND state = 'active'").get(id, project))
+        throw invalid("Each workstream in scope is an active workstream of this project.");
+    const powers = powersOf(asked, d.session);
+    const revision = Number(before?.revision ?? 0) + 1;
+    this.db
+      .prepare(
+        `INSERT INTO team_coordination(project, revision, designation, objective, identity, scope, powers, written_at, until, acts_max)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        project,
+        revision,
+        d.id,
+        objective,
+        identity,
+        JSON.stringify(workstreams.map((workstream) => ({ workstream }))),
+        JSON.stringify(powers),
+        at,
+        at + minutes * 60_000,
+        actsMax,
+      );
+    this.audit.record({ kind: "user" }, "team-coordination-grant", project, `revision ${revision}`, Object.keys(powers).join(","), at);
+    this.deps.granted?.(project, at);
   }
 
   /**

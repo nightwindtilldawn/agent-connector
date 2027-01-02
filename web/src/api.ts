@@ -518,7 +518,7 @@ export const api = {
   /** A project's coordinator, the authority the owner wrote for it, what was done under it and what it asks (ADR 0012). */
   teamCoordination: (project: string, signal?: AbortSignal) =>
     get<import("../../src/api-types.ts").CoordinationView>(`/api/v1/working-state/coordination?project=${encodeURIComponent(project)}`, signal),
-  /** Writes or withdraws the authority, or decides an escalation. Writing one is refused outside the desktop app. */
+  /** Writes or withdraws the authority, appoints a coordinator with one, or decides an escalation. Writing one is refused outside the desktop app. */
   changeTeamCoordination: (body: Record<string, unknown>) =>
     post<{ ok: true; result: import("../../src/api-types.ts").CoordinationView }>("/api/v1/working-state/coordination", body),
   /** A project's runs over the last hours, across its workstreams (docs/team-report.md). */

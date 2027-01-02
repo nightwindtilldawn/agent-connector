@@ -248,11 +248,12 @@ export type TeamPlanChange =
 
 /**
  * The owner's changes to a project's coordination (POST /api/v1/working-state/coordination). `grant` is the desktop
- * app's alone, as the engine says. `remove` ends the coordinator's designation by the route every role is ended by:
+ * app's alone, as the engine says, and so is `appoint`: a coordinator and its authority as one decision. `remove` ends the coordinator's designation by the route every role is ended by:
  * its authority ends with it, and no run changes.
  */
 export type TeamCoordinationChange =
   | { action: "grant"; project: string; authority: Record<string, unknown> }
+  | { action: "appoint"; project: string; session: string; role: string; authority: Record<string, unknown> }
   | { action: "withdraw"; project: string; expected: number }
   /** `seen`: for a request for turns, the run's limit and the turns version the page showed. */
   | { action: "decide"; project: string; escalation: string; decision: "accept" | "decline" | "close"; seen?: { limit: number; revision: number } }

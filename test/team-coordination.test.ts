@@ -105,6 +105,78 @@ test("a designation alone allows nothing: every act needs an authority the owner
   );
 });
 
+test("a coordinator is appointed with its authority as one decision: both are made, or neither", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const b = await w.workstream("Mobile", "alpha:l2", 10);
+  const terms = { objective: "Keep both moving.", scope: [a.scope, b.scope], powers: { turns: {} }, minutes: 60, actsMax: 5, expected: 0 };
+  const appoint = (more: Record<string, unknown> = {}, session = "alpha:coord", role: string = ROLE.directs) =>
+    w.coordination.appoint(w.project, session, role, { ...terms, ...more });
+  const stands = () => [
+    w.count("SELECT count(*) AS n FROM work_designations WHERE project = ? AND scope = ''", w.project),
+    w.count("SELECT count(*) AS n FROM team_coordination"),
+    w.count("SELECT count(*) AS n FROM work_events WHERE action = 'designate' AND designation IN (SELECT id FROM work_designations WHERE scope = '')"),
+    w.count("SELECT count(*) AS n FROM audit_log WHERE action = 'team-coordination-grant'"),
+  ];
+  const nobody = stands();
+  assert.deepEqual(nobody, [0, 0, 0, 0]);
+  // What the authority lacks refuses the appointment too, before the session is looked up and after it.
+  assert.equal(await codeOf(() => appoint({ objective: " " })), "invalid");
+  assert.equal(await codeOf(() => appoint({ powers: {} })), "invalid");
+  assert.equal(await codeOf(() => appoint({ powers: { leaders: { role: ROLE.lead, sessions: ["alpha:coord"], endOpen: false } } })), "invalid");
+  assert.equal(await codeOf(() => appoint({ scope: ["no-such-workstream"] })), "invalid");
+  assert.equal(await codeOf(() => appoint({ expected: 1 })), "stale");
+  w.world.identity = null;
+  assert.equal(await codeOf(() => appoint()), "scope-unavailable");
+  w.world.identity = "root-identity";
+  // What the session lacks refuses the authority too. A role that only reads is given no authority.
+  assert.equal(await codeOf(() => appoint({}, "alpha:coord", ROLE.reads)), "invalid");
+  assert.equal(await codeOf(() => appoint({}, "alpha:nobody")), "session-ineligible");
+  w.access.revoke({ kind: "session", agent: "beta", sessionId: "w2" }, "the owner revoked it", w.time.now);
+  assert.equal(await codeOf(() => appoint({}, "beta:w2")), "access-revoked");
+  assert.deepEqual(stands(), nobody, "a refused appointment leaves nobody appointed and nothing written");
+  assert.equal(w.coordination.view(w.project).coordinator, null);
+  // Both are made at once, and the authority names the designation made with it.
+  const view = await appoint();
+  assert.deepEqual(
+    [view.coordinator?.session, view.coordinator?.directs, view.stands, view.authority?.revision, view.authority?.actsMax, view.version],
+    ["alpha:coord", true, true, 1, 5, 1],
+  );
+  assert.equal(view.authority?.designation, view.coordinator?.designation);
+  assert.equal(view.authority!.until - view.authority!.writtenAt, 60 * 60_000);
+  assert.deepEqual(stands(), [1, 1, 1, 1]);
+  assert.deepEqual(limits(w, a, b), [10, 10], "no run's limit changes");
+  const moved = await w.act("move-turns", { from: a.run.id, to: b.run.id, turns: 2, seen: { turns: w.runs.turnsRevision(w.project) } });
+  assert.equal(moved.ok, true);
+  // A form that was opened while nobody coordinated never replaces who coordinates now, with an authority or without.
+  assert.equal(await codeOf(() => appoint({ expected: view.version }, "beta:spare")), "stale");
+  assert.equal(w.coordination.view(w.project).stands, true);
+  w.claims.removeDesignation(view.coordinator!.designation);
+  await w.appoint("alpha:coord", ROLE.reads);
+  const reads = w.coordination.view(w.project);
+  assert.equal(await codeOf(() => appoint({ expected: reads.version }, "beta:spare")), "stale");
+  assert.equal(w.coordination.view(w.project).coordinator?.designation, reads.coordinator?.designation);
+  // With nobody appointed again, the next one starts with its own authority, and nothing of the one before.
+  w.claims.removeDesignation(reads.coordinator!.designation);
+  const next = await appoint({ expected: w.coordination.view(w.project).version, powers: { priority: {} } }, "beta:spare");
+  assert.deepEqual([next.coordinator?.session, next.stands, next.authority?.revision, next.actsUsed], ["beta:spare", true, 2, 0]);
+  assert.deepEqual(Object.keys(next.authority!.powers), ["priority"]);
+});
+
+test("nobody is appointed with an authority where Team is off, or where the project runs one run at a time", async () => {
+  const w = world();
+  const terms = { objective: "Keep it moving.", scope: [], powers: { workstreams: {} }, minutes: 60, expected: 0 };
+  const appoint = () => w.coordination.appoint(w.project, "alpha:coord", ROLE.directs, terms);
+  w.runs.setExecution(w.project, "single", w.runs.execution(w.project).revision);
+  assert.equal(await codeOf(appoint), "single-run");
+  w.runs.setExecution(w.project, "workstreams", w.runs.execution(w.project).revision);
+  w.claims.setSettings(w.project, { team: "off", expectedRuns: [] });
+  assert.equal(await codeOf(appoint), "team-off");
+  assert.equal(w.count("SELECT count(*) AS n FROM work_designations"), 0);
+  w.claims.setSettings(w.project, { team: "ask" });
+  assert.equal((await appoint()).stands, true);
+});
+
 test("an authority is explicit: unknown powers, plans without its consequence, a leader list with the coordinator, and a stale window are refused", async () => {
   const w = world();
   const a = await w.workstream("Auth", "alpha:l1", 10);
@@ -1332,4 +1404,15 @@ test("the owner's routes: only the desktop app writes an authority, a browser re
   assert.equal((await act({ action: "resume-project", project: w.project, runs: all })).status, 200);
   const withdrawn = await send(route, { action: "withdraw", project: w.project, expected: 3 }, browser);
   assert.deepEqual([withdrawn.status, w.coordination.view(w.project).why], [200, "withdrawn"], JSON.stringify(withdrawn.body));
+  // Each is told whether it could write one. Appointing with an authority is writing one: the desktop app's alone.
+  assert.deepEqual([read.body.canGrant, seenInBrowser.body.canGrant], [true, false]);
+  w.claims.removeDesignation(read.body.coordinator.designation);
+  const { designation: _ended, ...terms } = { ...authority, expected: w.coordination.view(w.project).version };
+  const both = { action: "appoint", project: w.project, session: "beta:spare", role: ROLE.directs, authority: terms };
+  assert.equal((await send(route, both, browser)).status, 403);
+  assert.equal(w.coordination.view(w.project).coordinator, null);
+  const late = await send(route, { ...both, authority: { ...terms, expected: terms.expected - 1 } });
+  assert.deepEqual([late.status, late.body.code, w.coordination.view(w.project).coordinator], [409, "stale", null]);
+  const appointed = await send(route, both);
+  assert.deepEqual([appointed.status, appointed.body.result.coordinator?.session, appointed.body.result.stands], [200, "beta:spare", true]);
 });

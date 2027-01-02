@@ -340,11 +340,19 @@ const steps = {
     if (mode !== "single" || revision !== 2) throw Error("Rollback was not committed");
   },
   // ---- the project coordinator (coordinator.cjs; ADR 0012) ----
+  /** Team is on, and the project runs one run at a time, as every project does until the owner changes it. */
+  "coordinator-one-run": () => {
+    world.claims.setSettings(world.project, { team: "ask" });
+    world.changed();
+  },
+  "coordinator-mode": () => world.runs.execution(world.project).mode,
   /** Three workstreams, each with its own leader, open run and turn limit. Nobody coordinates, and one session is free. */
   "coordinator-begin": async () => {
     world.claims.setSettings(world.project, { team: "ask" });
     world.trust("mobile", "corroborated");
-    world.runs.setExecution(world.project, "workstreams", world.runs.execution(world.project).revision);
+    // The owner may have switched it in the page already.
+    const { mode, revision } = world.runs.execution(world.project);
+    if (mode !== "workstreams") world.runs.setExecution(world.project, "workstreams", revision);
     const streams = ["Checkout", "Mobile app", "Help pages"].map((name) => world.stream(name));
     // "docs" leads nothing: it is the session the owner appoints. Its conversation is one this world can read.
     for (const [i, session] of ["auth", "mobile", "lead"].entries()) await world.scoped(session, ROLE.lead, streams[i]);

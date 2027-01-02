@@ -22,7 +22,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, presence, summary } from "./queries.ts";
-import { DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
+import { type CoordinationView, DESKTOP_ONLY_NAMED, type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { agentUsage } from "./agent-usage.ts";
 import { cursorAvailability, nativeBuildAvailability, type NativeBuildAvailability } from "./agents/grok-native-usage.ts";
@@ -1140,15 +1140,17 @@ export function startServer({
           if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "GET") {
             const project = url.searchParams.get("project");
             if (!project) return json(res, 400, { error: "Name a project." });
-            return json(res, 200, teamCoordination.view(project));
+            return json(res, 200, { ...teamCoordination.view(project), canGrant: desktopOwner } satisfies CoordinationView);
           }
           if (teamCoordination && path === "/api/v1/working-state/coordination" && method === "POST") {
             try {
               const body = await readBody(req);
-              if (body?.action === "grant" && !desktopOwner)
+              if ((body?.action === "grant" || body?.action === "appoint") && !desktopOwner)
                 return json(res, 403, { error: "Set what a coordinator may decide in the Agent Connector desktop app." });
               let result: unknown;
               if (body?.action === "grant") result = teamCoordination.grant(body.project, body.authority);
+              // The coordinator and its authority as one decision: both are made, or neither.
+              else if (body?.action === "appoint") result = await teamCoordination.appoint(body.project, body.session, body.role, body.authority);
               else if (body?.action === "withdraw") result = teamCoordination.withdraw(body.project, body.expected);
               else if (body?.action === "decide") result = teamCoordination.decide(body.project, body);
               else return json(res, 400, { error: "Unsupported coordination action." });

@@ -15,6 +15,7 @@ import type {
   WakeState,
 } from "../../src/api-types.ts";
 import { compactTokens } from "./statsModel.ts";
+import type { TeamAction } from "./team-contract.ts";
 import { wakeFor, wakeHold } from "./team-view.ts";
 
 /** The limits of the form, which are the engine's own (src/team-coordination.ts, COORDINATION_LIMITS). */
@@ -280,19 +281,20 @@ export function authorityDraft(view: CoordinationView | null): AuthorityDraft {
 const whole = (typed: string): number | null => (/^\d+$/.test(typed.trim()) ? Number(typed.trim()) : null);
 
 /**
- * What saving the form sends, or what is missing from it. `leadRole`: the role a leader of a team run is named with,
- * as the engine offers it. The engine checks all of it again: this only keeps a form that can't be saved from asking.
+ * The terms the form holds, or what is missing from them. `coordinator`: who would decide by them. `otherwise`: what
+ * the owner can do who wants it to decide nothing. `leadRole`: the role a leader of a team run is named with, as the
+ * engine offers it. The engine checks all of it again: this only keeps a form that can't be saved from asking.
  */
-export function authorityWrite(
+function termsOf(
   draft: AuthorityDraft,
-  view: CoordinationView,
+  coordinator: string,
   leadRole: string | null,
-): { error: string } | { body: { action: "grant"; project: string; authority: Record<string, unknown> } } {
-  if (!view.coordinator?.directs) return { error: "Appoint a coordinator with authority first." };
+  otherwise: string,
+): { error: string } | { terms: { objective: string; scope: string[]; powers: Record<string, unknown>; minutes: number; actsMax: number } } {
   const objective = draft.objective.trim();
   if (!objective) return { error: "Write the objective the coordinator works toward." };
   if (objective.length > COORDINATION_FORM.objective) return { error: `Keep the objective to ${COORDINATION_FORM.objective} characters.` };
-  if (!draft.powers.length) return { error: "Tick at least one thing it may do, or withdraw the authority instead." };
+  if (!draft.powers.length) return { error: `Tick at least one thing it may do, or ${otherwise}.` };
   const hours = whole(draft.hours);
   if (hours === null || hours < COORDINATION_FORM.hours.min || hours > COORDINATION_FORM.hours.max)
     return { error: `An authority lasts ${COORDINATION_FORM.hours.min} to ${COORDINATION_FORM.hours.max} hours.` };
@@ -307,26 +309,53 @@ export function authorityWrite(
       if (!leadRole) return { error: "This engine offers no role that leads a team run here." };
       if (!draft.leaders.length) return { error: "Tick the sessions it may name as leaders." };
       if (draft.leaders.length > COORDINATION_FORM.sessions) return { error: `Tick at most ${COORDINATION_FORM.sessions} sessions.` };
-      if (draft.leaders.includes(view.coordinator.session)) return { error: "The coordinator can't name itself as a leader." };
+      if (draft.leaders.includes(coordinator)) return { error: "The coordinator can't name itself as a leader." };
       powers.leaders = { role: leadRole, sessions: draft.leaders, endOpen: draft.endOpen };
     } else if (p === "plans") powers.plans = { claimsWithoutAsking: true };
     else powers[p] = true;
   }
-  return {
-    body: {
-      action: "grant",
-      project: view.project,
-      authority: {
-        designation: view.coordinator.designation,
-        objective,
-        scope: draft.scope,
-        powers,
-        minutes: hours * 60,
-        actsMax: acts,
-        expected: view.version,
-      },
-    },
-  };
+  return { terms: { objective, scope: draft.scope, powers, minutes: hours * 60, actsMax: acts } };
+}
+
+/** What saving the authority of the coordinator there is sends, or what is missing from it. */
+export function authorityWrite(
+  draft: AuthorityDraft,
+  view: CoordinationView,
+  leadRole: string | null,
+): { error: string } | { body: { action: "grant"; project: string; authority: Record<string, unknown> } } {
+  if (!view.coordinator?.directs) return { error: "Appoint a coordinator with authority first." };
+  const written = termsOf(draft, view.coordinator.session, leadRole, "withdraw the authority instead");
+  if ("error" in written) return written;
+  const { designation } = view.coordinator;
+  return { body: { action: "grant", project: view.project, authority: { designation, ...written.terms, expected: view.version } } };
+}
+
+/** Who the owner appoints, and whether it decides by an authority written with it or only reads and reports. */
+export interface AppointmentDraft {
+  session: string;
+  decides: boolean;
+  authority: AuthorityDraft;
+}
+
+/**
+ * What appointing a coordinator sends, or what is missing from it. With an authority both are one change, which the
+ * engine makes whole or not at all. Without one it is a role like any other, which allows nothing by itself.
+ */
+export function appointmentWrite(
+  draft: AppointmentDraft,
+  view: CoordinationView,
+  roles: { direct: string | null; lead: string | null },
+): { error: string } | { action: TeamAction } {
+  const { session } = draft;
+  const { project } = view;
+  const role = roles.direct;
+  if (!role) return { error: "This engine offers no coordinator role here." };
+  if (!session) return { error: "Choose the session that coordinates." };
+  if (!draft.decides) return { action: { to: "designate", project, session, role, run: null } };
+  if (!view.canGrant) return { error: "Write what it may decide in the Agent Connector desktop app." };
+  const written = termsOf(draft.authority, session, roles.lead, "let it read and report only");
+  if ("error" in written) return written;
+  return { action: { to: "coordination", change: { action: "appoint", project, session, role, authority: { ...written.terms, expected: view.version } } } };
 }
 
 export interface TurnRun {

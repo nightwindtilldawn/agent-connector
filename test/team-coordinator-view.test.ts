@@ -22,6 +22,7 @@ import { COORDINATION_LIMITS, PLANS_CONSEQUENCE } from "../src/team-coordination
 import {
   type AuthorityDraft,
   actSaid,
+  appointmentWrite,
   authorityAllows,
   authorityDraft,
   authorityWrite,
@@ -145,6 +146,50 @@ test("a form that can't be saved says what is missing, and sends nothing", async
   // Without a coordinator that can be given authority there is nothing to write.
   assert.ok("error" in authorityWrite(full, { ...view, coordinator: null }, ROLE.lead));
   assert.ok("error" in authorityWrite(full, { ...view, coordinator: { ...view.coordinator!, directs: false } }, ROLE.lead));
+});
+
+test("the window that appoints a coordinator sends it with its authority as one change, or without one as a role that allows nothing", async () => {
+  const w = world();
+  const a = await w.workstream("Auth", "alpha:l1", 10);
+  const view = { ...w.coordination.view(w.project), canGrant: true };
+  const roles = { direct: ROLE.directs, lead: ROLE.lead };
+  // It opens with nothing chosen and nothing allowed.
+  const authority = authorityDraft(null);
+  assert.deepEqual([authority.objective, authority.scope, authority.powers, authority.leaders, authority.endOpen], ["", [], [], [], false]);
+  const full: AuthorityDraft = { ...authority, objective: " Ship. ", scope: [a.scope], powers: ["turns"], hours: "2", acts: "7" };
+  const write = (
+    part: Partial<Parameters<typeof appointmentWrite>[0]> = {},
+    seen: typeof view = view,
+    offered: Parameters<typeof appointmentWrite>[2] = roles,
+  ) => appointmentWrite({ session: "alpha:coord", decides: true, authority: full, ...part }, seen, offered);
+  const error = (...of: Parameters<typeof write>) => {
+    const written = write(...of);
+    return "error" in written ? written.error : null;
+  };
+  assert.match(error({ session: "" }) ?? "", /Choose the session/);
+  assert.match(error({ authority }) ?? "", /objective/);
+  assert.match(error({ authority: { ...full, powers: [] } }) ?? "", /at least one thing it may do, or let it read and report only/);
+  assert.match(error({ authority: { ...full, powers: ["leaders"], leaders: ["alpha:coord"] } }) ?? "", /can't name itself/);
+  assert.match(error({}, view, { direct: null, lead: ROLE.lead }) ?? "", /no coordinator role/);
+  // Where the engine doesn't say that this page may write one, it isn't asked to: a browser page, or an engine before this.
+  assert.match(error({}, { ...view, canGrant: false }) ?? "", /desktop app/);
+  assert.match(error({}, w.coordination.view(w.project) as typeof view) ?? "", /desktop app/);
+
+  // Without an authority it is the role alone, also from a browser page, whatever was typed before.
+  const reads = { to: "designate", project: w.project, session: "alpha:coord", role: ROLE.directs, run: null };
+  assert.deepEqual(write({ decides: false }), { action: reads });
+  assert.deepEqual(write({ decides: false, authority }, { ...view, canGrant: false }), { action: reads });
+
+  // With one, what is sent is what the engine takes.
+  const sent = write();
+  assert.ok("action" in sent && sent.action.to === "coordination" && sent.action.change.action === "appoint", JSON.stringify(sent));
+  const { project, session, role, authority: terms } = sent.action.change;
+  const after = await w.coordination.appoint(project, session, role, terms);
+  assert.deepEqual([after.coordinator?.session, after.stands, after.authority?.objective, after.authority?.actsMax], ["alpha:coord", true, "Ship.", 7]);
+  assert.equal(after.authority?.until, (after.authority?.writtenAt ?? 0) + 2 * 3_600_000);
+  // The window was opened over nobody: sent again over who coordinates now, it changes nothing.
+  await assert.rejects(w.coordination.appoint(project, "beta:spare", role, terms), /got a coordinator after you opened this/);
+  assert.equal(w.coordination.view(w.project).coordinator?.session, "alpha:coord");
 });
 
 test("every reason an authority allows nothing has words of its own", () => {
