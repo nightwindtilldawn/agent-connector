@@ -93,7 +93,7 @@ import type { TurnEnding, TurnRecord } from "./api-types.ts";
 import { HELD_TURNS, TURN_CHANGES_KEEP_MS, type Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
 import { isArchive, readText } from "./files.ts";
-import { beginsLine, CHUNK, heardTo, listenedTo, passedOver, readLongLine, rewritten, SAME_TURN_MS, wholeRecord } from "./turn-marks.ts";
+import { beginsLine, CHUNK, heardTo, listenedTo, parsedTo, passedOver, readLongLine, rewritten, SAME_TURN_MS, wholeRecord } from "./turn-marks.ts";
 
 /** Where a turn's measured file changes stand. `recorded` and `none` are final. */
 export const TURN_CHANGES_STATES = ["pending", "recorded", "none"] as const;
@@ -163,6 +163,11 @@ export interface TurnRecordsOptions {
    * at `readAt`, by the clock nobody sets (`ticks`), if it did. Without it no record is ever closed on evidence.
    */
   evidence?: (session: string, turnAt: number, readAt?: number) => TurnEvidence | Promise<TurnEvidence>;
+  /**
+   * The final answer that is the last word of a file, by what the agent's parser keeps of it (Agent.lastAnswer). Without
+   * it a client that never writes the end of a turn has each one open until the next begins.
+   */
+  answered?: (agent: string, parser: Record<string, any>) => { sessionId: string; at: number } | undefined;
   /** When this engine run began: older marks are history being read. */
   since?: number;
   now?: () => number;
@@ -452,6 +457,7 @@ function view(db: Db, r: Row): StoredTurn {
 export class TurnRecords {
   private db: Db;
   private evidence?: TurnRecordsOptions["evidence"];
+  private answered?: TurnRecordsOptions["answered"];
   private since: number;
   private now: () => number;
   private ticks: () => number;
@@ -473,6 +479,7 @@ export class TurnRecords {
   constructor(db: Db, options: TurnRecordsOptions = {}) {
     this.db = db;
     this.evidence = options.evidence;
+    this.answered = options.answered;
     this.now = options.now ?? Date.now;
     this.ticks = options.ticks ?? (() => performance.now());
     this.since = options.since ?? this.now();
@@ -1281,6 +1288,9 @@ export class TurnRecords {
    * didn't record, so it closes `unknown`, not `interrupted`. So does a turn whose end may stand in a line of the log that
    * was passed over unread: one that had begun by the time the log had reached before that line.
    *
+   * A client that is in no turn, or gone, and whose log's last word is the turn's final answer, has ended it there: the
+   * answer is then the end the log gives (`answerOf`). Some clients write no other.
+   *
    * An open turn that began longer ago than records are kept is dropped here, not concluded about, and only once
    * its log is read to its end with no end for it and its session isn't seen alive: the ledger's upkeep leaves
    * open turns alone, so an end still unread in the log is never lost to it.
@@ -1357,6 +1367,10 @@ export class TurnRecords {
     seen.set(r.id, { found: verdict, stamp: log.stamp });
     const before = this.seen.get(r.id);
     if (before?.found !== verdict || before.stamp !== log.stamp) return;
+    if (verdict !== "expired") {
+      const answer = this.answerOf(r);
+      if (answer !== undefined) return this.answeredAt(r, answer, ended);
+    }
     const at = Math.max(r.started_at, this.now()); // (never before it began: the clock can have been set back)
     if (verdict === "idle") {
       this.db.prepare("UPDATE turn_records SET idle_at = ? WHERE id = ? AND ended IS NULL AND idle_at IS NULL").run(at, r.id);
@@ -1383,6 +1397,32 @@ export class TurnRecords {
       return;
     ended?.(move);
     return view(this.db, this.db.prepare("SELECT * FROM turn_records WHERE id = ?").get(r.id) as unknown as Row);
+  }
+
+  /**
+   * When the model gave this open turn's final answer, if that is the last word of its log: read to its end, with no
+   * line in it that may have said otherwise. Said by the file the turn began in, and not by a copy of it.
+   */
+  private answerOf(r: Row): number | undefined {
+    if (!this.answered || !this.openByLog(r)) return;
+    const split = r.session.indexOf(":");
+    const sessionId = r.session.slice(split + 1);
+    for (const file of this.files(r.session)) {
+      if (file.own === 0) continue;
+      const { parser, open } = parsedTo(file.state);
+      if (!open[sessionId]?.some((start) => start.at === r.started_at)) continue;
+      const answer = this.answered(r.session.slice(0, split), parser);
+      if (answer?.sessionId === sessionId && answer.at >= r.started_at) return answer.at;
+    }
+  }
+
+  /** Ends an open turn with the final answer its log gives, as if the client had written that the turn was over there. */
+  private answeredAt(r: Row, at: number, ended?: (move: TurnMove) => void): StoredTurn | undefined {
+    const move = this.ending(r.session, r, { at, timed: true }, "log");
+    if (!this.close(r, at, "finished", "log", { seen: this.watched.has(nameOf(r)) })) return;
+    ended?.(move);
+    const row = this.db.prepare("SELECT * FROM turn_records WHERE id = ?").get(r.id) as unknown as Row | undefined;
+    return row && view(this.db, row);
   }
 }
 

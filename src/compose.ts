@@ -893,6 +893,7 @@ export function watchTurns({
       teamWakes.heard(session, turnAt, found);
       return found;
     },
+    answered: (agent, parser) => engine.agent(agent)?.lastAnswer?.(parser),
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
   const turnChanges = new TurnChanges(db, engine, snapshots);

@@ -167,6 +167,14 @@ export interface Agent {
    * exits (src/headless-runs.ts). The name is the session's own log's, and each agent knows its own.
    */
   headless?(client: string | null): boolean;
+  /**
+   * The final answer that is the last word of a log, for a client that doesn't always write that a turn is over.
+   * `state` is what this agent's own parser keeps of the file. An answer says how the turn ended and when, but not by
+   * itself that it did: a client can make the model go on after one. So it counts as the turn's end only once the
+   * client is known to be in no turn, or to be gone (src/turn-records.ts). Where the next prompt follows in the log, the
+   * parser gives the end itself.
+   */
+  lastAnswer?(state: Record<string, any>): { sessionId: string; at: number } | undefined;
 }
 
 export function toMs(value: unknown): number | undefined {

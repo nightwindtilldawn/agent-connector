@@ -45,9 +45,15 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 
 **How a turn is closed, in this order:**
 
-1. **The agent's own log.** An end mark closes the record with the log's time. A mark read later, after a restart, counts the same. Where the log says how the turn ended, the record says it too.
+1. **The agent's own log.** An end mark closes the record with the log's time. A mark read later, after a restart, counts the same. Where the log says how the turn ended, the record says it too. Where a client writes no end mark, its model's final answer can be the end (below).
 2. **A new turn in the same session.** If the last turn is still open, it ended by then. The log didn't say how, so the ending is `unknown`. Its own end can still come, and names it: Codex writes the abort of one turn after the next one began. Then the record takes how it ended from the log, once. When it ended stays as it was.
 3. **The session's process or thread is gone.** With no end in the log, and the log read to its end, the turn is `interrupted`. This needs the runtime's own evidence, seen twice about 20 seconds apart, with the log unmoved in between. It also needs every file that may hold more of the session to be read to its end: each file known for it, and each file of that agent of which nobody knows yet whose it is. New files are looked for once more just before the turn is closed. In that same step every known file is checked again, and one that has grown is read first. A read that failed counts as not read. A file that an engine from before the turn records left with unread text is read on, also if it never changes again. The turn ends at the moment that is established, never earlier, so what the session did after its log's last line is still inside the turn. There is no timer: a quiet turn stays open however long it runs. If the log's own end is read later after all, in a copy that turned up for example, the log is right. The record then says how the turn ended, and the end it had is kept, with `endTimed` false. The claims it held are worked out again up to the time the log gives, or up to the next turn's start if that is all there is. So a claim taken in the next turn is never counted for both. The file-change tracker and anything else that measures turns is told. If what turns up can't be read, or can't be told to be that turn's end, `interrupted` becomes `unknown`. So it does if the next turn's start turns up in a file that wasn't read by then, or was gone for a time, because the turn may have been over before its process went.
+
+**A final answer as the turn's end.** Only Claude Code in a terminal writes a turn's duration. Its desktop app and `claude -p` don't (2.1.358), and leave the model's final answer as the last word of the turn. That answer doesn't say by itself that the turn is over, because a stop hook can make the model go on after it. So it counts as the log's end, at its own time, in two cases:
+- The session's next prompt follows it in the log, with nothing of the turn between them.
+- It is the last word of a log that was read to its end, and the client is found in no turn or gone, twice about 20 seconds apart, with the log unmoved in between.
+
+A call, a call's result, a failed request or words the client gives the model after the answer make it no end. The turn is `finished`, and its file changes are measured like any other's. Before, such a turn stayed open until the next prompt, so a task its session had finished was never completed, and a task offered to a session after an earlier turn was `unassessed`. The agent's reader says what the last word is (`lastAnswer` in `src/agents/types.ts`). `test/turn-answers.test.ts` holds this.
 
 Evidence that couldn't be had closes nothing. Each agent whose log the engine reads gives what it can.
 
@@ -97,7 +103,7 @@ A session that is still there, with a turn the log never closed, keeps its recor
 
 | Ending | When |
 |---|---|
-| `finished` | The log marks a normal end. Claude Code writes the turn's duration. Codex writes a completed task with no error. Grok writes the stop reason `end_turn`. The DeepSeek Harness writes the reason `completed`. |
+| `finished` | The log marks a normal end. Claude Code writes the turn's duration in a terminal, and elsewhere leaves the final answer as the last word. Codex writes a completed task with no error. Grok writes the stop reason `end_turn`. The DeepSeek Harness writes the reason `completed`. |
 | `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. Grok writes the stop reason `cancelled`. |
 | `usage-limit` | The plan's limit ended the turn. Claude Code writes a failed request with the error `rate_limit`. Codex names the error `usage_limit_exceeded`. |
 | `error` | Any other failed request in Claude Code, or a completed Codex task that carries any other error. |
