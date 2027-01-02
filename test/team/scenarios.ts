@@ -40,6 +40,8 @@ const STREAMS = "Overnight: two workstreams run at once on their own turns, and 
 const WHOLE = "Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed";
 const THIRD_NIGHT =
   "Overnight: a third night, in which the leader goes away, a review is held and ruled on, a worker is delegated across a restart and a wait ends at its CI result, as the check before it said";
+const IDLE_ARBITER =
+  "Overnight: the third night with an arbiter that has no work of its own: the run wakes it once, as the owner allowed, and it rules on the held review";
 const STANDBY = "Team autonomy: a run whose leader is gone goes to the owner's standby, with its plan, tasks and history as they were";
 const SUCCESSOR =
   "Succession: where the owner allows it, the run passes to a session that knows its work and can lead it, with its plan, tasks, turns and deadline as they were";
@@ -47,9 +49,25 @@ const TWO_ROUNDS =
   "Review rounds, on: two rounds without progress hold the task for its leader, who resumes once and then asks an arbiter, whose ruling approves nothing";
 const ANY_COMMIT = "Team: the engine stops at any of its commits, and nothing is lost, sent twice or charged twice";
 const AT_TURN_LIMIT = "Team rehearsal: at the turn limit nothing more is sent, and a raised limit lets the run finish";
+const LIMIT_OVER = "a worker whose turns end at a usage limit is asked again later and is listed for nobody; once it can work, it goes on by itself";
+const STOPPED_STAYS =
+  "a worker that is there but stopped keeps its task unless the policy says otherwise; then a listed one is named after the grace time, and not one the same provider stops";
+const LOW_DISK = "a wake-up waits while little disk space is free, says so, and goes once there is some";
+const OWN_REASONS = "too many sessions working, low memory, billing and access each hold a wake-up with their own reason";
 const UNCERTAIN = "an uncertain handoff is never repeated, and holds later wake-ups until the recipient reads its tasks";
+const MACHINE_THEN_REAL =
+  "Team background: a worker that heard of a machine's failure is woken once when the same check then really fails, with restarts in between";
+const CHECKS_FOLLOW =
+  "Team background: what the checks say follows the task: to the leader while nobody holds it, then to its next holder, which takes the branch over";
+const UNHEARD = "Team background: a failure whose message may not have reached its worker is never sent there again, and the leader is woken for it once";
 const blockedForGood = (how: string, shows: string) =>
   proof(`${T}sessions.test.ts`, `Team rehearsal: a worker is blocked for good, ${how}: a few turns, and it is the owner's`, shows);
+const impossible = (how: string, shows: string) =>
+  proof(
+    "test/team-impossible-engine.test.ts",
+    `under a policy a task whose worker ${how} is the owner's with why, and the tasks beside it are done`,
+    `${shows} Nobody is asked for it again in the eight hours after that.`,
+  );
 const readsOnly = (role: string) =>
   proof(
     "test/team-owed-engine.test.ts",
@@ -184,8 +202,30 @@ export const SCENARIOS: readonly Scenario[] = [
         "Team autonomy: a standby leads its own run and nothing else in the project",
         "Its role reaches the run's three tasks. Its call to offer another task of the project is refused.",
       ),
+      proof(
+        `${T}delegation-succession.test.ts`,
+        "Delegation: where the owner ticked it, the session the policy makes the leader takes the worker under the same delegation, and the former leader is refused when it returns",
+        "The new leader takes a worker under the same delegation, with its end and bounds as they were. The former one is refused under either designation.",
+      ),
+      proof(
+        `${T}delegation-succession.test.ts`,
+        "Delegation: without the tick it ends with its leader, also where the run's own policy names the next one",
+        "Nothing passes on by itself: without the owner's word the delegation is over.",
+      ),
+      proof(
+        `${T}delegation-succession.test.ts`,
+        "Delegation: a leader the owner names doesn't get it, ticked or not, and neither does anybody once the policy is withdrawn",
+        "It goes only to the session that the policy itself makes the leader.",
+      ),
+      proof(
+        `${T}overnight.test.ts`,
+        "Overnight: the third night with a leader that goes away before it took a worker: the delegation goes on with the one the policy names, as the owner ticked, and that one takes the worker",
+        "The same inside a whole night, which ends with every task done and nothing for the owner.",
+      ),
     ],
-    missing: [{ gap: "G6", what: "A delegation to create workers ends with the leader it was given to. The new leader can't use one." }],
+    limits: [
+      "Where the project has every claim wait for the owner (Ask), so does the claim of a worker the new leader takes under a delegation (docs/team-overnight.md, Limits).",
+    ],
   },
   {
     n: 8,
@@ -246,15 +286,20 @@ export const SCENARIOS: readonly Scenario[] = [
         "Scenario 09: a task that names no reviewer, where one asks for changes and another approves the same proposal: both are on record, and the latest completes it once",
         "With nobody named, a second reviewer's approval of the unchanged proposal counts over the first one's change request.",
       ),
+      proof(
+        `${T}overnight.test.ts`,
+        IDLE_ARBITER,
+        "A review that goes round without progress is held, goes to an arbiter that has nothing else to do, and is ruled on with nobody there.",
+      ),
     ],
-    missing: [{ gap: "G5", what: "A dispute that goes to an arbiter without work of its own waits: see scenario 10." }],
     limits: ["A second reviewer's refused attempt on a task that names another is answered to that session and shown to nobody else."],
   },
   {
     n: 10,
     title: "The arbiter is idle when arbitration is requested",
-    initial: "A review is held after rounds without progress, and the leader asks an arbiter that has nothing to do.",
-    expected: "The arbiter is woken for the request and rules. The leader is told of the ruling, or that the request ran out.",
+    initial:
+      "A review is held after rounds without progress, and the leader asks an arbiter that has nothing to do. The owner lets the run pay for waking an arbiter.",
+    expected: "The arbiter is woken for the request, once, and rules. The leader is told of the ruling, or that the request ran out.",
     recovery: "A wake-up to the arbiter.",
     final: "The hold is over, and the task goes on to a verdict of its reviewer.",
     tests: [
@@ -263,8 +308,28 @@ export const SCENARIOS: readonly Scenario[] = [
         TWO_ROUNDS,
         "Once the arbiter has a turn, its ruling ends the hold and approves nothing, and the reviewer's own verdict completes the task. The turn is given by the test.",
       ),
+      proof(
+        "test/team-arbiter-wakes.test.ts",
+        "single: an idle arbiter is woken once for what it was asked, on a turn of the run that asked, and the ruling wakes the leader",
+        "One wake-up and one turn of the run that asked. The arbiter isn't asked a second time, and its ruling wakes the leader once.",
+      ),
+      proof(
+        "test/team-arbiter-wakes.test.ts",
+        "a request nobody rules on lapses by the engine's own pass, with nobody calling, and the leader is told once",
+        "The request ends at its time, the leader is woken for that once, and it may ask again.",
+      ),
+      proof(
+        "test/team-arbiter-wakes.test.ts",
+        "a restart with a request open loses nothing and sends nothing twice",
+        "An engine stopped before and after the send wakes the arbiter once.",
+      ),
+      proof(
+        `${T}overnight.test.ts`,
+        IDLE_ARBITER,
+        "The same in a whole night: the arbiter's only turn comes from the run, its ruling ends the hold, and the run completes with nobody there.",
+      ),
     ],
-    missing: [{ gap: "G5", what: "Nothing wakes an idle arbiter, and the leader isn't told of a ruling or that the request ran out." }],
+    limits: ["Without the owner's word in the run's policy nobody wakes an arbiter. It then rules when it has a turn anyway."],
   },
   {
     n: 11,
@@ -304,8 +369,22 @@ export const SCENARIOS: readonly Scenario[] = [
         "tasks whose workers wait for each other are the owner's from the report that closed the circle, and the leader's again once it is broken",
         "The circle is listed at once, and the listing ends when it is broken.",
       ),
+      proof(
+        "test/team-circles-engine.test.ts",
+        "under the owner's policy the leader is told of a circle once, in one cause, and its answer to one of the workers gets both tasks done",
+        "With the owner away the leader is woken for the circle itself, once and also over a restart, and its one message gets both tasks completed.",
+      ),
+      proof(
+        "test/team-circles-engine.test.ts",
+        "a leader that was told of a circle twice and ends its turns without an answer leaves it to the owner",
+        "A leader that does nothing is told twice at the most. Then both tasks are the owner's.",
+      ),
+      proof(
+        "test/team-circles-engine.test.ts",
+        "without a policy a circle is the owner's at once, and is written nowhere else",
+        "Without a policy it is the owner who is told.",
+      ),
     ],
-    missing: [{ gap: "G7", what: "No wake-up goes to the leader for a circle: it is the owner's at once, also under a policy." }],
   },
   {
     n: 13,
@@ -444,7 +523,8 @@ export const SCENARIOS: readonly Scenario[] = [
     n: 18,
     title: "A provider reaches its usage limit",
     initial: "A session's turn ends because its provider's usage limit is reached.",
-    expected: "The session is asked again once the limit is over, or another one the owner allowed does the work. Nothing uses a paid route.",
+    expected:
+      "The session is asked again once the limit is over, or, where the owner allowed it, another one that isn't at the same limit gets the task. Nothing uses a paid route.",
     recovery: "A later wake-up, or a replacement under the policy.",
     final: "The task is done, and the run completes.",
     tests: [
@@ -458,10 +538,18 @@ export const SCENARIOS: readonly Scenario[] = [
         "Codex's rollout: a completed task finished unless it carries an error, and an aborted turn gives its reason",
         "The same for Codex's own record.",
       ),
-    ],
-    missing: [
-      { gap: "G1", what: "A session its provider stopped is asked once more and then not again for good." },
-      { gap: "G4", what: "It is there and idle, so it isn't replaced either." },
+      proof(
+        "test/team-provider-stops.test.ts",
+        LIMIT_OVER,
+        "It is asked again after longer and longer waits, the reason is shown with the next time, and the run completes by itself.",
+      ),
+      proof(
+        "test/team-provider-stops.test.ts",
+        "a known reset is waited for, and a limit that outlasts every try is listed as any other stall",
+        "A reset that the account shows is waited for. The tries are bounded, and after them the task is the owner's.",
+      ),
+      proof("test/team-provider-stops.test.ts", STOPPED_STAYS, "Only with the owner's term for it, and never by a session of the agent that is at its limit."),
+      proof("test/team-wakes.test.ts", OWN_REASONS, "Under Subscription Only a wake-up waits while the plan is used up, and goes once it isn't."),
     ],
   },
   {
@@ -478,8 +566,17 @@ export const SCENARIOS: readonly Scenario[] = [
         "A refused wake-up costs no turn and is tried again later.",
       ),
       proof("test/team-wakes.test.ts", UNCERTAIN, "One whose arrival is uncertain isn't repeated."),
+      proof(
+        "test/team-provider-stops.test.ts",
+        "a worker whose turns end at a provider's error is asked again later and is listed for nobody; once it can work, it goes on by itself",
+        "Asked again after a minute, then two, four and eight, with the reason shown, and the run completes by itself.",
+      ),
+      proof(
+        "test/team-provider-stops.test.ts",
+        "a restart changes nothing of when a stopped session is asked again",
+        "The next time it is asked is on record, and is kept over a restart.",
+      ),
     ],
-    missing: [{ gap: "G1", what: "A session whose turns end in a provider's error is asked once more and then not again for good." }],
   },
   {
     n: 20,
@@ -551,10 +648,16 @@ export const SCENARIOS: readonly Scenario[] = [
         "an approved failed verification holds the chain until a replacement proposal earns its own review",
         "Work whose report names a failed check isn't completed by an approval, and the next task isn't offered.",
       ),
-    ],
-    missing: [
-      { gap: "G11", what: "After an infrastructure failure was given up on, a later regression of the same check is told to nobody." },
-      { gap: "G12", what: "When the task has changed hands, the notice still goes to the session that had the branch." },
+      proof(
+        `${T}background.test.ts`,
+        MACHINE_THEN_REAL,
+        "The same check failed for the machine before. Its real failure still starts one turn of its worker, and only one.",
+      ),
+      proof(
+        `${T}background.test.ts`,
+        CHECKS_FOLLOW,
+        "The failure goes to whoever has the task now: the leader while nobody holds it, then its next holder, and not the session that had it.",
+      ),
     ],
     limits: [
       "The project's rule doesn't read a hosted check's result. An approved task whose report names no failed check is completed while its branch's check fails.",
@@ -578,10 +681,22 @@ export const SCENARIOS: readonly Scenario[] = [
         "a failure is run again first where the owner allows it, and only as often",
         "Nobody is told before the second answer, and the number of reruns is the owner's.",
       ),
-    ],
-    missing: [
-      { gap: "G11", what: "What comes after such a failure was handed on is hidden by it." },
-      { gap: "G14", what: "Checks that never report, and an integration that was cut off, are told to nobody." },
+      proof(`${T}background.test.ts`, MACHINE_THEN_REAL, "A failure of the machine that was handed on hides nothing that comes after it."),
+      proof(
+        `${T}background.test.ts`,
+        "Team background: work handed in whose checks say nothing wakes its leader once, also with restarts, and a result ends it",
+        "Checks that never report on finished work are the leader's after an hour, once, and a result ends that.",
+      ),
+      proof(
+        "test/development-ci.test.ts",
+        "checks that can't be read for an hour are told to those who lead once, with the finished work that waits for them",
+        "The same where the checks can't be read at all.",
+      ),
+      proof(
+        `${T}background.test.ts`,
+        "Team background: the session that asked for an integration is woken once when a restart cuts that short, and nothing starts it again",
+        "An integration that was cut off is told once to the session that waits for it.",
+      ),
     ],
   },
   {
@@ -602,8 +717,12 @@ export const SCENARIOS: readonly Scenario[] = [
         "Team background: a result that came while the engine was down is told after the restart, once, however often it is read again",
         "One wake-up after the restart.",
       ),
+      proof(
+        `${T}background.test.ts`,
+        UNHEARD,
+        "A failure whose notice may not have arrived isn't sent to the worker again. An hour later the leader is woken for it, once.",
+      ),
     ],
-    missing: [{ gap: "G13", what: "A notice of a result whose delivery is uncertain is told to nobody afterwards." }],
   },
   {
     n: 24,
@@ -653,8 +772,17 @@ export const SCENARIOS: readonly Scenario[] = [
         "Team background: a result that comes after the task changed hands wakes nobody for it and completes nothing",
         "A late CI result of the former worker's wait is ignored.",
       ),
+      proof(
+        `${T}background.test.ts`,
+        CHECKS_FOLLOW,
+        "The next holder is named the branch and takes it over. The earlier one comes late, is refused, and hears of none of its checks.",
+      ),
+      proof(
+        "test/development-tool.test.ts",
+        "a branch that is registered for a task can be taken over by the session that holds that task now, and by no other",
+        "Each thing the earlier session can ask of the branch is refused, before and after it was taken over.",
+      ),
     ],
-    missing: [{ gap: "G12", what: "The branch of a reassigned task stays with the session that had it." }],
   },
   {
     n: 26,
@@ -775,8 +903,29 @@ export const SCENARIOS: readonly Scenario[] = [
     expected: "The rest of the page stays current and usable, and the failed part says so.",
     recovery: "The page asks again.",
     final: "The page is whole once the request answers.",
-    tests: [],
-    missing: [{ gap: "G16", what: "No test fails or hangs a single request of the page. One that hangs isn't ended by the page." }],
+    tests: [
+      proof(
+        "test/dashboard-reads.test.ts",
+        "a read beside the sessions that fails keeps neither the sessions nor the approvals back, and isn't a lost engine",
+        "One secondary read fails. The sessions and approvals are shown as new, and the engine isn't said to be gone.",
+      ),
+      proof(
+        "test/dashboard-reads.test.ts",
+        "a read beside the sessions that never ends keeps neither the sessions nor the approvals back, and the next change reads it again",
+        "One that never answers is ended by the page, and is read again.",
+      ),
+      proof(
+        "test/dashboard-reads.test.ts",
+        "once the tasks were read a failed read leaves them there, marked as not updated, and reads them again by itself",
+        "What was read before stays and says that it isn't current, until the page's own next try answers.",
+      ),
+      proof(
+        "test/dashboard-reads.test.ts",
+        "a part the Team page can do without that hangs is left out in time, and the page is updated while the app's own figures hang as well",
+        "The Team page is updated without the part that hangs, and says which part that is.",
+      ),
+    ],
+    limits: ["These tests run the page's own reading code, with a clock and answers of the test. No browser shows the page in them."],
   },
   {
     n: 31,
@@ -818,8 +967,10 @@ export const SCENARIOS: readonly Scenario[] = [
     tests: [
       blockedForGood("and its leader never answers", "One turn of the worker, one wake-up of the leader, then it is the owner's."),
       blockedForGood("its leader answers, and it says the same again", "The same blocker again after the answer makes it the owner's."),
+      impossible("says so, and its leader's answer changes nothing", "Two turns of the worker and one of the leader. The two tasks beside it are completed."),
+      impossible("says so, and its leader has no answer", "One turn of each, and the tasks beside it are completed."),
+      impossible("only says that it goes on", "A bounded number of reports, then it is listed, and the tasks beside it are completed."),
     ],
-    missing: [{ gap: null, what: "No test has an impossible task under a policy, where the run goes on with its other work." }],
   },
   {
     n: 34,
@@ -829,13 +980,10 @@ export const SCENARIOS: readonly Scenario[] = [
     recovery: "The engine's next look.",
     final: "The run goes on without the owner.",
     tests: [
-      proof(
-        "test/team-wakes.test.ts",
-        "too many sessions working, low memory, billing and access each hold a wake-up with their own reason",
-        "Each hold names its reason, and ends with it.",
-      ),
+      proof("test/team-wakes.test.ts", OWN_REASONS, "Each hold names its reason, and ends with it."),
+      proof("test/team-provider-stops.test.ts", LIMIT_OVER, "A provider's limit is one of them: the wake-up names it, and goes again by itself."),
+      proof("test/team-provider-stops.test.ts", LOW_DISK, "So is the disk: the wake-up waits with that reason, and the task is done once there is space."),
     ],
-    missing: [{ gap: "G1", what: "A session whose provider's limit is over isn't asked again." }],
   },
   {
     n: 35,
