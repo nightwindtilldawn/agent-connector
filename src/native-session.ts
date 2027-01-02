@@ -46,6 +46,7 @@ export interface SubscriptionEvidence extends NativeEvidence {
   grantFallback: boolean;
   autoTopUp: boolean;
 }
+export type NativeStopReason = "authority-lost" | "session-limit" | "review-expired" | "send-failed";
 export interface NativeAdapter {
   transport: "scripted" | "windows-fixture" | "installed";
   /** The session keeps messages that arrive during a turn and starts each as a turn of its own. */
@@ -60,6 +61,8 @@ export interface NativeAdapter {
     signal: AbortSignal;
     promptWindowMs: number;
     current(): boolean;
+    /** Set before abort when a launcher check or a deadline ended the session. */
+    stopReason?(): NativeStopReason | undefined;
     disconnected(): void;
   }): Promise<AgentIntegration>;
   // Own any partial setup too. Only resolve after all work has stopped.
@@ -246,6 +249,12 @@ export function nativeSessionLauncher(options: NativeOptions) {
     let sent = false;
     let deadline: NodeJS.Timeout | undefined;
     let until = Date.now() + sessionMs;
+    let limit: NativeStopReason = "session-limit";
+    let stopReason: NativeStopReason | undefined;
+    function reachedLimit() {
+      stopReason ??= limit;
+      disconnect();
+    }
     function eligible() {
       if (!current || lifetime.signal.aborted) return false;
       try {
@@ -255,8 +264,9 @@ export function nativeSessionLauncher(options: NativeOptions) {
         const evidence = adapter.read(key);
         if (adapter.transport === "installed" && evidence && evidence.expires < until) {
           until = evidence.expires;
+          limit = "review-expired";
           clearTimeout(deadline);
-          deadline = setTimeout(disconnect, Math.max(0, until - Date.now()));
+          deadline = setTimeout(reachedLimit, Math.max(0, until - Date.now()));
         }
         current =
           !!evidence &&
@@ -267,7 +277,10 @@ export function nativeSessionLauncher(options: NativeOptions) {
       } catch {
         current = false;
       }
-      if (!current) disconnect();
+      if (!current) {
+        stopReason ??= Date.now() >= until ? limit : "authority-lost";
+        disconnect();
+      }
       return current;
     }
     function proof(): BillingProof {
@@ -286,7 +299,14 @@ export function nativeSessionLauncher(options: NativeOptions) {
       } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
       admitted = true;
       if (!eligible()) throw Error(unavailable);
-      const source = await adapter.connect({ key, signal: lifetime.signal, promptWindowMs, current: eligible, disconnected: disconnect });
+      const source = await adapter.connect({
+        key,
+        signal: lifetime.signal,
+        promptWindowMs,
+        current: eligible,
+        disconnected: disconnect,
+        stopReason: () => stopReason,
+      });
       if (!eligible() || source.id !== integration || !source.replies || !source.interrupt || !source.workbench?.list || !source.workbench.conversation)
         throw Error(denied);
       const { workbench, replies, interrupt } = source;
@@ -368,6 +388,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
             } catch {
               /* Adapter details stay private. */
             }
+            stopReason ??= "send-failed";
             disconnect();
             return { error: denied };
           },
@@ -377,7 +398,8 @@ export function nativeSessionLauncher(options: NativeOptions) {
     }
     function stop(): Promise<void> {
       clearTimeout(deadline);
-      profile.endSupervised(revision!);
+      const held = profile.endSupervised(revision!);
+      if (!held && !lifetime.signal.aborted) stopReason ??= "authority-lost";
       lifetime.abort();
       stopping ??= startup
         .catch(() => {})
@@ -406,7 +428,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     }
     // Defer until stop owns the startup promise, including synchronous denials.
     const startup = Promise.resolve().then(open);
-    deadline = setTimeout(disconnect, sessionMs);
+    deadline = setTimeout(reachedLimit, sessionMs);
     return {
       ready: startup.catch(() => {
         throw Error(unavailable);

@@ -169,6 +169,8 @@ function affected(tool: AcpTool, changes: readonly Diff[], key: Key): string[] |
 
 /** The arguments that say which part of a file is read. They are compared without case and separators. */
 const RANGE_FIELDS = ["offset", "limit", "line", "startline", "endline", "linestart", "lineend"];
+// Scanning for possible targets is deliberately broad. Only known aliases can replace the approved path.
+const READ_PATH_FIELDS = ["path", "file", "filepath", "absolutepath", "absolutefilepath", "relativepath", "targetfile"];
 
 /**
  * Whether other arguments still describe the allowed read: a client may leave them out of its request or write them
@@ -180,10 +182,12 @@ function sameRead(tool: AcpTool, rawInput: unknown, workspace: string, key: Key)
     asked = tool.rawInput === undefined ? {} : object(tool.rawInput),
     files = ordinaryRead(tool, workspace);
   if (!reported || !asked || !files) return false;
-  const isPath = (name: string, value: unknown): value is string => typeof value === "string" && PATH_FIELD.test(name);
+  const isPath = (name: string, value: unknown): value is string =>
+    typeof value === "string" && READ_PATH_FIELDS.includes(name.toLowerCase().replace(/[_-]/g, ""));
   const isRange = (name: string, value: unknown) => RANGE_FIELDS.includes(name.toLowerCase().replace(/[_-]/g, "")) && Number.isSafeInteger(value);
   const paths = Object.entries(reported).flatMap(([name, value]) => (isPath(name, value) ? [value] : []));
-  if (!paths.length || !paths.every((path) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path)))) return false;
+  if (!paths.length || paths.length > 64 || !paths.every((path) => workspaceRead(workspace, path) && files.some((file) => key(file) === key(path))))
+    return false;
   return [...Object.entries(asked), ...Object.entries(reported)].every(
     ([name, value]) =>
       isPath(name, value) ||
@@ -193,7 +197,26 @@ function sameRead(tool: AcpTool, rawInput: unknown, workspace: string, key: Key)
 }
 
 /** A name that is safe to log. A client chooses its field names too, so one that could carry a value is left out. */
-const plainName = (name: string) => (/^[A-Za-z][A-Za-z_-]{0,31}$/.test(name) ? name : "(other)");
+const LOG_FIELDS = new Set([
+  ...COMMAND_FIELDS,
+  ...RANGE_FIELDS,
+  "Path",
+  "path",
+  "file_path",
+  "filePath",
+  "AbsolutePath",
+  "other_file",
+  "StartLine",
+  "EndLine",
+  "start_line",
+  "end_line",
+  "target",
+  "overwrite",
+  "note",
+  "token",
+  "query",
+]);
+const plainName = (name: string) => (LOG_FIELDS.has(name) ? name : "(other)");
 const KINDS = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
 export const plainKind = (kind: string) => (KINDS.includes(kind) ? kind : "other");
 
@@ -227,7 +250,12 @@ export function contradiction(tool: AcpTool, update: Record<string, unknown>, wo
   const files = affected(tool, approved, key);
   const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined }, [], key);
   if (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) return ["rawInput"];
-  if (!files || !now || now.some((path) => !covered(files, path, key)))
+  // A read grants individual files. A parent folder is only useful as context for a change.
+  if (
+    !files ||
+    !now ||
+    now.some((path) => (tool.kind === "read" ? !workspaceRead(workspace, path) || !files.some((file) => key(file) === key(path)) : !covered(files, path, key)))
+  )
     return [
       ...(rawInput === undefined || rawInput === null ? [] : ["rawInput"]),
       ...(update.locations === undefined || update.locations === null ? [] : ["locations"]),
@@ -345,8 +373,9 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   const kind = changes.length && !Object.hasOwn(NAMES, tool.kind) && !["read", "think", "switch_mode"].includes(tool.kind) ? "edit" : tool.kind;
   if (changes.length && !["edit", "delete", "move"].includes(kind)) return declined("The request mixed a text change with another action.");
   const key = fileKeys(workspace);
+  if ((kind === "read" || kind === "search") && (tool.commanded || carriesCommand(tool.rawInput)))
+    return declined(`The request was for a ${kind}, but it also carried a command.`);
   if (kind === "read") {
-    if (tool.commanded || carriesCommand(tool.rawInput)) return declined("The request was for a read, but it also carried a command.");
     const files = ordinaryRead(tool, workspace);
     return files
       ? { action: "allow", name: "Read", input: JSON.stringify({ path: files.join(", ") }) }
@@ -395,6 +424,6 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
 
 /** Whether a tool that reports success without having asked did something the owner had to approve. */
 export function ranUnasked(tool: AcpTool, workspace: string) {
-  if (tool.kind === "think") return false;
+  if (tool.kind === "think") return !!tool.commanded;
   return !((tool.kind === "read" || tool.kind === "search") && ordinaryRead(tool, workspace));
 }

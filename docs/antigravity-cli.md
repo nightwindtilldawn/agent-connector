@@ -28,12 +28,36 @@ Use [Settings → Integrations](agent-settings.md) for the guided workflow. The 
 - **An Agent Connector call goes out only as approved.** Connector compares the tool and its arguments with the card
   just before it runs them. Any other call is refused, and so is a repeat.
 - **Ordinary reads** inside the workspace need no card. Other reads the client asks for are declined, for example
-  outside the workspace, hidden files and files with names that suggest secrets. A read that also carries a command
-  is declined as well.
+  outside the workspace, hidden files and files with names that suggest secrets. Connector declines a read or search
+  that also carries a command, even if only the announcement included it. An unrequested command can have effects
+  before it fails, so a failure report can also close the session.
   In a collaboration session a peer's message can lead to such a read.
-  A later report may word an allowed read differently, if it names the same file and adds at most a line range.
-  Anything else closes the session, and `engine.log` names the fields that differed without their contents.
+  A later report may use another recognized path field for the same file or include a numeric line range.
+  Other arguments must match. Each reported location must itself be an ordinary workspace file covered by the read.
+  A conflicting report closes the session. `engine.log` names known fields without their contents and groups
+  unfamiliar argument names under `(other)`.
 - **A tool that ran without asking** closes the session.
+
+## Investigating a closed session
+
+Look for `acp-session-end` in the local ledger's `audit_log`. The subject is Connector's session ID, the same
+one used by `session-read`. The outcome identifies the first shutdown event Connector observed. The reason
+records the phase (`startup`, `idle`, `turn` or `cancelling`). A later profile expiry or cleanup event cannot
+replace that observation.
+
+| Example outcome | What Connector observed |
+| --- | --- |
+| `tool-report-mismatch` | A report conflicted with an allowed action. The reason includes the tool kind and the affected field groups, such as `rawInput` or `locations`. |
+| `invalid-json`, `invalid-rpc` | The client sent an unreadable frame or an invalid protocol message. |
+| `transport-end`, `transport-close`, `transport-error` | A pipe ended, closed or reported an error. This alone cannot establish a crash. |
+| `process-exit-zero`, `process-exit-nonzero`, `process-signal`, `process-error` | The managed process helper exited or reported an error before Connector saw a pipe closure. |
+| `authority-lost`, `account-unverified` | The launch decision was withdrawn or replaced, or a required launch, access or account check no longer passed. |
+| `session-limit`, `review-expired`, `cancel-timeout`, `response-timeout` | A deadline ended the session. An ordinary turn cancellation keeps the session open. |
+| `launcher-stop` | The launcher closed the session without a more specific reason, for example during application shutdown. |
+
+The record excludes prompts, paths, tool values, client identifiers and error text. If the ledger write fails,
+Connector attempts a short warning in `engine.log` and continues shutdown. A sudden loss of the engine itself
+can leave no record. These diagnostics apply to managed Antigravity CLI and Muse ACP sessions.
 
 ## What a review covers
 
