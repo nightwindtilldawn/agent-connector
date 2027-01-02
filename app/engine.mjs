@@ -15,6 +15,8 @@
 //   after the deadline: killed, and once it has exited, server.json is removed
 //   only if it names that process (a kill on Windows skips the engine's own
 //   exit handler).
+// - Again: an engine this app started that ended by itself, and not cleanly, is
+//   started again a few times (startsAgain). Nobody may be there to do it.
 import { spawn, execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -160,6 +162,41 @@ export async function runningEngine(dataDir) {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** How long after each such end, within AGAIN_MS, the engine is started again. After the last it is left to a person. */
+export const AGAIN = [5_000, 30_000, 120_000];
+export const AGAIN_MS = 60 * 60_000;
+
+/**
+ * Starts an engine again that ended by itself. `start` settles once the new one is ready, and `wanted` says just before
+ * whether it still has to be. Returns what to call with the exit code of each engine that ended, and `cancel` for when a
+ * person starts one. One that ended cleanly (exit code zero) was told to, and stays ended.
+ */
+export function startsAgain({ start, wanted = () => true, say = (/** @type {string} */ _what) => {}, delays = AGAIN, clock = Date.now }) {
+  const ends = [];
+  let timer;
+  const cancel = () => clearTimeout(timer);
+  function ended(code) {
+    if (code === 0) return;
+    const now = clock();
+    const ms = delays[ends.filter((at) => at > now - AGAIN_MS).length];
+    ends.push(now);
+    cancel();
+    if (ms === undefined) return say(`it ended ${delays.length + 1} times within an hour, and isn't started again by itself`);
+    say(`starting it again in ${ms / 1000} s`);
+    timer = setTimeout(async () => {
+      if (!wanted()) return;
+      try {
+        await start();
+      } catch (error) {
+        say(`couldn't start it again: ${error.message}`);
+        // One that came up is counted when it ends. This one never did.
+        ended(1);
+      }
+    }, ms);
+  }
+  return { ended, cancel };
+}
 
 /**
  * Starts the engine: `node src/main.ts` in `projectDir`, with a channel for

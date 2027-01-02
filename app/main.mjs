@@ -22,7 +22,7 @@ import { randomUUID as setupId } from "node:crypto";
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "./engine.mjs";
+import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, startsAgain, stopEngine } from "./engine.mjs";
 import { notificationFlight } from "./notification-flight.mjs";
 import { notificationOptions, notificationWindow } from "./notification-window.mjs";
 import { Shortcut } from "./shortcut.mjs";
@@ -422,17 +422,35 @@ function main() {
     );
   }
 
+  /** Nobody may be there to start it, and the sessions at work need it. The page stays as it is, with what was typed there. */
+  const again = startsAgain({
+    wanted: () => !quitting && !!owned && (owned.child.exitCode !== null || owned.child.signalCode !== null),
+    say: (what) => console.error(`[app] the engine: ${what}`),
+    start: async () => {
+      const before = origin;
+      origin = `http://127.0.0.1:${(await connect()).port}`;
+      updateTray();
+      if (origin === before) return;
+      win?.loadURL(`${origin}/`);
+      strip?.loadURL(`${origin}/strip.html`);
+    },
+  });
   function watch(started) {
     started.exit.then((code) => {
       if (quitting || owned !== started) return;
       console.error(`[app] the engine stopped (exit code ${code})`);
+      // Its last words say why, and nothing else keeps them.
+      for (const line of started.output().slice(-5)) console.error(`[app]   ${line}`);
       bearer = null;
       updateTray();
+      again.ended(code);
     });
   }
 
   /** Uses the running engine, or starts one; shows why if neither works. Reads the workbench key it made. */
-  async function connect() {
+  let connecting = null;
+  const connect = () => (connecting ??= connectOnce().finally(() => (connecting = null)));
+  async function connectOnce() {
     const info = await findOrStart();
     workbenchKey = readWorkbenchKey(dataDir);
     if (!workbenchKey) throw new Error(`The engine (pid ${info.pid}) has no workbench key in ${dataDir}. Restart it with this version of ${NAME}.`);
@@ -488,6 +506,7 @@ function main() {
   }
 
   async function restartEngine() {
+    again.cancel();
     try {
       const info = await connect();
       origin = `http://127.0.0.1:${info.port}`;
