@@ -110,13 +110,17 @@ What counts, and what doesn't:
   attempt's result doesn't count either, and where the service gives no end time nothing counts.
 - While one check of the commit still runs, or runs again, nothing is known yet. Each run counts by itself, by its own
   last attempt. Where the same check was started twice for the branch and commit, as for a push and for its pull
-  request, both must end, and `checks` counts both. The one that began later doesn't stand for the other.
+  request, both must end, and `checks` counts both. The one that began later doesn't stand for the other. A workflow
+  run that hasn't ended counts as running also while none of its jobs is open: it may wait for its turn, and GitHub
+  lists a job that needs others only once those are over.
 - Whatever can't be told this exactly (no `follows`, two branches, a moved branch, a run of unknown branch, an old
   result) leaves the wait at the time its holder gave. It is never reported as a result.
 - **A failed check that is the branch's to correct doesn't end the wait.** Development coordination tells the
   branch's session of it in the same pass, once for each commit, and the leaders after the corrections the owner
   allows. A second wake-up from Team for the same failure would be a second turn for one result. The holder's
-  `list_tasks` still shows the failure in `checks`, and the time it gave still comes.
+  `list_tasks` still shows the failure in `checks`, and the time it gave still comes. **Where it tells the session
+  nothing more of it, the wait ends** (`checks.untold`): the same commit was run again and failed again, or the
+  corrections the owner allows are used up. Otherwise nobody would tell the holder until the time it gave.
 - The result is evidence about a commit. It completes nothing, approves nothing and grants nothing. The task is
   completed as always: by a proposal, a review and the owner or the project's rule.
 

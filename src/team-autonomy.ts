@@ -864,7 +864,8 @@ export class TeamAutonomy {
    * Since when a session that is there has stopped with `reasons` left to do, or null: it hasn't, it is in a turn, or
    * the owner's policy doesn't have such a session replaced. It stopped where its provider stopped its last turns, so
    * that its wake-up waits (src/team-provider-stops.ts), or where `listed`, the record of what it left undone after it
-   * was asked twice or gave back, says so. Every time here is stored, so a restart doesn't begin it again.
+   * was asked twice or gave back, says so. Its provider may have stopped it before it was given this to do: then it
+   * counts from there (`partSince`). Every time here is stored, so a restart doesn't begin it again.
    */
   private stoppedSince(
     run: string,
@@ -877,7 +878,29 @@ export class TeamAutonomy {
   ): number | null {
     if (!policy.replaceStopped || this.deps.inTurn?.(session)) return null;
     const held = this.asking(run, wakes, session, (w) => w.state === "waiting" && PROVIDER_HOLDS.includes(w.hold ?? ""), task, reasons);
-    return held ? (this.deps.stop?.(session)?.since ?? null) : listed;
+    const stop = held ? this.deps.stop?.(session) : null;
+    if (!held) return listed;
+    return stop ? Math.max(stop.since, this.partSince(run, task, "set-agent")) : null;
+  }
+
+  /**
+   * Since when the one who has it has a part of a run: a task, as its worker, holder (`set-agent`) or reviewer, whose
+   * part begins with each proposal anew, or without one, leading the run.
+   */
+  private partSince(run: string, task: string | undefined, naming: "set-agent" | "set-reviewer"): number {
+    const row =
+      task === undefined
+        ? this.db.prepare("SELECT max(r.started_at, d.created_at) AS at FROM team_runs r JOIN work_designations d ON d.id = r.leader WHERE r.id = ?").get(run)
+        : this.db
+            .prepare(
+              `SELECT max(t.created_at,
+                 coalesce((SELECT max(e.at) FROM team_run_events e WHERE e.run = t.run AND e.action = $naming AND json_extract(e.detail, '$.task') = t.task), 0),
+                 CASE $naming WHEN 'set-agent' THEN coalesce((SELECT max(c.acquired_at) FROM work_claims c WHERE c.task = t.task AND c.state = 'active'), 0)
+                   ELSE coalesce((SELECT max(p.at) FROM work_proposals p WHERE p.task = t.task AND p.state = 'pending'), 0) END) AS at
+                FROM team_run_tasks t WHERE t.task = $task AND t.run = $run`,
+            )
+            .get({ $naming: naming, $task: task, $run: run });
+    return Number((row as { at: number } | undefined)?.at ?? 0);
   }
 
   /**
@@ -1339,7 +1362,10 @@ export class TeamAutonomy {
         need === "reviewerGone"
           ? await this.goneFor(run.id, what, named)
           : need === "reviewerStalled"
-            ? Math.max(this.lasting(run.id, what, true) ?? 0, this.clock() - (shown.listed?.at ?? this.deps.stop?.(named)?.since ?? this.clock()))
+            ? Math.max(
+                this.lasting(run.id, what, true) ?? 0,
+                this.clock() - Math.max(shown.listed?.at ?? this.deps.stop?.(named)?.since ?? this.clock(), this.partSince(run.id, shown.task, "set-reviewer")),
+              )
             : this.lasting(run.id, what, true);
       if (lasted === null) return false;
       if (resumes && this.headless && shown.proposal) {

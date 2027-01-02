@@ -670,7 +670,8 @@ test("a mark with no time that names its turn is that turn's: a usage limit is n
   write(event(10_000, "task_started", "b"), event(undefined, "task_complete", "b"), event(20_000, "task_started", "c"));
   write(event(undefined, "turn_aborted", "b", { reason: "interrupted" }), event(undefined, "task_complete", "a"));
   await read(21_000);
-  const b = [10_000, 21_000, "finished", false, "none", null];
+  // (Over before its folder was read, and measured together with the one right before it.)
+  const b = [10_000, 21_000, "finished", false, "recorded", null];
   assert.deepEqual(turns(), [a, b, [20_000, null, null, true, "pending", null]]);
   // Another turn's start with no time can't be recorded. It still says that the turn before it is over.
   write(event(undefined, "task_started", "d"));

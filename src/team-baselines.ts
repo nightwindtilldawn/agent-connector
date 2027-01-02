@@ -793,6 +793,11 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     }
   }
 
+  /** A wake-up of the session begins, and has a look of its own before it is handed over: what the last one said is over. */
+  looksAnew(session: string): void {
+    this.slow.delete(session);
+  }
+
   /**
    * Whether the engine's own wake-up of a session, about to be handed over, is better held back: the look before it has
    * just taken too long, so the turn it starts could count as `unassessed`, and its task would wait for the owner. Such

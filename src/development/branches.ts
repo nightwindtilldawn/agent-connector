@@ -687,10 +687,22 @@ export class Branches {
     const rows = this.rows(project).filter((r) => (passed(r) ?? r.session) === session || its.some((role) => role.reaches(r.task)));
     return (refs) => rows.some((r) => refs.includes(r.ref));
   }
-  /** Of the names of branches, whether one is of a task whose review this session has open now. It reads that branch and its checks, and decides nothing about it. */
-  reviews(project: string, session: string): (refs: readonly string[]) => boolean {
+  /** The tasks whose review this session has open now. */
+  reviewing(project: string, session: string): Set<string> {
     const its = this.db.prepare("SELECT DISTINCT task FROM work_reviews WHERE session = ? AND project = ? AND state = 'active'").all(session, project);
-    const tasks = new Set(its.map((r) => String(r.task)));
+    return new Set(its.map((r) => String(r.task)));
+  }
+  /** Every session that holds, held or registered the work of these tasks. */
+  workersOf(project: string, tasks: ReadonlySet<string>): string[] {
+    const rows = this.db.prepare(
+      `SELECT session FROM work_claims WHERE project = $project AND task IN (SELECT value FROM json_each($tasks))
+       UNION SELECT session FROM development_branches WHERE project = $project AND session IS NOT NULL AND task IN (SELECT value FROM json_each($tasks))`,
+    );
+    return rows.all({ $project: project, $tasks: JSON.stringify([...tasks]) }).map((r) => String(r.session));
+  }
+  /** Of the names of branches, whether one is of such a task. The reviewer reads that branch and its checks, and decides nothing about it. */
+  reviews(project: string, session: string): (refs: readonly string[]) => boolean {
+    const tasks = this.reviewing(project, session);
     const rows = tasks.size ? this.rows(project).filter((r) => r.task !== null && tasks.has(r.task)) : [];
     return (refs) => rows.some((r) => refs.includes(r.ref));
   }

@@ -888,8 +888,8 @@ test("a leader that asks the coordinator about a blocked task left nothing: it i
   await g.comes(async () => {
     await g.act("escalate", { run: g.b.run, limit: 300, words: "Mobile needs more turns." });
     await g.act("escalate", { words: "May Mobile change its colours?" });
-    // Another task, whose id begins with this one's.
-    await g.act("escalate", { words: `May ${one}-later wait?` });
+    // Other tasks, whose ids begin with this one's.
+    await g.act("escalate", { words: `May ${one}-later wait? And ${one}.later, ${one}--later and ${one}_later?` });
     const { escalation, says } = await g.act("escalate", { words: "May Auth drop old clients?" });
     about = escalation;
     assert.match(says, /name this escalation/);
@@ -946,6 +946,40 @@ test("a question to the coordinator that nobody answers is its leader's again af
   await s.turn(AUTH, s.read);
   assert.deepEqual([await minutes(1), stalled()], [2, true]);
 });
+
+for (const how of ["it is reported again", "it is a circle and the question names one task of it"] as const)
+  test(`a question to the coordinator about a blocker stands as long as that does, also when ${how}`, async (t) => {
+    const circle = how.startsWith("it is a circle");
+    const g = await ground(t, { turns: 60 });
+    const { s } = g;
+    g.allow(g.a.run, 0);
+    await s.propose(g.a.run, [task("one", { agent: WORKER, reviewer: REVIEWER }), task("two", { agent: WORKER, reviewer: REVIEWER })]);
+    await g.comes(async () => {
+      const [plan] = (await g.reading()).plans;
+      await g.act("approve-plan", { plan: plan.plan, seen: { plan: plan.revision } });
+    });
+    await s.workClaims.teamSettled();
+    const { one, two } = s.idsOf(g.a.run) as { one: string; two: string };
+    const claims = { [one]: await s.accept(one), [two]: await s.accept(two) };
+    await g.settles();
+    const blocked = (of: string, on?: string) =>
+      s.call(WORKER, "report_progress", { claim: claims[of], progress: "blocked", blocker: "Which comes first?", ...(on && { blockedOn: on }) });
+    await blocked(one, circle ? two : undefined);
+    if (circle) await blocked(two, one);
+    for (let i = 0; i < 5 && !s.waiting.some((w) => w.to === AUTH); i++) await g.pass();
+    await s.turn(AUTH, async () => {
+      await s.read(AUTH);
+      await g.ask("a", `${one} is blocked. Which comes first?`, "decision");
+    });
+    s.pass(1000);
+    if (!circle) await s.turn(WORKER, async () => void (await blocked(one)));
+    for (let i = 0; i < 10; i++) {
+      await g.pass();
+      for (const w of [...s.waiting]) if (w.to !== COORD) await s.turn(w.to, s.read);
+    }
+    const told = s.teamWakes.list().filter((w) => w.recipient === AUTH && w.sentAt !== null && w.causes.some((c) => c.reason === "task-blocked"));
+    assert.deepEqual([told.length, s.workClaims.leaderStalled(g.a.run)], [1, null]);
+  });
 
 /** What the coordinator's own log says a request of it used. */
 const usageOf = (g: Ground) => (key: string, at: number, input: number, cached: number, written: number, output: number) =>

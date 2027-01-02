@@ -511,11 +511,18 @@ export class TurnChanges {
 
 /**
  * What two turns changed, `both`, with what the second alone did, `since`: taken from before the first, a file that the
- * first made and the second deleted or renamed, or one that the second put back, would be nothing at all.
+ * first made and the second deleted or renamed, or one that the second put back, would be nothing at all. And a copy made
+ * by the first and the original deleted by the second would be a file that was renamed. So each file the second deleted
+ * or renamed is told as just that, and each other file it changed by what became of it over the two.
  */
 export function together(both: readonly FileChange[], since: readonly FileChange[]): FileChange[] {
-  const shown = new Set(both.flatMap((f) => [f.path, ...(f.old ? [f.old] : [])]));
-  const only = since.filter((f) => !shown.has(f.path) || (f.old !== undefined && !shown.has(f.old)));
+  const shown = new Map(both.map((f) => [f.path, f]));
+  const only = since.filter((f) => {
+    const told = shown.get(f.path);
+    if (f.status === "D") return told?.status !== "D";
+    // A file renamed in both, by either name it had before, is one that was renamed.
+    return f.status === "R" ? told?.status !== "R" : !told;
+  });
   const again = new Set(only.map((f) => f.path));
   return [...both.filter((f) => !again.has(f.path)), ...only];
 }

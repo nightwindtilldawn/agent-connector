@@ -113,8 +113,10 @@ test("a turn measured with the one before it tells also what it undid of that on
     ["deleted", (s: Ready) => s.delete("src/made.js"), ["D src/made.js", "before M src/work.js"], "open"],
     ["renamed", (s: Ready) => (s.delete("src/made.js"), s.write("src/moved.js", MADE)), ["R src/moved.js", "before M src/work.js"], null],
     ["put back", (s: Ready) => writeFileSync(join(s.project, "src/work.js"), "zero\n"), ["M src/work.js", "before A src/made.js"], null],
+    // The first turn made its copy. Over both, the original was renamed to it.
+    ["copied, then deleted", (s: Ready) => s.delete("src/kept.js"), ["D src/kept.js", "before M src/work.js", "before R src/made.js"], "open"],
   ] as const) {
-    const s = await setup(folder(t, "ac-right-after-undone-"), { files: { "src/work.js": "zero\n" } });
+    const s = await setup(folder(t, "ac-right-after-undone-"), { files: { "src/work.js": "zero\n", "src/kept.js": MADE } });
     const claim = await s.claim();
     await s.baseline();
     s.turns.turnChanges.earlier = () => undefined;

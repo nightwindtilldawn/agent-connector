@@ -186,6 +186,7 @@ function setup(
     alphaManaged?: boolean;
     readiness?: TeamWakesDeps["readiness"];
     unseen?: TeamWakesDeps["unseen"];
+    looksAnew?: TeamWakesDeps["looksAnew"];
     /** The owner's settings. */
     limits?: TeamWakesDeps["limits"];
   } = {},
@@ -267,6 +268,7 @@ function setup(
     ...(opts.readiness && { readiness: opts.readiness }),
     ...(opts.limits && { limits: opts.limits }),
     ...(opts.unseen && { unseen: opts.unseen }),
+    ...(opts.looksAnew && { looksAnew: opts.looksAnew }),
     clock,
     onChange: () => changes++,
   });
@@ -2091,6 +2093,15 @@ test("a wake-up whose look at the folder took too long isn't handed over, costs 
     await s.tick();
     assert.deepEqual([states().at(-1)!.state, s.alpha.dispatched.length, turns().at(-1)], ["sent", 1, "used"], route);
   }
+});
+
+test("what an earlier message's look said of a session doesn't keep back the wake-up after it, which has a look of its own", async () => {
+  let fresh = true;
+  const s = setup({ unseen: () => fresh && !(fresh = false), looksAnew: () => void (fresh = false) });
+  s.alpha.state.looks = false;
+  await s.started();
+  await s.tick();
+  assert.deepEqual([s.wakes.list().map((w) => w.state), s.alpha.dispatched.length], [["sent"], 1]);
 });
 
 /** Where a wake-up waits between the reservation of its turn and the handoff: the billing proof, the look at the folder on a route its provider bills, the client's own start-up. */

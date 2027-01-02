@@ -202,6 +202,8 @@ export interface ChecksSeen {
   excused: number;
   /** When the monitor found the last of them as it is. */
   at: number;
+  /** Failed checks that are the branch's to correct, and development coordination tells the holder nothing more of them. */
+  untold?: true;
 }
 
 /** What Team reads of development coordination (src/development/), and nothing more. Each is a read of what the last look left. */
@@ -232,6 +234,8 @@ export interface ChecksSource {
     unattributed: boolean;
     checks: { state: string; passed: number; failed: number; pending: number; excused: number; at: number; endedAt: number | null } | null;
   };
+  /** Whether failed checks of that branch's commit are ones the session isn't told of after `since` (CiMonitor.untold). */
+  untold?(project: string, commit: string, branch: string, session: string, since: number): boolean;
 }
 
 /**
@@ -355,7 +359,8 @@ export function lookedAt(db: Db, source: ChecksSource | undefined, wait: Wait): 
   if (checks.endedAt === null || checks.endedAt <= wait.began || checks.at <= wait.began) return not("not-new");
   const state = checks.state === "passed" || checks.state === "failed" ? checks.state : "no-result";
   const counts = { passed: checks.passed, failed: checks.failed, excused: checks.excused, at: checks.at };
-  return { seen: { branch: wait.on.branch, commit: wait.on.head, state, ...counts }, unknown: null };
+  const untold = counts.failed > counts.excused && !!source.untold?.(claim.project, wait.on.head, wait.on.branch, claim.session, wait.began);
+  return { seen: { branch: wait.on.branch, commit: wait.on.head, state, ...counts, ...(untold && { untold }) }, unknown: null };
 }
 
 /** What the checks a wait is on came to, or null while that isn't known (`lookedAt`). */
@@ -369,11 +374,12 @@ export function seenChecks(db: Db, source: ChecksSource, wait: Wait): ChecksSeen
  *
  * A failed check that is the branch's to correct doesn't make it due: development coordination tells the branch's
  * session of it itself, in the pass that finds it (src/development/ci.ts), and a wake-up for the wait as well would be
- * a second turn for one result. The time it gave still comes.
+ * a second turn for one result. The time it gave still comes. Where it tells the session nothing more of it (`untold`:
+ * the same commit failed again, or its corrections are used up), the wait is all that can.
  */
 export function dueBy(wait: Wait, now: number, seen: ChecksSeen | null): "time" | "result" | null {
   if (now >= wait.until) return "time";
-  return seen && seen.failed === seen.excused ? "result" : null;
+  return seen && (seen.failed === seen.excused || seen.untold) ? "result" : null;
 }
 
 export const RESULT_NOTED = "team-wait-result";

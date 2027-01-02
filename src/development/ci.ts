@@ -304,7 +304,15 @@ export class CiMonitor {
          url = excluded.url, started_at = excluded.started_at, ended_at = excluded.ended_at, branch = coalesce(excluded.branch, branch),
          at = CASE WHEN state IS excluded.state THEN at ELSE excluded.at END WHERE state = 'pending'`, // since when it is what it is
     );
+    // That a run goes on as a whole, with none of its jobs open, is a row of its own, and says nothing once it isn't so.
+    const whole = this.db.prepare(
+      "SELECT attempt, name FROM development_runs WHERE project = ? AND source = ? AND run = ? AND job IS NULL AND state = 'pending'",
+    );
+    const drop = this.db.prepare("DELETE FROM development_runs WHERE project = ? AND source = ? AND run = ? AND attempt = ? AND name = ?");
     writeTransaction(this.db, () => {
+      for (const run of new Set(runs.map((r) => r.run)))
+        for (const { attempt, name } of whole.all(project, source, run) as Array<{ attempt: number; name: string }>)
+          if (!runs.some((r) => r.run === run && r.attempt === Number(attempt) && r.name === name)) drop.run(project, source, run, attempt, name);
       for (const r of runs) {
         const times = [r.startedAt, r.endedAt, now] as const;
         put.run(...([project, source, r.run, r.attempt, r.name, r.commit, r.job, r.state, r.conclusion, r.step, r.url, ...times, r.branch ?? null] as const));
@@ -400,6 +408,8 @@ export class CiMonitor {
           }
         }
         for (const [name, run] of latest) {
+          // At a commit of the target's, with none of its own: what failed there is nobody's to correct on this branch.
+          if (branch.base === branch.commit_id) break;
           if (run.state !== "failed" || this.only(latest, run)) continue;
           // Its log is read first: what it names decides most of it.
           if (run.evidence === null && run.source !== LOCAL && !this.resting(project, run.source)) continue;
@@ -732,6 +742,37 @@ export class CiMonitor {
       ...{ state: summary?.state ?? "none", unattributed, excused: summary?.excused ?? 0 },
       ...{ passed: of("passed"), pending: of("pending"), failed: of("failed") },
     };
+  }
+
+  /**
+   * Whether the failed checks of a branch at one commit are ones this session is told nothing more of: each is decided on,
+   * and its last word of it is from `since` or before. That is so where the same commit is run again and fails as before,
+   * and after its failures were escalated: a word each time would start a loop. What waits for the checks has to say it
+   * then (src/team-waits.ts). One that isn't decided on yet, or is to be run again, is told of in a moment, or passes.
+   */
+  untold(project: string, commit: string, branch: string, session: string, since: number): boolean {
+    const row = this.deps.branches.row(project, branch);
+    if (!row || row.commit_id !== commit) return false;
+    const latest = this.latest(project, commit);
+    const failed = [...latest.values()].filter((r) => r.source !== LOCAL && r.state === "failed" && !this.only(latest, r));
+    const found = failed.map(
+      (r) =>
+        this.db
+          .prepare("SELECT * FROM development_failures WHERE branch = ? AND source = ? AND name = ? AND commit_id = ? AND run = ? AND attempt = ?")
+          .get(row.id, r.source, r.name, commit, r.run, r.attempt) as FailureRow | undefined,
+    );
+    const word = this.db.prepare(
+      `SELECT max(at) AS at FROM development_notices WHERE about = ? AND session = ? AND kind IN ('ci-failed', 'ci-escalated') AND state <> 'void'
+         AND json_extract(facts, '$.commit') = ?`,
+    );
+    let untold = false;
+    for (const f of found) {
+      if (f?.state === "excused") continue;
+      const at = f && word.get(f.id, session, commit)?.at;
+      if (!f || (at ? Number(at) > since : f.state !== "escalated")) return false;
+      untold = true;
+    }
+    return untold;
   }
 
   /** Whether a failure is of a check that a service ran for this very branch, and not one of the owner's own. */

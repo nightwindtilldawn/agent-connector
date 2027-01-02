@@ -155,6 +155,8 @@ export interface ToldCause {
   at: number;
   /** The last turn of the session that raised it, by its record, or null if none did. */
   turn: number | null;
+  /** Whether a turn raised it that its provider didn't stop: the session was asked before, and could have answered. */
+  askedBefore: boolean;
   /**
    * How far the ledger had got then. A turn after `turn` was under way when it was told, or came later. An event or a
    * plan after the others is no older than what raised it last, or than the wake-up that told it.
@@ -453,6 +455,8 @@ interface Trouble extends Pick<LeaderItem, "item" | "reason"> {
   subject: string;
   session: string | null;
   at: number;
+  /** When it arose: a worker that says the same again is blocked since the first time. */
+  since: number;
   /** For a blocker that is part of a circle: its tasks, this one among them. */
   circle?: string[];
 }
@@ -479,8 +483,8 @@ export function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Tro
     const holder = db.prepare("SELECT session FROM work_claims WHERE task = ? AND state = 'active'").get(t.task) as { session: string } | undefined;
     const said = { cause: "task-blocked", item: "blocker", session: holder?.session ?? null } as const;
     // One that waits for a task that waits for it is told of with the others, by one name for all of them.
-    if (circle) found.push({ ...said, subject: circleSubject(circle), reason: "waits-in-circle", at: circle.at, circle: circle.tasks });
-    else found.push({ ...said, subject: blocker.subject, reason: "blocked", at: blocker.at });
+    if (circle) found.push({ ...said, subject: circleSubject(circle), reason: "waits-in-circle", at: circle.at, since: circle.at, circle: circle.tasks });
+    else found.push({ ...said, subject: blocker.subject, reason: "blocked", at: blocker.at, since: blocker.since });
   }
   // What a session left undone, while it is still that session's to do. What the session that leads by now left undone
   // itself is no news to it: that is only the owner's to hear.
@@ -490,11 +494,19 @@ export function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Tro
   const own = stalls.filter((s) => s.session === leader?.session);
   const standing = stalls.filter((s) => !own.includes(s) && stallStands(owes, s));
   for (const s of standing)
-    found.push({ cause: "task-stalled", subject: `held:${Number(s.held)}`, item: items[s.reason], reason: "stalled", session: s.session, at: Number(s.at) });
+    found.push({
+      cause: "task-stalled",
+      subject: `held:${Number(s.held)}`,
+      item: items[s.reason],
+      reason: "stalled",
+      session: s.session,
+      at: Number(s.at),
+      since: Number(s.at),
+    });
   // What waits for a session whose turn may be stuck (src/team-quiet-turns.ts).
   for (const q of quietTurns(db, t.task, owes(t.run, t.task)))
     if (q.session !== leader?.session)
-      found.push({ cause: "task-stalled", subject: `held:${q.held}`, item: items[q.reason], reason: "turn-quiet", session: q.session, at: q.at });
+      found.push({ cause: "task-stalled", subject: `held:${q.held}`, item: items[q.reason], reason: "turn-quiet", session: q.session, at: q.at, since: q.at });
   // Listed for the owner by the engine's record of the task, the last time it was. One that nobody was on isn't any
   // more once somebody offered it to a session: it is that session's, or the owner's, to answer.
   const listing = db
@@ -506,7 +518,7 @@ export function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Tro
   // until it handed the task to the owner.
   const hold = standingHold(db, t.task);
   if (hold?.state === "held")
-    found.push({ cause: "task-stalled", subject: `held:${hold.held}`, item: "review", reason: "no-progress", session: null, at: hold.at });
+    found.push({ cause: "task-stalled", subject: `held:${hold.held}`, item: "review", reason: "no-progress", session: null, at: hold.at, since: hold.at });
   const offered = () => db.prepare("SELECT 1 FROM work_offers WHERE task = ? AND state IN ('held', 'pending')").get(t.task) !== undefined;
   if (listing.seq !== null && ![...own, ...standing].some((s) => Number(s.held) === Number(listing.seq)) && !(listing.listed === "stalled" && offered()))
     found.push({
@@ -516,6 +528,7 @@ export function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Tro
       reason: listing.listed,
       session: null,
       at: Number(listing.listed_at),
+      since: Number(listing.listed_at),
     });
   return found;
 }

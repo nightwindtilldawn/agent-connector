@@ -57,7 +57,13 @@ test("while a session reviews a task it reads that task's branch and its checks 
     { check: "the owner's own", commit: w.head(), passed: false, tail: "Error: C:/Users/owner/private.txt is missing" },
   ]);
   await w.pass();
-  const tool = developmentTool(w.development, () => {});
+  // The tasks it could review, which list_tasks names no holder of either.
+  const could = new Set<string>();
+  const tool = developmentTool(
+    w.development,
+    () => {},
+    () => could,
+  );
   const REVIEWER = "codex:reviewer";
   const status = async (who = REVIEWER) => {
     const { principal, integration } = w.caller(who);
@@ -97,7 +103,29 @@ test("while a session reviews a task it reads that task's branch and its checks 
   const { principal, integration } = w.caller(REVIEWER);
   const complete = { action: "complete", branch: "feature", commit: w.head() };
   assert.equal(((await tool.run({ principal, integration, idempotencyKey: "c", args: complete } as never)) as any).ok, false);
+  // One that leads as well reads all of it, and still not whose work it reviews, or could review. Found by the fifth one.
+  const meets = w.repo.branch("rival", { "one.txt": "a rival's\n" });
+  w.session("claude:third", meets);
+  await w.pass();
+  w.leads(REVIEWER);
+  const leading = async () => {
+    const all = await status();
+    const text = JSON.stringify(all);
+    return [
+      all.leads,
+      all.branches.length > 1,
+      all.meets.length > 0,
+      text.includes(WORKER),
+      text.includes("claude:other"),
+      text.includes("not told: you review"),
+    ];
+  };
+  assert.deepEqual(await leading(), [true, true, true, false, true, true]);
   w.reviews("task-1", REVIEWER, false);
+  assert.deepEqual(await leading(), [true, true, true, true, true, false], "its review is over, and it leads");
+  could.add("task-1");
+  assert.deepEqual(await leading(), [true, true, true, false, true, true]);
+  w.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'removed', ended_at = ? WHERE session = ?").run(w.clock(), REVIEWER);
   assert.deepEqual([(await status()).branches, (await status()).failures], [[], []], "nor once its review is over");
 });
 
@@ -674,6 +702,26 @@ test("a check that failed counts as failed, whosever it is, and those of the tar
   await w.branches.register(w.caller("claude:begun"), { branch: "begun" });
   const three = await ci("begun");
   assert.deepEqual([three.ci, three.startsFrom!.state, three.uncommitted!.paths], [null, "failed", 1]);
+});
+
+test("nobody is told to correct what failed at the target's commit on a branch that has nothing of its own yet", async (t) => {
+  for (const named of [true, false]) {
+    const w = await world(t);
+    const begun = w.repo.branch("begun");
+    await w.branches.register(w.caller("claude:begun"), { branch: "begun" });
+    const old = w.main();
+    w.github.run(old, [named ? fails("tests", "adds two numbers") : { name: "tests", conclusion: "failure", log: "something went wrong" }], "main");
+    await w.pass();
+    // The target goes on, and passes.
+    w.repo.commit({ "docs/one.md": "two\n" }, "main goes on, corrected");
+    w.github.run(w.main(), [passes()], "main");
+    await w.pass();
+    assert.deepEqual([w.told("claude:begun"), w.ci.view(w.repo.path)], [[], []]);
+    // From its first commit on it is the branch's own.
+    w.github.run(w.repo.commit({ "begun.txt": "one\n" }, "Its own", begun), [fails("tests", "adds two numbers")], "begun");
+    await w.pass();
+    assert.equal(w.told("claude:begun").length, 1);
+  }
 });
 
 test("a failure is run again first where the owner allows it, and only as often", async (t) => {

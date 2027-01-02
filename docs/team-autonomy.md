@@ -180,7 +180,8 @@ A session can be there and still do nothing more. Without `replaceStopped` its w
 With it, a worker or a leader has stopped when one of these is so, and has been for the grace time:
 
 - Its provider stopped its last turns, and what the run waits for is held for that
-  ([When a provider stops a session](team.md#when-a-provider-stops-a-session)). The time runs from the first of them.
+  ([When a provider stops a session](team.md#when-a-provider-stops-a-session)). The time runs from the first of them, but
+  never from before the session got this part: what stopped it earlier doesn't cost one you name now its grace time.
 - It was asked twice and left the work, so the task is listed as `stalled`.
 - It went away with a wake-up that may or may not have arrived. That one is never sent again, so nothing else would
   reach it. This needs no `replaceStopped`: the session is gone.

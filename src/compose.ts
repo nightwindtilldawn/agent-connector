@@ -299,6 +299,7 @@ export function composeEngine({
     // What a turn writes to: the ledger, the temporary folder and its project.
     freeDiskMb: (project) => freeDiskMb([dataDir, tmpdir(), ...(project ? [project] : [])]),
     unseen: (session) => teamBaselines.unseen(session),
+    looksAnew: (session) => teamBaselines.looksAnew(session),
     ...(usage && { resets: (agent, at) => usedUpUntil(usage(agent), at) }),
     ...(teamLimits && { limits: () => teamLimits }),
     onChange: () => engine.emit("change"),
@@ -625,13 +626,20 @@ export function composeEngine({
     onChange: () => engine.emit("change"),
     ...outside,
   });
-  tools.register(developmentTool(development, ({ principal }, why) => new AuditLog(db).record(principal, "development", null, "refused", why)));
-  // Team reads four things of it for a holder's wait on a CI check, each as its last look left it, and writes none.
+  tools.register(
+    developmentTool(
+      development,
+      ({ principal }, why) => new AuditLog(db).record(principal, "development", null, "refused", why),
+      (caller, project) => workClaims.anonymousTo(caller, project),
+    ),
+  );
+  // Team reads five things of it for a holder's wait on a CI check, each as its last look left it, and writes none.
   checksSeen.by = {
     wakes: (project) => development.projects.wakes(project),
     retargeted: (project) => development.branches.retargeted(project),
     branches: (project) => development.branches.rows(project),
     found: (project, commit, branch) => development.ci.found(project, commit, branch),
+    untold: (project, commit, branch, session, since) => development.ci.untold(project, commit, branch, session, since),
   };
   // A run's leader is told of branches only where the owner lets agents take part in development coordination, as its
   // own tool tells them. No result counts after another target was chosen until somebody looked, and none of a source

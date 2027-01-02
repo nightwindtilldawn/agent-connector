@@ -485,6 +485,78 @@ test("a leader that leaves a blocked worker waiting is told once more while the 
     assert.equal(s.causes("task-blocked").length >= 2, true);
   }));
 
+test("a turn its provider stopped is no time a session was asked: it is asked as often as any other before its work counts as left", () =>
+  within({}, async (s) => {
+    const { run } = await s.planned([task("one")]);
+    const turns: string[] = [];
+    for (let i = 0; i < 20 && !s.workClaims.runTasks(run)[0]!.listed; i++) {
+      await s.timers();
+      for (const { to } of [...s.waiting]) {
+        if (to === WORKER && !turns.length) s.endings.set(WORKER, "error");
+        else s.endings.delete(WORKER);
+        if (to === WORKER) turns.push(s.endings.get(WORKER) ?? "read");
+        await s.turn(to, s.read);
+      }
+      s.pass(MINUTE);
+    }
+    assert.deepEqual([turns, s.workClaims.runTasks(run)[0]!.listed?.reason], [["error", "read", "read"], "stalled"]);
+  }));
+
+test("a leader whose provider stopped the turn that told it of a blocked worker is told as often as any other", () =>
+  within({}, async (s) => {
+    const { run, ids } = await begun(s);
+    await nextTurn(s, LEAD, s.read, 5);
+    allow(s, run);
+    await nextTurn(s, WORKER, async (session) => {
+      const claim = await s.accept(ids.one!, session);
+      await s.call(session, "report_progress", { claim, progress: "blocked", blocker: "Which port?" });
+    });
+    s.endings.set(LEAD, "error");
+    assert.notEqual(await nextTurn(s, LEAD), null);
+    s.endings.delete(LEAD);
+    assert.notEqual(await nextTurn(s, LEAD), null);
+    await passes(s, 1);
+    assert.equal(s.workClaims.leaderStalled(run), null, "it was told once so far");
+    assert.notEqual(await nextTurn(s, LEAD), null);
+    await passes(s, 1);
+    assert.ok(s.workClaims.leaderStalled(run));
+  }));
+
+test("what its provider stopped before the owner named a session costs it none of its grace time, as a reviewer and as a worker", () =>
+  within({}, async (s) => {
+    const { run, ids } = await begun(s);
+    allow(s, run, { reviewers: "any", workers: [OTHER], replaceStopped: true, graceMinutes: 30 });
+    /** An hour of turns of its own that its provider stops. It stops those to come as well. */
+    const stops = async (session: string) => {
+      s.endings.set(session, "error");
+      for (let i = 0; i < 6; i++) {
+        await s.begin(session);
+        await s.end(session, "ended", { ended: "error" });
+        s.pass(10 * MINUTE);
+      }
+    };
+    /** After how many minutes the engine puts another in its place. Whoever is sent something reads it. */
+    const replaced = async (kind: string) => {
+      for (let minutes = 0; minutes < 60; minutes++) {
+        await s.timers();
+        if (acts(s, run).includes(kind as never)) return minutes;
+        for (const { to } of [...s.waiting]) await s.turn(to, s.read);
+        s.pass(MINUTE);
+      }
+      return null;
+    };
+    await nextTurn(s, WORKER);
+    await stops(WORKER2);
+    s.teamRuns.setAgent(ids.one!, WORKER2);
+    const worker = await replaced("replace-worker");
+    assert.ok(worker !== null && worker >= 29, `the worker after ${worker} minutes`);
+    await nextTurn(s, OTHER, async (session) => void (await s.complete(ids.one!, await s.accept(ids.one!, session), session)));
+    await stops(REVIEWER2);
+    s.teamRuns.setReviewer(ids.one!, REVIEWER2);
+    const reviewer = await replaced("replace-reviewer");
+    assert.ok(reviewer !== null && reviewer >= 29, `the reviewer after ${reviewer} minutes`);
+  }));
+
 test("a worker that went away with a message that may have reached it is replaced as one that is gone, and the message isn't sent again", () =>
   within({}, async (s) => {
     s.answers.set(WORKER, "uncertain");

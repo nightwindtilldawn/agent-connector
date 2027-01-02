@@ -40,7 +40,7 @@ It is offered only while some project coordinates. `list_tasks` says in that pro
 
 | Action | For |
 |---|---|
-| `status` | Your branches, what they meet, their hosted checks (which passed, still run and failed: only what ran for this very branch, and `unattributed` where a service doesn't say for which one others of its commit ran), the order to integrate in, and your news. While you review a task, also its branch and that one's hosted checks (`reviewing: true`), and nothing else of it: not whose it is, and nothing of the owner's own checks |
+| `status` | Your branches, what they meet, their hosted checks (which passed, still run and failed: only what ran for this very branch, and `unattributed` where a service doesn't say for which one others of its commit ran), the order to integrate in, and your news. While you review a task, also its branch and that one's hosted checks (`reviewing: true`), and nothing else of it: not whose it is, and nothing of the owner's own checks. A session that leads, or has a branch that meets that one, reads what it read before, without the name of a session whose work it reviews or could review: what `list_tasks` leaves out is left out of every answer here |
 | `register` | "I work on this branch", with the branches it depends on and the task it is for. For a branch another session registered only where you hold its task now, and name it |
 | `complete` / `reopen` | The branch is finished at exactly this commit, or it isn't any more |
 | `release` | You no longer work on it |

@@ -205,6 +205,8 @@ export interface TeamWakesDeps {
   freeDiskMb?: (project: string | null) => number | undefined;
   /** Whether the look at the session's folder before this delivery took too long, and it is better tried again (TeamBaselines.unseen). Asked last of all. */
   unseen?: (session: string) => boolean;
+  /** A wake-up of the session begins: what `unseen` still says of an earlier message to it is over. */
+  looksAnew?: (session: string) => void;
   /** When an agent's account may be used again, where its provider says so. Only a hint for when to ask (src/team-provider-stops.ts). */
   resets?: UsageResets;
   /**
@@ -571,6 +573,7 @@ export class TeamWakes {
         attempt: string;
       }>
     ).map((a) => Number.parseInt(a.attempt.slice(act.length), 10));
+    const stopped = this.db.prepare("SELECT 1 FROM turn_records WHERE id = ? AND session = ? AND ended IN ('usage-limit', 'error')");
     const raised = this.db.prepare("SELECT upto FROM team_wake_attempts WHERE cause = ? ORDER BY raised DESC LIMIT 1").get(row.seq) as
       | { upto: string }
       | undefined;
@@ -586,6 +589,7 @@ export class TeamWakes {
       state: row.state === "waiting" || out ? "coming" : row.state === "dropped" ? "withdrawn" : "told",
       at: Number(left ?? row.settled_at ?? row.at),
       turn: turns.length ? Math.max(...turns) : null,
+      askedBefore: turns.some((turn) => !stopped.get(turn, session)),
       after: { ...worked, turn: placeOf(row.state === "seen" ? row.upto : wake?.upto).turn },
     };
   }
@@ -1772,6 +1776,8 @@ export class TeamWakes {
     let leader: string | null = null;
     const flight: { read: number | null } = { read: null };
     this.inFlight.set(id, flight);
+    // What a look before somebody's earlier message said isn't this one's.
+    this.deps.looksAnew?.(recipient);
     let result: EngineSendResult;
     try {
       result = await this.deps.send(

@@ -50,10 +50,17 @@ const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
 
 /** How long a question to the project's coordinator that nobody answers keeps the leader that asked from being told again. */
 const ASKED_MS = 60 * 60_000;
-/** Whether words name a task by its whole id. One id can begin another: `r1-sort` and `r1-sort-command`. */
-const names = (words: string, id: string) => {
-  for (let at = words.indexOf(id); at >= 0; at = words.indexOf(id, at + 1))
-    if (!/[\w-]/.test(words[at - 1] ?? " ") && !/^-?\w/.test(words.slice(at + id.length, at + id.length + 2))) return true;
+/**
+ * Whether words name a task by its whole id. One id can begin another: `r1-sort`, `r1-sort.command`, `r1-sort--old`. So
+ * what goes on with a letter or a number, also after points and hyphens, isn't this one, and neither is a place where a
+ * longer id of the run stands (`ids`): a full stop can end a sentence and an id.
+ */
+const names = (words: string, id: string, ids: readonly string[]) => {
+  for (let at = words.indexOf(id); at >= 0; at = words.indexOf(id, at + 1)) {
+    const [before, after] = [words.slice(Math.max(0, at - 41), at), words.slice(at + id.length, at + id.length + 41)];
+    if (/[a-z0-9][._-]*$/i.test(before) || /^[._-]*[a-z0-9]/i.test(after)) continue;
+    if (!ids.some((other) => other.length > id.length && other.startsWith(id) && words.startsWith(other, at))) return true;
+  }
   return false;
 };
 
@@ -179,7 +186,7 @@ export class TeamOwed {
       if (!stall) this.stop(run, o, turns.last, at);
       return;
     }
-    const worked = told === null || told.turn === null || stopped !== null || this.worked(run.id, o, told.after);
+    const worked = told === null || !told.askedBefore || stopped !== null || this.worked(run.id, o, told.after);
     if (o.reason === "work-open" && told !== null && !stopped && worked !== null) {
       const waits = this.waitsOnChecks(run.id, o, told.after, at);
       if (waits !== false) return;
@@ -424,7 +431,7 @@ export class TeamOwed {
     for (const { trouble, told } of this.leftByLeader(run.id, run.leader, at)) {
       const turns = this.turnsSince(run.leader, told, trouble.at, undefined, at);
       const stopped = turns && this.stopOf(run.leader, turns.last, at);
-      if (!turns || givenUp(stopped) || !((unattended && told.turn === null) || stopped)) continue;
+      if (!turns || givenUp(stopped) || !((unattended && !told.askedBefore) || stopped)) continue;
       this.host.causes?.arise({ reason: trouble.cause, subject: trouble.subject, task: trouble.task }, null, run.id, {
         now: at,
         notBefore: turns.ended + TEAM_DEFAULTS.askAgainMs,
@@ -445,7 +452,7 @@ export class TeamOwed {
       .flatMap((trouble) => {
         const told = this.host.causes?.told?.({ reason: trouble.cause, record: trouble.subject }, leader, run);
         if (told?.state !== "told") return [];
-        const since = this.handedOn(run, leader, trouble.task, trouble.at, now);
+        const since = this.handedOn(run, leader, trouble.circle ?? [trouble.task], trouble.since, now);
         return since === null ? [] : [{ trouble, told: { ...told, at: Math.max(told.at, since) } }];
       });
   }
@@ -453,12 +460,13 @@ export class TeamOwed {
   /**
    * Since when what is wrong with a task is its leader's again, after it asked the project's coordinator about it, or
    * null while it is somebody else's: the coordinator's while the question is open, for an hour at the most, and the
-   * owner's while what the coordinator asked them because of it waits for them. 0 where it asked nothing. A question
-   * that names other tasks of the run and not this one isn't about it. What the coordinator asks the owner is because of
-   * it only by its own words: they name the task, or the answer to the leader names it, or they the leader's question, and
+   * owner's while what the coordinator asked them because of it waits for them. 0 where it asked nothing. `tasks`: the
+   * task, or all of a circle, which a question is about that names any of them. `from`: when it first went wrong, however
+   * often that was said since. A question that names other tasks of the run and none of these isn't about it. What the coordinator asks the owner is because of
+   * it only by its own words: they name such a task, or the answer to the leader names it, or they the leader's question, and
    * they name no other task of the run alone. That both came at one time says nothing: a coordinator asks for several runs.
    */
-  private handedOn(run: string, leader: string, task: string, from: number, now: number): number | null {
+  private handedOn(run: string, leader: string, tasks: readonly string[], from: number, now: number): number | null {
     const asked = this.rows<{ id: string; words: string; answer: string | null; by: string | null; at: number; settled: number | null }>(
       `SELECT id, words, answer, answered_session AS "by", created_at AS at, settled_at AS settled FROM team_coordination_requests
         WHERE run = ? AND session = ? AND state IN ('open', 'answered') AND created_at >= ?`,
@@ -467,8 +475,9 @@ export class TeamOwed {
       from,
     );
     if (!asked.length) return 0;
-    const others = this.rows<{ task: string }>("SELECT task FROM team_run_tasks WHERE run = ? AND task <> ?", run, task).map((t) => t.task);
-    const elsewhere = (words: string) => !names(words, task) && others.some((id) => names(words, id));
+    const ids = this.rows<{ task: string }>("SELECT task FROM team_run_tasks WHERE run = ?", run).map((t) => t.task);
+    const here = (words: string) => tasks.some((id) => names(words, id, ids));
+    const elsewhere = (words: string) => !here(words) && ids.some((id) => names(words, id, ids));
     let since = 0;
     for (const q of asked) {
       if (elsewhere(q.words)) continue;
@@ -485,7 +494,7 @@ export class TeamOwed {
       );
       for (const e of passed) {
         const named = (q.answer ?? "").includes(e.id.slice(0, 8)) || e.words.includes(q.id);
-        if (!names(e.words, task) && (!named || elsewhere(e.words))) continue;
+        if (!here(e.words) && (!named || elsewhere(e.words))) continue;
         if (e.decided === null) return null;
         since = Math.max(since, e.decided);
       }
@@ -508,7 +517,7 @@ export class TeamOwed {
     if (!leader || !this.host.causes?.told) return null;
     const now = this.host.clock();
     const left = this.leftByLeader(run, leader, now).flatMap(({ trouble, told }) => {
-      const turns = trouble.cause === "task-blocked" && told.turn !== null ? this.turnsSince(leader, told, trouble.at, undefined, now) : null;
+      const turns = trouble.cause === "task-blocked" && told.askedBefore ? this.turnsSince(leader, told, trouble.at, undefined, now) : null;
       return turns && !this.stoppedByProvider(leader, turns.last, now) ? [turns.ended] : [];
     });
     return left.length ? { at: Math.min(...left) } : null;

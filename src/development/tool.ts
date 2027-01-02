@@ -2,6 +2,7 @@
 // and integration.ts. It starts no turn, sends no message and touches no checkout, and it is offered only while the
 // owner lets agents take part in some project.
 import type { AgentTool, ToolCall } from "../messaging/agent-tools.ts";
+import type { AgentCaller } from "../working-claims.ts";
 import { callerOf } from "../working-claims-tools.ts";
 import { type Development, TAKE_OVER } from "./development.ts";
 import { DevelopmentError } from "./settings.ts";
@@ -39,6 +40,15 @@ const UNHEARD =
   "This was sent to the session in notHeardBy. Nobody can say whether it arrived, and that session hasn't read it. It isn't sent there again. Whoever leads sees to it that the session goes on, or that another one takes the task.";
 /** With the checks of a branch whose commit has runs that name no branch. */
 const UNATTRIBUTED = "Other checks ran of this commit, and their service doesn't say for which branch. They aren't counted here, and may be this branch's.";
+/** In the place of a session whose work the caller reviews, or could. */
+const NOT_TOLD = "(not told: you review this session's work, or can)";
+/** The same answer without the names of these sessions, wherever it has one. */
+function without(names: readonly string[], value: unknown): unknown {
+  if (typeof value === "string") return names.reduce((text, name) => text.replaceAll(name, NOT_TOLD), value);
+  if (Array.isArray(value)) return value.map((v) => without(names, v));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, without(names, v)]));
+}
 const next = ({ kind, facts, notHeardBy }: NoticeView) => (notHeardBy ? UNHEARD : facts.heldBy === null ? NOBODYS : NEXT[kind]);
 
 const short = (b: BranchView) => ({
@@ -62,8 +72,26 @@ const integration = (i: IntegrationView, whole = false) => ({
   }),
 });
 
-export function developmentTool(development: Development, refused: (call: Pick<ToolCall, "principal">, why: string) => void): AgentTool {
+/** `anonymous`: the tasks whose holder list_tasks doesn't tell the caller either, since it could review them (WorkClaims.anonymousTo). */
+export function developmentTool(
+  development: Development,
+  refused: (call: Pick<ToolCall, "principal">, why: string) => void,
+  anonymous: (caller: AgentCaller, project: string) => ReadonlySet<string> = () => new Set(),
+): AgentTool {
   const { branches, integrations, notices } = development;
+
+  /** Whose work a review is of is never told to who reviews it, also where that session leads, or has a branch that meets it. */
+  const unnamed = (caller: AgentCaller, { project, session }: { project: string; session: string }, answer: object): object => {
+    const tasks = new Set([...anonymous(caller, project), ...branches.reviewing(project, session)]);
+    const names = tasks.size ? branches.workersOf(project, tasks).filter((name) => name !== session) : [];
+    // The longest first: one name can begin another.
+    return names.length
+      ? (without(
+          names.sort((a, b) => b.length - a.length),
+          answer,
+        ) as object)
+      : answer;
+  };
 
   /**
    * What concerns the caller: its own branches with what they meet and are combined in, and for a session that leads, all
@@ -199,7 +227,9 @@ export function developmentTool(development: Development, refused: (call: Pick<T
       const action = call.args.action as Action;
       try {
         if (!ACTIONS.includes(action)) throw new DevelopmentError("invalid", `The action is one of ${ACTIONS.join(", ")}.`);
-        return { ok: true, ...(await act(call, action)) };
+        const caller = callerOf(call);
+        const as = branches.admitted(caller);
+        return { ok: true, ...unnamed(caller, as, await act(call, action)) };
       } catch (error) {
         if (!(error instanceof DevelopmentError)) throw error;
         if (error.code === "refused") refused(call, action);

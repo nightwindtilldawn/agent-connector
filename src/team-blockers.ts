@@ -56,6 +56,7 @@ interface BlockerRow {
   circle: number;
   anew: number;
   news: number;
+  first_seq: number;
 }
 
 /** What a worker waits for now. */
@@ -66,6 +67,8 @@ export interface Blocker {
   on: string | null;
   /** When it was reported last. */
   at: number;
+  /** When it was reported first. */
+  since: number;
   /**
    * Who is to act on it. `owner`: the leader answered and it came back, or was told of others before (`answered`), or
    * the task it names waits for this one (`circular`). `nobody`: the run has no leader but the worker itself.
@@ -338,6 +341,7 @@ export function blockerOf(db: Db, t: Task): Blocker | null {
     subject: row.subject as string,
     on: row.waits_on,
     at: Number(row.at),
+    since: Number((db.prepare("SELECT at FROM work_events WHERE seq = ?").get(row.first_seq) as { at: number } | undefined)?.at ?? row.at),
     to: why === null ? "run-leader" : why === "no-leader" ? "nobody" : "owner",
     why,
   };

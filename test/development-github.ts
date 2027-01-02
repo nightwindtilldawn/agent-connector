@@ -21,6 +21,8 @@ interface Run {
   attempts: Job[][];
   at: number;
   version: number;
+  /** Set: what GitHub says of the run itself while it goes on, whatever its jobs listed so far say. */
+  going?: string;
 }
 
 export const REPOSITORY = "example/project";
@@ -57,6 +59,12 @@ export class FakeGithub {
   /** The jobs of its last attempt are now these. */
   now(run: Run, jobs: Job[]) {
     run.attempts[run.attempts.length - 1] = jobs;
+    run.version++;
+  }
+  /** The run goes on, or with null it is over, with the jobs it has. */
+  goes(run: Run, going: string | null) {
+    if (going === null) delete run.going;
+    else run.going = going;
     run.version++;
   }
   again(run: Run, jobs: Job[]) {
@@ -101,7 +109,7 @@ export class FakeGithub {
 
   private shape(r: Run) {
     const jobs = r.attempts.at(-1)!;
-    const open = jobs.some((j) => !j.conclusion);
+    const open = r.going !== undefined || jobs.some((j) => !j.conclusion);
     return {
       ...{
         id: r.id,
@@ -112,7 +120,7 @@ export class FakeGithub {
         run_attempt: r.attempts.length,
         html_url: `https://github.com/${REPOSITORY}/actions/runs/${r.id}`,
       },
-      status: open ? "in_progress" : "completed",
+      status: open ? (r.going ?? "in_progress") : "completed",
       conclusion: open ? null : jobs.some((j) => j.conclusion === "failure") ? "failure" : "success",
       updated_at: `${new Date(r.at).toISOString()}${r.version}`,
       run_started_at: new Date(r.at).toISOString(),
