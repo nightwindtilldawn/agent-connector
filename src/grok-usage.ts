@@ -15,7 +15,7 @@ export function cursorQuota(reading: NonNullable<NativeReleaseView["weeklyAllowa
   const { observedAt, validUntil, historyUntil = validUntil, usedPercent, resetAt } = reading;
   const freshUntil = Math.min(validUntil, historyUntil, resetAt, observedAt + cursorCacheLifetime);
   const stale = now >= freshUntil;
-  const staleNotice = "Check Plan & Usage in Cursor for current limits.";
+  const staleNotice = "Open Grok Bot to update this cache. For current limits, check Plan & Usage in Cursor.";
 
   return {
     agent: CURSOR_AGENT,

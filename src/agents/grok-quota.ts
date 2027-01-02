@@ -167,6 +167,7 @@ export const grokQuota = (fetchImpl: typeof fetch = fetch): QuotaReader => ({
         windows: [],
         observedAt: null,
         source: "Grok CLI billing",
+        renewalPending: true,
         error: "Grok CLI renews its sign-in the next time it runs; the credits update then.",
       };
     }

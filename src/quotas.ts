@@ -71,6 +71,8 @@ export interface QuotaReading {
   balanceRecordError?: string;
   /** Why the last read failed; the windows shown are then older ones. */
   error?: string;
+  /** The client has to renew its own sign-in before another read can be made. */
+  renewalPending?: boolean;
 }
 
 export interface QuotaReader {
@@ -144,7 +146,7 @@ export class Quotas extends EventEmitter {
       this.readings.delete(agent);
     } else if (reading.error && !reading.windows.length && !reading.balances && (before?.windows.length || before?.balances)) {
       // A failed read keeps the windows last seen, saying why they are old.
-      this.readings.set(agent, { ...before, error: reading.error });
+      this.readings.set(agent, { ...before, error: reading.error, renewalPending: reading.renewalPending });
     } else {
       this.readings.set(agent, reading);
     }

@@ -1,6 +1,6 @@
 // Plan limits: how much of each agent's usage windows is spent and when they reset.
 import { useEffect, useState } from "react";
-import { dashboardReadings, limitLevel, quotaName, resetsIn } from "./activity.ts";
+import { dashboardReadings, limitLevel, otherGrokStatus, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api, ApiReadError, ApiWriteError, type QuotaReading, type QuotaWindow, type Session } from "./api.ts";
 import { useCurrentQuotas } from "./currentQuotas.ts";
@@ -146,7 +146,7 @@ export function LimitsPanel({
         <PlanReading key={q.agent} q={q} unavailable={unavailable} />
       ))}
       {!!other.length && (
-        <Disclosure summary="Other Grok accounts" meta={other.some((q) => q.error) ? "Refresh failed" : undefined}>
+        <Disclosure summary="Other Grok accounts" meta={otherGrokStatus(other)}>
           {other.map((q) => (
             <PlanReading key={q.agent} q={q} unavailable={unavailable} />
           ))}
@@ -174,7 +174,9 @@ function PlanReading({ q, unavailable }: { q: QuotaReading; unavailable: boolean
         </div>
       ))}
       {q.notice && <p className="muted small">{q.notice}</p>}
-      {q.error && <Notice tone="danger">{q.windows.length || q.balances?.length ? `Showing older numbers. ${q.error}` : q.error}</Notice>}
+      {q.error && (
+        <Notice tone={q.renewalPending ? "warning" : "danger"}>{q.windows.length || q.balances?.length ? `Showing older numbers. ${q.error}` : q.error}</Notice>
+      )}
       {!q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
       {q.observedAt != null && (
         <p className="muted small" title={q.source}>

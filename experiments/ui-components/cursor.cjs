@@ -36,6 +36,30 @@ module.exports=async({run,wait,shot,sleep,w,label})=>{
       process.send("cursor-old");
       await wait(panel+"?.innerText.includes('Stale · 0% used') && !"+panel+".innerText.includes('100% remaining')");
     }
+    if(stale){
+      await run(q(".manage-back")+".click()");
+      const allowance="Array.from(document.querySelectorAll('.usage-workspace button, .usage-workspace label')).find(b=>b.textContent.trim()==='Allowances')";
+      await wait("!!"+allowance);
+      await run(allowance+".click()");
+      const summary=q(".usage-workspace .limits summary");
+      await wait(summary+"?.innerText.includes('Other Grok accounts')");
+      if(label!=="baseline")await wait(summary+"?.innerText.includes('CLI renewal pending · Bot stale')");
+      await run(summary+".scrollIntoView({block:'center'})");
+      await shot(name+"-allowances");
+      await run(summary+".click()");
+      await run(summary+".scrollIntoView({block:'start'})");
+      if(await run("document.documentElement.scrollWidth>window.innerWidth+1"))throw Error("Allowance overflow");
+      await shot(name+"-expanded");
+      if(label!=="baseline" && width===610){
+        const rows="Array.from(document.querySelectorAll('.usage-workspace .limits-agent')).filter(e=>/Cursor|SuperGrok/.test(e.querySelector('strong')?.textContent))";
+        await wait(rows+".length===2 && "+rows+".every(e=>e.innerText.includes('Stale · 0% used') && !e.querySelector('[role=progressbar],progress'))");
+        process.send("cursor-updated");
+        await wait(rows+".every(e=>e.innerText.includes('99% remaining')) && "+summary+".innerText.includes('CLI renewal pending') && !"+summary+".innerText.includes('Bot stale')");
+        await shot(name+"-refreshed");
+        process.send("cursor-old");
+        await wait(summary+".innerText.includes('Bot stale')");
+      }
+    }
     await w.loadURL(process.env.UI_PREVIEW_ORIGIN+"/strip.html");
     await wait(hud+"?.title.includes('"+(before||stale?"allowance unavailable":"75% left")+"')");
     await run(hud+".click()");

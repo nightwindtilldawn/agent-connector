@@ -335,7 +335,9 @@ const synthetic = (agent, account, observedAt, source, accountSignal) => ({
   everyMs: 60_000,
   read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source, ...(args["agents-only"] && agent==="codex" && {windows:exampleCodex}),
     ...(args["agents-only"] && agent==="claude" && {windows:exampleClaude}),
-    ...(args["agents-only"] && agent==="grok" && {error:"Synthetic offline reading",windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
+    ...(args["agents-only"] && agent==="grok" && {...(process.env.UI_PREVIEW_CURSOR==="stale"
+      ? {error:"Grok CLI renews its sign-in the next time it runs; the credits update then.",renewalPending:true}
+      : {error:"Synthetic offline reading"}),windows:[{id:"week",name:"Weekly",short:"Week",usedPercent:42,resetAt:null,windowSeconds:null}]}) }),
 });
 const wallet = {
   agent:"deepseek",everyMs:60_000,read:async()=>({agent:"deepseek",source:"Example balances",observedAt:Date.now(),windows:[],balances:[
@@ -347,7 +349,9 @@ const quotas = new Quotas(
     synthetic("claude", { label: "owner@example.com", plan: "Max" }, Date.now() - 4 * 60_000, "Claude Code engine", "extraOff"),
     synthetic("codex", { label: "owner@example.com", plan: "Plus" }, Date.now() - 2 * 86_400_000, "Codex's last session"),
     synthetic("grok", { label: "owner@example.com" }, Date.now() - 60_000, "Grok CLI billing"),
-    ...(process.env.UI_PREVIEW_USAGE ? [synthetic("grok-bot", {}, null, "Grok Bot cache")] : []),
+    ...(process.env.UI_PREVIEW_USAGE ? [process.env.UI_PREVIEW_CURSOR === "stale"
+      ? (await import("../../src/agents/grok-bot.ts")).grokBotQuota()
+      : synthetic("grok-bot", {}, null, "Grok Bot cache")] : []),
   ],
   dir,
 );
