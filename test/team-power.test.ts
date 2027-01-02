@@ -179,7 +179,8 @@ const SEEN: Record<string, { value(c: Cast): string; inRun: string[]; after: str
   "WORKER's report": { value: () => WORDS.summary, inRun: [LEAD, REVIEWER], after: [REVIEWER, REVIEWER2, EX_WORKER] },
   "WORKER's evidence": { value: () => WORDS.evidence, inRun: [LEAD, REVIEWER], after: [REVIEWER, REVIEWER2, EX_WORKER] },
   "why EX_WORKER gave its task back": { value: () => WORDS.release, inRun: [], after: [] },
-  ...Object.fromEntries(EVERYONE.map((of) => [`the name ${of}`, { value: () => `"${of}"`, inRun: of === WORKER ? [LEAD] : [], after: [] }])),
+  // Of the task's holder, and of the one an open task is kept for (`overseen.holder`, `overseen.reservedFor`).
+  ...Object.fromEntries(EVERYONE.map((of) => [`the name ${of}`, { value: () => `"${of}"`, inRun: of === WORKER || of === WORKER2 ? [LEAD] : [], after: [] }])),
   ...Object.fromEntries(
     [LEAD, REVIEWER, REVIEWER2, EX_LEADER, EX_WORKER, EX_REVIEWER, OTHER, REVOKED].map((of) => {
       const live = of === EX_LEADER || of === EX_REVIEWER || of === REVOKED ? [] : [of];
