@@ -207,6 +207,8 @@ export interface TeamAnswers {
   own?: Record<string, LeaderTalk | null>;
   /** The project's coordinator and its authority, where workstreams run independently; null from an engine without it. */
   coordination?: CoordinationView | null;
+  /** That couldn't be read: what the coordinator asks the owner may be waiting, and isn't known. */
+  coordinationUnread?: true;
 }
 
 /** One session the owner could write to from the Team page, as the engine lists it now (src/team-recipient.ts). */
@@ -546,6 +548,8 @@ export interface TeamPageData {
   coordinator?: { session: string; designation: string } | null;
   /** What the engine answered of the coordinator's authority, acts and requests; null or left out where it doesn't say. */
   coordination?: CoordinationView | null;
+  /** That couldn't be read: what the coordinator asks the owner may be waiting, and isn't known. */
+  coordinationUnread?: true;
   /** Every session with a live role in this project, listed by its agent now or not. */
   holders: string[];
   /** Each live role in this project: who holds it, what it is called, and the workstream it is for (null: the whole project). Left out by data from before the Team room. */

@@ -391,7 +391,8 @@ which the owner reads. It gets a turn whenever a plan is decided and whenever a 
   goal's words keeps it.
 - **While the run goes on.** The overview has a "Without asking" section. Opened, it reads how the policy stands,
   what it allows, and each step taken under it with Agent Connector's reason. The owner can change it, name
-  stand-ins for a worker and for the leader, or withdraw it.
+  stand-ins for a worker and for the leader, or withdraw it. Where a later read fails, the section says "not updated"
+  beside its title and when it was read, and reads again every 5 seconds until it is answered.
 - **How it stands, in one word.** "Allowed", "Paused" (the run is paused, and it goes on when the run does), "Used up"
   (every step was taken), "Time passed", "Withdrawn", "Run ended", or "Off" where nothing was ever allowed. The word
   is there before the section is opened: the runs' answer carries it (`autonomy` below).

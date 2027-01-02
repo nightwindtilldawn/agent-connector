@@ -181,6 +181,7 @@ import { CanLead, TeamAutonomy } from "./TeamAutonomy.tsx";
 import { CoordinatorRequests, CoordinatorWho, coordinatorAsks, namesOf, ProjectTurns } from "./TeamCoordinator.tsx";
 import { TeamActivity } from "./TeamActivity.tsx";
 import { TeamOvernight } from "./TeamOvernight.tsx";
+import { overnightTold } from "./team-overnight-view.ts";
 import { TeamReport } from "./TeamReport.tsx";
 import { TeamWorkers } from "./TeamWorkers.tsx";
 import {
@@ -218,7 +219,7 @@ import { OrganizationPanel, OrganizeSetting } from "./SessionOrganization.tsx";
 import { ClaimsChange } from "./TeamSetting.tsx";
 import { CLAIMS_OFF_IN_ROOM } from "./team-setup.ts";
 import { ORGANIZE_SETTING, waitingGroups } from "./session-places.ts";
-import { watchQuery } from "./watchQuery.ts";
+import { askAgain, watchQuery } from "./watchQuery.ts";
 import "./team.css";
 
 type Props = {
@@ -272,8 +273,6 @@ const browser = (): Storage | undefined => {
 
 /** How long one read of the team is waited for. One that takes longer counts as not answered, and the page says so. */
 const READ_PATIENCE = 30_000;
-/** How often the team is read again by itself while the last read wasn't answered: nothing is sent or changed until one is. */
-const STALE_RETRY = 5_000;
 
 const STATE: Record<PageState, string> = {
   "no-run": "No Team run",
@@ -757,12 +756,10 @@ export function TeamPage({
       stop();
     };
   }, [changes, project.id, refresh]);
-  // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself.
-  useEffect(() => {
-    if (fresh !== "stale") return;
-    const timer = setInterval(() => refresh.dispatchEvent(new Event("change")), STALE_RETRY);
-    return () => clearInterval(timer);
-  }, [fresh, refresh]);
+  // While the last read wasn't answered nothing is sent or changed from here, so the page asks again by itself. So it
+  // does while only what the coordinator asks the owner couldn't be read.
+  const unanswered = fresh === "stale" || data?.coordinationUnread === true;
+  useEffect(() => (unanswered ? askAgain(() => refresh.dispatchEvent(new Event("change"))) : undefined), [unanswered, refresh]);
 
   /** Whatever the answer, the page reads its data again: it shows what is true now. */
   const send = useCallback(
@@ -1549,7 +1546,7 @@ export function TeamPage({
         )}
         <section aria-label="Needs you">
           <h2>{owed ? `Needs you (${owed})` : "Needs you"}</h2>
-          {owed === 0 && !asking.said ? (
+          {owed === 0 && !asking.said && !(overview && data.coordinationUnread) ? (
             <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
           ) : (
             <div className="ui-stack">
@@ -1626,7 +1623,15 @@ export function TeamPage({
           />
         )}
         {/* What would stop the run if nobody were there, read beside what the run may do without asking. */}
-        {data.run && data.run.state !== "ended" && !sample && <TeamOvernight key={`overnight:${data.run.id}`} run={data.run.id} nameOf={nameOf} />}
+        {data.run && data.run.state !== "ended" && !sample && (
+          <TeamOvernight
+            key={`overnight:${data.run.id}`}
+            run={data.run.id}
+            running={data.run.state === "running" && !data.pausedAll}
+            told={overnightTold(data)}
+            nameOf={nameOf}
+          />
+        )}
         {/* The project's report stays after a run ends: that is when a night's run is read. */}
         {data.run && !sample && <TeamReport key={`report:${data.project}`} project={data.project} />}
         {!independent && <UnresolvedDeliveries {...shared} openSession={openSession} />}

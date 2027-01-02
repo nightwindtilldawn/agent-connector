@@ -735,6 +735,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     // owner writes to about the project as a whole.
     coordinator: coordination?.coordinator ? { session: coordination.coordinator.session, designation: coordination.coordinator.designation } : null,
     coordination,
+    ...(answers.coordinationUnread && { coordinationUnread: true as const }),
     candidates: answers.candidates?.map((c) => c.session) ?? null,
     recipients: answers.recipients ?? null,
     holders: rolesHeld(board, project),

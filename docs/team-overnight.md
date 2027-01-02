@@ -112,10 +112,14 @@ Three places, and no other:
 
 - **The owner's Team page**, for a run that hasn't ended: "Before you leave", between "Without asking" and the
   report. What stops the run now, what comes by the clock and what couldn't be told are always shown. What would
-  stop it if it happened, and what was looked at, open on request. "Check again" reads it again. Where that read
-  fails, the title says "Couldn't be read", and one notice says why, with "Try again" in it, also while the section
-  is closed. What was read before stays, said as what was read at its time: no line of it says "Now" or has the
-  colour of a state.
+  stop it if it happened, and what was looked at, open on request. The title says when it was read ("Nothing stops it
+  now · read at 21:04"), since it is all that shows while the section is closed. It is read again when something the
+  check goes by changes on the page (the run's state, its policy, its leader, a session that opened or closed, a
+  task, a wake-up, a prompt), every 30 seconds while the section is open and the run goes on, and with "Check
+  again". Time alone changes some lines, such as a wait that becomes overdue: a closed section may be behind on those,
+  and its time says by how much. Where a read fails, it is tried again every 5 seconds, the title says "Couldn't be
+  read", and one notice says why, with "Try again" in it, also while the section is closed. What was read before
+  stays, said as what was read at its time: no line of it says "Now" or has the colour of a state.
 - **The route above**, beside the run's other routes and under their rules: the desktop app and the owner's signed-in
   browser. A browser is told a session's identity only where the page it reads may show that session. A run that
   doesn't exist answers 404.
@@ -147,7 +151,7 @@ These are how the parts behave together when nobody is there. The check says eac
 - **A session in several runs.** The check reads the wake-ups of its own run, and an earlier run's only where a
   wake-up of its own run waits behind it. Where something of this run waits for a session and no wake-up of this run
   stands for it yet, the check doesn't look at what holds that session's wake-ups in other runs.
-- The check reads a moment. It doesn't follow the run, and it isn't read again by itself.
+- The check reads a moment, and says which. The route follows nothing: only the page reads it again by itself.
 - It doesn't know what the agents' own clients will do: a sign-in that ends in the night, or a provider's limit.
 
 ## Tests
@@ -163,7 +167,8 @@ These are how the parts behave together when nobody is there. The check says eac
   wait ends at its CI result, the leader takes a worker under a delegation and goes away, a session that knows the
   work takes over, a review is held and an arbiter rules, and a request waits for the coordinator. The night then
   brings what the check said and nothing it didn't.
-- `test/team-overnight-view.test.ts`: how the Team page groups the lines, and what it says after a read that failed.
+- `test/team-overnight-view.test.ts`: how the Team page groups the lines, what it says after a read that failed, and
+  what makes it read the check again.
 
 ## Where it is
 

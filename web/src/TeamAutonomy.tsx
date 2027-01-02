@@ -8,10 +8,14 @@ import { api } from "./api.ts";
 import {
   type AutonomyDraft,
   AUTONOMY_FORM,
+  AUTONOMY_UNREAD,
   autonomyActs,
   autonomyAllows,
+  autonomyKept,
+  autonomyRead,
   autonomyState,
   autonomyStatus,
+  autonomyTitle,
   draftOf,
   draftStays,
   handoffLines,
@@ -24,6 +28,7 @@ import {
   writeOf,
 } from "./team-autonomy-view.ts";
 import { clock } from "./team-view.ts";
+import { askAgain } from "./watchQuery.ts";
 import { Actions, Badge, Button, CardHelp, CardSection, Checkbox, Disclosure, FieldMessage, Notice, NumberField, Select } from "./ui/index.ts";
 
 type View = Awaited<ReturnType<typeof api.teamAutonomy>>;
@@ -80,7 +85,8 @@ export function TeamAutonomy(props: Props) {
 }
 
 function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) {
-  const [view, setView] = useState<View>();
+  const [reading, setReading] = useState(AUTONOMY_UNREAD);
+  const { view, unread } = reading;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // What the owner changed in the form, with whether the policy it was opened over stood then.
@@ -88,7 +94,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
   // The latest that was asked. An answer to anything before it is out of date and is dropped.
   const asked = useRef(0);
   const take = (next: View, changed: boolean) => {
-    setView(next);
+    setReading((last) => autonomyRead(last, { view: next, at: Date.now() }));
     // A plain re-read of the same policy is not a discard. Never carry choices over a change of authority.
     if (changed || !draftStays(view, next)) setDraft(undefined);
   };
@@ -104,17 +110,21 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
       if (changed) onChange?.();
     } catch (e) {
       setError((e as Error).message);
+      if (!changed) setReading((last) => autonomyRead(last, null));
     } finally {
       setBusy(false);
     }
   };
   const refresh = () => act(() => api.teamAutonomy(run.id), false);
-  // Read again by itself: nothing is disabled meanwhile, and one that fails leaves what is shown for the next.
+  // Read again by itself: nothing is disabled meanwhile, and one that fails leaves what is shown for the next, marked
+  // as not updated until then.
   const again = async () => {
     if (busy) return;
     const mine = ++asked.current;
     const next = await api.teamAutonomy(run.id).catch(() => null);
-    if (next && mine === asked.current && next.run === run.id) take(next, false);
+    if (mine !== asked.current) return;
+    if (!next) setReading((last) => autonomyRead(last, null));
+    else if (next.run === run.id) take(next, false);
   };
   const latest = useRef(again);
   useEffect(() => {
@@ -138,6 +148,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
   const brief = run.autonomy;
   const state = autonomyState(view ? view.why : brief === null ? "none" : brief?.why);
   const order = view && successionLines(view, nameOf);
+  const kept = autonomyKept(reading, clock);
   // Once it is read, it is read again when the page learns that it stands otherwise: the run was paused, its time
   // passed, a step was taken, another session leads, or a session opened or closed.
   const told = JSON.stringify([brief?.why, brief?.revision, brief?.actsUsed, presences]);
@@ -151,6 +162,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
     const timer = setInterval(() => void latest.current(), REREAD);
     return () => clearInterval(timer);
   }, [open]);
+  useEffect(() => (unread ? askAgain(() => void latest.current()) : undefined), [unread]);
   // A form changed over a policy that stood is dropped once that policy is withdrawn or its time passes: saving it
   // would put back everything that ended. The form then opens empty, and the engine refuses the earlier one anyway.
   const stands = policyStands(policy, Date.now());
@@ -172,7 +184,7 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
   const offered = (list: "workers" | "standby") => [...sessions, ...form[list].filter((s) => !sessions.includes(s))];
   return (
     <div ref={box} style={{ overflowWrap: "anywhere" }}>
-      <Disclosure section summary="Without asking" meta={state?.label ?? "Not read yet"}>
+      <Disclosure section summary="Without asking" meta={autonomyTitle(state, reading)}>
         <CardHelp>
           Off until you allow it. What you allow has an end, and each step taken under it is listed here. The run's turn limit stays yours to set, and nothing
           here spends anything: each provider's own billing settings still decide that.
@@ -183,6 +195,11 @@ function Panel({ run, sessions, presences, nameOf, disabled, onChange }: Props) 
           </Button>
         </Actions>
         {error && <Notice tone="danger">{error}</Notice>}
+        {kept && (
+          <Notice tone="warning" title="Not updated">
+            {kept}
+          </Notice>
+        )}
         {view && status && (
           <>
             <CardSection>

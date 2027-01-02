@@ -58,6 +58,27 @@ export function autonomyState(why: AutonomyView["why"] | undefined): { label: st
   return { label: why === "withdrawn" ? "Withdrawn" : why === "run-ended" ? "Run ended" : "Off", tone: "neutral" };
 }
 
+/** What the panel last read, when, and whether a read after it failed: then it may no longer be so. */
+export interface AutonomyReading {
+  view: AutonomyView | undefined;
+  at: number;
+  unread: boolean;
+}
+export const AUTONOMY_UNREAD: AutonomyReading = { view: undefined, at: 0, unread: false };
+
+/** The reading after an answer, or after a read that failed (null): what was read before is kept, and marked. */
+export const autonomyRead = (last: AutonomyReading, answer: { view: AutonomyView; at: number } | null): AutonomyReading =>
+  answer ? { ...answer, unread: false } : { ...last, unread: last.view !== undefined };
+
+/**
+ * The words beside the panel's title, in view while it is closed, and the sentence over what it holds once a read of
+ * it failed. Without one the panel would show a policy that was withdrawn or a leader that came back as it was.
+ */
+export const autonomyTitle = (state: ReturnType<typeof autonomyState>, reading: AutonomyReading) =>
+  (state?.label ?? "Not read yet") + (reading.unread ? " · not updated" : "");
+export const autonomyKept = (reading: AutonomyReading, time: (at: number) => string): string | null =>
+  reading.unread ? `What is shown here was read at ${time(reading.at)} and may no longer be so. It is read again by itself.` : null;
+
 /**
  * The sessions a run would pass to, in the order they are tried, each with why it would be passed over now, or null
  * where the engine gave no reading or it passes to nobody. The order is the engine's own, never the page's.

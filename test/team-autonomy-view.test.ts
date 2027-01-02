@@ -25,10 +25,15 @@ import {
   allowedForStands,
   allowedKept,
   AUTONOMY_FORM,
+  AUTONOMY_UNREAD,
+  type AutonomyReading,
   autonomyActs,
   autonomyAllows,
+  autonomyKept,
+  autonomyRead,
   autonomyState,
   autonomyStatus,
+  autonomyTitle,
   draftOf,
   draftStays,
   firstPolicy,
@@ -361,6 +366,26 @@ test("how what is allowed stands has one word for each state, and what the owner
     "Run ended",
   ]);
   assert.equal(said(undefined), undefined, "an engine that doesn't say is not said to be off");
+});
+
+test("what was read of a policy is marked once a read after it failed, with its time, and the mark goes with the next answer", () => {
+  const title = (r: AutonomyReading) => autonomyTitle(autonomyState(r.view?.why), r);
+  // Nothing was read yet: a failure has nothing to mark.
+  let reading = autonomyRead(AUTONOMY_UNREAD, null);
+  assert.deepEqual([title(reading), autonomyKept(reading, time)], ["Not read yet", null]);
+  reading = autonomyRead(reading, { view: view(), at: 2 * HOUR });
+  assert.deepEqual([title(reading), autonomyKept(reading, time)], ["Allowed", null]);
+  reading = autonomyRead(reading, null);
+  assert.equal(title(reading), "Allowed · not updated");
+  assert.match(autonomyKept(reading, time) ?? "", /read at t2 and may no longer be so/);
+  // It fails again: still as of when it was read.
+  assert.match(autonomyKept(autonomyRead(reading, null), time) ?? "", /read at t2/);
+  reading = autonomyRead(reading, { view: view({ stands: false, why: "withdrawn" }), at: 3 * HOUR });
+  assert.deepEqual([title(reading), autonomyKept(reading, time)], ["Withdrawn", null]);
+  // The panel marks a read by itself that failed, shows both, and asks again until one is answered.
+  assert.match(panel, /if \(!next\) setReading\(\(last\) => autonomyRead\(last, null\)\)/);
+  assert.match(panel, /meta=\{autonomyTitle\(state, reading\)\}/);
+  assert.match(panel, /unread \? askAgain\(/);
 });
 
 test("whom a run would pass to is said in the engine's order with what each lacks, and a reader is named no session it isn't told of", () => {

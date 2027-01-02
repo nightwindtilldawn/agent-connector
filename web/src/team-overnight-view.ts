@@ -2,6 +2,7 @@
 // lines, put as status lines, with what stops the run first. Nothing of the browser is in here. It reads the
 // engine's answer and decides nothing: every sentence is the engine's, and so is the order.
 import type { OvernightLine, OvernightPart, OvernightReadiness } from "../../src/api-types.ts";
+import type { TeamPageData } from "./team-contract.ts";
 
 export type OvernightTone = "danger" | "warning" | "info" | "neutral" | "success";
 export interface OvernightRow {
@@ -66,6 +67,23 @@ export function overnightRead(
   return { ...panel, reading: false };
 }
 
+/**
+ * What the page knows of a run that the check goes by: one text, which changes when any of it does, so the check is
+ * read again then. Turns taken are left out, except that the limit was reached: with them it would be read at every turn.
+ */
+export const overnightTold = (data: TeamPageData): string =>
+  JSON.stringify([
+    data.run && [data.run.state, data.run.turnLimit, data.run.turnsUsed >= data.run.turnLimit],
+    [data.pausedAll, data.messaging, data.leader?.designation, data.leader?.lacks, data.needsPlan, data.plans.map((p) => [p.revision, p.state])],
+    data.run?.autonomy && [data.run.autonomy.why, data.run.autonomy.revision],
+    data.sessions.map((s) => [s.session, s.open]),
+    data.tasks.map((t) => [t.id, t.column, t.reviewer, t.holder]),
+    Object.values(data.taskStates ?? {}).map((w) => [w.task, w.waits, w.listed?.reason, w.background?.until]),
+    (data.wakes ?? []).map((w) => [w.id, w.state, w.hold]),
+    data.permissions.map((p) => p.id),
+    data.coordination?.escalations.map((e) => [e.id, e.state]),
+  ]);
+
 /** Why a read failed, in words: a request that got no answer at all fails with the browser's own, which say nothing here. */
 export const overnightFailure = (error: unknown): string =>
   error instanceof TypeError ? "Agent Connector didn't answer." : error instanceof Error && error.message ? error.message : "The check couldn't be read.";
@@ -87,7 +105,8 @@ export function overnightShown(
   if (!check) return { meta: panel.reading ? "Checking" : "Not checked", badge: null, kept: null };
   const verdict = overnightVerdict(check);
   const at = time(check.at);
-  if (!panel.stale) return { meta: verdict.text, badge: { tone: verdict.tone, text: `${verdict.text} at ${at}` }, kept: null };
+  // The title is all that is in view while the section is closed: a state without its time would be read as of now.
+  if (!panel.stale) return { meta: `${verdict.text} · read at ${at}`, badge: { tone: verdict.tone, text: `${verdict.text} at ${at}` }, kept: null };
   return {
     meta: panel.reading ? "Checking" : "Couldn't be read",
     badge: { tone: "neutral", text: `Read at ${at}: ${verdict.text}` },

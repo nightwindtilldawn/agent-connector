@@ -21,9 +21,10 @@ import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
+import { watchDashboard } from "./dashboard.ts";
 import { pageTitle, waitingRows } from "./waiting.ts";
 import { Sidebar, useSidebarPreferences, WIDTH } from "./Sidebar.tsx";
-import { Button, CopyField, Dialog, Disclosure } from "./ui/index.ts";
+import { Button, CopyField, Dialog, Disclosure, Notice } from "./ui/index.ts";
 import { paneLayout, RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
@@ -207,31 +208,29 @@ export function App() {
   const [, tick] = useState(0);
 
   const [changes] = useState(() => new EventTarget());
+  const [heldUnread, setHeldUnread] = useState(false);
   useEffect(
     () =>
-      watchQuery(
-        changes,
-        () => Promise.all([signals.snapshot(), api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.held().catch(() => null)]),
-        ([arrivals, s, t, r, h, m]) => {
-          if (m) {
-            signals.acknowledge(arrivals);
-            setHeld(m);
-            currentContacts.current = new Set(contacts(m).keys());
-            for (const id of arrivals)
-              if (currentContacts.current.has(id))
-                void claimAnnouncement(id).then((won) => {
-                  if (won && currentContacts.current.has(id)) setAnnouncement("A pair needs your approval. Message " + id + ".");
-                });
-          }
+      watchDashboard(changes, signals, startOfToday, {
+        sessions(s) {
           observeReplyHolds(s);
           setSessions(s);
-          setToday(t);
-          setRequests(r);
-          setHooks(h);
-          setError(null);
         },
-        () => setError("Cannot reach the engine. Is it running?"),
-      ),
+        requests: setRequests,
+        today: setToday,
+        hooks: setHooks,
+        held(m, arrivals) {
+          setHeld(m);
+          currentContacts.current = new Set(contacts(m).keys());
+          for (const id of arrivals)
+            if (currentContacts.current.has(id))
+              void claimAnnouncement(id).then((won) => {
+                if (won && currentContacts.current.has(id)) setAnnouncement("A pair needs your approval. Message " + id + ".");
+              });
+        },
+        heldRead: (read) => setHeldUnread(!read),
+        reached: (reached) => setError(reached ? null : "Cannot reach the engine. Is it running?"),
+      }),
     [changes, signals],
   );
 
@@ -341,6 +340,13 @@ export function App() {
   const inbox = (
     <>
       {" "}
+      {heldUnread && (
+        <div className="pad">
+          <Notice tone="warning" title="Messages that wait for you couldn't be read">
+            One may need your approval that isn't shown. They are read again by themselves.
+          </Notice>
+        </div>
+      )}
       {held.length + shownRefused.length > 0 && (
         <div className="pad held-messages">
           {Array.from(grouped, ([id, messages]) => (
