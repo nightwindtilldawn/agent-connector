@@ -19,6 +19,12 @@ import { loadTeam, OPTIONAL_PATIENCE } from "../web/src/team-source.ts";
 import { bounded, NO_ANSWER, READ_PATIENCE, STALE_RETRY, watchKept } from "../web/src/watchQuery.ts";
 import { boardShown } from "../web/src/workspace.ts";
 
+// Before any test, and without its watcher (`watch: null` alone leaves that on): both would set timers on a test's own
+// clock, and one of theirs that is cleared during the next test takes a timer of that test with it.
+const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
+await vite.watcher.close();
+after(() => vite.close());
+
 const real = globalThis.fetch;
 const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
@@ -49,9 +55,9 @@ beforeEach(() => {
     return answer === undefined ? said({}, 404) : said(answer);
   };
 });
-/** Everything that can be answered without time passing has been. */
+/** Everything that can be answered without time passing has been. Reading an answer takes several rounds of the event loop, more of them on a busy machine. */
 const settled = async () => {
-  for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 100; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 };
 const clock = (t: TestContext) => t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 
@@ -329,8 +335,6 @@ test("the run's own reads that a button waits for end as a failure, so the butto
 });
 
 // The real components, as the page and the strip draw them.
-const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
-after(() => vite.close());
 const text = (html: string) =>
   html
     .replaceAll("&#x27;", "'")

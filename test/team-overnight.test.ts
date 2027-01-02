@@ -658,6 +658,7 @@ test("Unattended check: a usage limit that stopped a session, or is near, is sai
     why,
     turn: 9,
     turns,
+    mixed: false,
     since: NOW - 30 * MINUTE,
     last: NOW - 5 * MINUTE,
     reset: null,
@@ -689,6 +690,14 @@ test("Unattended check: a usage limit that stopped a session, or is near, is sai
     assert.equal(lineOf(of, "session-stopped"), undefined);
     return lineOf(of, "session-tries-spent")!;
   };
+  // In a row are both reasons counted, and each line says so where both are there.
+  const both12 = await read((w) => void (w.stops = { [WORK]: { ...stop("provider-error", PROVIDER_TRIES), mixed: true } }));
+  assert.match(lineOf(both12, "session-tries-spent")!.says, /^This session's last 12 turns all ended at a usage limit or an error of its provider\./);
+  const both3 = await read((w) => void (w.stops = { [WORK]: { ...stop("usage-limit", 3), mixed: true } }));
+  assert.match(
+    lineOf(both3, "session-stopped")!.says,
+    /ended at a usage limit\. The last 3 in a row ended at a usage limit or an error of its provider\. It is asked again by itself/,
+  );
   const [waits, goes] = [await spent(false), await spent(true)];
   assert.deepEqual([waits.when, waits.session, goes.when, goes.session], ["now", WORK, "if", WORK]);
   for (const said of [waits, goes]) {

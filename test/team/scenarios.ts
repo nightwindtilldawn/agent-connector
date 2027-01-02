@@ -468,9 +468,10 @@ export const SCENARIOS: readonly Scenario[] = [
     n: 15,
     title: "The engine restarts during active execution",
     initial: "A run under way, with turns running, when the engine stops.",
-    expected: "Nothing is lost, sent twice or charged twice. What a turn changed while the engine was away is left to the owner.",
-    recovery: "The engine reads its ledger and the agents' logs when it starts.",
-    final: "The run completes. At most the task whose turn was cut off needs the owner's confirmation.",
+    expected:
+      "Nothing is lost, sent twice or charged twice. What a turn changed is measured over the stop. Where the earlier engine wrote nothing down to go by, it is left to the owner.",
+    recovery: "The engine reads its ledger and the agents' logs when it starts, and goes on with the looks and measurements that were under way.",
+    final: "The run completes, and the owner is asked for nothing.",
     tests: [
       proof(`${T}stops.test.ts`, ANY_COMMIT, "A stop at each of a fixed selection of the run's ledger commits, each run to its end."),
       proof(
@@ -481,7 +482,7 @@ export const SCENARIOS: readonly Scenario[] = [
       proof(
         `${T}rehearsal.test.ts`,
         "Team rehearsal: the engine stops mid-turn and the run goes on after a restart (it is back before the turn's next call)",
-        "The run completes, and the owner confirms the one task that was cut off.",
+        "The run completes by itself. What the cut-off turn changed is on record as that turn's.",
       ),
       proof(
         `${T}rehearsal.test.ts`,
@@ -496,6 +497,16 @@ export const SCENARIOS: readonly Scenario[] = [
         ),
         declaredIn: `${T}restless.ts`,
       },
+      proof(
+        "test/team-baselines-restart.test.ts",
+        "a turn that goes on over the engine's end is compared and measured from before it began, and its task completes",
+        "A stop inside the worker's turn. What is the owner's stays the owner's, in the file's other tests.",
+      ),
+      proof(
+        "test/team-baselines-restart.test.ts",
+        "what is the owner's stays the owner's over a restart: done before it, while no engine ran, after it, and also where it was put back",
+        "A deletion or a change of a file on the owner's list is never lost in a stop.",
+      ),
     ],
   },
   {

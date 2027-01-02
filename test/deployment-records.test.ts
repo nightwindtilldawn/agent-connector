@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
-import { openDb } from "../src/db.ts";
+import { type Db, openDb } from "../src/db.ts";
 import { NARROWER } from "../src/deployment/allowed.ts";
 import { copyLedger, inspect, KEPT, LEDGER, schemaOf, tablesOf } from "../src/deployment/checkpoint.ts";
 import { bringBack } from "../src/deployment/kept.ts";
@@ -16,6 +16,7 @@ import { fingerprint, kindOf, lostBetween, NOTED, reconcile, rewritten, type Rul
 import { ProjectTrust } from "../src/knowledge/project-trust.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Operations } from "../src/operations.ts";
+import { keepReset, providerStop } from "../src/team-provider-stops.ts";
 import { ending } from "./development-repo.ts";
 import { tempDir } from "./temp-dir.ts";
 
@@ -417,6 +418,42 @@ const DEVELOPMENT = `
     VALUES ('df-1', 'p', 'db-1', 'github', 'CI / tests', 'c', 'c', '7', 1, 'regression', 'w', 2, 'correcting', 1, 1);
   INSERT INTO development_notices (id, project, session, kind, about, key, branches, facts, state, at, settled_at)
     VALUES ('dn-1', 'p', 'claude:1', 'ci-failed', 'df-1', 'k', '["one"]', '{}', 'seen', 1, 1);`;
+
+// Found by the second independent review of 2 January 2027: the resets of now stayed with the turns of then. A new turn got
+// the number of one that was gone, and was waited for until that one's reset, for less than no time.
+test("the reset a stopped session waits for goes back with its turn, and is no other's that gets a number again", async (t) => {
+  const at = tempDir(ending(t), "ac-records-resets-");
+  const file = (name: string) => join(at, name);
+  const began = 1_800_000_000_000;
+  const stopped = (db: Db, n: number, reset: number | null) => {
+    const ended = began + n * 60_000;
+    const { lastInsertRowid } = db
+      .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, late) VALUES ('claude:1', ?, ?, 'usage-limit', 'log', 0)")
+      .run(ended - 1000, ended);
+    if (reset !== null) keepReset(db, "claude:1", ended, () => reset);
+    return Number(lastInsertRowid);
+  };
+  const kept = (db: Db) => list(db, "SELECT session, turn, reset_at FROM team_provider_resets");
+  const then = openDb(file("then.db"));
+  assert.equal(stopped(then, 1, began + 90_000), 1);
+  then.close();
+  await copyLedger(file("then.db"), file("now.db"));
+  const now = openDb(file("now.db"));
+  assert.equal(stopped(now, 2, began + 150_000), 2);
+  assert.deepEqual(kept(now), [`claude:1 2 ${began + 150_000}`]);
+  now.close();
+  mkdirSync(file("work"));
+  await restoredLedger(file("then.db"), file("now.db"), file("work"), at);
+  const back = openDb(join(file("work"), LEDGER));
+  assert.deepEqual(kept(back), [`claude:1 1 ${began + 90_000}`]);
+  // The next stop has the number of the one that is gone, and an account whose reset is an hour away.
+  assert.equal(stopped(back, 10, null), 2);
+  const ended = began + 600_000;
+  const reset = ended + 3_600_000;
+  const stop = providerStop(back, "claude:1", ended + 1, () => reset)!;
+  assert.deepEqual([stop.turn, stop.reset, stop.wait], [2, reset, 3_660_000]);
+  back.close();
+});
 
 // Reported by the second independent review: a retry that was made could be made again after going back to a version
 // without the table for it, and forward again.

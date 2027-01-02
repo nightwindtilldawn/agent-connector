@@ -224,6 +224,9 @@ Waits are rows in the ledger (`team_waits`). An engine that was down when a wait
 after it starts. Nothing is started a second time. The checks' results are rows too (`development_runs`): a result
 that came while the engine was down is read at its next pass and told once, however often it is read again.
 
+A turn that was going on when the engine stopped is compared and measured to its end by the next one, so the task it
+worked on completes as it would have ([docs/team.md](team.md), "A turn over a restart").
+
 ## Limits
 
 - A wait on tests, a build or anything else is the holder's estimate. One that finishes early is noticed only when

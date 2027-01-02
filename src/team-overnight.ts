@@ -730,13 +730,14 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
     if (!stop) continue;
     stopped.add(agentOf(session));
     const why = stop.why === "usage-limit" ? "a usage limit" : "an error of its provider";
+    const EITHER = "a usage limit or an error of its provider";
     if (stop.turns >= PROVIDER_TRIES) {
       const other = policy?.replaceStopped;
       line(
         "sessions",
         other ? "if" : "now",
         "session-tries-spent",
-        `This session's last ${stop.turns} turns all ended at ${why}. It isn't asked again by itself, and what it was asked for is listed as stalled.${other ? " Its work goes on only where the policy lists a session that may take its place." : ""}`,
+        `This session's last ${stop.turns} turns all ended at ${stop.mixed ? EITHER : why}. It isn't asked again by itself, and what it was asked for is listed as stalled.${other ? " Its work goes on only where the policy lists a session that may take its place." : ""}`,
         `Once its provider lets it work again, open the session and tell it to go on.${other ? "" : " Or name another session for its task."}`,
         { session },
       );
@@ -746,7 +747,7 @@ export async function teamOvernight(deps: OvernightDeps, runId: string, reader: 
       "sessions",
       "if",
       "session-stopped",
-      `This session's last turn ended at ${why}${stop.turns > 1 ? `, as ${stop.turns} in a row did` : ""}. It is asked again by itself, at ${iso(stop.last + stop.wait)} at the earliest.${kept ? " Until then its work waits: the policy replaces only a session that is gone." : ""}`,
+      `This session's last turn ended at ${why}${stop.turns > 1 ? (stop.mixed ? `. The last ${stop.turns} in a row ended at ${EITHER}` : `, as ${stop.turns} in a row did`) : ""}. It is asked again by itself, at ${iso(stop.last + stop.wait)} at the earliest.${kept ? " Until then its work waits: the policy replaces only a session that is gone." : ""}`,
       kept ? replace : "",
       { session },
     );

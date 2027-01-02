@@ -239,13 +239,20 @@ export class TurnChanges {
    * The session's turn that began at `turnAt` ended at `endAt`: by a mark, or because its process is gone
    * (src/turn-records.ts). The measurement under way for exactly that turn ends here. One of another turn is left
    * alone; one whose start no record knows of is of the turn the session was in, and ends too. `move`: what
-   * the records say of that end.
+   * the records say of that end. A turn that an earlier engine was measuring is taken up here where no pass did so
+   * yet: begun only with the next pass, its measurement would count a turn that began in the folder meanwhile.
    */
   end(key: string, turnAt: number, endAt: number, record?: number, move?: TurnMove) {
-    const turn = this.open.get(key);
+    const turn = this.open.get(key) ?? (record !== undefined && this.waits(record) ? this.again(key, record, turnAt) : null);
     if (!turn) return;
     const its = record === undefined || turn.record === undefined ? turn.turnAt === turnAt : turn.record === record;
     if (its || turn.loose) this.finishNow(key, turn, endAt, move);
+  }
+
+  /** A record that waits for a measurement which isn't under way. */
+  private waits(record: number): boolean {
+    for (const t of [...this.open.values(), ...this.finishing.values()]) if (t.record === record) return false;
+    return this.db.prepare("SELECT 1 FROM turn_records WHERE id = ? AND changes = 'pending'").get(record) !== undefined;
   }
 
   /**

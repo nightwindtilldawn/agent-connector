@@ -26,8 +26,10 @@ export interface ProviderStop {
   why: "usage-limit" | "provider-error";
   /** The record of the last turn that ended so. */
   turn: number;
-  /** How many in a row did, up to PROVIDER_TRIES. */
+  /** How many in a row were stopped, by either, up to PROVIDER_TRIES. */
   turns: number;
+  /** Some of them for the other reason than the last. */
+  mixed: boolean;
   /** When the first of them ended, and the last. */
   since: number;
   last: number;
@@ -111,6 +113,7 @@ export function providerStop(db: Db, session: string, now: number, resets?: Usag
     why,
     turn: Number(last.id),
     turns: stopped.length,
+    mixed: stopped.some((t) => t.ended !== last.ended),
     since: Number(stopped.at(-1)!.at),
     last: at,
     reset,

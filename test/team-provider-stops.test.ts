@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TEAM_DEFAULTS } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
+import { ruleOf } from "../src/deployment/reconcile.ts";
 import { PROVIDER_TRIES, providerStop, usageSpent } from "../src/team-provider-stops.ts";
 import { engine, type EngineOptions, LEAD, OTHER, PEER, REVIEWER, REVIEWER2, type Setup, task, type Turn, WORKER, WORKER2 } from "./team-engine.ts";
 
@@ -151,8 +152,11 @@ test("the time until a stopped session is asked again grows with each such turn 
       );
     }
     // The last says which it is. One of a late copy of the log, and one still open, say nothing.
+    const mixed = () => providerStop(db, "a:one", at)?.mixed;
+    assert.equal(mixed(), false);
     turn("usage-limit");
     assert.deepEqual(wait(), ["usage-limit", 2, 10]);
+    assert.equal(mixed(), true);
     turn("finished", "a:one", 1);
     turn(null);
     assert.deepEqual(wait(), ["usage-limit", 2, 10]);
@@ -235,6 +239,48 @@ test("a known reset is waited for, and a limit that outlasts every try is listed
     assert.equal(await nextTurn(s, WORKER, s.read, 300), null);
   }));
 let resetAt: number | null = null;
+
+// Found by the second independent review of 2 January 2027: after the last try, checks that still ran had a wait noted
+// for the worker, and the end of that wait bought one try more, without end.
+test("a worker stopped as often as it is asked again is listed also while its branch's checks still run", () =>
+  within({}, async (s) => {
+    const { run } = await begun(s);
+    let asked = 0;
+    // A check of its branch runs all the while, as development coordination would say it (host.waitsOnChecks).
+    const host = (s.workClaims as unknown as { teamHost: { waitsOnChecks: () => boolean } }).teamHost;
+    host.waitsOnChecks = () => {
+      asked++;
+      return true;
+    };
+    for (let i = 0; i < PROVIDER_TRIES; i++) {
+      s.endings.set(WORKER, i % 3 ? "usage-limit" : "error");
+      assert.ok((await nextTurn(s, WORKER))! <= 61, `try ${i + 1}`);
+      if (i < PROVIDER_TRIES - 1) assert.equal(s.workClaims.runTasks(run)[0]!.listed, null, `after try ${i + 1}`);
+    }
+    await s.timers();
+    assert.deepEqual([asked, s.workClaims.runTasks(run)[0]!.listed?.reason], [0, "stalled"]);
+    assert.equal(await nextTurn(s, WORKER, s.read, 300), null);
+  }));
+
+// Found by the same review: a restoration kept the resets of now with the turns of then. The next turn to get such a
+// number was waited for until a reset from before it, for less than no time.
+test("a reset from before a stop is never taken for that stop's, and one kept goes back with its turn", () => {
+  const db = openDb(":memory:");
+  try {
+    const at = 1_800_000_000_000;
+    db.prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, late) VALUES ('a:one', ?, ?, 'usage-limit', 'log', 0)").run(
+      at - 1,
+      at,
+    );
+    db.prepare("INSERT INTO team_provider_resets(session, turn, reset_at) VALUES ('a:one', 1, ?)").run(at - MINUTE);
+    const stop = (reset: number | null) => providerStop(db, "a:one", at + 1, () => reset)!;
+    assert.deepEqual([stop(at + 60 * MINUTE).reset, stop(at + 60 * MINUTE).wait], [at + 60 * MINUTE, 61 * MINUTE]);
+    assert.deepEqual([stop(null).reset, stop(null).wait], [null, 5 * MINUTE]);
+    assert.equal(ruleOf("team_provider_resets"), ruleOf("turn_records"));
+  } finally {
+    db.close();
+  }
+});
 
 // Found by the independent review of 2 January 2027: once the reset had come, it was no longer known, and the session
 // waited as long as it does without one. With a reset after 10 minutes that was an hour, and with one after 3 hours it
